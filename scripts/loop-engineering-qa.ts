@@ -45,6 +45,15 @@ import {
 } from "../apps/terminal/web/src/guardrailValidation.js";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
 import {
+  MAX_TAGS_PER_TRADE,
+  PRESET_SETUP_TAGS,
+  addCustomTag,
+  countTradesByTag,
+  filterTradesByTag,
+  normalizeTag,
+  toggleTag,
+} from "../apps/terminal/web/src/journalTags.js";
+import {
   buildPulseExportFilename,
   countInsightsByStance,
   filterLiveInsights,
@@ -1917,6 +1926,52 @@ async function main() {
       throw new Error(`Unexpected delete result: ${JSON.stringify(afterDel)}`);
     }
     return `cap=${MAX_CUSTOM_PINE_SCRIPTS} slug=${created1.saved.id} dedupe=ok rename=ok bounds=ok corrupt=0`;
+  });
+
+  await check("JournalTagUX", "Setup Tag Normalization, Dedupe, Bounds & Filtering", async () => {
+    if (PRESET_SETUP_TAGS.length < 5 || normalizeTag("#  SMC   OB  ") !== "SMC OB") {
+      throw new Error(`Unexpected preset/normalize: ${JSON.stringify(PRESET_SETUP_TAGS)}`);
+    }
+    const added = addCustomTag(["SMC OB"], "  fvg ");
+    if (!added.ok || added.tags.length !== 2 || added.tags[1] !== "fvg") {
+      throw new Error(`Unexpected addCustomTag: ${JSON.stringify(added)}`);
+    }
+    const dup = addCustomTag(added.tags, "smc ob");
+    const empty = addCustomTag(added.tags, "   # ");
+    if (dup.ok || dup.reason !== "duplicate" || empty.ok || empty.reason !== "empty") {
+      throw new Error(`Expected duplicate/empty rejections, got ${JSON.stringify({ dup, empty })}`);
+    }
+    const toggledOff = toggleTag(added.tags, "FVG");
+    if (toggledOff.length !== 1 || toggledOff[0] !== "SMC OB") {
+      throw new Error(`Unexpected toggleTag off: ${JSON.stringify(toggledOff)}`);
+    }
+    let capped: string[] = [];
+    for (let i = 0; i < MAX_TAGS_PER_TRADE; i++) {
+      const r = addCustomTag(capped, `T${i}`);
+      if (!r.ok) throw new Error(`Unexpected limit at ${i}`);
+      capped = r.tags;
+    }
+    const overflow = addCustomTag(capped, "Overflow");
+    if (overflow.ok || overflow.reason !== "limit") {
+      throw new Error(`Expected limit rejection at ${MAX_TAGS_PER_TRADE}, got ${JSON.stringify(overflow)}`);
+    }
+    const sample = [
+      { id: 1, annotations: { tags: ["SMC OB", "FVG"] } },
+      { id: 2, annotations: { tags: ["smc ob", "Breakout"] } },
+      { id: 3, annotations: { tags: [] } },
+    ];
+    const counts = countTradesByTag(sample);
+    const filtered = filterTradesByTag(sample, "SMC OB");
+    if (
+      counts[0]?.tag !== "SMC OB" ||
+      counts[0]?.count !== 2 ||
+      counts.length !== 3 ||
+      filtered.length !== 2 ||
+      filterTradesByTag(sample, null).length !== 3
+    ) {
+      throw new Error(`Unexpected tag counts/filter: ${JSON.stringify({ counts, filtered })}`);
+    }
+    return `presets=${PRESET_SETUP_TAGS.length} max=${MAX_TAGS_PER_TRADE} top=SMC_OB(2) filtered=2 dedupe=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
