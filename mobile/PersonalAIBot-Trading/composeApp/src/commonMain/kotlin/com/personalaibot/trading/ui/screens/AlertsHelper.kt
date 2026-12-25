@@ -85,4 +85,64 @@ object AlertsHelper {
             triggered = false,
         )
     }
+
+    /** Removes only triggered alerts so active and paused alerts (and badge count) stay intact. */
+    fun clearTriggered(alerts: List<PriceAlertItem>): List<PriceAlertItem> =
+        alerts.filterNot { it.triggered }
+
+    private fun statusCode(alert: PriceAlertItem): String = when {
+        alert.triggered -> "TRIGGERED"
+        alert.active -> "ACTIVE"
+        else -> "PAUSED"
+    }
+
+    private fun escapeCsvCell(raw: String): String {
+        val trimmed = raw.replace("\r", " ").replace("\n", " ")
+        val neutralized = if (
+            trimmed.isNotEmpty() && (trimmed[0] == '=' || trimmed[0] == '+' || trimmed[0] == '-' || trimmed[0] == '@')
+        ) {
+            "'$trimmed"
+        } else {
+            trimmed
+        }
+        return if (neutralized.contains(',') || neutralized.contains('"')) {
+            "\"${neutralized.replace("\"", "\"\"")}\""
+        } else {
+            neutralized
+        }
+    }
+
+    fun formatAlertsCsv(alerts: List<PriceAlertItem>): String {
+        val sb = StringBuilder()
+        sb.append("id,symbol,condition,targetPrice,status,note")
+        for (a in alerts) {
+            val priceStr = formatEditablePrice(a.targetPrice)
+            sb.append('\n')
+                .append(escapeCsvCell(a.id)).append(',')
+                .append(escapeCsvCell(a.symbol)).append(',')
+                .append(escapeCsvCell(a.condition.uppercase())).append(',')
+                .append(priceStr).append(',')
+                .append(statusCode(a)).append(',')
+                .append(escapeCsvCell(a.note))
+        }
+        return sb.toString()
+    }
+
+    fun formatAlertsTextReport(alerts: List<PriceAlertItem>): String {
+        val c = countByStatus(alerts)
+        val sb = StringBuilder()
+        sb.append("LuxAlgo-AI Alerts (${c.total}: ${c.active} active, ${c.triggered} triggered, ${c.paused} paused)")
+        for (a in filterAlerts(alerts, AlertStatusFilter.ALL)) {
+            val priceStr = formatEditablePrice(a.targetPrice)
+            sb.append('\n')
+                .append("- [").append(statusCode(a)).append("] ")
+                .append(a.symbol).append(' ')
+                .append(a.condition.uppercase()).append(' ')
+                .append(priceStr)
+            if (a.note.isNotBlank()) {
+                sb.append(" | ").append(a.note.replace("\r", " ").replace("\n", " "))
+            }
+        }
+        return sb.toString()
+    }
 }

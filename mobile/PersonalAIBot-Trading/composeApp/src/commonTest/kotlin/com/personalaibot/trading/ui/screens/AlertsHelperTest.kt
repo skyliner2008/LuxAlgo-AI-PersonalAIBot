@@ -67,4 +67,26 @@ class AlertsHelperTest {
         assertFalse(edited.triggered)
         assertTrue(edited.note.contains("1.05500"))
     }
+
+    @Test
+    fun clearTriggeredKeepsActiveAndPausedAndFormatsSafeCsvAndText() {
+        val list = listOf(
+            PriceAlertItem("a1", "FX:EURUSD", "BELOW", 1.07093, "=SUM(1,2), \"test\"", active = true, triggered = false),
+            PriceAlertItem("t1", "BTCUSDT", "ABOVE", 52000.0, "Breakout hit", active = false, triggered = true),
+            PriceAlertItem("p1", "AAPL", "BELOW", 190.0, "Wait dip", active = false, triggered = false),
+        )
+        val cleared = AlertsHelper.clearTriggered(list)
+        assertEquals(listOf("a1", "p1"), cleared.map { it.id })
+        assertEquals(1, AlertsHelper.countBadgeAlerts(cleared))
+
+        val csv = AlertsHelper.formatAlertsCsv(list)
+        assertTrue(csv.startsWith("id,symbol,condition,targetPrice,status,note\n"))
+        assertTrue(csv.contains("1.07093"))
+        assertTrue(csv.contains("\"'=SUM(1,2), \"\"test\"\"\""))
+        assertTrue(csv.contains(",TRIGGERED,Breakout hit"))
+
+        val text = AlertsHelper.formatAlertsTextReport(list)
+        assertTrue(text.contains("3: 1 active, 1 triggered, 1 paused"))
+        assertTrue(text.contains("- [ACTIVE] FX:EURUSD BELOW 1.07093"))
+    }
 }

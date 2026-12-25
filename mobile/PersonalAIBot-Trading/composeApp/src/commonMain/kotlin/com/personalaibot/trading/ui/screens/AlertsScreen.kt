@@ -27,9 +27,11 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -47,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +60,7 @@ import androidx.compose.ui.window.Dialog
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
 
@@ -77,10 +82,14 @@ fun AlertsScreen(
     onOpenSettings: () -> Unit,
     onRearmAlert: (String) -> Unit = {},
     onEditAlert: (id: String, condition: String, targetPrice: Double, note: String) -> Unit = { _, _, _, _ -> },
+    onClearTriggered: () -> Unit = {},
+    onAlertsCopied: () -> Unit = {},
 ) {
     var selectedSegment by remember { mutableIntStateOf(0) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
     var editingAlert by remember { mutableStateOf<PriceAlertItem?>(null) }
+    val clipboard = LocalClipboardManager.current
 
     val counts = remember(state.alerts) { AlertsHelper.countByStatus(state.alerts) }
     val segments = listOf(
@@ -121,16 +130,65 @@ fun AlertsScreen(
                 fontWeight = FontWeight.Bold,
                 color = VelaColors.TextPrimary,
             )
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(VelaColors.SurfaceElevated)
-                    .border(1.dp, VelaColors.BorderSubtle, CircleShape)
-                    .clickable { showCreateDialog = true },
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = strings.alertsNewBtn, tint = VelaColors.TextPrimary)
+                if (state.alerts.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(VelaColors.SurfaceElevated)
+                            .border(1.dp, VelaColors.BorderSubtle, CircleShape)
+                            .clickable {
+                                clipboard.setText(AnnotatedString(AlertsHelper.formatAlertsTextReport(state.alerts)))
+                                onAlertsCopied()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            contentDescription = strings.alertsExportCopy,
+                            tint = VelaColors.TextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(VelaColors.SurfaceElevated)
+                            .border(1.dp, VelaColors.BorderSubtle, CircleShape)
+                            .clickable {
+                                val csv = AlertsHelper.formatAlertsCsv(state.alerts)
+                                val shared = PlatformShare.shareText("LuxAlgo-AI Alerts CSV", csv)
+                                if (!shared) {
+                                    clipboard.setText(AnnotatedString(csv))
+                                    onAlertsCopied()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Share,
+                            contentDescription = strings.alertsExportShare,
+                            tint = VelaColors.AccentCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(VelaColors.SurfaceElevated)
+                        .border(1.dp, VelaColors.BorderSubtle, CircleShape)
+                        .clickable { showCreateDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = strings.alertsNewBtn, tint = VelaColors.TextPrimary)
+                }
             }
         }
 
@@ -262,6 +320,24 @@ fun AlertsScreen(
                             fontSize = 12.sp,
                             color = VelaColors.TextSecondary,
                         )
+                        if (counts.triggered > 0) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(VelaColors.BearPillBg)
+                                    .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                    .clickable { showClearConfirm = true }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "${strings.alertsClearTriggered} (${counts.triggered})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = VelaColors.BearBright,
+                                )
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -407,6 +483,63 @@ fun AlertsScreen(
             },
             onDismiss = { editingAlert = null },
         )
+    }
+
+    if (showClearConfirm) {
+        Dialog(onDismissRequest = { showClearConfirm = false }) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = VelaColors.SurfaceCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = strings.alertsClearConfirmTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                    Text(
+                        text = "${strings.alertsClearConfirmBody} (${counts.triggered})",
+                        fontSize = 13.sp,
+                        color = VelaColors.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .clickable { showClearConfirm = false }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(strings.alertsCancel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VelaColors.BearRed)
+                                .clickable {
+                                    showClearConfirm = false
+                                    onClearTriggered()
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(strings.alertsClearTriggered, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

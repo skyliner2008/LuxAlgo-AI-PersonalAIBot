@@ -2359,6 +2359,22 @@ class TradingStore {
         persistAlerts(next)
     }
 
+    fun clearTriggeredAlerts() {
+        val before = _state.value.alerts
+        val next = AlertsHelper.clearTriggered(before)
+        val removed = before.size - next.size
+        if (removed <= 0) return
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        val s = stringsFor(_state.value.lang)
+        showToast("✓ ${s.alertsClearTriggered} ($removed)")
+    }
+
+    fun notifyAlertsExported() {
+        val s = stringsFor(_state.value.lang)
+        showToast("✓ ${s.alertsExportCopied}")
+    }
+
     private fun evaluatePriceAlerts() {
         val cur = _state.value
         val priceBySym = cur.watchlist.associate { it.symbol.uppercase() to it.price } +
