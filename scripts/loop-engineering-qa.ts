@@ -236,15 +236,20 @@ async function main() {
     return `bars=${r.barsCount ?? 0} plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0}`;
   });
 
-  await check("PineTS", "Invalid Pine Script Graceful Error Handling", async () => {
+  await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
     const res = await fetch(`${BASE}/api/pine/run`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ source: "//@version=6\nindicator('Broken')\nplot(undefined_var_xyz", symbol: "BTCUSDT" }),
     });
     const text = await res.text();
-    if (res.status >= 500 && !text.includes("error")) throw new Error(`Unhandled 500: ${text.slice(0, 150)}`);
-    return `gracefully handled (HTTP ${res.status})`;
+    if (res.status >= 500 || !text.includes("error")) throw new Error(`Unexpected response (HTTP ${res.status}): ${text.slice(0, 150)}`);
+    const payload = JSON.parse(text) as { ok?: boolean; error?: string };
+    const m = (payload.error ?? "").match(/\bat\s+(\d+):(\d+)\b/i);
+    if (!m || Number(m[1]) !== 3) {
+      throw new Error(`Expected syntax error pointing to line 3, got: ${payload.error}`);
+    }
+    return `gracefully handled (HTTP ${res.status}, line=${m[1]}:${m[2]})`;
   });
 
   // 4. Unified 360° Market Intelligence (Edge-Stats + Whale Options + Trackers + TV TA)

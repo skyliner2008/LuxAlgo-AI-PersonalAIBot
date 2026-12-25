@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Code2,
   FolderUp,
   Layers,
@@ -33,6 +35,32 @@ function resolveDescriptorLabel(title: unknown, fallback: string): string {
   return fallback;
 }
 
+export function parsePineErrorLocation(message: string): { line: number; column?: number } | null {
+  const atMatch = message.match(/\bat\s+(\d+):(\d+)\b/i);
+  if (atMatch) {
+    return { line: Number(atMatch[1]), column: Number(atMatch[2]) };
+  }
+  const lineMatch = message.match(/\bline\s+(\d+)(?:\s*(?:[:,]|col(?:umn)?\s*)\s*(\d+))?/i);
+  if (lineMatch) {
+    return {
+      line: Number(lineMatch[1]),
+      ...(lineMatch[2] ? { column: Number(lineMatch[2]) } : {}),
+    };
+  }
+  const parenMatch = message.match(/\((\d+):(\d+)\)/);
+  if (parenMatch) {
+    return { line: Number(parenMatch[1]), column: Number(parenMatch[2]) };
+  }
+  return null;
+}
+
+interface PineDiagnosticError {
+  message: string;
+  line?: number;
+  column?: number;
+  at: string;
+}
+
 interface TerminalTabProps {
   state: GlobalAppState;
   latestTick: PriceTick | null;
@@ -49,7 +77,35 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   );
   const [pineCode, setPineCode] = useState<string>(state.pine.strategies[0]?.source ?? "");
   const [pineRunning, setPineRunning] = useState(false);
+  const [pineError, setPineError] = useState<PineDiagnosticError | null>(null);
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const recordPineError = (rawMessage: string) => {
+    const loc = parsePineErrorLocation(rawMessage);
+    setPineError({
+      message: rawMessage,
+      ...(loc ? { line: loc.line, ...(loc.column !== undefined ? { column: loc.column } : {}) } : {}),
+      at: new Date().toLocaleTimeString([], { hour12: false }),
+    });
+  };
+
+  const jumpToPineLine = (line: number, column?: number) => {
+    const ta = pineTextareaRef.current;
+    if (!ta) return;
+    const lines = pineCode.split("\n");
+    const targetIdx = Math.min(Math.max(0, line - 1), Math.max(0, lines.length - 1));
+    let start = 0;
+    for (let i = 0; i < targetIdx; i++) {
+      start += (lines[i]?.length ?? 0) + 1;
+    }
+    const lineLen = lines[targetIdx]?.length ?? 0;
+    const caret = column && column > 0 ? start + Math.min(column - 1, lineLen) : start;
+    ta.focus();
+    ta.setSelectionRange(caret, start + lineLen);
+    const lineHeight = 17.5;
+    ta.scrollTop = Math.max(0, (targetIdx - 3) * lineHeight);
+  };
   const [showIndicatorPicker, setShowIndicatorPicker] = useState(false);
   const [indicatorSearch, setIndicatorSearch] = useState("");
   const [indicatorTab, setIndicatorTab] = useState<"all" | "active">("all");
@@ -113,6 +169,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
       await onRefresh();
 
       setPineRunning(true);
+      setPineError(null);
       const res = await api.runPine({
         strategyId: baseId,
         source,
@@ -120,8 +177,11 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         timeframe: state.market.activeTimeframe,
       });
       if (!res.ok) {
-        onToast("err", res.error ?? "PineTS execution failed");
+        const msg = res.error ?? "PineTS execution failed";
+        recordPineError(msg);
+        onToast("err", msg);
       } else {
+        setPineError(null);
         const boxes = res.result?.boxes?.length ?? 0;
         const lines = res.result?.lines?.length ?? 0;
         const labels = res.result?.labels?.length ?? 0;
@@ -132,7 +192,9 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         await onRefresh();
       }
     } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      recordPineError(msg);
+      onToast("err", msg);
     } finally {
       setPineRunning(false);
     }
@@ -166,12 +228,14 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
 
   const handleSelectStrategy = (id: string) => {
     setSelectedStrategyId(id);
+    setPineError(null);
     const found = state.pine.strategies.find((s) => s.id === id);
     if (found) setPineCode(found.source);
   };
 
   const handleRunPine = async () => {
     setPineRunning(true);
+    setPineError(null);
     try {
       const res = await api.runPine({
         strategyId: selectedStrategyId,
@@ -180,8 +244,11 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         timeframe: state.market.activeTimeframe,
       });
       if (!res.ok) {
-        onToast("err", res.error ?? "PineTS execution failed");
+        const msg = res.error ?? "PineTS execution failed";
+        recordPineError(msg);
+        onToast("err", msg);
       } else {
+        setPineError(null);
         const boxes = res.result?.boxes?.length ?? 0;
         const lines = res.result?.lines?.length ?? 0;
         const labels = res.result?.labels?.length ?? 0;
@@ -193,7 +260,9 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         await onRefresh();
       }
     } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      recordPineError(msg);
+      onToast("err", msg);
     } finally {
       setPineRunning(false);
     }
@@ -876,11 +945,99 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
               )}
 
             <textarea
+              ref={pineTextareaRef}
               value={pineCode}
               onChange={(e) => setPineCode(e.target.value)}
               spellCheck={false}
-              className="min-h-0 flex-1 resize-none rounded border border-slate-800 bg-[#080a10] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 focus:border-amber-500/60 focus:outline-none"
+              className={`min-h-0 flex-1 resize-none rounded border bg-[#080a10] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 focus:outline-none ${
+                pineError ? "border-rose-500/70 focus:border-rose-400" : "border-slate-800 focus:border-amber-500/60"
+              }`}
             />
+
+            {/* Script Diagnostics & Execution Telemetry Bar */}
+            {pineError && (
+              <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/35 px-2.5 py-2 font-mono text-[10.5px] text-rose-200">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-rose-300">
+                    <XCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {pineError.line !== undefined
+                        ? `${t("term.pineDiagLine")} ${pineError.line}${pineError.column !== undefined ? `:${pineError.column}` : ""}`
+                        : "Syntax / Runtime Error"}
+                    </span>
+                    <span className="text-[10px] font-normal text-rose-400/80">{pineError.at}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {pineError.line !== undefined && (
+                      <button
+                        onClick={() => jumpToPineLine(pineError.line!, pineError.column)}
+                        className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-500/35"
+                      >
+                        {t("term.pineDiagJump")}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setPineError(null)}
+                      className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-1 break-words text-[10px] text-rose-200/90">{pineError.message}</div>
+              </div>
+            )}
+
+            {state.pine.lastResult && (
+              <div className="mt-2 rounded border border-slate-800 bg-[#0a0f18] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {(state.pine.lastResult.warnings?.length ?? 0) > 0 ? (
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                    )}
+                    <span className="font-semibold text-slate-200">{state.pine.lastResult.durationMs}ms</span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-300">
+                      {state.pine.lastResult.barsEvaluated} {t("term.pineDiagBars")}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-400">{state.pine.lastResult.timeframe}</span>
+                  </div>
+                  {(state.pine.lastResult.symbol.toUpperCase() !== activeSymbol.toUpperCase() ||
+                    state.pine.lastResult.timeframe !== state.market.activeTimeframe) && (
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-300">
+                      {t("term.pineDiagStale")}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[9.5px] text-slate-400">
+                  <span>
+                    Plots <strong className="text-amber-300">{state.pine.lastResult.plots.length}</strong>
+                  </span>
+                  <span>
+                    Boxes <strong className="text-cyan-300">{state.pine.lastResult.boxes?.length ?? 0}</strong>
+                  </span>
+                  <span>
+                    Lines <strong className="text-cyan-300">{state.pine.lastResult.lines?.length ?? 0}</strong>
+                  </span>
+                  <span>
+                    Labels <strong className="text-cyan-300">{state.pine.lastResult.labels?.length ?? 0}</strong>
+                  </span>
+                  <span>
+                    {t("term.pineDiagTables")}{" "}
+                    <strong className="text-slate-200">{state.pine.lastResult.tables?.length ?? 0}</strong>
+                  </span>
+                  {(state.pine.lastResult.warnings?.length ?? 0) > 0 && (
+                    <span>
+                      {t("term.pineDiagWarnings")}{" "}
+                      <strong className="text-amber-300">{state.pine.lastResult.warnings.length}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
             {pineStats && (
               <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded border border-slate-800 bg-[#101522] p-2 font-mono text-[11px] tabular-nums">
