@@ -36,7 +36,11 @@ import {
   summarizeMtfConfluence,
   type MtfTrendState,
 } from "../mtfAnalysis";
-import { computeOrderTicketPreview } from "../orderPreview";
+import {
+  RISK_SIZE_PRESETS,
+  computeNotionalFromRiskPct,
+  computeOrderTicketPreview,
+} from "../orderPreview";
 import {
   deleteCustomPineScript,
   loadCustomPineLibrary,
@@ -1100,6 +1104,56 @@ export function TerminalTab({
               </div>
             </div>
 
+            {/* Size-by-Risk (0.5% / 1% / 2%) Quick Calculator */}
+            {(() => {
+              const parsedSl = useBracket ? Number(slPct.replace(/,/g, "")) : 0;
+              const cap = !state.execution.guardrails.unlimitedPositionSize
+                ? state.execution.guardrails.maxPositionSize?.notional
+                : undefined;
+              const equity = state.execution.equity.equity;
+              const slReady = Number.isFinite(parsedSl) && parsedSl > 0;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="shrink-0 text-[10px] text-slate-400">
+                    {t("term.riskSize.label")}
+                    {!slReady ? ` (${t("term.riskSize.needSl")})` : ":"}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {RISK_SIZE_PRESETS.map((pct) => {
+                      const sized = computeNotionalFromRiskPct(equity, pct, parsedSl, cap);
+                      const isActive = slReady && sized.valid && Number(notional) === sized.notionalUsd && !quantity.trim();
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          disabled={!slReady || !sized.valid}
+                          title={
+                            sized.valid
+                              ? `$${sized.notionalUsd.toLocaleString()} (risk $${Math.round(sized.riskBudgetUsd).toLocaleString()}${sized.cappedByGuardrail || sized.cappedByEquity ? ` · ${t("term.riskSize.capped")}` : ""})`
+                              : t("term.riskSize.needSl")
+                          }
+                          onClick={() => {
+                            if (!sized.valid) return;
+                            setNotional(String(sized.notionalUsd));
+                            setQuantity("");
+                            const suffix = sized.cappedByGuardrail || sized.cappedByEquity ? ` (${t("term.riskSize.capped")})` : "";
+                            onToast("ok", `${t("term.riskSize.applied")} $${sized.notionalUsd.toLocaleString()} (${pct}% risk${suffix})`);
+                          }}
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                            isActive
+                              ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                              : "border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {orderType === "limit" && (
               <div>
                 <label className="mb-1 block text-[11px] text-slate-400">{t("term.limitPrice")}</label>
@@ -1197,7 +1251,9 @@ export function TerminalTab({
 
             {/* Live Risk-Reward & Round-Trip Taker Fee Preview Bar */}
             {(() => {
-              const cap = state.execution.guardrails.maxPositionSize?.notional;
+              const cap = !state.execution.guardrails.unlimitedPositionSize
+                ? state.execution.guardrails.maxPositionSize?.notional
+                : undefined;
               const preview = computeOrderTicketPreview({
                 side,
                 entryPrice: livePrice,

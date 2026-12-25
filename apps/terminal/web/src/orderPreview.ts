@@ -2,6 +2,75 @@ import { pricePrecision } from "./mtfAnalysis.js";
 
 export const TAKER_FEE_RATE = 0.0004;
 
+export const RISK_SIZE_PRESETS = [0.5, 1, 2] as const;
+
+export interface RiskSizedNotionalResult {
+  notionalUsd: number;
+  rawNotionalUsd: number;
+  riskBudgetUsd: number;
+  cappedByGuardrail: boolean;
+  cappedByEquity: boolean;
+  valid: boolean;
+}
+
+export function computeNotionalFromRiskPct(
+  equity: number,
+  riskPct: number,
+  slPct: number,
+  cap?: number,
+): RiskSizedNotionalResult {
+  if (
+    !Number.isFinite(equity) ||
+    equity <= 0 ||
+    !Number.isFinite(riskPct) ||
+    riskPct <= 0 ||
+    !Number.isFinite(slPct) ||
+    slPct <= 0
+  ) {
+    return {
+      notionalUsd: 0,
+      rawNotionalUsd: 0,
+      riskBudgetUsd: 0,
+      cappedByGuardrail: false,
+      cappedByEquity: false,
+      valid: false,
+    };
+  }
+  const riskBudgetUsd = equity * (riskPct / 100);
+  const rawNotionalUsd = riskBudgetUsd / (slPct / 100);
+  let capped = rawNotionalUsd;
+  let cappedByGuardrail = false;
+  let cappedByEquity = false;
+
+  if (cap !== undefined && Number.isFinite(cap) && cap > 0 && capped > cap) {
+    capped = cap;
+    cappedByGuardrail = true;
+  }
+  if (capped > equity) {
+    capped = equity;
+    cappedByEquity = true;
+  }
+  const notionalUsd = Math.floor(capped);
+  if (!Number.isFinite(notionalUsd) || notionalUsd <= 0) {
+    return {
+      notionalUsd: 0,
+      rawNotionalUsd,
+      riskBudgetUsd,
+      cappedByGuardrail,
+      cappedByEquity,
+      valid: false,
+    };
+  }
+  return {
+    notionalUsd,
+    rawNotionalUsd,
+    riskBudgetUsd,
+    cappedByGuardrail,
+    cappedByEquity,
+    valid: true,
+  };
+}
+
 export type TicketRrTier = "strong" | "balanced" | "poor" | "invalid";
 
 export interface OrderTicketPreview {

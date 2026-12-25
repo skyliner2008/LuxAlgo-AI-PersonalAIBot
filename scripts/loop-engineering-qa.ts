@@ -113,7 +113,10 @@ import {
   computeAtrOrderPreview,
   summarizeMtfConfluence,
 } from "../apps/terminal/web/src/mtfAnalysis.js";
-import { computeOrderTicketPreview } from "../apps/terminal/web/src/orderPreview.js";
+import {
+  computeNotionalFromRiskPct,
+  computeOrderTicketPreview,
+} from "../apps/terminal/web/src/orderPreview.js";
 import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
@@ -2373,6 +2376,24 @@ async function main() {
       throw new Error(`Unexpected JournalCalUX result: ${JSON.stringify({ cal, dec23Count: dec23.length })}`);
     }
     return `days=${cal.totalDays}(${cal.greenDays}G/${cal.redDays}R) streak=${cal.currentGreenStreak}/${cal.maxGreenStreak} best=$${cal.bestDay.netPnl} dayFilter=2`;
+  });
+
+  await check("RiskSizeUX", "Order Ticket Size-By-Risk (0.5/1/2%), Guardrail Cap & Bounds", async () => {
+    const base = computeNotionalFromRiskPct(100000, 1, 2);
+    const cappedRail = computeNotionalFromRiskPct(100000, 1, 2, 25000);
+    const cappedEq = computeNotionalFromRiskPct(100000, 2, 0.5);
+    const badSl = computeNotionalFromRiskPct(100000, 1, 0);
+    const badEq = computeNotionalFromRiskPct(Number.NaN, 1, 2);
+    if (
+      !base.valid || base.notionalUsd !== 50000 || base.cappedByGuardrail || base.cappedByEquity ||
+      !cappedRail.valid || cappedRail.notionalUsd !== 25000 || !cappedRail.cappedByGuardrail ||
+      !cappedEq.valid || cappedEq.notionalUsd !== 100000 || !cappedEq.cappedByEquity ||
+      badSl.valid || badSl.notionalUsd !== 0 ||
+      badEq.valid || badEq.notionalUsd !== 0
+    ) {
+      throw new Error(`Unexpected RiskSizeUX result: ${JSON.stringify({ base, cappedRail, cappedEq, badSl, badEq })}`);
+    }
+    return `1%@2%SL=$${base.notionalUsd} railCap=$${cappedRail.notionalUsd} eqCap=$${cappedEq.notionalUsd} guards=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
