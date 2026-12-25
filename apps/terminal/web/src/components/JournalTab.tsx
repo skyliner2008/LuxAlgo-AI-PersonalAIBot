@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Award, BookOpen, FileSpreadsheet, Upload } from "lucide-react";
+import { Award, BookOpen, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
 import type { GlobalAppState } from "../types";
@@ -27,23 +27,51 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
 
   const [csvText, setCsvText] = useState("");
   const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+
+  const fmtTradePrice = (price: number): string =>
+    `$${Math.abs(price) > 0 && Math.abs(price) < 10 ? price.toFixed(5) : price.toFixed(2)}`;
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const csv = await api.exportJournalCsv();
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "luxalgo-journal-executions.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onToast("ok", `${t("jrn.exportOk")} (${j.executionCount})`);
+    } catch (e) {
+      onToast("err", `${t("jrn.exportErr")}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleImport = async () => {
     if (!csvText.trim()) return;
     setImporting(true);
     try {
       const res = await api.importJournalCsv(csvText);
+      const dupes = res.report.duplicateCount ?? 0;
       if (res.report.insertedCount > 0) {
-        onToast(
-          "ok",
-          `Imported ${res.report.insertedCount} fills via ${res.report.formatName ?? "auto-detect"}`,
-        );
+        const msg = t("jrn.importOk")
+          .replace("{n}", String(res.report.insertedCount))
+          .replace("{fmt}", res.report.formatName ?? "auto-detect");
+        onToast("ok", dupes > 0 ? `${msg} (${dupes} dupes)` : msg);
         setCsvText("");
         await onRefresh();
+      } else if (dupes > 0) {
+        onToast("warn", t("jrn.importDupes").replace("{d}", String(dupes)));
       } else {
-        onToast("warn", res.report.errors[0] ?? "No new executions imported.");
+        onToast("warn", res.report.errors[0] ?? t("jrn.importEmpty"));
       }
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -176,9 +204,20 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
 
         {/* Round-Trip Trades Table */}
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-          <div className="mb-3 flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-cyan-400" />
-            <h3 className="text-sm font-semibold text-slate-100">{t("jrn.explorerTitle")}</h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-cyan-400" />
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.explorerTitle")}</h3>
+            </div>
+            <button
+              type="button"
+              disabled={exporting || j.executionCount === 0}
+              onClick={() => void handleExportCsv()}
+              className="flex items-center gap-1.5 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t("jrn.exportCsv")}</span>
+            </button>
           </div>
 
           {j.trades.length === 0 ? (
@@ -221,8 +260,8 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                       <td className="py-2 pr-3 font-semibold text-slate-100">{trade.symbol}</td>
                       <td className="py-2 pr-3 uppercase text-slate-300">{trade.direction}</td>
                       <td className="py-2 pr-3 text-slate-300">{Number(trade.quantity.toFixed(6))}</td>
-                      <td className="py-2 pr-3 text-slate-300">${trade.avgEntry.toFixed(2)}</td>
-                      <td className="py-2 pr-3 text-slate-300">{trade.avgExit !== undefined ? `$${trade.avgExit.toFixed(2)}` : "OPEN"}</td>
+                      <td className="py-2 pr-3 text-slate-300">{fmtTradePrice(trade.avgEntry)}</td>
+                      <td className="py-2 pr-3 text-slate-300">{trade.avgExit !== undefined ? fmtTradePrice(trade.avgExit) : "OPEN"}</td>
                       <td className={`py-2 pr-3 font-semibold ${trade.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                         {trade.netPnl >= 0 ? "+" : ""}${trade.netPnl.toFixed(2)}
                       </td>
@@ -236,10 +275,14 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                             />
                             <button
                               onClick={async () => {
-                                await api.saveTradeNote(trade.key, noteDraft);
-                                setEditingKey(null);
-                                onToast("ok", "Saved trade reflection note");
-                                await onRefresh();
+                                try {
+                                  await api.saveTradeNote(trade.key, noteDraft);
+                                  setEditingKey(null);
+                                  onToast("ok", t("jrn.noteSaved"));
+                                  await onRefresh();
+                                } catch (e) {
+                                  onToast("err", e instanceof Error ? e.message : String(e));
+                                }
                               }}
                               className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-300"
                             >

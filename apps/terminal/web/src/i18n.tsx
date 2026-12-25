@@ -308,6 +308,13 @@ export const TRANSLATIONS = {
     "jrn.edge.drawdown": "Drawdown Control",
     "jrn.edge.recovery": "Recovery Factor",
     "jrn.edge.consistency": "Day Consistency",
+    "jrn.exportCsv": "Export CSV",
+    "jrn.exportOk": "Exported executions CSV",
+    "jrn.exportErr": "Failed to export CSV",
+    "jrn.importOk": "Imported {n} fills via {fmt}",
+    "jrn.importDupes": "No new fills ({d} duplicates skipped)",
+    "jrn.importEmpty": "No new executions imported.",
+    "jrn.noteSaved": "Saved trade reflection note",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -717,6 +724,13 @@ export const TRANSLATIONS = {
     "jrn.edge.drawdown": "การคุม Drawdown",
     "jrn.edge.recovery": "Recovery Factor",
     "jrn.edge.consistency": "ความสม่ำเสมอรายวัน",
+    "jrn.exportCsv": "ส่งออก CSV",
+    "jrn.exportOk": "ส่งออกไฟล์ CSV รายการเทรดแล้ว",
+    "jrn.exportErr": "ส่งออกไฟล์ CSV ไม่สำเร็จ",
+    "jrn.importOk": "นำเข้า {n} รายการผ่านรูปแบบ {fmt}",
+    "jrn.importDupes": "ไม่มีรายการใหม่ (ข้ามรายการซ้ำ {d} รายการ)",
+    "jrn.importEmpty": "ไม่พบรายการเทรดใหม่ที่นำเข้าได้",
+    "jrn.noteSaved": "บันทึกทบทวนการเทรดแล้ว",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

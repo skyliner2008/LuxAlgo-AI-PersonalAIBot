@@ -600,6 +600,15 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
     return c.json({ ok: report.insertedCount > 0 || report.formatId !== null, report, overview: kernel.journal.getOverview() });
   });
 
+  api.get("/journal/export.csv", (c) => {
+    const csv = kernel.journal.exportCsv();
+    return c.body(csv, 200, {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": 'attachment; filename="luxalgo-journal-executions.csv"',
+      "cache-control": "no-store",
+    });
+  });
+
   api.post("/journal/annotations", async (c) => {
     const body = (await c.req.json()) as {
       tradeKey: string;

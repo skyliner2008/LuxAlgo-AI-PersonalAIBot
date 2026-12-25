@@ -131,8 +131,23 @@ export const api = {
   importJournalCsv: (csv: string) =>
     requestJson<{
       ok: boolean;
-      report: { formatId: string | null; formatName: string | null; parsedCount: number; insertedCount: number; errors: string[] };
+      report: {
+        formatId: string | null;
+        formatName: string | null;
+        parsedCount: number;
+        insertedCount: number;
+        duplicateCount?: number;
+        errors: string[];
+      };
     }>("/api/journal/import", { method: "POST", body: JSON.stringify({ csv }) }),
+
+  exportJournalCsv: async (): Promise<string> => {
+    const res = await fetch("/api/journal/export.csv");
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  },
 
   saveTradeNote: (tradeKey: string, note: string, tags?: string[]) =>
     requestJson<{ ok: boolean }>("/api/journal/annotations", {

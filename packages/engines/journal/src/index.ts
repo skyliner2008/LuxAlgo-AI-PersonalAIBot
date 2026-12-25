@@ -120,6 +120,44 @@ export class JournalEngineService {
       .digest("hex");
   }
 
+  private hashImportedExecution(
+    accountId: string,
+    exec: {
+      symbol: string;
+      side: "buy" | "sell";
+      quantity: number;
+      price: number;
+      fee: number;
+      executedAt: string;
+      importId?: string;
+    },
+    occurrence: number,
+  ): string {
+    // Deterministic hash omits random UUID so re-importing the same CSV deduplicates cleanly
+    // while per-batch occurrence preserves legitimate identical partial fills.
+    return createHash("sha256")
+      .update(
+        `import|${accountId}|${exec.symbol.toUpperCase()}|${exec.side}|${exec.quantity}|${exec.price}|${exec.fee}|${exec.executedAt}|${exec.importId ?? ""}|#${occurrence}`,
+      )
+      .digest("hex");
+  }
+
+  private formatCsvNumber(value: number): string {
+    if (!Number.isFinite(value)) return "0";
+    if (value === 0) return "0";
+    const s = String(value);
+    if (!/[eE]/.test(s)) return s;
+    return value.toFixed(10).replace(/\.?0+$/, "") || "0";
+  }
+
+  private escapeCsvCell(value: string): string {
+    const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+    if (/[",\r\n]/.test(safe)) {
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+    return safe;
+  }
+
   recordFill(fill: ExecutionFillEvent): { inserted: boolean } {
     const hash = this.hashExecution({
       id: fill.id,
@@ -167,8 +205,20 @@ export class JournalEngineService {
     formatName: string | null;
     parsedCount: number;
     insertedCount: number;
+    duplicateCount: number;
     errors: string[];
   } {
+    if (!csvContent.trim()) {
+      return {
+        formatId: null,
+        formatName: null,
+        parsedCount: 0,
+        insertedCount: 0,
+        duplicateCount: 0,
+        errors: ["CSV statement content is empty."],
+      };
+    }
+
     const parsed = parseAuto(csvContent, {});
     if (!parsed) {
       return {
@@ -176,11 +226,14 @@ export class JournalEngineService {
         formatName: null,
         parsedCount: 0,
         insertedCount: 0,
+        duplicateCount: 0,
         errors: ["Could not auto-detect statement format. Supported: TradingView, MT4/MT5, IBKR, ThinkorSwim, TradeZella, Tradervue, TopstepX, NinjaTrader, Tradovate, Webull, Hyperliquid, etc."],
       };
     }
 
     let insertedCount = 0;
+    let duplicateCount = 0;
+    const batchOccurrence = new Map<string, number>();
     const stmt = this.db.prepare(
       `INSERT OR IGNORE INTO executions
         (id, account_id, symbol, side, quantity, price, fee, executed_at, asset_class, source, content_hash)
@@ -188,30 +241,42 @@ export class JournalEngineService {
     );
 
     for (const ex of parsed.executions) {
+      const symbol = ex.symbol.trim().toUpperCase();
+      const fee = Number.isFinite(ex.fee) ? ex.fee : 0;
+      const baseKey = `${symbol}|${ex.side}|${ex.quantity}|${ex.price}|${fee}|${ex.executedAt}|${ex.importMetadata?.id ?? ""}`;
+      const seenCount = batchOccurrence.get(baseKey) ?? 0;
+      batchOccurrence.set(baseKey, seenCount + 1);
+      const occ = ex.occurrence !== undefined ? ex.occurrence : seenCount;
+
       const id = `imp-${randomUUID()}`;
-      const hash = this.hashExecution({
-        id,
+      const hash = this.hashImportedExecution(
         accountId,
-        symbol: ex.symbol,
-        side: ex.side,
-        quantity: ex.quantity,
-        price: ex.price,
-        executedAt: ex.executedAt,
-      });
+        {
+          symbol,
+          side: ex.side,
+          quantity: ex.quantity,
+          price: ex.price,
+          fee,
+          executedAt: ex.executedAt,
+          ...(ex.importMetadata?.id ? { importId: ex.importMetadata.id } : {}),
+        },
+        occ,
+      );
       const r = stmt.run(
         id,
         accountId,
-        ex.symbol.toUpperCase(),
+        symbol,
         ex.side,
         ex.quantity,
         ex.price,
-        ex.fee ?? 0,
+        fee,
         ex.executedAt,
         ex.assetClass ?? null,
         "import",
         hash,
       );
       if (Number(r.changes) > 0) insertedCount += 1;
+      else duplicateCount += 1;
     }
 
     if (insertedCount > 0) {
@@ -228,8 +293,42 @@ export class JournalEngineService {
       formatName: fmtInfo?.label ?? parsed.format,
       parsedCount: parsed.executions.length,
       insertedCount,
+      duplicateCount,
       errors: parsed.errors ?? [],
     };
+  }
+
+  /**
+   * Export executions in lossless Tradervue CSV format (Date,Time,Symbol,Quantity,Price,Side,Commission,TransFee,ECNFee).
+   * Preserves UTC millisecond timestamps, exchange prefixes (e.g. OANDA:XAUUSD), fractional quantities, and fees.
+   */
+  exportCsv(): string {
+    const rows = this.db
+      .prepare("SELECT * FROM executions ORDER BY executed_at ASC, id ASC")
+      .all<ExecutionRow>();
+    const header = "Date,Time,Symbol,Quantity,Price,Side,Commission,TransFee,ECNFee";
+    const lines = [header];
+    for (const r of rows) {
+      const ms = Date.parse(r.executed_at);
+      if (Number.isNaN(ms)) continue;
+      const iso = new Date(ms).toISOString();
+      const datePart = iso.slice(0, 10);
+      const timePart = iso.slice(11, 23);
+      lines.push(
+        [
+          datePart,
+          timePart,
+          this.escapeCsvCell(r.symbol),
+          this.formatCsvNumber(r.quantity),
+          this.formatCsvNumber(r.price),
+          r.side === "buy" ? "BUY" : "SELL",
+          this.formatCsvNumber(r.fee),
+          "0",
+          "0",
+        ].join(","),
+      );
+    }
+    return lines.join("\n");
   }
 
   saveTradeAnnotation(
