@@ -295,6 +295,9 @@ fun WatchlistScreen(
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
     }
+    val peerRangeMetrics = remember(filteredItems) {
+        WatchlistRangeHelper.computePeerMetrics(filteredItems)
+    }
 
     val filterPills = remember(strings) {
         listOf(
@@ -570,6 +573,7 @@ fun WatchlistScreen(
                             strings = strings,
                             nowUtcMs = nowUtcMs,
                             maxAbsMove = maxAbsMove,
+                            rangeMetrics = peerRangeMetrics[item.symbol],
                             editMode = editMode,
                             canMoveUp = prevSameGroup,
                             canMoveDown = nextSameGroup,
@@ -632,6 +636,7 @@ private fun WatchlistAssetRow(
     strings: Strings,
     nowUtcMs: Long,
     maxAbsMove: Double,
+    rangeMetrics: WatchlistRangeMetrics? = null,
     editMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -761,6 +766,42 @@ private fun WatchlistAssetRow(
                                 .size(5.dp)
                                 .clip(CircleShape)
                                 .background(dotColor),
+                        )
+                    }
+                    if (rangeMetrics != null) {
+                        val rsColor = when (rangeMetrics.tier) {
+                            RelativeStrengthTier.LEADER -> VelaColors.BullBright
+                            RelativeStrengthTier.LAGGARD -> VelaColors.BearBright
+                            RelativeStrengthTier.NEUTRAL -> VelaColors.TextMuted
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(6.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color(0xFF232C3C)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = (31f * rangeMetrics.rangePosition.coerceIn(0f, 1f)).dp)
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(rsColor),
+                            )
+                        }
+                        Text(
+                            text = "RS ${rangeMetrics.percentile}",
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = rsColor,
+                            maxLines = 1,
                         )
                     }
                 }
