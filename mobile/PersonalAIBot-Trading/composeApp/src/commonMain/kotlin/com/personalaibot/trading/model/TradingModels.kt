@@ -372,6 +372,8 @@ data class TradingUiState(
     val activeTimeframe: String = "15m",
     val chartStyle: ChartStyle = ChartStyle.CANDLES,
     val loadingBars: Boolean = false,
+    val mtfTrends: Map<String, String> = emptyMap(),
+    val mtfSymbol: String = "",
     val activePrice: Double = 47270.03,
     val activeChangeAbs: Double = 56.34,
     val activeChangePct: Double = 0.12,

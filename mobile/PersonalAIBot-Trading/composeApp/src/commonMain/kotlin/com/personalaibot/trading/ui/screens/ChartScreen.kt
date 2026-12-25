@@ -54,8 +54,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.indicators.IndicatorEngine
+import com.personalaibot.trading.indicators.IndicatorMath
 import com.personalaibot.trading.model.AVAILABLE_TIMEFRAMES
 import com.personalaibot.trading.model.ChartStyle
+import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPercent
@@ -65,6 +67,120 @@ import com.personalaibot.trading.ui.components.ChartAlertOverlayHelper
 import com.personalaibot.trading.ui.components.ChartPositionOverlayHelper
 import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
 import com.personalaibot.trading.ui.components.VelaCandlestickChart
+import kotlin.math.abs
+
+enum class MtfTrendDirection {
+    BULL,
+    BEAR,
+    NEUTRAL,
+    ;
+
+    companion object {
+        fun fromCode(raw: String?): MtfTrendDirection = when (raw?.uppercase()) {
+            "BULL" -> BULL
+            "BEAR" -> BEAR
+            else -> NEUTRAL
+        }
+    }
+}
+
+data class MtfTrendState(
+    val timeframe: String,
+    val direction: MtfTrendDirection,
+    val emaSpreadPct: Double,
+)
+
+data class AtrOrderPreview(
+    val atr14: Double,
+    val atrPct: Double,
+    val slPct: Double,
+    val tpPct: Double,
+    val riskUsd: Double,
+    val notionalUsd: Double,
+    val riskReward: Double,
+)
+
+/**
+ * Pure KMP Multi-Timeframe EMA(20/50) trend classifier & Wilder ATR(14) position-sizing preview helper.
+ */
+object ChartMtfHelper {
+    val HTF_TIMEFRAMES: List<String> = listOf("15m", "1h", "4h", "1d")
+
+    fun classifyTrend(timeframe: String, bars: List<MarketBar>): MtfTrendState {
+        if (bars.size < 20) return MtfTrendState(timeframe, MtfTrendDirection.NEUTRAL, 0.0)
+        val closes = bars.map { it.close }
+        val lastClose = closes.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return MtfTrendState(timeframe, MtfTrendDirection.NEUTRAL, 0.0)
+        val ema20 = IndicatorMath.ema(closes, 20).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return MtfTrendState(timeframe, MtfTrendDirection.NEUTRAL, 0.0)
+        val ema50 = if (bars.size >= 50) {
+            IndicatorMath.ema(closes, 50).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: ema20
+        } else {
+            ema20
+        }
+        val spreadPct = if (ema50 > 0.0) ((ema20 - ema50) / ema50) * 100.0 else 0.0
+        val dir = when {
+            lastClose > ema20 && ema20 > ema50 -> MtfTrendDirection.BULL
+            lastClose < ema20 && ema20 < ema50 -> MtfTrendDirection.BEAR
+            bars.size < 50 && lastClose > ema20 * 1.001 -> MtfTrendDirection.BULL
+            bars.size < 50 && lastClose < ema20 * 0.999 -> MtfTrendDirection.BEAR
+            else -> MtfTrendDirection.NEUTRAL
+        }
+        return MtfTrendState(timeframe, dir, if (spreadPct.isFinite()) spreadPct else 0.0)
+    }
+
+    fun summarizeConfluence(trends: List<MtfTrendState>): MtfTrendDirection {
+        val bull = trends.count { it.direction == MtfTrendDirection.BULL }
+        val bear = trends.count { it.direction == MtfTrendDirection.BEAR }
+        return when {
+            bull >= 3 && bear == 0 -> MtfTrendDirection.BULL
+            bear >= 3 && bull == 0 -> MtfTrendDirection.BEAR
+            else -> MtfTrendDirection.NEUTRAL
+        }
+    }
+
+    fun computeAtrOrderPreview(
+        bars: List<MarketBar>,
+        activePrice: Double,
+        equity: Double,
+        riskPct: Double = 0.75,
+    ): AtrOrderPreview {
+        val price = activePrice.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val wilderAtr = IndicatorMath.atr(bars, 14).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val atr14 = wilderAtr ?: run {
+            val trs = mutableListOf<Double>()
+            for (i in 1 until bars.size) {
+                val h = bars[i].high
+                val l = bars[i].low
+                val pc = bars[i - 1].close
+                if (h.isFinite() && l.isFinite() && pc.isFinite()) {
+                    trs += maxOf(h - l, abs(h - pc), abs(l - pc))
+                }
+            }
+            if (trs.isNotEmpty()) trs.takeLast(14).average() else price * 0.01
+        }
+        val atrPct = ((atr14 / price) * 100.0).coerceIn(0.25, 4.0)
+        val slPct = (atrPct * 1.5).coerceIn(0.5, 2.8)
+        val tpPct = (slPct * 2.0).coerceIn(1.0, 5.6)
+
+        val safeEquity = equity.takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(1_000.0) ?: 100_000.0
+        val safeRiskPct = riskPct.coerceIn(0.1, 2.5)
+        val riskBudget = safeEquity * (safeRiskPct / 100.0)
+        val rawNotional = riskBudget / (slPct / 100.0)
+        val maxCap = minOf(safeEquity * 0.25, 20_000.0).coerceAtLeast(500.0)
+        val notionalUsd = ((rawNotional.coerceIn(500.0, maxCap) / 50.0).toInt() * 50.0).coerceAtLeast(500.0)
+        val actualRiskUsd = notionalUsd * (slPct / 100.0)
+        return AtrOrderPreview(
+            atr14 = atr14,
+            atrPct = atrPct,
+            slPct = slPct,
+            tpPct = tpPct,
+            riskUsd = actualRiskUsd,
+            notionalUsd = notionalUsd,
+            riskReward = tpPct / slPct,
+        )
+    }
+}
 
 /**
  * Screen 2: Interactive Chart (กราฟ) — Standalone Vela Mobile Chart:
@@ -213,6 +329,107 @@ fun ChartScreen(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             color = pnlColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact MTF Higher-Timeframe Confluence Strip (tap any pill to switch TF!)
+        val activeMtfMap = if (state.mtfSymbol == state.activeSymbol) state.mtfTrends else emptyMap()
+        val mtfStates = remember(activeMtfMap, state.activeTimeframe, state.bars) {
+            ChartMtfHelper.HTF_TIMEFRAMES.map { tf ->
+                val raw = activeMtfMap[tf]
+                val dir = if (raw != null) {
+                    MtfTrendDirection.fromCode(raw)
+                } else if (tf == state.activeTimeframe && state.bars.size >= 20) {
+                    ChartMtfHelper.classifyTrend(tf, state.bars).direction
+                } else {
+                    MtfTrendDirection.NEUTRAL
+                }
+                MtfTrendState(tf, dir, 0.0)
+            }
+        }
+        val mtfOverall = remember(mtfStates) { ChartMtfHelper.summarizeConfluence(mtfStates) }
+        val overallCol = when (mtfOverall) {
+            MtfTrendDirection.BULL -> VelaColors.BullBright
+            MtfTrendDirection.BEAR -> VelaColors.BearBright
+            MtfTrendDirection.NEUTRAL -> VelaColors.TextMuted
+        }
+        val overallText = when (mtfOverall) {
+            MtfTrendDirection.BULL -> strings.chartMtfBull
+            MtfTrendDirection.BEAR -> strings.chartMtfBear
+            MtfTrendDirection.NEUTRAL -> strings.chartMtfMixed
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = strings.chartMtfLabel,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextMuted,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(overallCol.copy(alpha = 0.14f))
+                        .border(0.7.dp, overallCol.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                ) {
+                    Text(
+                        text = overallText,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = overallCol,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                mtfStates.forEach { mtf ->
+                    val isCurrent = mtf.timeframe == state.activeTimeframe
+                    val loaded = activeMtfMap.containsKey(mtf.timeframe) || (mtf.timeframe == state.activeTimeframe && state.bars.size >= 20)
+                    val col = when {
+                        !loaded -> VelaColors.TextMuted
+                        mtf.direction == MtfTrendDirection.BULL -> VelaColors.BullBright
+                        mtf.direction == MtfTrendDirection.BEAR -> VelaColors.BearBright
+                        else -> VelaColors.TextSecondary
+                    }
+                    val glyph = when {
+                        !loaded -> "·"
+                        mtf.direction == MtfTrendDirection.BULL -> "▲"
+                        mtf.direction == MtfTrendDirection.BEAR -> "▼"
+                        else -> "–"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isCurrent) VelaColors.AccentCyan.copy(alpha = 0.16f) else col.copy(alpha = 0.10f))
+                            .border(
+                                width = if (isCurrent) 1.dp else 0.6.dp,
+                                color = if (isCurrent) VelaColors.AccentCyan else col.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(6.dp),
+                            )
+                            .clickable { onSelectTimeframe(mtf.timeframe) }
+                            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                    ) {
+                        Text(
+                            text = "${mtf.timeframe} $glyph",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isCurrent) VelaColors.AccentCyan else col,
                             maxLines = 1,
                         )
                     }
@@ -852,9 +1069,17 @@ private fun QuickTradeTicketDialog(
     onDismiss: () -> Unit,
 ) {
     var side by remember { mutableStateOf("buy") }
-    var notional by remember { mutableStateOf("2500") }
-    var tpPct by remember { mutableStateOf("3.0") }
-    var slPct by remember { mutableStateOf("1.5") }
+    var selectedRiskPct by remember { mutableStateOf(0.75) }
+    val atrPreview = remember(state.bars, state.activePrice, state.equity, selectedRiskPct) {
+        ChartMtfHelper.computeAtrOrderPreview(state.bars, state.activePrice, state.equity, selectedRiskPct)
+    }
+    var notional by remember { mutableStateOf(atrPreview.notionalUsd.toInt().toString()) }
+    var tpPct by remember { mutableStateOf(formatPrice(atrPreview.tpPct, 2).replace(",", "")) }
+    var slPct by remember { mutableStateOf(formatPrice(atrPreview.slPct, 2).replace(",", "")) }
+    val manualNotional = notional.replace(",", "").toDoubleOrNull() ?: 0.0
+    val manualSlPct = slPct.replace(",", "").toDoubleOrNull() ?: 0.0
+    val estRiskUsd = (manualNotional * (manualSlPct / 100.0)).coerceAtLeast(0.0)
+    val pxDecimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -889,7 +1114,95 @@ private fun QuickTradeTicketDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+                // 1-Tap Wilder ATR(14) Risk-Sized Order Preview Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "ATR(14) ${formatPrice(atrPreview.atr14, pxDecimals)} (${formatPrice(atrPreview.atrPct, 2)}%) · R:R ${formatPrice(atrPreview.riskReward, 1)}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.AccentCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(VelaColors.AccentCyan.copy(alpha = 0.18f))
+                                .border(0.8.dp, VelaColors.AccentCyan, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    notional = atrPreview.notionalUsd.toInt().toString()
+                                    tpPct = formatPrice(atrPreview.tpPct, 2).replace(",", "")
+                                    slPct = formatPrice(atrPreview.slPct, 2).replace(",", "")
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = strings.chartAtrApply,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VelaColors.AccentCyan,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0.5, 0.75, 1.0).forEach { rPct ->
+                                val selected = selectedRiskPct == rPct
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) VelaColors.AccentCyan.copy(alpha = 0.22f) else VelaColors.SurfaceCard)
+                                        .border(0.7.dp, if (selected) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            selectedRiskPct = rPct
+                                            val next = ChartMtfHelper.computeAtrOrderPreview(state.bars, state.activePrice, state.equity, rPct)
+                                            notional = next.notionalUsd.toInt().toString()
+                                            tpPct = formatPrice(next.tpPct, 2).replace(",", "")
+                                            slPct = formatPrice(next.slPct, 2).replace(",", "")
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "$rPct%",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (selected) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${strings.chartAtrSizeLabel}: $${formatPrice(atrPreview.notionalUsd, 0)} · ${strings.chartAtrRiskLabel}: $${formatPrice(atrPreview.riskUsd, 0)}",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = notional,
                     onValueChange = { notional = it },
@@ -933,11 +1246,25 @@ private fun QuickTradeTicketDialog(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "On-Device Prop Risk Gate Daily Headroom: $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
-                    fontSize = 11.sp,
-                    color = VelaColors.TextSecondary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${strings.chartAtrEstRisk}: $${formatPrice(estRiskUsd, 2)}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (estRiskUsd > state.riskHud.dailyHeadroom) VelaColors.BearBright else VelaColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Headroom $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextSecondary,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = {

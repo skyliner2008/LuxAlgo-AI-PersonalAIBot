@@ -47,6 +47,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -132,6 +134,7 @@ class TradingStore {
     private var liveFeedJob: Job? = null
     private var searchJob: Job? = null
     private var barLoadSeq: Long = 0L
+    private var mtfLoadSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
     private var grossWinUsd = 0.0
@@ -237,6 +240,7 @@ class TradingStore {
         }
         startStandaloneLiveMarketLoop()
         loadActiveSymbolLiveBars(_state.value.activeSymbol, _state.value.activeTimeframe)
+        refreshMtfTrends(_state.value.activeSymbol)
         initFiveLayerMemory()
     }
 
@@ -653,6 +657,27 @@ class TradingStore {
         }
     }
 
+    private fun refreshMtfTrends(symbol: String) {
+        val requestSeq = ++mtfLoadSeq
+        scope.launch {
+            val htfList = listOf("15m", "1h", "4h", "1d")
+            val pairs = htfList.map { tf ->
+                async {
+                    val fetched = runCatching { market.fetchLiveBars(symbol, tf, 64) }.getOrNull()
+                    val bars = fetched?.first
+                    if (bars != null && bars.size >= 20) {
+                        tf to com.personalaibot.trading.ui.screens.ChartMtfHelper.classifyTrend(tf, bars).direction.name
+                    } else null
+                }
+            }.awaitAll().filterNotNull().toMap()
+            if (requestSeq != mtfLoadSeq || pairs.isEmpty()) return@launch
+            _state.update { cur ->
+                if (requestSeq != mtfLoadSeq || cur.activeSymbol != symbol) cur
+                else cur.copy(mtfTrends = pairs, mtfSymbol = symbol)
+            }
+        }
+    }
+
     fun openSymbolOnChart(item: WatchlistItem) {
         AppLog.i(LogTags.MARKET, "openSymbolOnChart | ${item.symbol} (${item.displayTitle}) px=${item.price} tf=${_state.value.activeTimeframe}")
         val sample = SeedMarketData.generateSampleBars(item.symbol, item.price, _state.value.activeTimeframe)
@@ -668,9 +693,12 @@ class TradingStore {
                 bars = sample,
                 ema20 = SeedMarketData.computeEma(sample, 20),
                 ema50 = SeedMarketData.computeEma(sample, 50),
+                mtfTrends = if (cur.mtfSymbol == item.symbol) cur.mtfTrends else emptyMap(),
+                mtfSymbol = item.symbol,
             )
         }
         loadActiveSymbolLiveBars(item.symbol, _state.value.activeTimeframe)
+        refreshMtfTrends(item.symbol)
     }
 
     fun selectTimeframe(tf: String) {
