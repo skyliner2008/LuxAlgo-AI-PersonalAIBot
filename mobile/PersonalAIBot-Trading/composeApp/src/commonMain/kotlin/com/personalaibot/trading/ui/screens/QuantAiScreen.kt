@@ -1505,6 +1505,22 @@ private fun QuantAutoBotView(
             )
         }
 
+        // 0a. Consecutive-Loss Cooldown Circuit Breaker Banner (shown only on WARN / COOLDOWN)
+        item(key = "autobot-cooldown-banner") {
+            val cooldown = remember(state.journal.recentClosedTrades) {
+                AutoBotCooldownHelper.evaluate(state.journal.recentClosedTrades)
+            }
+            if (cooldown.severity != CooldownSeverity.CLEAR) {
+                AutoBotCooldownBanner(
+                    summary = cooldown,
+                    lang = state.lang,
+                    botRunning = state.autoBotRunning,
+                    onPauseBot = { onToggleAutoBotLoop(false) },
+                    onAuditRisk = { showRiskSheet = true },
+                )
+            }
+        }
+
         // 0b. Long vs Short Hit-Rate & TP/SL/Manual Exit Breakdown Card
         item(key = "autobot-perf-breakdown") {
             AutoBotPerformanceCard(
@@ -3783,6 +3799,66 @@ private fun PromptTemplatesDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoBotCooldownBanner(
+    summary: CooldownBreakerSummary,
+    lang: AppLang,
+    botRunning: Boolean,
+    onPauseBot: () -> Unit,
+    onAuditRisk: () -> Unit,
+) {
+    val accent = if (summary.severity == CooldownSeverity.COOLDOWN) VelaColors.BearBright else VelaColors.WarnAmber
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(accent.copy(alpha = 0.11f))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = AutoBotCooldownHelper.title(summary, lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = AutoBotCooldownHelper.subtitle(summary, lang),
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.2f))
+                .border(0.8.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                .clickable { if (botRunning) onPauseBot() else onAuditRisk() }
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = if (botRunning) {
+                    AutoBotCooldownHelper.pauseButtonLabel(lang)
+                } else {
+                    AutoBotCooldownHelper.auditRiskLabel(lang)
+                },
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+            )
         }
     }
 }
