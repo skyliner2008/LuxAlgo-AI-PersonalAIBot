@@ -1,3 +1,5 @@
+import { escapeCsvCell } from "./intelExport.js";
+
 export const PRESET_SETUP_TAGS: readonly string[] = [
   "SMC OB",
   "Liquidity Sweep",
@@ -97,4 +99,110 @@ export function filterTradesByTag<T extends { annotations?: { tags?: string[] } 
   return trades.filter((tr) =>
     getTradeTags(tr).some((t) => t.toLowerCase() === clean),
   );
+}
+
+export interface TagPerfTradeInput {
+  symbol?: string;
+  direction?: string;
+  status: "open" | "win" | "loss" | "breakeven";
+  openedAt?: string;
+  closedAt?: string;
+  quantity?: number;
+  avgEntry?: number;
+  avgExit?: number;
+  netPnl: number;
+  note?: string;
+  annotations?: { tags?: string[] };
+}
+
+export interface TagPerformanceRow {
+  tag: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  netPnl: number;
+  winRatePct: number | null;
+  profitFactor: number | null;
+  profitFactorIsInfinite: boolean;
+}
+
+const EPS = 1e-9;
+
+export function computeTagPerformance(
+  trades: readonly TagPerfTradeInput[],
+): TagPerformanceRow[] {
+  const map = new Map<
+    string,
+    { tag: string; wins: number; losses: number; breakevens: number; netPnl: number; grossProfit: number; grossLoss: number }
+  >();
+
+  for (const tr of trades) {
+    if (tr.status === "open") continue;
+    if (typeof tr.netPnl !== "number" || !Number.isFinite(tr.netPnl)) continue;
+    const tags = getTradeTags(tr);
+    for (const tag of tags) {
+      const key = tag.toLowerCase();
+      let acc = map.get(key);
+      if (!acc) {
+        acc = { tag, wins: 0, losses: 0, breakevens: 0, netPnl: 0, grossProfit: 0, grossLoss: 0 };
+        map.set(key, acc);
+      }
+      acc.netPnl += tr.netPnl;
+      if (tr.netPnl > EPS) {
+        acc.wins += 1;
+        acc.grossProfit += tr.netPnl;
+      } else if (tr.netPnl < -EPS) {
+        acc.losses += 1;
+        acc.grossLoss += Math.abs(tr.netPnl);
+      } else {
+        acc.breakevens += 1;
+      }
+    }
+  }
+
+  return Array.from(map.values())
+    .map((acc) => {
+      const total = acc.wins + acc.losses + acc.breakevens;
+      const winRatePct = total > 0 ? (acc.wins / total) * 100 : null;
+      const profitFactorIsInfinite = acc.grossLoss <= EPS && acc.grossProfit > EPS;
+      const profitFactor = acc.grossLoss > EPS ? acc.grossProfit / acc.grossLoss : null;
+      return {
+        tag: acc.tag,
+        trades: total,
+        wins: acc.wins,
+        losses: acc.losses,
+        breakevens: acc.breakevens,
+        netPnl: acc.netPnl,
+        winRatePct,
+        profitFactor,
+        profitFactorIsInfinite,
+      };
+    })
+    .sort((a, b) => (b.netPnl !== a.netPnl ? b.netPnl - a.netPnl : b.trades - a.trades || a.tag.localeCompare(b.tag)));
+}
+
+function fmtCsvPrice(val: number | undefined): string {
+  if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) return "";
+  return val.toFixed(val < 10 ? 5 : 2);
+}
+
+export function formatFilteredTradesCsv(trades: readonly TagPerfTradeInput[]): string {
+  const header = "symbol,direction,status,openedAt,closedAt,quantity,avgEntry,avgExit,netPnl,tags,note";
+  const rows = trades.map((tr) =>
+    [
+      escapeCsvCell(tr.symbol ?? ""),
+      escapeCsvCell(tr.direction ?? ""),
+      escapeCsvCell(tr.status),
+      escapeCsvCell(tr.openedAt ?? ""),
+      escapeCsvCell(tr.closedAt ?? ""),
+      escapeCsvCell(typeof tr.quantity === "number" && Number.isFinite(tr.quantity) ? String(tr.quantity) : ""),
+      fmtCsvPrice(tr.avgEntry),
+      fmtCsvPrice(tr.avgExit),
+      typeof tr.netPnl === "number" && Number.isFinite(tr.netPnl) ? tr.netPnl.toFixed(2) : "0.00",
+      escapeCsvCell(getTradeTags(tr).join(" | ")),
+      escapeCsvCell(tr.note ?? ""),
+    ].join(","),
+  );
+  return [header, ...rows].join("\n");
 }

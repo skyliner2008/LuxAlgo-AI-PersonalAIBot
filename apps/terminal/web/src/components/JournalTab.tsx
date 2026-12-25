@@ -7,8 +7,10 @@ import { buildDailyPnlCalendar, filterTradesByUtcDay, formatShortUtcDay } from "
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
+  computeTagPerformance,
   countTradesByTag,
   filterTradesByTag,
+  formatFilteredTradesCsv,
   getTradeTags,
   toggleTag,
 } from "../journalTags";
@@ -107,6 +109,8 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const hoveredPoint =
     hoverIdx !== null && equityModel ? (equityModel.points[hoverIdx] ?? null) : null;
   const tagCounts = useMemo(() => countTradesByTag(j.trades), [j.trades]);
+  const tagPerfRows = useMemo(() => computeTagPerformance(j.trades), [j.trades]);
+  const hasActiveFilter = symbolFilter !== null || tagFilter !== null || dayFilter !== null;
   const visibleTrades = useMemo(() => {
     const bySym = symbolFilter
       ? j.trades.filter((tr) => tr.symbol.trim().toUpperCase() === symbolFilter)
@@ -497,21 +501,85 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
         </div>
 
         {/* Round-Trip Trades Table */}
+        {tagPerfRows.length > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="mb-2.5 flex items-center gap-2">
+              <Tag className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                {t("jrn.tagPerf.title")} ({tagPerfRows.length})
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {tagPerfRows.map((row) => {
+                const active = tagFilter?.toLowerCase() === row.tag.toLowerCase();
+                return (
+                  <button
+                    key={row.tag}
+                    type="button"
+                    onClick={() => setTagFilter(active ? null : row.tag)}
+                    className={`rounded-lg border p-2.5 text-left font-mono text-xs tabular-nums transition ${
+                      active
+                        ? "border-cyan-400 bg-cyan-950/25 ring-1 ring-cyan-400/50"
+                        : "border-slate-800 bg-[#090c13] hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-sans font-semibold text-slate-100">{row.tag}</span>
+                      <span className={row.netPnl >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                        {row.netPnl >= 0 ? "+" : ""}${row.netPnl.toFixed(0)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                      <span>{row.trades} {t("jrn.tagPerf.trades")}</span>
+                      <span>
+                        {t("jrn.tagPerf.wr")} {row.winRatePct !== null ? `${row.winRatePct.toFixed(0)}%` : "—"} · {t("jrn.tagPerf.pf")}{" "}
+                        {row.profitFactorIsInfinite ? "∞" : row.profitFactor !== null ? row.profitFactor.toFixed(2) : "—"}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4 text-cyan-400" />
               <h3 className="text-sm font-semibold text-slate-100">{t("jrn.explorerTitle")}</h3>
             </div>
-            <button
-              type="button"
-              disabled={exporting || j.executionCount === 0}
-              onClick={() => void handleExportCsv()}
-              className="flex items-center gap-1.5 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-40"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>{t("jrn.exportCsv")}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {hasActiveFilter && visibleTrades.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const csv = formatFilteredTradesCsv(visibleTrades);
+                    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `luxalgo-journal-filtered-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    onToast("ok", `${t("jrn.tagPerf.exportedToast")} (${visibleTrades.length})`);
+                  }}
+                  className="flex items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2.5 py-1 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t("jrn.tagPerf.exportFiltered")} ({visibleTrades.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={exporting || j.executionCount === 0}
+                onClick={() => void handleExportCsv()}
+                className="flex items-center gap-1.5 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{t("jrn.exportCsv")}</span>
+              </button>
+            </div>
           </div>
 
           {j.trades.length === 0 ? (

@@ -137,6 +137,10 @@ import {
   summarizeAgentMetrics,
 } from "../apps/terminal/web/src/agentMetrics.js";
 import {
+  computeTagPerformance,
+  formatFilteredTradesCsv,
+} from "../apps/terminal/web/src/journalTags.js";
+import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
   deleteCustomPineScript,
@@ -2510,6 +2514,29 @@ async function main() {
       throw new Error(`Unexpected AgentMetricsUX result: ${JSON.stringify({ m, empty })}`);
     }
     return `avg=${formatLatencyCompact(m.avgRunMs)} p95=${formatLatencyCompact(m.p95RunMs)} toolOk=${m.toolSuccessRatePct}% tok=${m.avgTokensPerPulse} tier=${m.budgetTier}`;
+  });
+
+  await check("TagPerfUX", "Setup Tag Performance Breakdown & Filtered Safe CSV Export", async () => {
+    const sample = [
+      { symbol: "BTCUSDT", direction: "long", status: "win" as const, avgEntry: 90000, avgExit: 91000, netPnl: 300, annotations: { tags: ["SMC OB", "Breakout"] }, note: "=SUM(1,2)" },
+      { symbol: "EURUSD", direction: "short", status: "loss" as const, avgEntry: 1.08012, avgExit: 1.08512, netPnl: -100, annotations: { tags: ["smc ob"] } },
+      { symbol: "XAUUSD", direction: "long", status: "win" as const, avgEntry: 2650, avgExit: 2665, netPnl: 150, annotations: { tags: ["FVG"] } },
+      { symbol: "AAPL", direction: "long", status: "open" as const, avgEntry: 220, netPnl: 999, annotations: { tags: ["FVG"] } },
+      { symbol: "ETHUSDT", direction: "long", status: "loss" as const, avgEntry: 3000, netPnl: Number.NaN, annotations: { tags: ["FVG"] } },
+    ];
+    const rows = computeTagPerformance(sample);
+    const smc = rows.find((r) => r.tag.toLowerCase() === "smc ob");
+    const fvg = rows.find((r) => r.tag.toLowerCase() === "fvg");
+    const csv = formatFilteredTradesCsv(sample.slice(0, 2));
+    if (
+      rows.length !== 3 ||
+      !smc || smc.trades !== 2 || smc.wins !== 1 || smc.losses !== 1 || smc.netPnl !== 200 || smc.winRatePct !== 50 || smc.profitFactor !== 3 ||
+      !fvg || fvg.trades !== 1 || !fvg.profitFactorIsInfinite || fvg.profitFactor !== null ||
+      !csv.includes("'=SUM(1,2)") || !csv.includes("1.08012") || !csv.includes("SMC OB | Breakout")
+    ) {
+      throw new Error(`Unexpected TagPerfUX result: ${JSON.stringify({ rows, csv })}`);
+    }
+    return `tags=${rows.length} smc=${smc.winRatePct}%/PF=${smc.profitFactor} fvgInf=ok fx5dp=ok csvGuard=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

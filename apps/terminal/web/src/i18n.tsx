@@ -527,6 +527,12 @@ export const TRANSLATIONS = {
     "jrn.cal.activeDay": "Day Filter",
     "jrn.cal.clearDay": "Clear",
     "jrn.cal.tradesSuffix": "t",
+    "jrn.tagPerf.title": "Performance by Setup Tag",
+    "jrn.tagPerf.exportFiltered": "Export Filtered",
+    "jrn.tagPerf.exportedToast": "Exported filtered trades CSV",
+    "jrn.tagPerf.wr": "WR",
+    "jrn.tagPerf.pf": "PF",
+    "jrn.tagPerf.trades": "trades",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -1328,6 +1334,12 @@ export const TRANSLATIONS = {
     "jrn.cal.activeDay": "กรองวันที่",
     "jrn.cal.clearDay": "ล้าง",
     "jrn.cal.tradesSuffix": "ไม้",
+    "jrn.tagPerf.title": "ผลงานแยกตามแท็กแผนเทรด",
+    "jrn.tagPerf.exportFiltered": "ส่งออกที่กรอง",
+    "jrn.tagPerf.exportedToast": "ส่งออกไฟล์ CSV เฉพาะรายการที่กรองแล้ว",
+    "jrn.tagPerf.wr": "ชนะ",
+    "jrn.tagPerf.pf": "PF",
+    "jrn.tagPerf.trades": "ไม้",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
