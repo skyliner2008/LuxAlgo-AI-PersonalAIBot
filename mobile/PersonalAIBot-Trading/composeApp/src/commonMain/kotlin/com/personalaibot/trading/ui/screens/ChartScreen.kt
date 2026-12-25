@@ -1534,6 +1534,24 @@ private fun QuickTradeTicketDialog(
         )
     }
     val estRiskUsd = bracketPreview.riskUsd
+    val riskGuard = remember(
+        manualNotional,
+        estRiskUsd,
+        state.riskHud.dailyHeadroom,
+        state.riskHud.breached,
+        state.riskGuardrails.maxPositionNotionalUsd,
+        state.riskGuardrails.killSwitchArmed,
+        state.killSwitchOn,
+    ) {
+        ChartRiskGuardHelper.evaluate(
+            draftNotionalUsd = manualNotional,
+            draftRiskUsd = estRiskUsd,
+            dailyHeadroomUsd = state.riskHud.dailyHeadroom,
+            maxPositionNotionalUsd = state.riskGuardrails.maxPositionNotionalUsd,
+            killSwitchOn = state.killSwitchOn || state.riskGuardrails.killSwitchArmed,
+            accountBreached = !state.riskHud.breached.isNullOrBlank(),
+        )
+    }
     val pxDecimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
 
     Dialog(onDismissRequest = onDismiss) {
@@ -1931,8 +1949,72 @@ private fun QuickTradeTicketDialog(
                         color = VelaColors.TextSecondary,
                     )
                 }
+                if (riskGuard.issues.isNotEmpty()) {
+                    val guardColor = if (riskGuard.severity == RiskGuardSeverity.BLOCKED) VelaColors.BearBright else VelaColors.WarnAmber
+                    val issueText = when (riskGuard.primaryIssue) {
+                        RiskGuardIssue.KILL_SWITCH -> when (state.lang) {
+                            AppLang.TH -> "ล็อกฉุกเฉิน Kill Switch เปิดอยู่ — ปลดล็อกก่อนส่งคำสั่ง"
+                            AppLang.EN -> "Kill Switch is armed — disarm before submitting."
+                            AppLang.ZH -> "急停开关已启用 — 请先解除后再下单。"
+                            AppLang.VI -> "Kill Switch đang bật — mở khóa trước khi đặt lệnh."
+                            AppLang.ID -> "Kill Switch aktif — nonaktifkan sebelum mengirim order."
+                        }
+                        RiskGuardIssue.ACCOUNT_BREACHED -> when (state.lang) {
+                            AppLang.TH -> "พอร์ตชนเพดานขาดทุนแล้ว — อนุญาตเฉพาะปิดลดความเสี่ยง"
+                            AppLang.EN -> "Account loss limit breached — reduce-only closes allowed."
+                            AppLang.ZH -> "账户已触及亏损上限 — 仅允许减仓平仓。"
+                            AppLang.VI -> "Tài khoản vượt giới hạn lỗ — chỉ cho phép đóng giảm rủi ro."
+                            AppLang.ID -> "Batas rugi akun terlampaui — hanya penutupan reduce-only."
+                        }
+                        RiskGuardIssue.EXCEEDS_NOTIONAL_CAP -> when (state.lang) {
+                            AppLang.TH -> "มูลค่าเกินเพดานสูงสุด $${formatPrice(state.riskGuardrails.maxPositionNotionalUsd, 0)}"
+                            AppLang.EN -> "Notional exceeds cap $${formatPrice(state.riskGuardrails.maxPositionNotionalUsd, 0)}"
+                            AppLang.ZH -> "名义金额超出上限 $${formatPrice(state.riskGuardrails.maxPositionNotionalUsd, 0)}"
+                            AppLang.VI -> "Giá trị vượt trần $${formatPrice(state.riskGuardrails.maxPositionNotionalUsd, 0)}"
+                            AppLang.ID -> "Nominal melebihi batas $${formatPrice(state.riskGuardrails.maxPositionNotionalUsd, 0)}"
+                        }
+                        RiskGuardIssue.EXCEEDS_DAILY_HEADROOM -> when (state.lang) {
+                            AppLang.TH -> "ความเสี่ยงเกินงบขาดทุนรายวันคงเหลือ"
+                            AppLang.EN -> "Estimated SL risk exceeds remaining daily headroom."
+                            AppLang.ZH -> "预估止损风险超出今日剩余额度。"
+                            AppLang.VI -> "Rủi ro SL vượt hạn mức lỗ ngày còn lại."
+                            AppLang.ID -> "Risiko SL melebihi sisa headroom harian."
+                        }
+                        RiskGuardIssue.NEAR_DAILY_HEADROOM -> when (state.lang) {
+                            AppLang.TH -> "เตือน: ใช้เกิน 75% ของงบขาดทุนรายวันคงเหลือ"
+                            AppLang.EN -> "Caution: >75% of remaining daily headroom at risk."
+                            AppLang.ZH -> "提示：风险占用今日剩余额度超过 75%。"
+                            AppLang.VI -> "Cảnh báo: rủi ro vượt 75% hạn mức lỗ ngày còn lại."
+                            AppLang.ID -> "Waspada: >75% sisa headroom harian berisiko."
+                        }
+                        RiskGuardIssue.INVALID_NOTIONAL, null -> when (state.lang) {
+                            AppLang.TH -> "ระบุมูลค่าคำสั่งให้มากกว่า 0"
+                            AppLang.EN -> "Enter an order notional greater than 0."
+                            AppLang.ZH -> "请输入大于 0 的下单金额。"
+                            AppLang.VI -> "Nhập giá trị lệnh lớn hơn 0."
+                            AppLang.ID -> "Masukkan nominal order lebih dari 0."
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(guardColor.copy(alpha = 0.14f))
+                            .border(0.8.dp, guardColor.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = issueText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = guardColor,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Button(
+                    enabled = riskGuard.canSubmit,
                     onClick = {
                         val cleanNotional = notional.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 2500.0
                         val cleanTp = tpPct.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
@@ -1941,11 +2023,16 @@ private fun QuickTradeTicketDialog(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (side == "buy") VelaColors.BullGreen else VelaColors.BearRed,
+                        disabledContainerColor = VelaColors.BorderSubtle,
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(strings.submitOrder, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        strings.submitOrder,
+                        fontWeight = FontWeight.Bold,
+                        color = if (riskGuard.canSubmit) Color.White else VelaColors.TextMuted,
+                    )
                 }
             }
         }
