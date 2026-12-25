@@ -316,6 +316,9 @@ export const TRANSLATIONS = {
     "jrn.edge.drawdown": "Drawdown Control",
     "jrn.edge.recovery": "Recovery Factor",
     "jrn.edge.consistency": "Day Consistency",
+    "jrn.edge.neutralBadge": "neutral",
+    "jrn.edge.zeroDdNote":
+      "Edge Score v2 note: when realized drawdown is $0, upstream @luxalgo/journal-core leaves drawdown % unset and scores Drawdown Control as neutral (50/100), so zero-loss or breakeven ledgers stay capped below 100.",
     "jrn.exportCsv": "Export CSV",
     "jrn.exportOk": "Exported executions CSV",
     "jrn.exportErr": "Failed to export CSV",
@@ -740,6 +743,9 @@ export const TRANSLATIONS = {
     "jrn.edge.drawdown": "การคุม Drawdown",
     "jrn.edge.recovery": "Recovery Factor",
     "jrn.edge.consistency": "ความสม่ำเสมอรายวัน",
+    "jrn.edge.neutralBadge": "กลาง",
+    "jrn.edge.zeroDdNote":
+      "หมายเหตุ Edge Score v2: เมื่อ Drawdown ที่เกิดขึ้นจริงเป็น $0 ระบบ upstream @luxalgo/journal-core จะไม่คำนวณ % Drawdown และให้คะแนนส่วนนี้เป็นค่ากลาง (50/100) ทำให้พอร์ตที่ยังไม่เคยแพ้หรือเสมอทุนทั้งหมดได้คะแนนไม่เต็ม 100",
     "jrn.exportCsv": "ส่งออก CSV",
     "jrn.exportOk": "ส่งออกไฟล์ CSV รายการเทรดแล้ว",
     "jrn.exportErr": "ส่งออกไฟล์ CSV ไม่สำเร็จ",

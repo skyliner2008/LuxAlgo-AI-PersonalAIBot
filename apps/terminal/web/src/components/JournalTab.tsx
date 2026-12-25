@@ -126,13 +126,24 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
             <div className="mt-3 space-y-1.5">
               {EDGE_LABELS.map((item) => {
                 const val = edge.components[item.key] ?? 0;
+                const isZeroDdNeutral =
+                  item.key === "drawdown" && m.maxDrawdown === 0 && m.maxDrawdownPct === null;
                 return (
-                  <div key={item.key} className="text-[11px]">
-                    <div className="mb-0.5 flex justify-between text-slate-400">
-                      <span>
+                  <div
+                    key={item.key}
+                    className="text-[11px]"
+                    title={isZeroDdNeutral ? t("jrn.edge.zeroDdNote") : undefined}
+                  >
+                    <div className="mb-0.5 flex justify-between gap-2 text-slate-400">
+                      <span className="truncate">
                         {t(item.labelKey)} <span className="text-slate-600">({item.weight}%)</span>
+                        {isZeroDdNeutral && (
+                          <span className="ml-1 rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-amber-300/90">
+                            {t("jrn.edge.neutralBadge")}
+                          </span>
+                        )}
                       </span>
-                      <span className="font-mono text-slate-200">{val.toFixed(0)}</span>
+                      <span className="shrink-0 font-mono text-slate-200">{val.toFixed(0)}</span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                       <div
@@ -144,6 +155,12 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                 );
               })}
             </div>
+
+            {m.closedTrades > 0 && m.maxDrawdown === 0 && m.maxDrawdownPct === null && (
+              <div className="mt-3 rounded border border-slate-800/90 bg-[#090c13] px-2.5 py-1.5 text-[10.5px] leading-snug text-slate-400">
+                {t("jrn.edge.zeroDdNote")}
+              </div>
+            )}
           </div>
 
           {/* Metrics & Equity Curve */}
