@@ -2042,6 +2042,13 @@ private fun PortfolioSnapshotDialog(
     val metrics = remember(state.positions, state.equity) {
         PortfolioHelper.computeMetrics(state.positions, state.equity)
     }
+    val equitySummary = remember(state.journal.recentClosedTrades, state.journal.netPnl) {
+        PortfolioEquityHelper.summarize(
+            closedTradesNewestFirst = state.journal.recentClosedTrades,
+            initialCapital = 100_000.0,
+            lifetimeNetPnl = state.journal.netPnl,
+        )
+    }
     val sortedPositions = remember(state.positions, sortMode) {
         PortfolioHelper.sortPositions(state.positions, sortMode)
     }
@@ -2124,6 +2131,10 @@ private fun PortfolioSnapshotDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                PortfolioEquitySparklineCard(
+                    summary = equitySummary,
+                    lang = state.lang,
+                )
                 HorizontalDivider(color = VelaColors.BorderSubtle)
                 if (sortedPositions.isEmpty()) {
                     Text(
@@ -2677,6 +2688,175 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
 
 private val EquityBaselineDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 private val EquityLineStroke = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+@Composable
+private fun PortfolioEquitySparklineCard(
+    summary: PortfolioEquitySummary,
+    lang: AppLang,
+) {
+    val lineColor = if (summary.deltaUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+    val statusColor = when (summary.status) {
+        PortfolioRecoveryStatus.AT_PEAK -> VelaColors.BullBright
+        PortfolioRecoveryStatus.RECOVERING -> VelaColors.WarnAmber
+        PortfolioRecoveryStatus.UNDERWATER -> VelaColors.BearBright
+        PortfolioRecoveryStatus.NO_TRADES -> VelaColors.TextMuted
+    }
+    val title = when (lang) {
+        AppLang.TH -> "กราฟพอร์ต & ดรอว์ดาวน์"
+        AppLang.EN -> "Equity & Drawdown"
+        AppLang.ZH -> "净值曲线与回撤"
+        AppLang.VI -> "Vốn & Sụt giảm"
+        AppLang.ID -> "Ekuitas & Drawdown"
+    }
+    val eqPath = remember { Path() }
+    val ddPath = remember { Path() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(VelaColors.SurfaceElevated)
+            .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = VelaColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(statusColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = PortfolioEquityHelper.statusLabel(summary.status, lang),
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = statusColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (summary.normalizedPoints.size < 2) {
+                Text(
+                    text = PortfolioEquityHelper.statusLabel(PortfolioRecoveryStatus.NO_TRADES, lang),
+                    fontSize = 10.sp,
+                    color = VelaColors.TextMuted,
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val padX = 3f
+                    val eqTop = 4f
+                    val eqBottom = h * 0.70f
+                    val eqH = (eqBottom - eqTop).coerceAtLeast(1f)
+                    val ddTop = h * 0.74f
+                    val ddH = (h - ddTop - 2f).coerceAtLeast(1f)
+                    val usableW = (w - padX * 2f).coerceAtLeast(1f)
+                    val pts = summary.normalizedPoints
+                    val dds = summary.drawdownSeries
+                    val stepX = usableW / (pts.size - 1).toFloat()
+
+                    // Upper equity sparkline
+                    eqPath.reset()
+                    var peakIdx = 0
+                    var peakNorm = pts[0]
+                    for (i in pts.indices) {
+                        val x = padX + i * stepX
+                        val y = eqTop + eqH * (1f - pts[i])
+                        if (i == 0) eqPath.moveTo(x, y) else eqPath.lineTo(x, y)
+                        if (pts[i] >= peakNorm) {
+                            peakNorm = pts[i]
+                            peakIdx = i
+                        }
+                    }
+                    drawPath(
+                        path = eqPath,
+                        color = lineColor,
+                        style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawCircle(
+                        color = VelaColors.WarnAmber,
+                        radius = 3f,
+                        center = Offset(padX + peakIdx * stepX, eqTop + eqH * (1f - peakNorm)),
+                    )
+                    drawCircle(
+                        color = lineColor,
+                        radius = 3.5f,
+                        center = Offset(padX + (pts.size - 1) * stepX, eqTop + eqH * (1f - pts.last())),
+                    )
+
+                    // Lower underwater drawdown ribbon
+                    if (summary.maxDrawdownUsd > 1e-6 && dds.size >= 2) {
+                        ddPath.reset()
+                        ddPath.moveTo(padX, ddTop)
+                        for (i in dds.indices) {
+                            val x = padX + i * stepX
+                            val y = ddTop + ddH * dds[i]
+                            ddPath.lineTo(x, y)
+                        }
+                        ddPath.lineTo(padX + (dds.size - 1) * stepX, ddTop)
+                        ddPath.close()
+                        drawPath(path = ddPath, color = VelaColors.BearBright.copy(alpha = 0.28f))
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Max DD -$${formatPrice(summary.maxDrawdownUsd, 0)} (${formatPrice(summary.maxDrawdownPct, 1)}%)",
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (summary.maxDrawdownUsd > 1e-6) VelaColors.BearBright else VelaColors.TextMuted,
+            )
+            if (summary.recoveryNeededPct > 0.01) {
+                val pctStr = formatPrice(summary.recoveryNeededPct, 1)
+                val recLabel = when (lang) {
+                    AppLang.TH -> "+$pctStr% คืนพีค"
+                    AppLang.EN -> "+$pctStr% to peak"
+                    AppLang.ZH -> "+$pctStr% 回高"
+                    AppLang.VI -> "+$pctStr% về đỉnh"
+                    AppLang.ID -> "+$pctStr% ke puncak"
+                }
+                Text(
+                    text = recLabel,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.WarnAmber,
+                )
+            } else {
+                Text(
+                    text = "${summary.tradeCount}T",
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextMuted,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun MiniEquityCurveCard(
