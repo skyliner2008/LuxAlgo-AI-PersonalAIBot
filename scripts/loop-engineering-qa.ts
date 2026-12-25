@@ -40,6 +40,10 @@ import {
   summarizeWhaleNetFlow,
 } from "../apps/terminal/web/src/whaleNetFlow.js";
 import {
+  computeRiskOfRuin,
+  evaluateDrawdownAlerts,
+} from "../apps/terminal/web/src/riskOfRuin.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -2611,6 +2615,34 @@ async function main() {
       throw new Error(`Unexpected NetFlowUX result: ${JSON.stringify({ byAbs: byAbs.map((r) => [r.underlying, r.netPremium]), totals })}`);
     }
     return `rows=3(1B/1R/1F) top=TSLA(${formatCompactSignedUsd(-22905588)}) agg=${formatCompactSignedUsd(totals.netPremium)} fallback=ok`;
+  });
+
+  await check("RiskRuinUX", "Kelly Criterion, Risk-Of-Ruin Bounds & DD Alert Thresholds", async () => {
+    const opt = computeRiskOfRuin({ winRate: 0.54, avgWinR: 1.8, avgLossR: 1, riskPerTradePct: 1, maxDrawdownPct: 10 });
+    const exactCoin = computeRiskOfRuin({ winRate: 0.6, avgWinR: 1, avgLossR: 1, riskPerTradePct: 2, maxDrawdownPct: 10 }); // U=5, (0.4/0.6)^5 = 13.1687%
+    const negEv = computeRiskOfRuin({ winRate: 0.3, avgWinR: 1.5, avgLossR: 1, riskPerTradePct: 1, maxDrawdownPct: 10 });
+    const invalid = computeRiskOfRuin({ winRate: Number.NaN, avgWinR: 1.8, riskPerTradePct: 1, maxDrawdownPct: 10 });
+    const aOk = evaluateDrawdownAlerts(25, 40);
+    const aWarn = evaluateDrawdownAlerts(65, 20);
+    const aCrit = evaluateDrawdownAlerts(15, 85);
+    const expectedCoin = Math.pow(0.4 / 0.6, 5) * 100;
+    if (
+      !opt.valid ||
+      opt.tier !== "optimal" ||
+      opt.riskOfRuinPct >= 1 ||
+      opt.halfKellyPct <= 10 ||
+      Math.abs(exactCoin.riskOfRuinPct - expectedCoin) > 0.05 ||
+      negEv.tier !== "negative_ev" ||
+      negEv.riskOfRuinPct !== 100 ||
+      negEv.fullKellyPct !== 0 ||
+      invalid.valid ||
+      aOk.level !== "ok" ||
+      aWarn.level !== "warning" ||
+      aCrit.level !== "critical"
+    ) {
+      throw new Error(`Unexpected RiskRuinUX result: ${JSON.stringify({ opt, exactCoin, negEv, invalid, aOk, aWarn, aCrit })}`);
+    }
+    return `optRoR=${opt.riskOfRuinPct.toFixed(2)}% halfKelly=${opt.halfKellyPct.toFixed(1)}% coinParity=${exactCoin.riskOfRuinPct.toFixed(2)}% ddAlerts=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

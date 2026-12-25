@@ -11,6 +11,10 @@ import {
   type RiskHistoryEntry,
 } from "../riskHistory";
 import {
+  computeRiskOfRuin,
+  evaluateDrawdownAlerts,
+} from "../riskOfRuin";
+import {
   PROP_SCENARIO_PRESETS,
   computeDrawdownStress,
   validateRiskConfigDraft,
@@ -66,6 +70,21 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         payoutBufferUsd: Number(payoutBufferUsd),
       }),
     [stressAccount, dailyLossPct, maxLossPct, riskPct, payoutBufferUsd],
+  );
+  const ddAlert = useMemo(
+    () => evaluateDrawdownAlerts(hud.dailyLossPctUsed, hud.maxLossPctUsed),
+    [hud.dailyLossPctUsed, hud.maxLossPctUsed],
+  );
+  const rorResult = useMemo(
+    () =>
+      computeRiskOfRuin({
+        winRate: Number(winRate),
+        avgWinR: Number(avgWinR),
+        avgLossR: 1,
+        riskPerTradePct: Number(riskPct),
+        maxDrawdownPct: Number(maxLossPct),
+      }),
+    [winRate, avgWinR, riskPct, maxLossPct],
   );
 
   const handleApplyPreset = (preset: PropScenarioPreset) => {
@@ -166,6 +185,21 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
               <div className="flex min-w-0 items-center gap-2">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-100">{t("risk.liveGateTitle")}</h3>
+                <span
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[9.5px] font-bold ring-1 ${
+                    ddAlert.level === "critical"
+                      ? "bg-rose-500/20 text-rose-300 ring-rose-500/40"
+                      : ddAlert.level === "warning"
+                        ? "bg-amber-500/20 text-amber-300 ring-amber-500/40"
+                        : "bg-emerald-500/15 text-emerald-300 ring-emerald-500/35"
+                  }`}
+                >
+                  {ddAlert.level === "critical"
+                    ? t("risk.alert.crit")
+                    : ddAlert.level === "warning"
+                      ? t("risk.alert.warn")
+                      : t("risk.alert.ok")}
+                </span>
               </div>
               <span className="shrink-0 whitespace-nowrap font-mono text-[9.5px] text-cyan-300">@luxalgo/prop-firm-sim-core</span>
             </div>
@@ -181,7 +215,13 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className={`h-full ${hud.dailyLossPctUsed > 70 ? "bg-rose-500" : "bg-emerald-500"}`}
+                    className={`h-full ${
+                      ddAlert.dailyLevel === "critical"
+                        ? "bg-rose-500"
+                        : ddAlert.dailyLevel === "warning"
+                          ? "bg-amber-400"
+                          : "bg-emerald-500"
+                    }`}
                     style={{ width: `${Math.min(100, hud.dailyLossPctUsed)}%` }}
                   />
                 </div>
@@ -196,7 +236,13 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className={`h-full ${hud.maxLossPctUsed > 70 ? "bg-rose-500" : "bg-cyan-500"}`}
+                    className={`h-full ${
+                      ddAlert.maxLevel === "critical"
+                        ? "bg-rose-500"
+                        : ddAlert.maxLevel === "warning"
+                          ? "bg-amber-400"
+                          : "bg-cyan-500"
+                    }`}
                     style={{ width: `${Math.min(100, hud.maxLossPctUsed)}%` }}
                   />
                 </div>
@@ -466,6 +512,73 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
               />
             </label>
           </div>
+
+          {/* Live Kelly Criterion & Risk-of-Ruin Telemetry Strip */}
+          {rorResult.valid && (
+            <div className="mt-3 rounded-lg border border-slate-800 bg-[#090c13] p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-200">{t("risk.ror.title")}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {rorResult.overKelly && (
+                    <span className="shrink-0 whitespace-nowrap rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-amber-300">
+                      {t("risk.ror.overKelly")}
+                    </span>
+                  )}
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[9.5px] font-bold ring-1 ${
+                      rorResult.tier === "optimal"
+                        ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40"
+                        : rorResult.tier === "caution"
+                          ? "bg-amber-500/15 text-amber-300 ring-amber-500/40"
+                          : "bg-rose-500/15 text-rose-300 ring-rose-500/40"
+                    }`}
+                  >
+                    {rorResult.tier === "optimal"
+                      ? t("risk.ror.tierOptimal")
+                      : rorResult.tier === "caution"
+                        ? t("risk.ror.tierCaution")
+                        : rorResult.tier === "high"
+                          ? t("risk.ror.tierHigh")
+                          : t("risk.ror.tierNeg")}
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-5">
+                <div className="rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5">
+                  <div className="text-[9.5px] text-slate-500">{t("risk.ror.expR")}</div>
+                  <div className={`mt-0.5 font-bold ${rorResult.expectancyR > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    {rorResult.expectancyR >= 0 ? "+" : ""}{rorResult.expectancyR.toFixed(2)}R
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5">
+                  <div className="text-[9.5px] text-slate-500">{t("risk.ror.fullKelly")}</div>
+                  <div className="mt-0.5 font-bold text-slate-200">{rorResult.fullKellyPct.toFixed(1)}%</div>
+                </div>
+                <div className="rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5">
+                  <div className="text-[9.5px] text-slate-500">{t("risk.ror.halfKelly")}</div>
+                  <div className="mt-0.5 font-bold text-cyan-300">{rorResult.halfKellyPct.toFixed(1)}%</div>
+                </div>
+                <div className="rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5">
+                  <div className="text-[9.5px] text-slate-500">{t("risk.ror.estimate")}</div>
+                  <div
+                    className={`mt-0.5 font-bold ${
+                      rorResult.riskOfRuinPct < 5
+                        ? "text-emerald-400"
+                        : rorResult.riskOfRuinPct < 20
+                          ? "text-amber-300"
+                          : "text-rose-400"
+                    }`}
+                  >
+                    {rorResult.riskOfRuinPct < 0.01 ? "<0.01%" : `${rorResult.riskOfRuinPct.toFixed(2)}%`}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5">
+                  <div className="text-[9.5px] text-slate-500">{t("risk.ror.units")}</div>
+                  <div className="mt-0.5 font-bold text-slate-200">{rorResult.unitsToRuin.toFixed(1)}R</div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {perAttempt && (
             <div className="mt-4 space-y-2.5 rounded border border-cyan-500/30 bg-cyan-950/20 p-3 font-mono text-xs tabular-nums">
