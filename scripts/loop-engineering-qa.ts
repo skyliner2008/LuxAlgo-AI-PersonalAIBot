@@ -45,6 +45,14 @@ import {
 } from "../apps/terminal/web/src/riskOfRuin.js";
 import { computeExecutionAudit } from "../apps/terminal/web/src/executionAudit.js";
 import {
+  MAX_PINE_SNAPSHOTS,
+  computePineSnapshotDelta,
+  parseStoredPineSnapshots,
+  removePineSnapshot,
+  upsertPineSnapshot,
+  type PineRunSnapshot,
+} from "../apps/terminal/web/src/pineCompare.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -2678,6 +2686,44 @@ async function main() {
       throw new Error(`Unexpected ExecAuditUX result: ${JSON.stringify({ opt, zeroGross, empty })}`);
     }
     return `closed=2 fills=4 drag=${opt.feeDragPct.toFixed(1)}% eff=${opt.netEfficiencyPct.toFixed(1)}% bps=${opt.effectiveFeeBps.toFixed(2)} infGuard=ok`;
+  });
+
+  await check("PineCompareUX", "PineTS Run Comparison Cap (4), Dedupe, Delta & Corrupt Fallback", async () => {
+    const mk = (id: string, strategyName: string, netProfit: number, maxDrawdownPct: number, winRatePct: number | null = 55): PineRunSnapshot => ({
+      id,
+      at: "2026-12-26T00:00:00.000Z",
+      strategyName,
+      symbol: "BTCUSDT",
+      timeframe: "15m",
+      netProfit,
+      returnPct: netProfit / 1000,
+      profitFactor: 1.8,
+      profitFactorInfinite: false,
+      maxDrawdownPct,
+      closedTrades: 12,
+      winRatePct,
+    });
+    let list: PineRunSnapshot[] = [];
+    for (let i = 1; i <= 5; i++) {
+      list = upsertPineSnapshot(list, mk(`r${i}`, `Strat ${i}`, i * 250, 2 + i * 0.5));
+    }
+    const deduped = upsertPineSnapshot(list, mk("r5-dup", "Strat 5", 1250, 4.5));
+    const delta = computePineSnapshotDelta(deduped[0]!, deduped[1]!);
+    const removed = removePineSnapshot(deduped, deduped[0]!.id);
+    const corrupt = parseStoredPineSnapshots("{not-json");
+    const badItems = parseStoredPineSnapshots(JSON.stringify([{ id: "bad", netProfit: "x" }, mk("ok1", "EMA", 500, 1.2)]));
+    if (
+      list.length !== MAX_PINE_SNAPSHOTS ||
+      deduped.length !== MAX_PINE_SNAPSHOTS ||
+      deduped[0]?.id !== "r5-dup" ||
+      delta.netProfitUsd !== 250 ||
+      removed.length !== MAX_PINE_SNAPSHOTS - 1 ||
+      corrupt.length !== 0 ||
+      badItems.length !== 1
+    ) {
+      throw new Error(`Unexpected PineCompareUX result: ${JSON.stringify({ len: list.length, dedupLen: deduped.length, delta, corruptLen: corrupt.length, badLen: badItems.length })}`);
+    }
+    return `cap=${MAX_PINE_SNAPSHOTS} dedupe=ok dNet=+$${delta.netProfitUsd} corrupt=0 validFilter=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -174,6 +174,15 @@ export const TRANSLATIONS = {
     "term.pineLib.err.limit_reached": "Local library is full (max 20 scripts).",
     "term.pineLib.err.duplicate_name": "A local script with that name already exists.",
     "term.pineLib.err.not_found": "Script not found.",
+    "term.pineCmp.title": "Recent Runs (Last 4)",
+    "term.pineCmp.clear": "Clear",
+    "term.pineCmp.latest": "LATEST",
+    "term.pineCmp.colStrategy": "Strategy",
+    "term.pineCmp.colNet": "Net",
+    "term.pineCmp.colPf": "PF",
+    "term.pineCmp.colDd": "DD",
+    "term.pineCmp.colDelta": "Δ vs Latest",
+    "term.pineCmp.removeCd": "Remove run",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -1031,6 +1040,15 @@ export const TRANSLATIONS = {
     "term.pineLib.err.limit_reached": "คลังสคริปต์เต็มแล้ว (สูงสุด 20 สคริปต์)",
     "term.pineLib.err.duplicate_name": "มีสคริปต์ชื่อนี้อยู่แล้ว",
     "term.pineLib.err.not_found": "ไม่พบสคริปต์",
+    "term.pineCmp.title": "เปรียบเทียบ 4 รอบล่าสุด",
+    "term.pineCmp.clear": "ล้าง",
+    "term.pineCmp.latest": "ล่าสุด",
+    "term.pineCmp.colStrategy": "กลยุทธ์",
+    "term.pineCmp.colNet": "สุทธิ",
+    "term.pineCmp.colPf": "PF",
+    "term.pineCmp.colDd": "DD",
+    "term.pineCmp.colDelta": "Δ เทียบล่าสุด",
+    "term.pineCmp.removeCd": "ลบรอบนี้",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",

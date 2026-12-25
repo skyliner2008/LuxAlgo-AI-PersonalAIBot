@@ -51,6 +51,14 @@ import {
   utf8ByteLength,
   type CustomPineScript,
 } from "../pineLibrary";
+import {
+  computePineSnapshotDelta,
+  loadPineSnapshots,
+  removePineSnapshot,
+  savePineSnapshots,
+  upsertPineSnapshot,
+  type PineRunSnapshot,
+} from "../pineCompare";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import {
   loadRecentSymbols,
@@ -138,6 +146,8 @@ export function TerminalTab({
   const [pineLibError, setPineLibError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [pineSnapshots, setPineSnapshots] = useState<PineRunSnapshot[]>(() => loadPineSnapshots());
+  const lastRecordedPineRef = useRef<unknown>(null);
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
   const pineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pineRunSeqRef = useRef(0);
@@ -575,6 +585,41 @@ export function TerminalTab({
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
     [pineTearsheet],
   );
+  useEffect(() => {
+    const rawRes = state.pine.lastResult;
+    if (!rawRes || !pineTearsheet || lastRecordedPineRef.current === rawRes) return;
+    lastRecordedPineRef.current = rawRes;
+    const builtIn = state.pine.strategies.find((s) => s.id === selectedStrategyId);
+    const local = customScripts.find((c) => c.id === selectedStrategyId);
+    const strategyName = (builtIn?.name ?? local?.name ?? selectedStrategyId ?? "Pine").slice(0, 48);
+    const snap: PineRunSnapshot = {
+      id: `pine-${Date.now()}`,
+      at: new Date().toISOString(),
+      strategyName,
+      symbol: rawRes.symbol || activeSymbol,
+      timeframe: rawRes.timeframe || state.market.activeTimeframe,
+      netProfit: pineTearsheet.netProfit,
+      returnPct: pineTearsheet.returnPct,
+      profitFactor: pineTearsheet.profitFactor,
+      profitFactorInfinite: pineTearsheet.profitFactorInfinite,
+      maxDrawdownPct: pineTearsheet.maxDrawdownPct,
+      closedTrades: pineTearsheet.closedTrades,
+      winRatePct: pineTearsheet.winRatePct,
+    };
+    setPineSnapshots((prev) => {
+      const next = upsertPineSnapshot(prev, snap);
+      savePineSnapshots(next);
+      return next;
+    });
+  }, [
+    state.pine.lastResult,
+    pineTearsheet,
+    state.pine.strategies,
+    customScripts,
+    selectedStrategyId,
+    activeSymbol,
+    state.market.activeTimeframe,
+  ]);
   const activePositions = state.execution.positions;
   const openOrders = state.execution.openOrders;
   const chartAlerts = useMemo(
@@ -1898,6 +1943,98 @@ export function TerminalTab({
                     </span>
                   </div>
                 )}
+              </div>
+            )}
+
+            {pineSnapshots.length > 0 && (
+              <div className="rounded border border-slate-800 bg-[#090c13] p-2.5 font-mono text-[10px] tabular-nums">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                    {t("term.pineCmp.title")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPineSnapshots([]);
+                      savePineSnapshots([]);
+                    }}
+                    className="rounded border border-slate-700 px-1.5 py-0.5 text-[9.5px] text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
+                  >
+                    {t("term.pineCmp.clear")}
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[10px]">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-left text-[9px] text-slate-500">
+                        <th className="py-1 pr-1.5 font-medium">{t("term.pineCmp.colStrategy")}</th>
+                        <th className="px-1 py-1 text-right font-medium">{t("term.pineCmp.colNet")}</th>
+                        <th className="px-1 py-1 text-right font-medium">{t("term.pineCmp.colPf")}</th>
+                        <th className="px-1 py-1 text-right font-medium">{t("term.pineCmp.colDd")}</th>
+                        <th className="px-1 py-1 text-right font-medium">{t("term.pineCmp.colDelta")}</th>
+                        <th className="w-4 py-1" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pineSnapshots.map((row, idx) => {
+                        const latest = pineSnapshots[0];
+                        const delta = latest && idx > 0 ? computePineSnapshotDelta(latest, row) : null;
+                        const pfStr = row.profitFactorInfinite
+                          ? "∞"
+                          : row.profitFactor !== null
+                            ? row.profitFactor.toFixed(2)
+                            : "—";
+                        return (
+                          <tr key={row.id} className="border-b border-slate-800/60 last:border-b-0">
+                            <td className="max-w-[120px] py-1 pr-1.5">
+                              <div className="flex items-center gap-1 truncate text-slate-200">
+                                <span className="truncate font-semibold">{row.strategyName}</span>
+                                {idx === 0 && (
+                                  <span className="shrink-0 rounded bg-cyan-500/20 px-1 text-[8px] font-bold text-cyan-300">
+                                    {t("term.pineCmp.latest")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="truncate text-[8.5px] text-slate-500">
+                                {shortSymbolLabel(row.symbol)} · {row.timeframe} · {row.closedTrades}t
+                              </div>
+                            </td>
+                            <td className={`px-1 py-1 text-right font-bold ${row.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {row.netProfit >= 0 ? "+" : "-"}${Math.abs(Math.round(row.netProfit)).toLocaleString()}
+                            </td>
+                            <td className="px-1 py-1 text-right text-cyan-300">{pfStr}</td>
+                            <td className="px-1 py-1 text-right text-rose-300">{row.maxDrawdownPct.toFixed(1)}%</td>
+                            <td className="px-1 py-1 text-right">
+                              {delta ? (
+                                <span className={delta.netProfitUsd >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                                  {delta.netProfitUsd >= 0 ? "+" : "-"}${Math.abs(Math.round(delta.netProfitUsd)).toLocaleString()}
+                                </span>
+                              ) : (
+                                <span className="text-slate-600">—</span>
+                              )}
+                            </td>
+                            <td className="py-1 text-right">
+                              <button
+                                type="button"
+                                aria-label={t("term.pineCmp.removeCd")}
+                                onClick={() => {
+                                  setPineSnapshots((prev) => {
+                                    const next = removePineSnapshot(prev, row.id);
+                                    savePineSnapshots(next);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-rose-300"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>
