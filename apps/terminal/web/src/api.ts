@@ -385,6 +385,9 @@ export const api = {
         restoredExecutions: number;
         restoredAnnotations: number;
         restoredMemory: number;
+        restoredAlerts?: number;
+        guardrailsRestored?: boolean;
+        riskConfigRestored?: boolean;
       };
     }>("/api/system/restore", { method: "POST", body: JSON.stringify({ backup, replaceJournal }) }),
 

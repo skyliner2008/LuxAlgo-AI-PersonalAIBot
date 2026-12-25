@@ -95,6 +95,17 @@ const backupSchema = z.object({
       }),
     )
     .default([]),
+  alerts: z
+    .array(
+      z.object({
+        symbol: z.string().min(1).max(40),
+        targetPrice: z.number().finite().positive(),
+        condition: z.enum(["above", "below"]),
+        note: z.string().max(200).optional(),
+        active: z.boolean().optional(),
+      }),
+    )
+    .default([]),
   agentSettings: z
     .object({
       provider: z.enum(["gemini-live", "gemini", "openai-compatible", "local-quant"]).optional(),
@@ -159,6 +170,13 @@ export function exportWorkspaceBackup(kernel: LuxAlgoKernel): WorkspaceBackupBun
       ...(m.symbol ? { symbol: m.symbol } : {}),
       content: m.content,
     })),
+    alerts: kernel.listAlerts().map((a) => ({
+      symbol: a.symbol,
+      targetPrice: a.targetPrice,
+      condition: a.condition,
+      note: a.note,
+      active: a.active,
+    })),
     agentSettings: {
       provider: settings.provider,
       geminiModel: settings.geminiModel,
@@ -180,6 +198,20 @@ export function exportWorkspaceBackup(kernel: LuxAlgoKernel): WorkspaceBackupBun
   };
 }
 
+const SECRET_LEAK_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "Google API key (AIza*)", pattern: /AIza[0-9A-Za-z_-]{20,}/ },
+  { label: "Google auth token (AQ.A*)", pattern: /AQ\.A[0-9A-Za-z._-]{16,}/ },
+  { label: "OpenAI-style key (sk-*)", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/ },
+  {
+    label: "Unredacted secret/key field",
+    pattern: /"(?:gemini|openai|alpaca|binance|broker|api)[_-]?(?:api[_-]?)?(?:key|secret|token)"\s*:\s*"(?![*•xX]{3,}|redacted|REDACTED|<)[A-Za-z0-9._-]{16,}"/i,
+  },
+];
+
+function findSecretLeaks(serialized: string): string[] {
+  return SECRET_LEAK_PATTERNS.filter((r) => r.pattern.test(serialized)).map((r) => r.label);
+}
+
 export function restoreWorkspaceBackup(
   kernel: LuxAlgoKernel,
   rawPayload: unknown,
@@ -189,9 +221,14 @@ export function restoreWorkspaceBackup(
   restoredExecutions: number;
   restoredAnnotations: number;
   restoredMemory: number;
+  restoredAlerts: number;
   guardrailsRestored: boolean;
   riskConfigRestored: boolean;
 } {
+  const leaks = findSecretLeaks(JSON.stringify(rawPayload ?? null));
+  if (leaks.length > 0) {
+    throw new Error(`Backup rejected by zero-secret guard: ${leaks.join(", ")}`);
+  }
   const parsed = backupSchema.parse(rawPayload);
 
   let restoredStrategies = 0;
@@ -244,6 +281,29 @@ export function restoreWorkspaceBackup(
     }
   }
 
+  let restoredAlerts = 0;
+  const existingAlerts = new Set(
+    kernel.listAlerts().map((a) => `${a.symbol.toUpperCase()}|${a.condition}|${a.targetPrice}|${a.note}`),
+  );
+  for (const a of parsed.alerts) {
+    const normSymbol = a.symbol.trim().toUpperCase();
+    const normNote = (a.note ?? "").trim().slice(0, 200);
+    const key = `${normSymbol}|${a.condition}|${a.targetPrice}|${normNote}`;
+    if (!existingAlerts.has(key)) {
+      const created = kernel.createAlert({
+        symbol: normSymbol,
+        targetPrice: a.targetPrice,
+        condition: a.condition,
+        note: normNote,
+      });
+      if (a.active === false) {
+        kernel.updateAlert(created.id, { active: false });
+      }
+      existingAlerts.add(key);
+      restoredAlerts += 1;
+    }
+  }
+
   if (parsed.agentSettings) {
     kernel.agents.updateSettings(parsed.agentSettings);
   }
@@ -257,6 +317,7 @@ export function restoreWorkspaceBackup(
     restoredExecutions,
     restoredAnnotations,
     restoredMemory,
+    restoredAlerts,
     guardrailsRestored,
     riskConfigRestored,
   };

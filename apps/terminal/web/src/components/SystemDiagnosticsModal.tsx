@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Activity, Cpu, Loader2, RefreshCw, Wrench, X } from "lucide-react";
+import { Activity, Cpu, Loader2, RefreshCw, ShieldCheck, Wrench, X } from "lucide-react";
 import { formatUptime, summarizeEngineHealth, type EngineKey } from "../diagnostics";
 import { useI18n, type TranslationKey } from "../i18n";
 import type { SystemDiagnosticsView } from "../types";
@@ -10,6 +10,7 @@ interface SystemDiagnosticsModalProps {
   error: string | null;
   wsConnected: boolean;
   onRefresh: () => void;
+  onOpenBackup?: () => void;
   onClose: () => void;
 }
 
@@ -31,6 +32,7 @@ export function SystemDiagnosticsModal({
   error,
   wsConnected,
   onRefresh,
+  onOpenBackup,
   onClose,
 }: SystemDiagnosticsModalProps) {
   const { t } = useI18n();
@@ -247,11 +249,23 @@ export function SystemDiagnosticsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-slate-800 px-5 py-2.5 font-mono text-[10px] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-5 py-2.5 font-mono text-[10px] text-slate-500">
           <span>
             {t("diag.updated")}: {diagnostics ? new Date(diagnostics.timestamp).toLocaleTimeString() : "—"}
           </span>
-          <span>/api/system/diagnostics</span>
+          <div className="flex items-center gap-3">
+            {onOpenBackup && (
+              <button
+                type="button"
+                onClick={onOpenBackup}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>{t("backup.openFromDiag")}</span>
+              </button>
+            )}
+            <span>/api/system/diagnostics</span>
+          </div>
         </div>
       </div>
     </div>

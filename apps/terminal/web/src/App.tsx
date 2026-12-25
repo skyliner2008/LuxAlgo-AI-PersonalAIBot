@@ -44,6 +44,9 @@ const SystemDiagnosticsModal = lazy(() =>
 const TradingViewSearchModal = lazy(() =>
   import("./components/TradingViewSearchModal").then((m) => ({ default: m.TradingViewSearchModal })),
 );
+const WorkspaceBackupModal = lazy(() =>
+  import("./components/WorkspaceBackupModal").then((m) => ({ default: m.WorkspaceBackupModal })),
+);
 
 interface ToastItem {
   id: string;
@@ -60,6 +63,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
@@ -253,7 +257,7 @@ export function App() {
         },
         {
           paletteOpen,
-          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen,
+          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen,
         },
       );
       if (!action) return;
@@ -274,7 +278,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertsOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, refreshDiagnostics, tvSearchOpen]);
+  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, refreshDiagnostics, tvSearchOpen]);
 
   const paletteItems = useMemo<PaletteCommandItem[]>(() => {
     const symbols = state?.market.symbols ?? [];
@@ -290,6 +294,7 @@ export function App() {
     return [
       { id: "act:alerts", kind: "action", title: t("cmd.actAlerts"), subtitle: t("alert.subtitle"), shortcut: "A", ...(activeAlerts > 0 ? { badge: String(activeAlerts) } : {}), keywords: "alert price bell notification" },
       { id: "act:diag", kind: "action", title: t("cmd.actDiagnostics"), subtitle: t("diag.subtitle"), shortcut: "D", keywords: "health diagnostics status 9 engines" },
+      { id: "act:backup", kind: "action", title: t("cmd.actBackup"), subtitle: t("backup.subtitle"), keywords: "backup restore export import json secret alerts strategies" },
       { id: "act:tv-search", kind: "action", title: t("cmd.actTvSearch"), subtitle: t("tv.modalSub"), keywords: "tradingview search symbol stock forex gold set" },
       { id: "act:ai", kind: "action", title: t("cmd.actAiDrawer"), subtitle: t("ai.subtitle"), keywords: "gemini live ai chat copilot" },
       { id: "act:lang", kind: "action", title: t("cmd.actToggleLang"), subtitle: lang === "th" ? "English" : "ภาษาไทย", keywords: "language english thai" },
@@ -325,6 +330,8 @@ export function App() {
       } else if (id === "act:diag") {
         setDiagnosticsOpen(true);
         void refreshDiagnostics();
+      } else if (id === "act:backup") {
+        setBackupOpen(true);
       } else if (id === "act:tv-search") {
         setTvSearchOpen(true);
       } else if (id === "act:ai") {
@@ -824,7 +831,22 @@ export function App() {
             error={diagnosticsError}
             wsConnected={wsConnected}
             onRefresh={() => void refreshDiagnostics()}
+            onOpenBackup={() => {
+              setDiagnosticsOpen(false);
+              setBackupOpen(true);
+            }}
             onClose={() => setDiagnosticsOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Global Workspace Backup & Safe Restore Modal */}
+      {backupOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceBackupModal
+            onRefresh={refreshState}
+            onToast={pushToast}
+            onClose={() => setBackupOpen(false)}
           />
         </Suspense>
       )}

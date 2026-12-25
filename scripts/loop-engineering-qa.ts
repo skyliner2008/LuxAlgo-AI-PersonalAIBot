@@ -28,6 +28,7 @@ import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/share
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import { filterAndRankPaletteItems, resolveGlobalHotkey } from "../apps/terminal/web/src/commandPalette.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
+import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1212,6 +1213,110 @@ async function main() {
         throw new Error(`Expected HTTP 400 on empty DSL/presetId, got dsl=${badDsl.status} preset=${badPreset.status}`);
       }
       return "partialOutage=HTTP200 healthFlags=ok safeArrays=ok emptyDsl=HTTP400 emptyPreset=HTTP400";
+    });
+
+    await check("BackupE2E", "Zero-Secret Guard, Counts, Alerts Round-Trip & Invalid HTTP 400", async () => {
+      tempKernel!.pine.saveStrategy("qa-backup-strat", "//@version=6\nindicator('QA')\nplot(close)", true);
+      tempKernel!.agents.addMemory({ category: "playbook", symbol: "BTCUSDT", content: "QA backup playbook note", source: "user" });
+      tempKernel!.createAlert({ symbol: "BTCUSDT", targetPrice: 60000, condition: "above", note: "QA active alert" });
+      const pausedAlert = tempKernel!.createAlert({ symbol: "EURUSD", targetPrice: 1.055, condition: "below", note: "QA paused alert" });
+      tempKernel!.updateAlert(pausedAlert.id, { active: false });
+
+      const expRes = await qaApp.request("/system/backup");
+      if (expRes.status !== 200) throw new Error(`Expected HTTP 200 from /system/backup, got ${expRes.status}`);
+      const expJson = (await expRes.json()) as { ok: boolean; backup: Record<string, unknown> };
+
+      const inspectedWrapped = parseAndInspectBackup(expJson);
+      if (
+        !inspectedWrapped.ok ||
+        inspectedWrapped.strategiesCount < 1 ||
+        inspectedWrapped.memoryCount < 1 ||
+        inspectedWrapped.alertsCount !== 2
+      ) {
+        throw new Error(`Unexpected backup inspection: ${JSON.stringify(inspectedWrapped)}`);
+      }
+      if (!buildBackupFilename(inspectedWrapped.exportedAt).endsWith(".json")) {
+        throw new Error("Unexpected backup filename format");
+      }
+
+      const leakedFake = "AIza" + "SyFakeTestKey0123456789012345";
+      const leakCheck = parseAndInspectBackup({
+        ...expJson.backup,
+        agentMemory: [{ category: "playbook", content: `leak ${leakedFake}` }],
+      });
+      if (leakCheck.ok || leakCheck.secretFindings.length === 0) {
+        throw new Error("Expected secret-leak guard to block leaked Google API key pattern");
+      }
+      const badSchema = parseAndInspectBackup({ schema: "unknown-v0", secretsRedacted: true });
+      const noFlag = parseAndInspectBackup({ ...expJson.backup, secretsRedacted: false });
+      if (badSchema.ok || noFlag.ok) {
+        throw new Error("Expected invalid schema and missing secretsRedacted flag to be blocked");
+      }
+
+      const badRestore = await qaApp.request("/system/restore", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backup: { foo: "bar" } }),
+      });
+      const leakRestore = await qaApp.request("/system/restore", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          backup: { ...expJson.backup, agentMemory: [{ category: "playbook", content: leakedFake }] },
+        }),
+      });
+      if (badRestore.status !== 400 || leakRestore.status !== 400) {
+        throw new Error(`Expected HTTP 400 on bad/leaked restore, got bad=${badRestore.status} leak=${leakRestore.status}`);
+      }
+
+      const restoreKernel = new LuxAlgoKernel({
+        rootDir: process.cwd(),
+        dataDir: join(tempRoot, "data-backup-restore"),
+        strategiesDir: join(tempRoot, "strategies-backup-restore"),
+        defaultFeedMode: "synthetic-us",
+        defaultSymbol: "BTCUSDT",
+        defaultTimeframe: "15m",
+        startingEquity: 100_000,
+      });
+      try {
+        const restoreApp = createApiApp(restoreKernel);
+        const r1 = await restoreApp.request("/system/restore", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ backup: expJson.backup, replaceJournal: false }),
+        });
+        if (r1.status !== 200) throw new Error(`Expected HTTP 200 restoring valid backup, got ${r1.status}`);
+        const s1 = (await r1.json()) as {
+          ok: boolean;
+          summary: { restoredStrategies: number; restoredMemory: number; restoredAlerts: number };
+        };
+        const restoredAlerts = restoreKernel.listAlerts();
+        const activeCount = restoredAlerts.filter((a) => a.active).length;
+        const pausedCount = restoredAlerts.filter((a) => !a.active).length;
+        if (
+          !s1.ok ||
+          s1.summary.restoredStrategies < 1 ||
+          s1.summary.restoredMemory < 1 ||
+          s1.summary.restoredAlerts !== 2 ||
+          activeCount !== 1 ||
+          pausedCount !== 1
+        ) {
+          throw new Error(`Unexpected restore summary/alerts: ${JSON.stringify({ s1, restoredAlerts })}`);
+        }
+        // Re-restore must deduplicate alerts cleanly
+        const r2 = await restoreApp.request("/system/restore", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ backup: expJson.backup, replaceJournal: false }),
+        });
+        const s2 = (await r2.json()) as { summary: { restoredAlerts: number } };
+        if (s2.summary.restoredAlerts !== 0) {
+          throw new Error(`Expected 0 duplicate alerts on re-restore, got ${s2.summary.restoredAlerts}`);
+        }
+      } finally {
+        await restoreKernel.stop();
+      }
+      return "wrapped=ok counts=ok secretGuard=ok badSchema=HTTP400 leakServer=HTTP400 alertsRoundTrip=2(1active,1paused) dedupe=ok";
     });
   } finally {
     if (tempKernel) {
