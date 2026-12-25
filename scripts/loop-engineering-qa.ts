@@ -23,6 +23,8 @@ import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
+import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
+import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
 
@@ -275,11 +277,29 @@ async function main() {
   });
 
   // 5. Loop Engineering System Diagnostics
-  await check("System", "9-Engine Loop Diagnostics (/api/system/diagnostics)", async () => {
-    const d = await getJson<{ ok?: boolean; mcpToolsCount?: number; engines?: Record<string, { ok?: boolean }> }>("/api/system/diagnostics");
+  await check("System", "9-Engine Loop Diagnostics & Summary Helper (/api/system/diagnostics)", async () => {
+    const d = await getJson<SystemDiagnosticsView>("/api/system/diagnostics");
     if (!d.ok) throw new Error("diagnostics ok=false");
-    const engineNames = Object.keys(d.engines ?? {});
-    return `engines=${engineNames.length} mcpTools=${d.mcpToolsCount ?? 0}`;
+    if (!d.engines?.edgeStats?.ready) throw new Error("edgeStats.ready is not true");
+    if ((d.mcpToolsCount ?? 0) < 26) throw new Error(`Expected >= 26 MCP tools, got ${d.mcpToolsCount}`);
+    const summary = summarizeEngineHealth(d);
+    if (summary.totalCount !== 9) throw new Error(`Expected 9 engines, got ${summary.totalCount}`);
+    if (!summary.allHealthy) {
+      const bad = summary.engines.filter((e) => e.status !== "ok").map((e) => `${e.key}:${e.detail}`).join(", ");
+      throw new Error(`Expected 9/9 healthy, got ${summary.healthyCount}/${summary.totalCount} (${bad})`);
+    }
+    const degraded = summarizeEngineHealth({
+      ...d,
+      engines: {
+        ...d.engines,
+        edgeStats: { ...d.engines.edgeStats, ready: false },
+        executionRelay: { ...d.engines.executionRelay, killSwitchOn: true },
+      },
+    });
+    if (degraded.healthyCount !== 7 || degraded.allHealthy) {
+      throw new Error(`Expected degraded summary 7/9, got ${degraded.healthyCount}/${degraded.totalCount}`);
+    }
+    return `engines=${summary.healthyCount}/${summary.totalCount} tpm=${summary.tpmUsed}/${summary.tpmLimit} mcpTools=${summary.mcpToolsCount} degradedCheck=7/9`;
   });
 
   // 7. Prop Firm Risk & Monte Carlo

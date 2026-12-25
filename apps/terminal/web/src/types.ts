@@ -395,3 +395,29 @@ export interface LiveInsightView {
   audioWavBase64?: string;
   triggeredAgentAction?: string;
 }
+
+export interface SystemDiagnosticsView {
+  ok: boolean;
+  timestamp: string;
+  uptimeSec: number;
+  mcpToolsCount: number;
+  engines: {
+    velaMarket: { ok: boolean; activeSymbol: string; timeframe: string; source: string };
+    pineTs: { ok: boolean; strategiesCount: number; liveScannerEnabled: boolean };
+    edgeStats: { ready: boolean; error: string | null; presetCount: number; symbols: string[] };
+    whaleOptions: { ok: boolean; eventsCount: number };
+    marketTrackers: { ok: boolean };
+    propRiskGate: { ok: boolean; dailyHeadroom: number; maxHeadroom: number };
+    executionRelay: { ok: boolean; venue: string; killSwitchOn: boolean; equity: number };
+    tradeJournal: { ok: boolean; totalTrades: number; edgeScore: number | null };
+    geminiLive: {
+      ok: boolean;
+      connected: boolean;
+      model: string;
+      transport: string;
+      tpmUsed: number;
+      tpmLimit: number;
+      tpmUtilizationPct: number;
+    };
+  };
+}

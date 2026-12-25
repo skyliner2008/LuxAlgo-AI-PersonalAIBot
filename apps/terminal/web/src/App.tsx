@@ -24,9 +24,11 @@ import { IntelligenceTab } from "./components/IntelligenceTab";
 import { JournalTab } from "./components/JournalTab";
 import { RiskTab } from "./components/RiskTab";
 import { TerminalTab } from "./components/TerminalTab";
+import { SystemDiagnosticsModal } from "./components/SystemDiagnosticsModal";
 import { TradingViewSearchModal } from "./components/TradingViewSearchModal";
+import { summarizeEngineHealth } from "./diagnostics";
 import { useI18n } from "./i18n";
-import type { GlobalAppState, WorkspaceTab } from "./types";
+import type { GlobalAppState, SystemDiagnosticsView, WorkspaceTab } from "./types";
 
 interface ToastItem {
   id: string;
@@ -40,6 +42,10 @@ export function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [latestTick, setLatestTick] = useState<PriceTick | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -73,9 +79,30 @@ export function App() {
     }, 250);
   }, [refreshState]);
 
+  const refreshDiagnostics = useCallback(async () => {
+    setDiagnosticsLoading(true);
+    try {
+      const data = await api.getSystemDiagnostics();
+      setDiagnostics(data);
+      setDiagnosticsError(null);
+    } catch (e) {
+      setDiagnosticsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshState();
   }, [refreshState]);
+
+  useEffect(() => {
+    void refreshDiagnostics();
+    const timer = setInterval(() => {
+      void refreshDiagnostics();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [refreshDiagnostics]);
 
   // Unified Real-Time WebSocket (/ws)
   useEffect(() => {
@@ -221,6 +248,8 @@ export function App() {
       ? latestTick.change24hPct
       : (state.market.ticks.find((t) => t.symbol === activeSymbol)?.change24hPct ?? 0);
   const killOn = state.execution.status.killSwitch.on;
+  const diagSummary = diagnostics ? summarizeEngineHealth(diagnostics) : null;
+  const healthOk = wsConnected && (diagSummary ? diagSummary.allHealthy : true);
   const modeSymbols = state.market.symbols.filter((s) => s.feedMode === state.market.feedMode);
 
   const navItems: Array<{
@@ -459,14 +488,36 @@ export function App() {
             </button>
           </div>
 
-          <span
-            title={wsConnected ? t("hud.wsConnected") : t("hud.wsReconnecting")}
-            className={`flex items-center gap-1 rounded px-1 py-1 font-mono text-[10px] ${
-              wsConnected ? "text-emerald-400" : "text-amber-400"
+          <button
+            type="button"
+            onClick={() => {
+              setDiagnosticsOpen(true);
+              void refreshDiagnostics();
+            }}
+            aria-label={t("diag.pillTooltip")}
+            title={
+              diagSummary
+                ? `${wsConnected ? t("hud.wsConnected") : t("hud.wsReconnecting")} · ${diagSummary.healthyCount}/${diagSummary.totalCount} Engines · ${Math.round(diagSummary.tpmUsed)}/${diagSummary.tpmLimit} TPM · ${diagSummary.mcpToolsCount} MCP`
+                : wsConnected
+                  ? t("hud.wsConnected")
+                  : t("hud.wsReconnecting")
+            }
+            className={`flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 font-mono text-[10px] font-semibold transition ${
+              healthOk
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
             }`}
           >
-            <Activity className="h-3 w-3" />
-          </span>
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${healthOk ? "bg-emerald-400" : "bg-amber-400"}`}
+            />
+            <Activity className="h-3 w-3 shrink-0" />
+            {diagSummary && (
+              <span className="hidden tabular-nums xl:inline">
+                {diagSummary.healthyCount}/{diagSummary.totalCount}
+              </span>
+            )}
+          </button>
 
           <button
             onClick={() => setAiDrawerOpen((v) => !v)}
@@ -570,6 +621,18 @@ export function App() {
             setActiveTab("terminal");
             void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
           }}
+        />
+      )}
+
+      {/* Global Live System Diagnostics Modal */}
+      {diagnosticsOpen && (
+        <SystemDiagnosticsModal
+          diagnostics={diagnostics}
+          loading={diagnosticsLoading}
+          error={diagnosticsError}
+          wsConnected={wsConnected}
+          onRefresh={() => void refreshDiagnostics()}
+          onClose={() => setDiagnosticsOpen(false)}
         />
       )}
 

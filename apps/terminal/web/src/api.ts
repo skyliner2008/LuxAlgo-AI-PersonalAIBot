@@ -370,6 +370,9 @@ export const api = {
   runChaosTests: () =>
     requestJson<import("./types").ChaosSuiteReportView>("/api/system/chaos-test", { method: "POST" }),
 
+  getSystemDiagnostics: () =>
+    requestJson<import("./types").SystemDiagnosticsView>("/api/system/diagnostics"),
+
   // ── TradingView Live Search, Technical Analysis, Screener & Alert Webhook
   searchTradingView: (q: string, market: string = "all", limit = 15) =>
     requestJson<{ ok: boolean; results: import("./types").TradingViewQuoteView[] }>(
