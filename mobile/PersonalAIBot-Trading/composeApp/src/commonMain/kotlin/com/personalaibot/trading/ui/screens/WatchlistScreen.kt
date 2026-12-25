@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
@@ -483,6 +484,160 @@ fun WatchlistScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = if (selected) VelaColors.AccentCyan else VelaColors.TextMuted,
                         )
+                    }
+                }
+            }
+        }
+
+        // Market Breadth & Top Movers Summary Strip (zero extra API calls)
+        if (filteredItems.isNotEmpty()) {
+            val breadth = remember(filteredItems, nowUtcMs) {
+                WatchlistMoversHelper.summarize(filteredItems, nowUtcMs)
+            }
+            if (breadth.total > 0) {
+                val openLabel = when (state.lang) {
+                    AppLang.TH -> "เปิด"
+                    AppLang.EN -> "Open"
+                    AppLang.ZH -> "开市"
+                    AppLang.VI -> "Mở"
+                    AppLang.ID -> "Buka"
+                }
+                val adLabel = when (state.lang) {
+                    AppLang.TH -> "ขึ้น/ลง"
+                    AppLang.EN -> "A/D"
+                    AppLang.ZH -> "涨跌比"
+                    AppLang.VI -> "A/D"
+                    AppLang.ID -> "A/D"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "▲ ${breadth.advancers}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.BullBright,
+                            )
+                            Text(
+                                text = "▼ ${breadth.decliners}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.BearBright,
+                            )
+                            Text(
+                                text = "$adLabel ${WatchlistMoversHelper.formatRatio(breadth)}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.AccentCyan,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(VelaColors.BorderSubtle),
+                    ) {
+                        if (breadth.advancers > 0) {
+                            Box(modifier = Modifier.weight(breadth.advancers.toFloat()).height(3.dp).background(VelaColors.BullBright))
+                        }
+                        if (breadth.flat > 0) {
+                            Box(modifier = Modifier.weight(breadth.flat.toFloat()).height(3.dp).background(VelaColors.TextMuted.copy(alpha = 0.5f)))
+                        }
+                        if (breadth.decliners > 0) {
+                            Box(modifier = Modifier.weight(breadth.decliners.toFloat()).height(3.dp).background(VelaColors.BearBright))
+                        }
+                    }
+                    if (breadth.topGainer != null || breadth.topLoser != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            breadth.topGainer?.let { g ->
+                                val item = filteredItems.firstOrNull { it.symbol == g.symbol }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(VelaColors.BullBright.copy(alpha = 0.10f))
+                                        .clickable(enabled = item != null) { item?.let(onOpenSymbol) }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = g.displayTitle.take(10),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = VelaColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = WatchlistMoversHelper.formatSignedPct(g.changePct),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.BullBright,
+                                    )
+                                }
+                            }
+                            breadth.topLoser?.let { l ->
+                                val item = filteredItems.firstOrNull { it.symbol == l.symbol }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(VelaColors.BearBright.copy(alpha = 0.10f))
+                                        .clickable(enabled = item != null) { item?.let(onOpenSymbol) }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = l.displayTitle.take(10),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = VelaColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = WatchlistMoversHelper.formatSignedPct(l.changePct),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.BearBright,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
