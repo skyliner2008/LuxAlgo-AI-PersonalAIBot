@@ -140,6 +140,9 @@ export const TRANSLATIONS = {
     "term.atr.appliedToast": "Applied ATR sizing to ticket:",
     "term.atr.blocked": "Blocked",
     "term.atr.rejected": "Order rejected",
+    "term.recent.label": "Recent",
+    "term.recent.pin": "Pin symbol",
+    "term.recent.unpin": "Unpin symbol",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -753,6 +756,9 @@ export const TRANSLATIONS = {
     "term.atr.appliedToast": "นำขนาด ATR ใส่ตั๋วแล้ว:",
     "term.atr.blocked": "ถูกบล็อก",
     "term.atr.rejected": "คำสั่งถูกปฏิเสธ",
+    "term.recent.label": "ล่าสุด",
+    "term.recent.pin": "ปักหมุดสัญลักษณ์",
+    "term.recent.unpin": "เลิกปักหมุด",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",

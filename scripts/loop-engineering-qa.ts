@@ -58,6 +58,14 @@ import {
   summarizeMtfConfluence,
 } from "../apps/terminal/web/src/mtfAnalysis.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
+import {
+  DEFAULT_RECENT_SYMBOLS,
+  inferFeedMode,
+  parseStoredRecentSymbols,
+  pushRecentSymbol,
+  shortSymbolLabel,
+  togglePinRecentSymbol,
+} from "../apps/terminal/web/src/recentSymbols.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
@@ -1754,6 +1762,33 @@ async function main() {
       throw new Error(`Unexpected PulseUX results: ${JSON.stringify({ counts, syms, filtered, fn })}`);
     }
     return `counts=3(1/1/1) syms=2 fx5dp=1.07093 md=ok file=${fn}`;
+  });
+
+  await check("RecentUX", "Terminal Recent Symbols Persistence, Pin & Cap", async () => {
+    const seed = parseStoredRecentSymbols("{bad-json");
+    if (seed.length !== DEFAULT_RECENT_SYMBOLS.length) {
+      throw new Error(`Expected fallback defaults on corrupt storage: ${JSON.stringify(seed)}`);
+    }
+    let list = pushRecentSymbol(seed, { symbol: "SET:PTT", feedMode: "tradingview" });
+    list = togglePinRecentSymbol(list, "OANDA:XAUUSD");
+    list = pushRecentSymbol(list, { symbol: "SOLUSDT", feedMode: "crypto-live" });
+    list = pushRecentSymbol(list, { symbol: "AAPL", feedMode: "tradingview" });
+    list = pushRecentSymbol(list, { symbol: "ETHUSDT", feedMode: "crypto-live" });
+    if (
+      list.length !== 6 ||
+      list[0]?.symbol !== "OANDA:XAUUSD" ||
+      !list[0]?.pinned ||
+      shortSymbolLabel("FX:EURUSD") !== "EURUSD" ||
+      inferFeedMode("BTCUSDT") !== "crypto-live" ||
+      inferFeedMode("SET:PTT") !== "tradingview"
+    ) {
+      throw new Error(`Unexpected recent symbols state: ${JSON.stringify(list)}`);
+    }
+    const roundTrip = parseStoredRecentSymbols(JSON.stringify(list));
+    if (roundTrip.length !== 6 || !roundTrip[0]?.pinned || roundTrip[0].symbol !== "OANDA:XAUUSD") {
+      throw new Error(`Unexpected recent symbols round-trip: ${JSON.stringify(roundTrip)}`);
+    }
+    return `cap=6 pinnedFirst=OANDA:XAUUSD corruptFallback=ok short=EURUSD feedInfer=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

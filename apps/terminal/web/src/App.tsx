@@ -747,6 +747,9 @@ export function App() {
               onRefresh={refreshState}
               onToast={pushToast}
               onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}
+              onSelectSymbol={(symbol, feedMode) =>
+                handleSelectMarket({ symbol, ...(feedMode ? { feedMode } : {}) })
+              }
               onOpenAlerts={() => setAlertsOpen(true)}
               onQuickOrderOpenChange={setQuickOrderOpen}
             />

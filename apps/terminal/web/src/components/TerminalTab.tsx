@@ -16,13 +16,14 @@ import {
   Search,
   Send,
   ShieldAlert,
+  Star,
   TrendingDown,
   TrendingUp,
   X,
   XCircle,
 } from "lucide-react";
 import { nativeIndicatorDescriptors } from "@luxalgo/vela";
-import type { PriceTick, Timeframe } from "@luxalgo-ai/shared";
+import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import {
@@ -33,6 +34,14 @@ import {
   type MtfTrendState,
 } from "../mtfAnalysis";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
+import {
+  loadRecentSymbols,
+  pushRecentSymbol,
+  saveRecentSymbols,
+  shortSymbolLabel,
+  togglePinRecentSymbol,
+  type RecentSymbolEntry,
+} from "../recentSymbols";
 import type { GlobalAppState } from "../types";
 import { VelaChartView } from "./VelaChartView";
 
@@ -82,6 +91,7 @@ interface TerminalTabProps {
   onRefresh: () => Promise<void>;
   onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
   onSelectTimeframe: (tf: Timeframe) => Promise<void>;
+  onSelectSymbol?: (symbol: string, feedMode?: FeedMode) => Promise<void>;
   onOpenAlerts: () => void;
   onQuickOrderOpenChange?: (open: boolean) => void;
 }
@@ -92,6 +102,7 @@ export function TerminalTab({
   onRefresh,
   onToast,
   onSelectTimeframe,
+  onSelectSymbol,
   onOpenAlerts,
   onQuickOrderOpenChange,
 }: TerminalTabProps) {
@@ -250,7 +261,19 @@ export function TerminalTab({
   const [mtfLoading, setMtfLoading] = useState(false);
   const [mtfError, setMtfError] = useState(false);
   const [quickAtrOpen, setQuickAtrOpen] = useState(false);
+  const [recentSymbols, setRecentSymbols] = useState<RecentSymbolEntry[]>(() => loadRecentSymbols());
   const mtfLoadSeqRef = useRef(0);
+
+  useEffect(() => {
+    setRecentSymbols((prev) => {
+      const next = pushRecentSymbol(prev, {
+        symbol: activeSymbol,
+        feedMode: state.market.feedMode,
+      });
+      saveRecentSymbols(next);
+      return next;
+    });
+  }, [activeSymbol, state.market.feedMode]);
 
   useEffect(() => {
     onQuickOrderOpenChange?.(quickAtrOpen);
@@ -625,6 +648,54 @@ export function TerminalTab({
             </button>
           </div>
         </div>
+
+        {/* Recent / Pinned Symbols Quick-Switch Strip (localStorage, up to 6) */}
+        {recentSymbols.length > 0 && onSelectSymbol && (
+          <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/60 bg-[#080b12] px-3 py-1">
+            <span className="shrink-0 whitespace-nowrap font-mono text-[9.5px] font-semibold uppercase tracking-wider text-slate-500">
+              {t("term.recent.label")}
+            </span>
+            {recentSymbols.map((entry) => {
+              const isCurrent = entry.symbol.toUpperCase() === activeSymbol.toUpperCase();
+              return (
+                <div
+                  key={entry.symbol}
+                  className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] ring-1 transition ${
+                    isCurrent
+                      ? "bg-cyan-500/20 font-semibold text-cyan-200 ring-cyan-500/50"
+                      : "bg-slate-900/90 text-slate-300 ring-slate-800 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void onSelectSymbol(entry.symbol, entry.feedMode)}
+                    className="whitespace-nowrap"
+                    title={entry.symbol}
+                  >
+                    {shortSymbolLabel(entry.symbol)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecentSymbols((prev) => {
+                        const next = togglePinRecentSymbol(prev, entry.symbol);
+                        saveRecentSymbols(next);
+                        return next;
+                      });
+                    }}
+                    title={entry.pinned ? t("term.recent.unpin") : t("term.recent.pin")}
+                    aria-label={entry.pinned ? t("term.recent.unpin") : t("term.recent.pin")}
+                    className={`rounded transition ${
+                      entry.pinned ? "text-amber-400" : "text-slate-600 hover:text-slate-300"
+                    }`}
+                  >
+                    <Star className="h-2.5 w-2.5" fill={entry.pinned ? "currentColor" : "none"} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Vela WebGL2 Canvas */}
         <div className="relative min-h-0 flex-1">
