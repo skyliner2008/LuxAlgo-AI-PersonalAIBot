@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.indicators.CustomPineScript
 import com.personalaibot.trading.indicators.IndicatorDefinition
@@ -1373,7 +1374,18 @@ private fun QuickTradeTicketDialog(
     var slPct by remember { mutableStateOf(formatPrice(atrPreview.slPct, 2).replace(",", "")) }
     val manualNotional = notional.replace(",", "").toDoubleOrNull() ?: 0.0
     val manualSlPct = slPct.replace(",", "").toDoubleOrNull() ?: 0.0
-    val estRiskUsd = (manualNotional * (manualSlPct / 100.0)).coerceAtLeast(0.0)
+    val manualTpPct = tpPct.replace(",", "").toDoubleOrNull() ?: 0.0
+    val bracketPreview = remember(side, state.activePrice, manualNotional, manualSlPct, manualTpPct, state.riskHud.dailyHeadroom) {
+        ChartRrHelper.computeBracketPreview(
+            side = side,
+            entryPrice = state.activePrice,
+            notionalUsd = manualNotional,
+            slPct = manualSlPct,
+            tpPct = manualTpPct,
+            dailyHeadroom = state.riskHud.dailyHeadroom,
+        )
+    }
+    val estRiskUsd = bracketPreview.riskUsd
     val pxDecimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
 
     Dialog(onDismissRequest = onDismiss) {
@@ -1594,6 +1606,124 @@ private fun QuickTradeTicketDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                // ATR Bracket Stepper & R:R Preset Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(-0.5 to "SL -0.5A", 0.5 to "SL +0.5A").forEach { (delta, lbl) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.7.dp, VelaColors.BearRed.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val nextSl = ChartRrHelper.stepBracketPct(manualSlPct, atrPreview.atrPct, delta)
+                                    slPct = formatPrice(nextSl, 2).replace(",", "")
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Text(lbl, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = VelaColors.BearBright)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    listOf(1.5 to "1:1.5", 2.0 to "1:2", 3.0 to "1:3").forEach { (rr, lbl) ->
+                        val activeRr = bracketPreview.rrRatio != null && kotlin.math.abs(bracketPreview.rrRatio - rr) < 0.05
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (activeRr) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
+                                .border(0.7.dp, if (activeRr) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val nextTp = ChartRrHelper.applyRrPreset(manualSlPct, rr)
+                                    tpPct = formatPrice(nextTp, 2).replace(",", "")
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Text(lbl, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = if (activeRr) VelaColors.AccentCyan else VelaColors.TextSecondary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                // Live Risk-Reward & Projected Bracket Preview Badge
+                val rrColor = when (bracketPreview.quality) {
+                    RrQuality.STRONG -> VelaColors.BullBright
+                    RrQuality.BALANCED -> VelaColors.AccentCyan
+                    RrQuality.POOR -> VelaColors.WarnAmber
+                    RrQuality.INVALID -> VelaColors.BearBright
+                }
+                val rrTierText = when (bracketPreview.quality) {
+                    RrQuality.STRONG -> when (state.lang) {
+                        AppLang.TH -> "คุ้มค่า"
+                        AppLang.EN -> "Strong"
+                        AppLang.ZH -> "优质"
+                        AppLang.VI -> "Tốt"
+                        AppLang.ID -> "Kuat"
+                    }
+                    RrQuality.BALANCED -> when (state.lang) {
+                        AppLang.TH -> "สมดุล"
+                        AppLang.EN -> "Balanced"
+                        AppLang.ZH -> "均衡"
+                        AppLang.VI -> "Cân bằng"
+                        AppLang.ID -> "Seimbang"
+                    }
+                    RrQuality.POOR -> when (state.lang) {
+                        AppLang.TH -> "ต่ำ"
+                        AppLang.EN -> "Low R:R"
+                        AppLang.ZH -> "偏低"
+                        AppLang.VI -> "Thấp"
+                        AppLang.ID -> "Rendah"
+                    }
+                    RrQuality.INVALID -> when (state.lang) {
+                        AppLang.TH -> "ตั้งค่า SL/TP"
+                        AppLang.EN -> "Set SL/TP"
+                        AppLang.ZH -> "设置 SL/TP"
+                        AppLang.VI -> "Đặt SL/TP"
+                        AppLang.ID -> "Atur SL/TP"
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(rrColor.copy(alpha = 0.08f))
+                        .border(0.7.dp, rrColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "R:R ${ChartRrHelper.formatRrLabel(bracketPreview.rrRatio)} · $rrTierText",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = rrColor,
+                        )
+                        Text(
+                            text = "+$${formatPrice(bracketPreview.rewardUsd, 0)} / -$${formatPrice(bracketPreview.riskUsd, 0)}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.TextPrimary,
+                        )
+                    }
+                    if (bracketPreview.tpPrice > 0.0 && bracketPreview.slPrice > 0.0) {
+                        Text(
+                            text = "TP ${formatPrice(bracketPreview.tpPrice, pxDecimals)}  ·  SL ${formatPrice(bracketPreview.slPrice, pxDecimals)}",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1605,7 +1735,7 @@ private fun QuickTradeTicketDialog(
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (estRiskUsd > state.riskHud.dailyHeadroom) VelaColors.BearBright else VelaColors.TextPrimary,
+                        color = if (bracketPreview.exceedsHeadroom) VelaColors.BearBright else VelaColors.TextPrimary,
                     )
                     Text(
                         text = "Headroom $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
@@ -1617,12 +1747,10 @@ private fun QuickTradeTicketDialog(
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = {
-                        onSubmit(
-                            side,
-                            notional.toDoubleOrNull() ?: 2500.0,
-                            tpPct.toDoubleOrNull(),
-                            slPct.toDoubleOrNull(),
-                        )
+                        val cleanNotional = notional.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 2500.0
+                        val cleanTp = tpPct.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                        val cleanSl = slPct.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                        onSubmit(side, cleanNotional, cleanTp, cleanSl)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (side == "buy") VelaColors.BullGreen else VelaColors.BearRed,
