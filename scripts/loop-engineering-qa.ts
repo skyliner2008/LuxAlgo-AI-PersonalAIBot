@@ -54,6 +54,7 @@ import {
 } from "../apps/terminal/web/src/pineCompare.js";
 import { computeJournalStreaks } from "../apps/terminal/web/src/journalStreaks.js";
 import { summarizeAgentConfidence } from "../apps/terminal/web/src/agentConfidence.js";
+import { filterTrackers } from "../apps/terminal/web/src/trackersFilter.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2803,6 +2804,42 @@ async function main() {
       throw new Error(`Unexpected AgentConfUX result: ${JSON.stringify(sum)}`);
     }
     return `runs=3(1E/1H/1B) avg=${sum.avgConfidencePct.toFixed(1)}% hi=${sum.highConvictionCount} bias=1/1/1 blocks=2`;
+  });
+
+  await check("TrackersUX", "Market Trackers Multi-Token Filter & Source Counts", async () => {
+    const sample = {
+      congress: [
+        { ticker: "NVDA", side: "buy", member: { name: "Nancy Pelosi", party: "D", state: "CA" }, assetDescription: "Call options" },
+        { ticker: "AAPL", side: "sell", member: { name: "John Doe", party: "R", state: "TX" }, assetDescription: "Common stock" },
+      ],
+      insiders: [
+        { ticker: "NVDA", issuerName: "NVIDIA Corp", code: "P", insider: { name: "Jensen Huang", title: "CEO" } },
+      ],
+      contracts: [
+        { agency: "DoD", description: "AI compute cluster", recipient: { name: "Palantir", tickers: ["PLTR", "NVDA"] } },
+      ],
+      fed: [
+        { type: "speech", title: "Inflation outlook and rates", speaker: "Chair Powell", date: "2026-12-20" },
+      ],
+    };
+    const all = filterTrackers(sample);
+    const nvda = filterTrackers(sample, { query: "nvda" });
+    const pelosi = filterTrackers(sample, { query: "pelosi buy" });
+    const onlyContracts = filterTrackers(sample, { query: "nvda", source: "contracts" });
+    if (
+      all.counts.all !== 5 ||
+      nvda.counts.all !== 3 ||
+      nvda.counts.congress !== 1 ||
+      nvda.counts.insiders !== 1 ||
+      nvda.counts.contracts !== 1 ||
+      nvda.counts.fed !== 0 ||
+      pelosi.counts.all !== 1 ||
+      onlyContracts.totalVisible !== 1 ||
+      onlyContracts.congress.length !== 0
+    ) {
+      throw new Error(`Unexpected TrackersUX result: ${JSON.stringify({ all: all.counts, nvda: nvda.counts, pelosi: pelosi.counts, onlyContracts: onlyContracts.totalVisible })}`);
+    }
+    return `all=5 nvda=3(1C/1I/1K/0F) multiToken=1 scoped=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

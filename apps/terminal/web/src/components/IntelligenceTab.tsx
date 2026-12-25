@@ -45,6 +45,7 @@ import {
   type NetFlowSortMode,
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
+import { filterTrackers, type TrackerSourceFilter } from "../trackersFilter";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
 interface IntelligenceTabProps {
@@ -204,6 +205,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
 
   // Trackers controls
   const [searchQ, setSearchQ] = useState("");
+  const [trackerSource, setTrackerSource] = useState<TrackerSourceFilter>("all");
   const [searchResults, setSearchResults] = useState<unknown[] | null>(null);
   const [syncingGov, setSyncingGov] = useState(false);
 
@@ -273,6 +275,14 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const whaleNetFlowRows = data?.whale.netFlow ?? [];
   const sortedNetFlow = useMemo(() => sortWhaleNetFlow(whaleNetFlowRows, netFlowSort), [whaleNetFlowRows, netFlowSort]);
   const netFlowTotals = useMemo(() => summarizeWhaleNetFlow(whaleNetFlowRows), [whaleNetFlowRows]);
+  const filteredTrackers = useMemo(
+    () =>
+      filterTrackers(data?.trackers ?? {}, {
+        query: searchQ,
+        source: trackerSource,
+      }),
+    [data?.trackers, searchQ, trackerSource],
+  );
 
   const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
     const r = raw as {
@@ -1413,6 +1423,19 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   placeholder={t("intel.searchPlaceholder")}
                   className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
+                {searchQ.trim().length > 0 && (
+                  <button
+                    type="button"
+                    aria-label={t("intel.trk.clearSearch")}
+                    onClick={() => {
+                      setSearchQ("");
+                      setSearchResults(null);
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   onClick={() => void handleTrackerSearch()}
                   className="rounded bg-slate-800 px-3 py-1 text-xs text-slate-200 hover:bg-slate-700"
@@ -1428,6 +1451,45 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 <Database className="h-3.5 w-3.5" />
                 {syncingGov ? t("intel.syncingGov") : t("intel.syncGov")}
               </button>
+            </div>
+
+            {/* Source Filter Pills with Live Counts */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: t("intel.trk.all"), count: filteredTrackers.counts.all },
+                  { id: "congress", label: t("intel.trk.congress"), count: filteredTrackers.counts.congress },
+                  { id: "insiders", label: t("intel.trk.insiders"), count: filteredTrackers.counts.insiders },
+                  { id: "contracts", label: t("intel.trk.contracts"), count: filteredTrackers.counts.contracts },
+                  { id: "fed", label: t("intel.trk.fed"), count: filteredTrackers.counts.fed },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setTrackerSource(pill.id)}
+                  className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] transition ${
+                    trackerSource === pill.id
+                      ? "border-amber-500/60 bg-amber-500/15 font-bold text-amber-200"
+                      : "border-slate-800 bg-[#0d121c] text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  }`}
+                >
+                  {pill.label} ({pill.count})
+                </button>
+              ))}
+              {(trackerSource !== "all" || searchQ.trim().length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackerSource("all");
+                    setSearchQ("");
+                    setSearchResults(null);
+                  }}
+                  className="shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[10.5px] font-medium text-cyan-300 hover:bg-slate-800"
+                >
+                  {t("intel.trk.reset")}
+                </button>
+              )}
             </div>
 
             {searchResults && (
@@ -1468,12 +1530,15 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
             )}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Congressional PTR Disclosures */}
-              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.congressTitle")}</h3>
+              {(trackerSource === "all" || trackerSource === "congress") && (
+              <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "congress" ? "lg:col-span-2" : ""}`}>
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.congressTitle")} ({filteredTrackers.congress.length})
+                </h3>
                 <div className="space-y-2 text-xs">
-                  {(data.trackers.congress ?? []).length === 0 ? (
+                  {filteredTrackers.congress.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : data.trackers.congress.map((c) => (
+                  ) : filteredTrackers.congress.map((c) => (
                     <div key={c.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -1506,14 +1571,18 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   ))}
                 </div>
               </div>
+              )}
 
               {/* SEC Form 4 Insiders */}
-              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.insidersTitle")}</h3>
+              {(trackerSource === "all" || trackerSource === "insiders") && (
+              <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "insiders" ? "lg:col-span-2" : ""}`}>
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.insidersTitle")} ({filteredTrackers.insiders.length})
+                </h3>
                 <div className="space-y-2 text-xs">
-                  {(data.trackers.insiders ?? []).length === 0 ? (
+                  {filteredTrackers.insiders.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : data.trackers.insiders.map((ins) => (
+                  ) : filteredTrackers.insiders.map((ins) => (
                     <div key={ins.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -1539,14 +1608,18 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Federal Contracts */}
-              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.contractsTitle")}</h3>
+              {(trackerSource === "all" || trackerSource === "contracts") && (
+              <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "contracts" ? "lg:col-span-2" : ""}`}>
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.contractsTitle")} ({filteredTrackers.contracts.length})
+                </h3>
                 <div className="space-y-2 text-xs">
-                  {(data.trackers.contracts ?? []).length === 0 ? (
+                  {filteredTrackers.contracts.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : data.trackers.contracts.map((ct) => (
+                  ) : filteredTrackers.contracts.map((ct) => (
                     <div key={ct.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <span className="font-bold text-emerald-300">
@@ -1564,14 +1637,18 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Federal Reserve / FOMC Comms */}
-              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.fedTitle")}</h3>
+              {(trackerSource === "all" || trackerSource === "fed") && (
+              <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "fed" ? "lg:col-span-2" : ""}`}>
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.fedTitle")} ({filteredTrackers.fed.length})
+                </h3>
                 <div className="space-y-2 text-xs">
-                  {(data.trackers.fed ?? []).length === 0 ? (
+                  {filteredTrackers.fed.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : data.trackers.fed.map((f) => (
+                  ) : filteredTrackers.fed.map((f) => (
                     <div key={f.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between">
                         <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] uppercase text-indigo-300">
@@ -1592,6 +1669,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   ))}
                 </div>
               </div>
+              )}
             </div>
           </div>
         )}

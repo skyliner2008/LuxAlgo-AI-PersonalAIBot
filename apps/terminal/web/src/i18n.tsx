@@ -280,6 +280,13 @@ export const TRANSLATIONS = {
     "intel.netFlow.total": "Total",
     "intel.netFlow.empty": "No cross-market net-flow rows available.",
     "intel.netFlow.formula": "Net = Call Net − Put Net",
+    "intel.trk.all": "All",
+    "intel.trk.congress": "Congress",
+    "intel.trk.insiders": "Insiders",
+    "intel.trk.contracts": "Contracts",
+    "intel.trk.fed": "Fed",
+    "intel.trk.reset": "Reset",
+    "intel.trk.clearSearch": "Clear",
 
     // Risk Tab
     "risk.liveGateTitle": "Live Pre-Trade Hard Gate (RuleState)",
@@ -1165,6 +1172,13 @@ export const TRANSLATIONS = {
     "intel.netFlow.total": "รวม",
     "intel.netFlow.empty": "ยังไม่มีข้อมูลกระแสเงินสุทธิข้ามตลาด",
     "intel.netFlow.formula": "สุทธิ = คอลสุทธิ − พุตสุทธิ",
+    "intel.trk.all": "ทั้งหมด",
+    "intel.trk.congress": "สภาคองเกรส",
+    "intel.trk.insiders": "ผู้บริหาร",
+    "intel.trk.contracts": "สัญญารัฐ",
+    "intel.trk.fed": "เฟด",
+    "intel.trk.reset": "ล้างตัวกรอง",
+    "intel.trk.clearSearch": "ล้าง",
 
     // Risk Tab
     "risk.liveGateTitle": "ด่านตรวจความเสี่ยงก่อนส่งคำสั่งแบบเรียลไทม์ (RuleState)",
