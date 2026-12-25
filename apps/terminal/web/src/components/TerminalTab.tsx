@@ -29,6 +29,7 @@ import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
 import { formatDistancePct, summarizeChartAlerts } from "../chartAlertsHelper";
+import { evaluateCombinedExposure } from "../exposureGuard";
 import { useI18n } from "../i18n";
 import {
   HTF_TIMEFRAMES,
@@ -1397,6 +1398,66 @@ export function TerminalTab({
                   )}
                   {preview.exceedsNotionalCap && (
                     <div className="text-[9.5px] font-semibold text-amber-300">{t("term.preview.warnCap")}</div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {(() => {
+              const cap = !state.execution.guardrails.unlimitedPositionSize
+                ? state.execution.guardrails.maxPositionSize?.notional
+                : undefined;
+              const draftNotional = Number(notional) > 0 ? Number(notional) : Number(quantity) > 0 && livePrice > 0 ? Number(quantity) * livePrice : 0;
+              const draftRisk = useBracket && Number(slPct) > 0 ? draftNotional * (Number(slPct) / 100) : 0;
+              const exp = evaluateCombinedExposure({
+                positions: state.execution.positions,
+                symbol: activeSymbol,
+                side,
+                draftNotionalUsd: draftNotional,
+                draftRiskUsd: draftRisk,
+                notionalCapUsd: typeof cap === "number" ? cap : null,
+                dailyHeadroomUsd: state.risk.hud.dailyHeadroom,
+              });
+              if (exp.existingSymbolNotional <= 0 && exp.capUtilizationPct === null) return null;
+              const barPct = exp.capUtilizationPct !== null ? Math.min(100, exp.capUtilizationPct) : 0;
+              const barCls =
+                exp.severity === "blocked"
+                  ? "bg-rose-500"
+                  : exp.severity === "warning"
+                    ? "bg-amber-400"
+                    : "bg-cyan-400";
+              return (
+                <div className="space-y-1 rounded-md border border-slate-800 bg-[#090c12] p-2 font-mono text-[9.5px] tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-300">
+                      {t("term.exp.title")}
+                      {exp.isReducing && (
+                        <span className="ml-1 rounded bg-emerald-500/20 px-1 py-0.5 text-[8px] font-bold text-emerald-300">
+                          {t("term.exp.reducing")}
+                        </span>
+                      )}
+                    </span>
+                    <span className={exp.exceedsCap ? "font-bold text-rose-300" : "text-slate-400"}>
+                      {t("term.exp.existing")} ${Math.round(exp.existingSymbolNotional).toLocaleString()} → {t("term.exp.projected")} ${Math.round(exp.projectedSymbolNotional).toLocaleString()}
+                    </span>
+                  </div>
+                  {exp.capUtilizationPct !== null && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div className={`h-full transition-all ${barCls}`} style={{ width: `${barPct}%` }} />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 text-slate-500">
+                    <span>
+                      {exp.remainingCapUsd !== null ? `${t("term.exp.capLeft")}: $${Math.round(exp.remainingCapUsd).toLocaleString()}` : "—"}
+                    </span>
+                    {exp.capUtilizationPct !== null && (
+                      <span className={exp.exceedsCap ? "font-bold text-rose-300" : exp.severity === "warning" ? "text-amber-300" : "text-cyan-300"}>
+                        {exp.capUtilizationPct.toFixed(0)}% cap
+                      </span>
+                    )}
+                  </div>
+                  {exp.exceedsCap && (
+                    <div className="font-semibold text-rose-300">{t("term.exp.warnCombinedCap")}</div>
                   )}
                 </div>
               );

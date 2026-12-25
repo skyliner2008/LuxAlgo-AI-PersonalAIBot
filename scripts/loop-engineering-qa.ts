@@ -56,6 +56,7 @@ import { computeJournalStreaks } from "../apps/terminal/web/src/journalStreaks.j
 import { summarizeAgentConfidence } from "../apps/terminal/web/src/agentConfidence.js";
 import { filterTrackers } from "../apps/terminal/web/src/trackersFilter.js";
 import { buildVenueCapabilityMatrix } from "../apps/terminal/web/src/venueMatrix.js";
+import { evaluateCombinedExposure } from "../apps/terminal/web/src/exposureGuard.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2864,6 +2865,51 @@ async function main() {
       throw new Error(`Unexpected VenueMatrixUX result: ${JSON.stringify(m)}`);
     }
     return `venues=3 cfg=2/3 live=1 err=1 top=simulator(4/4)`;
+  });
+
+  await check("ExposureGuardUX", "Combined Position Exposure, Reduce-Only & Cap Guardrail", async () => {
+    const pos = [
+      { symbol: "BTCUSDT", quantity: 0.9, marketValue: 45000, currentPrice: 50000 },
+      { symbol: "FX:EURUSD", quantity: 10000, currentPrice: 1.07 },
+    ];
+    const addBlock = evaluateCombinedExposure({
+      positions: pos,
+      symbol: "BTCUSDT",
+      side: "buy",
+      draftNotionalUsd: 10000,
+      notionalCapUsd: 50000,
+      dailyHeadroomUsd: 5000,
+    });
+    const reduceOk = evaluateCombinedExposure({
+      positions: pos,
+      symbol: "BTCUSDT",
+      side: "sell",
+      draftNotionalUsd: 20000,
+      notionalCapUsd: 50000,
+      dailyHeadroomUsd: 100,
+    });
+    const warn = evaluateCombinedExposure({
+      positions: pos,
+      symbol: "EURUSD",
+      side: "buy",
+      draftNotionalUsd: 32000,
+      notionalCapUsd: 50000,
+    });
+    if (
+      addBlock.existingSymbolNotional !== 45000 ||
+      addBlock.projectedSymbolNotional !== 55000 ||
+      !addBlock.exceedsCap ||
+      addBlock.severity !== "blocked" ||
+      addBlock.remainingCapUsd !== 5000 ||
+      !reduceOk.isReducing ||
+      reduceOk.exceedsCap ||
+      reduceOk.projectedSymbolNotional !== 25000 ||
+      warn.existingSymbolNotional !== 10700 ||
+      warn.severity !== "warning"
+    ) {
+      throw new Error(`Unexpected ExposureGuardUX result: ${JSON.stringify({ addBlock, reduceOk, warn })}`);
+    }
+    return `add=$45K+$10K->$55K(blocked) reduce=$25K(ok) fxMatch=85%(warn)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
