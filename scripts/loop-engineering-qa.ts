@@ -37,6 +37,12 @@ import {
   summarizeRunDurationMs,
 } from "../apps/terminal/web/src/agentTrace.js";
 import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
+import {
+  NOTIONAL_PRESETS,
+  formatPresetLabel,
+  isGuardrailDraftDirty,
+  parseGuardrailDraft,
+} from "../apps/terminal/web/src/guardrailValidation.js";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
 import {
   classifyMtfTrend,
@@ -1627,6 +1633,52 @@ async function main() {
       throw new Error(`Unexpected ATR preview: ${JSON.stringify({ atrPreview, cappedPreview, fxPreview })}`);
     }
     return `bull3of4=ok mixed=ok atr=${atrPreview.atr14.toFixed(4)} rr=1:${atrPreview.riskReward.toFixed(1)} cap=$${cappedPreview.notionalUsd} fx5dp=ok`;
+  });
+
+  await check("GuardrailUX", "Execution Guardrail Validator, Bounds & Quick Presets", async () => {
+    const base = {
+      maxOrdersPerDay: "100",
+      maxDailyLoss: "5000",
+      maxPosNotional: "25000",
+      dedupeWindowSec: "15",
+      cooldownSec: "5",
+    };
+    const ok = parseGuardrailDraft(base, 100_000);
+    if (!ok.valid || !ok.parsed || ok.warnings.length !== 0 || ok.parsed.maxPositionNotional !== 25_000) {
+      throw new Error(`Expected valid guardrail draft: ${JSON.stringify(ok)}`);
+    }
+    if (isGuardrailDraftDirty({ ...base, maxDailyLoss: "5000.00" }, base)) {
+      throw new Error("Numeric equivalent draft should not be dirty");
+    }
+    if (!isGuardrailDraftDirty({ ...base, maxPosNotional: "10000" }, base)) {
+      throw new Error("Changed notional should be dirty");
+    }
+    const bad = parseGuardrailDraft({
+      maxOrdersPerDay: "10.5",
+      maxDailyLoss: "-50",
+      maxPosNotional: " ",
+      dedupeWindowSec: "999",
+      cooldownSec: "NaN",
+    });
+    if (
+      bad.valid ||
+      bad.errors.maxOrdersPerDay !== "intOnly" ||
+      bad.errors.maxDailyLoss !== "dailyLossRange" ||
+      bad.errors.maxPosNotional !== "notionalRange" ||
+      bad.errors.dedupeWindowSec !== "dedupeRange" ||
+      bad.errors.cooldownSec !== "cooldownRange"
+    ) {
+      throw new Error(`Unexpected guardrail errors: ${JSON.stringify(bad)}`);
+    }
+    const highLoss = parseGuardrailDraft({ ...base, maxDailyLoss: "60000" }, 100_000);
+    if (!highLoss.valid || !highLoss.warnings.includes("highDailyLoss")) {
+      throw new Error(`Expected highDailyLoss soft warning: ${JSON.stringify(highLoss)}`);
+    }
+    const presetLabels = NOTIONAL_PRESETS.map(formatPresetLabel).join("/");
+    if (presetLabels !== "$5K/$10K/$25K/$50K") {
+      throw new Error(`Unexpected notional preset labels: ${presetLabels}`);
+    }
+    return `valid=ok dirtyEq=ok errors=5/5 warn=highDailyLoss presets=${presetLabels}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
