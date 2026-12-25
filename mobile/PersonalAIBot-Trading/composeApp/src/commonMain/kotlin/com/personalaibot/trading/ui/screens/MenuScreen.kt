@@ -1784,6 +1784,7 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
     val netColor = if (j.netPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    var selectedSymbolFilter by remember { mutableStateOf<String?>(null) }
 
     val curve = remember(j.recentClosedTrades, j.netPnl) {
         JournalEquityHelper.buildEquityCurve(
@@ -1791,6 +1792,18 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
             initialCapital = 100_000.0,
             currentNetPnl = j.netPnl,
         )
+    }
+    val symbolRows = remember(j.recentClosedTrades) {
+        JournalAnalyticsHelper.computeSymbolBreakdown(j.recentClosedTrades)
+    }
+    val detailSummary = remember(j.recentClosedTrades) {
+        JournalAnalyticsHelper.computeDetailSummary(j.recentClosedTrades)
+    }
+    val maxAbsSymPnl = remember(symbolRows) {
+        symbolRows.maxOfOrNull { kotlin.math.abs(it.netPnl) }?.coerceAtLeast(1.0) ?: 1.0
+    }
+    val visibleTrades = remember(j.recentClosedTrades, selectedSymbolFilter) {
+        JournalAnalyticsHelper.filterTradesBySymbol(j.recentClosedTrades, selectedSymbolFilter)
     }
 
     LaunchedEffect(copied) {
@@ -1898,6 +1911,144 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     title = strings.journalEquityCurveTitle,
                     emptyLabel = strings.journalEmptyHistory,
                 )
+                if (j.recentClosedTrades.isNotEmpty()) {
+                    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (state.lang) {
+                        AppLang.TH -> th
+                        AppLang.EN -> en
+                        AppLang.ZH -> zh
+                        AppLang.VI -> vi
+                        AppLang.ID -> id
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MemoryStatPill(
+                            label = t5("คาดหวัง/ไม้", "Expectancy", "单笔期望", "Kỳ vọng", "Ekspektasi"),
+                            value = formatSignedMoney(detailSummary.expectancyUsd),
+                            color = if (detailSummary.expectancyUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MemoryStatPill(
+                            label = t5("เฉลี่ยกำไร", "Avg Win", "均盈", "TB lãi", "Avg Profit"),
+                            value = "+$${formatPrice(detailSummary.avgWinUsd, 0)}",
+                            color = VelaColors.BullBright,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MemoryStatPill(
+                            label = t5("เฉลี่ยขาดทุน", "Avg Loss", "均亏", "TB lỗ", "Avg Rugi"),
+                            value = "-$${formatPrice(detailSummary.avgLossUsd, 0)}",
+                            color = VelaColors.BearBright,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        text = "TP ${detailSummary.tpHits} · SL ${detailSummary.slHits} · MAN ${detailSummary.manualExits}  ·  ${t5("ค่าธรรมเนียม", "Fees", "手续费", "Phí", "Biaya")} $${formatPrice(detailSummary.totalFeesUsd, 2)}",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextMuted,
+                    )
+                    if (symbolRows.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${t5("แยกตามสัญลักษณ์", "By Symbol", "按品种统计", "Theo mã", "Per Simbol")} (${symbolRows.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VelaColors.AccentCyan,
+                            )
+                            if (selectedSymbolFilter != null) {
+                                Text(
+                                    text = "${t5("ล้าง", "Clear", "清除", "Xóa", "Reset")} ($selectedSymbolFilter)",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = VelaColors.WarnAmber,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { selectedSymbolFilter = null }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            symbolRows.forEach { row ->
+                                val isActive = selectedSymbolFilter == row.symbol
+                                val barFrac = (kotlin.math.abs(row.netPnl) / maxAbsSymPnl).toFloat().coerceIn(0.05f, 1f)
+                                val rowColor = if (row.netPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                                val pfLabel = when {
+                                    row.profitFactorInfinite -> "∞"
+                                    row.profitFactor != null -> formatPrice(row.profitFactor, 2)
+                                    else -> "—"
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isActive) VelaColors.AccentCyan.copy(alpha = 0.1f) else VelaColors.SurfaceElevated)
+                                        .border(
+                                            0.7.dp,
+                                            if (isActive) VelaColors.AccentCyan else VelaColors.BorderSubtle,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { selectedSymbolFilter = if (isActive) null else row.symbol }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${row.symbol}  ·  ${row.trades} (${row.wins}/${row.losses}/${row.breakevens})",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.TextPrimary,
+                                        )
+                                        Text(
+                                            text = formatSignedMoney(row.netPnl),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = rowColor,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(VelaColors.SurfaceCard),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(barFrac)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(rowColor),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "WR ${formatPrice(row.winRatePct, 0)}% · PF $pfLabel",
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.TextMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Closed: ${j.closedTrades} / ${j.totalTrades}", fontSize = 12.sp, color = VelaColors.TextPrimary)
                     Text(
@@ -1915,7 +2066,7 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "${strings.journalHistoryTitle} (${j.recentClosedTrades.size})",
+                        "${strings.journalHistoryTitle} (${visibleTrades.size})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = VelaColors.TextPrimary,
@@ -1986,7 +2137,7 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                         }
                     }
                 }
-                if (j.recentClosedTrades.isEmpty()) {
+                if (visibleTrades.isEmpty()) {
                     Text(
                         strings.journalEmptyHistory,
                         fontSize = 11.5.sp,
@@ -1994,7 +2145,7 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 } else {
-                    j.recentClosedTrades.forEach { tr ->
+                    visibleTrades.forEach { tr ->
                         val isLong = !tr.side.equals("short", ignoreCase = true)
                         val sideColor = if (isLong) VelaColors.BullBright else VelaColors.BearBright
                         val pnlColor = if (tr.netPnlUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright
