@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
+import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
@@ -256,7 +257,44 @@ async function main() {
     if (typeof r.barsEvaluated !== "number" || r.barsEvaluated <= 0) {
       throw new Error(`Expected SMC barsEvaluated > 0, got ${String(r.barsEvaluated)}`);
     }
-    return `bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0} tables=${r.tables?.length ?? 0}`;
+    const latencyMs = r.durationMs ?? -1;
+    if (latencyMs <= 0 || latencyMs > 25_000) {
+      throw new Error(`SMC V15.6 latency guard tripped: durationMs=${latencyMs} (budget <=25000ms)`);
+    }
+    return `bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} ms=${latencyMs} (<=25s) plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0} tables=${r.tables?.length ?? 0}`;
+  });
+
+  await check("PineTS", "Result Cache, Singleflight & Bar-Fingerprint Invalidation", async () => {
+    const bus = new KernelEventBus();
+    const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+    const bars = Array.from({ length: 120 }, (_, i) => ({
+      time: 1_700_000_000_000 + i * 900_000,
+      open: 100 + i * 0.2,
+      high: 101 + i * 0.2,
+      low: 99 + i * 0.2,
+      close: 100.5 + i * 0.2,
+      volume: 1000 + i,
+    }));
+    const tCold0 = performance.now();
+    const [p1, p2] = await Promise.all([
+      eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars }),
+      eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars }),
+    ]);
+    const coldMs = performance.now() - tCold0;
+    const tWarm0 = performance.now();
+    const p3 = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars });
+    const warmMs = performance.now() - tWarm0;
+    if (p1.plots.length !== p2.plots.length || p1.plots.length !== p3.plots.length) {
+      throw new Error("Cached/singleflight PineTS plot count mismatch");
+    }
+    const mutatedBars = bars.map((b, idx) => (idx === bars.length - 1 ? { ...b, close: b.close + 25 } : b));
+    const p4 = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars: mutatedBars });
+    const p3Last = p3.plots[0]?.data?.at(-1)?.value;
+    const p4Last = p4.plots[0]?.data?.at(-1)?.value;
+    if (p3Last === p4Last) {
+      throw new Error(`Expected bar-mutation to invalidate PineTS cache, got identical last plot=${p3Last}`);
+    }
+    return `cold=${coldMs.toFixed(1)}ms warm=${warmMs.toFixed(2)}ms singleflight=ok invalidatedOnTick=ok`;
   });
 
   await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {

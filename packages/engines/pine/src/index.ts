@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { Indicator, PineTS } from "pinets";
@@ -207,12 +208,54 @@ export interface PineEngineOptions {
   bus: KernelEventBus;
 }
 
+const MAX_COMPACT_CACHE_ENTRIES = 16;
+const HEAVY_SOURCE_THRESHOLD_BYTES = 100_000;
+const RESULT_CACHE_TTL_MS = 20_000;
+const MAX_RESULT_CACHE_ENTRIES = 6;
+const compactedSourceCache = new Map<string, string>();
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function getCompactedPineSource(source: string): { prepared: string; sourceHash: string } {
+  const sourceHash = sha256Hex(source);
+  if (source.length < 200_000) {
+    return { prepared: source, sourceHash };
+  }
+  const cached = compactedSourceCache.get(sourceHash);
+  if (cached !== undefined) {
+    return { prepared: cached, sourceHash };
+  }
+  const prepared = compactLargePineSource(source);
+  if (compactedSourceCache.size >= MAX_COMPACT_CACHE_ENTRIES) {
+    const oldest = compactedSourceCache.keys().next().value;
+    if (oldest !== undefined) compactedSourceCache.delete(oldest);
+  }
+  compactedSourceCache.set(sourceHash, prepared);
+  return { prepared, sourceHash };
+}
+
+function fingerprintBars(bars: MarketBar[]): string {
+  const h = createHash("sha256");
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i]!;
+    h.update(`${b.time},${b.open},${b.high},${b.low},${b.close},${b.volume};`);
+  }
+  return h.digest("hex");
+}
+
 export class PineEngineService {
   private readonly strategiesDir: string;
   private readonly bus: KernelEventBus;
   private readonly strategies = new Map<string, PineStrategyFile>();
   private lastResult: PineRunResult | null = null;
   private liveScannerEnabled = true;
+  // Serialize heavy (>100KB) PineTS runs because SMC V15.6 retains ~1.04GB V8 heap per active ctx;
+  // concurrent heavy runs risk hitting Node's ~2GB default heap limit and OOM-crashing the server.
+  private heavyRunChain: Promise<void> = Promise.resolve();
+  private readonly inFlightRuns = new Map<string, Promise<PineRunResult>>();
+  private readonly resultCache = new Map<string, { expiresAt: number; result: PineRunResult }>();
 
   constructor(options: PineEngineOptions) {
     this.strategiesDir = options.strategiesDir;
@@ -288,6 +331,15 @@ export class PineEngineService {
     return this.lastResult;
   }
 
+  private withHeavyRunLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.heavyRunChain.then(fn, fn);
+    this.heavyRunChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   async run(params: {
     strategyId?: string;
     source?: string;
@@ -295,8 +347,8 @@ export class PineEngineService {
     timeframe: Timeframe;
     bars: MarketBar[];
     alertMode?: "all" | "realtime";
+    skipCache?: boolean;
   }): Promise<PineRunResult> {
-    const started = performance.now();
     const strategyId = params.strategyId ?? "custom";
     const source = params.source ?? this.strategies.get(strategyId)?.source;
     if (!source) {
@@ -306,30 +358,90 @@ export class PineEngineService {
       throw new Error("Need at least 5 bars to evaluate Pine Script.");
     }
 
-    const tfMs = timeframeToMs(params.timeframe);
-    const klines = params.bars.map((b) => ({
-      openTime: b.time,
-      closeTime: b.time + tfMs - 1,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-      volume: b.volume,
-    }));
+    const alertMode = params.alertMode ?? "all";
+    const { prepared: preparedSource, sourceHash } = getCompactedPineSource(source);
+    const cacheKey = sha256Hex(
+      `${strategyId}|${sourceHash}|${params.symbol.toUpperCase()}|${params.timeframe}|${alertMode}|${params.bars.length}|${fingerprintBars(params.bars)}`,
+    );
 
-    const pine = new PineTS(klines, params.symbol, timeframeToPine(params.timeframe));
-    pine.setMaxLoops(15_000_000);
-    pine.setExecutionTimeout(45_000);
-    pine.setAlertMode(params.alertMode ?? "all");
+    if (!params.skipCache) {
+      const hit = this.resultCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        this.lastResult = hit.result;
+        return { ...hit.result };
+      }
+      if (hit) this.resultCache.delete(cacheKey);
+      const pending = this.inFlightRuns.get(cacheKey);
+      if (pending) {
+        return pending.then((r) => ({ ...r }));
+      }
+    }
 
-    const preparedSource = compactLargePineSource(source);
-    const indicator = new Indicator(preparedSource);
-    const ctx = (await pine.run(indicator)) as unknown as {
+    const isHeavy = source.length >= HEAVY_SOURCE_THRESHOLD_BYTES;
+    const execute = async (): Promise<PineRunResult> => {
+      const started = performance.now();
+      const tfMs = timeframeToMs(params.timeframe);
+      const klines = params.bars.map((b) => ({
+        openTime: b.time,
+        closeTime: b.time + tfMs - 1,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+      }));
+
+      const pine = new PineTS(klines, params.symbol, timeframeToPine(params.timeframe));
+      pine.setMaxLoops(15_000_000);
+      pine.setExecutionTimeout(45_000);
+      pine.setAlertMode(alertMode);
+
+      const indicator = new Indicator(preparedSource);
+      const ctx = (await pine.run(indicator)) as unknown as {
+        plots?: Record<string, RawPlotEntry>;
+        alerts?: RawAlertEvent[];
+        strategy?: RawStrategyState;
+        warnings?: Array<{ message: string; bar?: number }>;
+      };
+      return this.mapRunOutput(strategyId, params, ctx, started);
+    };
+
+    const promise = (isHeavy ? this.withHeavyRunLock(execute) : execute()).then((result) => {
+      if (this.resultCache.size >= MAX_RESULT_CACHE_ENTRIES) {
+        const oldest = this.resultCache.keys().next().value;
+        if (oldest !== undefined) this.resultCache.delete(oldest);
+      }
+      this.resultCache.set(cacheKey, { expiresAt: Date.now() + RESULT_CACHE_TTL_MS, result });
+      this.lastResult = result;
+      return { ...result };
+    });
+
+    if (!params.skipCache) {
+      this.inFlightRuns.set(cacheKey, promise);
+      promise.finally(() => {
+        if (this.inFlightRuns.get(cacheKey) === promise) {
+          this.inFlightRuns.delete(cacheKey);
+        }
+      });
+    }
+    return promise;
+  }
+
+  private mapRunOutput(
+    strategyId: string,
+    params: {
+      symbol: string;
+      timeframe: Timeframe;
+      bars: MarketBar[];
+    },
+    ctx: {
       plots?: Record<string, RawPlotEntry>;
       alerts?: RawAlertEvent[];
       strategy?: RawStrategyState;
       warnings?: Array<{ message: string; bar?: number }>;
-    };
+    },
+    started: number,
+  ): PineRunResult {
 
     const plots: PinePlotSeries[] = [];
     if (ctx.plots) {
