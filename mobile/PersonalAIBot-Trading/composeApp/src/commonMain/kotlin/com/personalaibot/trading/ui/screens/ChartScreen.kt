@@ -438,11 +438,38 @@ fun ChartScreen(
                         }
                     }
                 }
-                if (activeSymbolPositions.isNotEmpty() || symbolPositionLabel != null) {
+                val volSummary = remember(state.bars, state.activePrice) {
+                    ChartVolatilityHelper.classify(state.bars, state.activePrice)
+                }
+                if (activeSymbolPositions.isNotEmpty() || symbolPositionLabel != null || volSummary.valid) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        if (volSummary.valid) {
+                            val volColor = when (volSummary.regime) {
+                                VolatilityRegime.SPIKE -> VelaColors.BearBright
+                                VolatilityRegime.EXPANDING -> VelaColors.WarnAmber
+                                VolatilityRegime.CALM -> VelaColors.AccentCyan
+                                VolatilityRegime.NORMAL, VolatilityRegime.UNKNOWN -> VelaColors.TextSecondary
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(volColor.copy(alpha = 0.12f))
+                                    .border(0.6.dp, volColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            ) {
+                                Text(
+                                    text = "${ChartVolatilityHelper.formatAtrPct(volSummary)} ${ChartVolatilityHelper.regimeLabel(volSummary.regime, state.lang)}",
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = volColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         if (symbolPositionLabel != null) {
                             Text(
                                 text = symbolPositionLabel,
