@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../journalAnalytics";
 import { buildDailyPnlCalendar, filterTradesByUtcDay, formatShortUtcDay } from "../journalCalendar";
+import { computeJournalStreaks } from "../journalStreaks";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -101,6 +102,10 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
 
   const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
   const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
+  const streaks = useMemo(
+    () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
+    [j.trades, m.maxDrawdown],
+  );
   const symbolRows = useMemo(() => computeSymbolBreakdown(j.trades), [j.trades]);
   const maxAbsSymPnl = useMemo(
     () => Math.max(1, ...symbolRows.map((r) => Math.abs(r.netPnl))),
@@ -346,6 +351,78 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   })}
                 </svg>
               )}
+            </div>
+          </div>
+        </div>
+
+        {/* Recovery Factor & Win/Loss Streak Analytics Card */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">{t("jrn.streak.title")}</h3>
+            <span
+              className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-bold uppercase ring-1 ${
+                streaks.tier === "strong"
+                  ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40"
+                  : streaks.tier === "steady"
+                    ? "bg-cyan-500/15 text-cyan-300 ring-cyan-500/40"
+                    : streaks.tier === "drawdown"
+                      ? "bg-rose-500/15 text-rose-300 ring-rose-500/40"
+                      : "bg-slate-800 text-slate-400 ring-slate-700"
+              }`}
+            >
+              {t(`jrn.streak.tier.${streaks.tier}`)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-5">
+            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+              <div className="text-[10px] text-slate-500">{t("jrn.streak.current")}</div>
+              <div
+                className={`mt-0.5 font-bold ${
+                  streaks.currentStreakKind === "win"
+                    ? "text-emerald-400"
+                    : streaks.currentStreakKind === "loss"
+                      ? "text-rose-400"
+                      : "text-slate-300"
+                }`}
+              >
+                {streaks.currentStreakKind === "none"
+                  ? "—"
+                  : `${streaks.currentStreakLength} ${t(`jrn.streak.kind.${streaks.currentStreakKind}`)}`}
+              </div>
+            </div>
+            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+              <div className="text-[10px] text-slate-500">{t("jrn.streak.maxWin")}</div>
+              <div className="mt-0.5 font-bold text-emerald-400">{streaks.longestWinStreak}</div>
+            </div>
+            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+              <div className="text-[10px] text-slate-500">{t("jrn.streak.maxLoss")}</div>
+              <div className="mt-0.5 font-bold text-rose-400">{streaks.longestLossStreak}</div>
+            </div>
+            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+              <div className="text-[10px] text-slate-500">{t("jrn.streak.recovery")}</div>
+              <div className="mt-0.5 font-bold text-cyan-300">
+                {streaks.recoveryFactorInfinite
+                  ? "∞"
+                  : streaks.recoveryFactor !== null
+                    ? streaks.recoveryFactor.toFixed(2)
+                    : "—"}
+              </div>
+            </div>
+            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+              <div className="text-[10px] text-slate-500">{t("jrn.streak.expectancy")}</div>
+              <div
+                className={`mt-0.5 font-bold ${
+                  streaks.expectancy === null
+                    ? "text-slate-400"
+                    : streaks.expectancy >= 0
+                      ? "text-emerald-400"
+                      : "text-rose-400"
+                }`}
+              >
+                {streaks.expectancy !== null
+                  ? `${streaks.expectancy >= 0 ? "+" : "-"}$${Math.abs(streaks.expectancy).toFixed(2)}`
+                  : "—"}
+              </div>
             </div>
           </div>
         </div>

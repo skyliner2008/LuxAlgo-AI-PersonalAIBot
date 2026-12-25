@@ -52,6 +52,7 @@ import {
   upsertPineSnapshot,
   type PineRunSnapshot,
 } from "../apps/terminal/web/src/pineCompare.js";
+import { computeJournalStreaks } from "../apps/terminal/web/src/journalStreaks.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2724,6 +2725,41 @@ async function main() {
       throw new Error(`Unexpected PineCompareUX result: ${JSON.stringify({ len: list.length, dedupLen: deduped.length, delta, corruptLen: corrupt.length, badLen: badItems.length })}`);
     }
     return `cap=${MAX_PINE_SNAPSHOTS} dedupe=ok dNet=+$${delta.netProfitUsd} corrupt=0 validFilter=1`;
+  });
+
+  await check("JournalStreakUX", "Journal Recovery Factor, Win/Loss Streaks & Expectancy", async () => {
+    const trades = [
+      { status: "win", closedAt: "2026-12-20T10:00:00Z", netPnl: 200 },
+      { status: "win", closedAt: "2026-12-21T10:00:00Z", netPnl: 300 },
+      { status: "loss", closedAt: "2026-12-22T10:00:00Z", netPnl: -100 },
+      { status: "loss", closedAt: "2026-12-23T10:00:00Z", netPnl: -50 },
+      { status: "win", closedAt: "2026-12-24T10:00:00Z", netPnl: 150 },
+      { status: "open", closedAt: "2026-12-25T10:00:00Z", netPnl: 9999 },
+      { status: "win", closedAt: "2026-12-26T10:00:00Z", netPnl: Number.NaN },
+    ];
+    const s = computeJournalStreaks(trades);
+    const allWins = computeJournalStreaks([
+      { status: "win", closedAt: "2026-12-20T10:00:00Z", netPnl: 100 },
+      { status: "win", closedAt: "2026-12-21T10:00:00Z", netPnl: 200 },
+    ]);
+    const empty = computeJournalStreaks([]);
+    if (
+      s.closedTrades !== 5 ||
+      s.longestWinStreak !== 2 ||
+      s.longestLossStreak !== 2 ||
+      s.currentStreakKind !== "win" ||
+      s.currentStreakLength !== 1 ||
+      s.maxDrawdown !== 150 ||
+      s.recoveryFactor === null ||
+      Math.abs(s.recoveryFactor - 500 / 150) > 1e-4 ||
+      s.expectancy !== 100 ||
+      s.tier !== "strong" ||
+      !allWins.recoveryFactorInfinite ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(`Unexpected JournalStreakUX result: ${JSON.stringify({ s, allWins, empty })}`);
+    }
+    return `closed=5 W/Lmax=2/2 cur=1W rf=${s.recoveryFactor.toFixed(2)} exp=$${s.expectancy} infOk=true`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
