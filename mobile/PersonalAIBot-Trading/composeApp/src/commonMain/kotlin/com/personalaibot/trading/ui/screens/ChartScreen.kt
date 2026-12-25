@@ -61,6 +61,7 @@ import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPercent
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.components.AssetEmblem
+import com.personalaibot.trading.ui.components.ChartAlertOverlayHelper
 import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
 import com.personalaibot.trading.ui.components.VelaCandlestickChart
 
@@ -94,6 +95,12 @@ fun ChartScreen(
     var showIndicatorLibrary by remember { mutableStateOf(false) }
     var openLibraryOnChartTab by remember { mutableStateOf(false) }
     var showIntelDialog by remember { mutableStateOf(false) }
+    var showQuickAlertDialog by remember { mutableStateOf(false) }
+    var alertSeedPrice by remember { mutableStateOf<Double?>(null) }
+
+    val activeSymbolAlerts = remember(state.alerts, state.activeSymbol) {
+        ChartAlertOverlayHelper.filterActiveForSymbol(state.alerts, state.activeSymbol)
+    }
 
     val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
         IndicatorEngine.computeBundle(state.bars, state.activeIndicatorIds, state.customPineScripts)
@@ -197,6 +204,11 @@ fun ChartScreen(
             decisionMarks = state.decisionMarks,
             showOverlays = showOverlays,
             autoLabel = strings.chartAutoScale,
+            activeAlerts = activeSymbolAlerts,
+            onQuickAlertAtPrice = { px ->
+                alertSeedPrice = px
+                showQuickAlertDialog = true
+            },
             onOpenIndicators = {
                 openLibraryOnChartTab = true
                 showIndicatorLibrary = true
@@ -343,27 +355,46 @@ fun ChartScreen(
                     )
                 }
 
-                // 6. Quick Price Alert
+                // 6. Quick Price Alert from Chart (interactive dialog + active count badge)
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(RoundedCornerShape(9.dp))
+                        .background(if (activeSymbolAlerts.isNotEmpty()) VelaColors.WarnAmber.copy(alpha = 0.14f) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (activeSymbolAlerts.isNotEmpty()) VelaColors.WarnAmber.copy(alpha = 0.45f) else Color.Transparent,
+                            RoundedCornerShape(9.dp),
+                        )
                         .clickable {
-                            onQuickAddAlert(
-                                state.activeSymbol,
-                                "ABOVE",
-                                state.activePrice * 1.005,
-                                "${state.activeDisplaySymbol} breakout +0.5%",
-                            )
+                            alertSeedPrice = null
+                            showQuickAlertDialog = true
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Notifications,
                         contentDescription = strings.alertsNewBtn,
-                        tint = Color(0xFFDCEBFF),
+                        tint = if (activeSymbolAlerts.isNotEmpty()) VelaColors.WarnAmber else Color(0xFFDCEBFF),
                         modifier = Modifier.size(21.dp),
                     )
+                    if (activeSymbolAlerts.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 2.dp)
+                                .clip(CircleShape)
+                                .background(VelaColors.WarnAmber)
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = activeSymbolAlerts.size.toString(),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0A0D14),
+                            )
+                        }
+                    }
                 }
 
                 // 7. Intel 360° (TradingView TA + Support/Resistance + Toggle EMA)
@@ -445,6 +476,182 @@ fun ChartScreen(
             strings = strings,
             onDismiss = { showIntelDialog = false },
         )
+    }
+
+    if (showQuickAlertDialog) {
+        val seedPx = alertSeedPrice ?: (state.activePrice * 1.005)
+        QuickAlertFromChartDialog(
+            displaySymbol = state.activeDisplaySymbol,
+            currentPrice = state.activePrice,
+            initialTargetPrice = seedPx,
+            decimals = decimals,
+            strings = strings,
+            onCreate = { condition, target, note ->
+                showQuickAlertDialog = false
+                onQuickAddAlert(state.activeSymbol, condition, target, note)
+            },
+            onDismiss = { showQuickAlertDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun QuickAlertFromChartDialog(
+    displaySymbol: String,
+    currentPrice: Double,
+    initialTargetPrice: Double,
+    decimals: Int,
+    strings: Strings,
+    onCreate: (condition: String, targetPrice: Double, note: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var condition by remember(initialTargetPrice, currentPrice) {
+        mutableStateOf(ChartAlertOverlayHelper.suggestedCondition(initialTargetPrice, currentPrice))
+    }
+    var targetText by remember(initialTargetPrice) {
+        mutableStateOf(formatPrice(initialTargetPrice, decimals).replace(",", ""))
+    }
+    var noteText by remember { mutableStateOf("") }
+    val parsedTarget = targetText.trim().replace(",", "").toDoubleOrNull()
+    val validTarget = parsedTarget != null && parsedTarget.isFinite() && parsedTarget > 0.0
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, VelaColors.WarnAmber.copy(alpha = 0.55f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${strings.chartQuickAlertTitle} · $displaySymbol",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = VelaColors.TextSecondary,
+                        modifier = Modifier.clickable(onClick = onDismiss),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                // Condition toggle (ABOVE / BELOW)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        "ABOVE" to strings.chartAlertAbove,
+                        "BELOW" to strings.chartAlertBelow,
+                    ).forEach { (id, lbl) ->
+                        val selected = condition == id
+                        val accent = if (id == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) accent.copy(alpha = 0.22f) else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (selected) accent else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { condition = id }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) accent else VelaColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                // One-tap percentage offset preset chips
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(-0.02 to "-2%", -0.005 to "-0.5%", 0.005 to "+0.5%", 0.02 to "+2%").forEach { (pct, label) ->
+                        val px = currentPrice * (1.0 + pct)
+                        val chipColor = if (pct >= 0.0) VelaColors.WarnAmber else VelaColors.AccentCyan
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.8.dp, chipColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    targetText = formatPrice(px, decimals).replace(",", "")
+                                    condition = if (pct >= 0.0) "ABOVE" else "BELOW"
+                                }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = chipColor)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = targetText,
+                    onValueChange = { targetText = it },
+                    label = { Text(strings.alertsTargetPrice, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.WarnAmber,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text(strings.chartAlertNoteHint, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = VelaColors.SurfaceElevated),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(strings.alertsCancel, color = VelaColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = {
+                            val target = parsedTarget ?: return@Button
+                            val defaultNote = if (condition == "ABOVE") "$displaySymbol >= ${formatPrice(target, decimals)}" else "$displaySymbol <= ${formatPrice(target, decimals)}"
+                            onCreate(condition, target, noteText.trim().ifEmpty { defaultNote })
+                        },
+                        enabled = validTarget,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.3f),
+                    ) {
+                        Text(strings.alertsCreate, color = Color(0xFF0A0D14), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 

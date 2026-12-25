@@ -57,6 +57,7 @@ import com.personalaibot.trading.indicators.SubPaneModel
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.DecisionMark
 import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.theme.VelaColors
@@ -66,6 +67,26 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * Pure matching & condition-suggestion logic for price-alert lines overlaid on the chart.
+ */
+object ChartAlertOverlayHelper {
+    fun filterActiveForSymbol(alerts: List<PriceAlertItem>, activeSymbol: String): List<PriceAlertItem> {
+        val normActive = activeSymbol.trim().uppercase()
+        val bareActive = normActive.substringAfter(":")
+        return alerts.filter { al ->
+            if (!al.active || al.triggered) return@filter false
+            if (!al.targetPrice.isFinite() || al.targetPrice <= 0.0) return@filter false
+            val normAlert = al.symbol.trim().uppercase()
+            val bareAlert = normAlert.substringAfter(":")
+            normAlert == normActive || (bareActive.isNotEmpty() && bareAlert == bareActive)
+        }
+    }
+
+    fun suggestedCondition(targetPrice: Double, currentPrice: Double): String =
+        if (targetPrice >= currentPrice) "ABOVE" else "BELOW"
+}
 
 /**
  * Native Compose Multiplatform Vela-style Interactive Financial Chart:
@@ -88,6 +109,8 @@ fun VelaCandlestickChart(
     decisionMarks: List<DecisionMark>,
     showOverlays: Boolean,
     autoLabel: String,
+    activeAlerts: List<PriceAlertItem> = emptyList(),
+    onQuickAlertAtPrice: ((Double) -> Unit)? = null,
     onOpenIndicators: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -563,6 +586,24 @@ fun VelaCandlestickChart(
                         )
                     }
 
+                    // Active Price-Alert Horizontal Dashed Lines
+                    val drawableAlerts = activeAlerts.filter {
+                        it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
+                    }
+                    for (alert in drawableAlerts) {
+                        val ay = priceToY(alert.targetPrice)
+                        if (ay < 0f || ay > h) continue
+                        val isAbove = alert.condition.equals("ABOVE", ignoreCase = true)
+                        val alertColor = if (isAbove) VelaColors.WarnAmber else VelaColors.AccentCyan
+                        drawLine(
+                            color = alertColor.copy(alpha = 0.90f),
+                            start = Offset(0f, ay),
+                            end = Offset(w, ay),
+                            strokeWidth = 1.7f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)),
+                        )
+                    }
+
                     // Crosshair lines
                     crosshairIndex?.let { gIdx ->
                         val localIdx = gIdx - startIdx
@@ -622,6 +663,52 @@ fun VelaCandlestickChart(
                     }
                 }
 
+                // Active Price-Alert Target Pills on left side of main plot
+                val visibleAlerts = activeAlerts.filter {
+                    it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
+                }
+                if (visibleAlerts.isNotEmpty()) {
+                    val placedAlertYs = mutableListOf<Float>()
+                    visibleAlerts.take(6).forEach { alert ->
+                        val frac = ((priceHigh - alert.targetPrice) / priceRange).toFloat()
+                        if (frac !in 0.03f..0.93f) return@forEach
+                        val yPx = frac * plotPxHeight
+                        if (placedAlertYs.any { abs(it - yPx) < 28f }) return@forEach
+                        placedAlertYs += yPx
+                        val isAbove = alert.condition.equals("ABOVE", ignoreCase = true)
+                        val col = if (isAbove) VelaColors.WarnAmber else VelaColors.AccentCyan
+                        val arrow = if (isAbove) "▲" else "▼"
+                        val tagText = buildString {
+                            append(arrow)
+                            append(" ")
+                            append(formatPrice(alert.targetPrice, decimals))
+                            if (alert.note.isNotBlank()) {
+                                append(" · ")
+                                append(alert.note.take(18))
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(8, (yPx - 19f).roundToInt().coerceAtLeast(4)) }
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xE610141D))
+                                .border(0.9.dp, col.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(
+                                text = tagText,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = col,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 // Top-Left Active Indicator Legend Chips OR Upgraded Crosshair OHLCV + Time HUD
                 if (crosshairIndex != null) {
                     bars.getOrNull(crosshairIndex!!)?.let { b ->
@@ -643,14 +730,37 @@ fun VelaCandlestickChart(
                                 .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 9.dp, vertical = 5.dp),
                         ) {
-                            Text(
-                                text = "$timeLbl  ·  $pctSign${formatPrice(pct, 2)}%  ·  Vol $volLbl",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (barUp) VelaColors.BullBright else VelaColors.BearBright,
-                                maxLines = 1,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "$timeLbl  ·  $pctSign${formatPrice(pct, 2)}%  ·  Vol $volLbl",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (barUp) VelaColors.BullBright else VelaColors.BearBright,
+                                    maxLines = 1,
+                                )
+                                if (onQuickAlertAtPrice != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(VelaColors.WarnAmber.copy(alpha = 0.18f))
+                                            .border(0.7.dp, VelaColors.WarnAmber.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                                            .clickable { onQuickAlertAtPrice(b.close) }
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = "+ Alert",
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VelaColors.WarnAmber,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = "O ${formatPrice(b.open, decimals)}   H ${formatPrice(b.high, decimals)}",
                                 fontSize = 9.5.sp,
@@ -795,6 +905,34 @@ fun VelaCandlestickChart(
 
                 // Live Price Tag + Real Bar-Close Countdown Timer
                 val frac = ((priceHigh - livePrice) / priceRange).toFloat().coerceIn(0.03f, 0.86f)
+                // Active Price-Alert Right-Axis Pill Tags (avoiding collision with live price tag)
+                activeAlerts
+                    .filter { it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0 }
+                    .take(4)
+                    .forEach { alert ->
+                        val aFrac = ((priceHigh - alert.targetPrice) / priceRange).toFloat()
+                        if (aFrac !in 0.02f..0.90f || abs(aFrac - frac) <= 0.08f) return@forEach
+                        val isAbove = alert.condition.equals("ABOVE", ignoreCase = true)
+                        val aColor = if (isAbove) VelaColors.WarnAmber else VelaColors.AccentCyan
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = axisHeight * aFrac)
+                                .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                                .background(aColor)
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = formatPrice(alert.targetPrice, decimals),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF0A0D14),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 val countdownLabel = formatCountdownLabel(countdownSec)
                 Box(
                     modifier = Modifier
