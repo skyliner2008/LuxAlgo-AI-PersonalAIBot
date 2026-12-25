@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
-import { Award, BarChart3, BookOpen, Download, FileSpreadsheet, Plus, Tag, Upload, X } from "lucide-react";
+import { Award, BarChart3, BookOpen, CalendarDays, Download, FileSpreadsheet, Plus, Tag, Upload, X } from "lucide-react";
 import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../journalAnalytics";
+import { buildDailyPnlCalendar, filterTradesByUtcDay, formatShortUtcDay } from "../journalCalendar";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -45,6 +46,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [symbolFilter, setSymbolFilter] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [dayFilter, setDayFilter] = useState<string | null>(null);
 
   const fmtTradePrice = (price: number): string =>
     `$${Math.abs(price) > 0 && Math.abs(price) < 10 ? price.toFixed(5) : price.toFixed(2)}`;
@@ -96,6 +98,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   };
 
   const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
+  const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
   const symbolRows = useMemo(() => computeSymbolBreakdown(j.trades), [j.trades]);
   const maxAbsSymPnl = useMemo(
     () => Math.max(1, ...symbolRows.map((r) => Math.abs(r.netPnl))),
@@ -108,8 +111,9 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
     const bySym = symbolFilter
       ? j.trades.filter((tr) => tr.symbol.trim().toUpperCase() === symbolFilter)
       : j.trades;
-    return filterTradesByTag(bySym, tagFilter);
-  }, [j.trades, symbolFilter, tagFilter]);
+    const byDay = filterTradesByUtcDay(bySym, dayFilter);
+    return filterTradesByTag(byDay, tagFilter);
+  }, [j.trades, symbolFilter, dayFilter, tagFilter]);
 
   const handleAddCustomTag = () => {
     const res = addCustomTag(tagDraft, customTagInput);
@@ -342,6 +346,90 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
           </div>
         </div>
 
+        {/* Daily P&L Calendar Strip (UTC) */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-cyan-400" />
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.cal.title")}</h3>
+              {calendar.totalDays > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                  <span className="rounded bg-slate-800/90 px-2 py-0.5 text-slate-300">
+                    {t("jrn.cal.greenRed")}: <span className="text-emerald-400">{calendar.greenDays}</span>/<span className="text-rose-400">{calendar.redDays}</span>
+                  </span>
+                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
+                    {t("jrn.cal.streak")}: {calendar.currentGreenStreak} ({t("jrn.cal.bestStreak")} {calendar.maxGreenStreak})
+                  </span>
+                  {calendar.bestDay && (
+                    <span className="rounded bg-slate-800/90 px-2 py-0.5 text-emerald-400">
+                      {t("jrn.cal.bestDay")}: {formatShortUtcDay(calendar.bestDay.day)} {calendar.bestDay.netPnl >= 0 ? "+" : ""}${calendar.bestDay.netPnl.toFixed(0)}
+                    </span>
+                  )}
+                  {calendar.worstDay && calendar.worstDay.netPnl < 0 && (
+                    <span className="rounded bg-slate-800/90 px-2 py-0.5 text-rose-400">
+                      {t("jrn.cal.worstDay")}: {formatShortUtcDay(calendar.worstDay.day)} ${calendar.worstDay.netPnl.toFixed(0)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            {dayFilter && (
+              <button
+                type="button"
+                onClick={() => setDayFilter(null)}
+                className="shrink-0 whitespace-nowrap rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] text-cyan-200 hover:bg-cyan-500/25"
+              >
+                {t("jrn.cal.activeDay")}: {dayFilter} · {t("jrn.cal.clearDay")}
+              </button>
+            )}
+          </div>
+          {calendar.days.length === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-4 text-center text-xs text-slate-500">
+              {t("jrn.cal.empty")}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {calendar.days.map((d) => {
+                const active = dayFilter === d.day;
+                const ratio = calendar.maxAbsDayPnl > 0 ? Math.min(1, Math.abs(d.netPnl) / calendar.maxAbsDayPnl) : 0;
+                const isGreen = d.netPnl > 1e-9;
+                const isRed = d.netPnl < -1e-9;
+                const bgStyle = isGreen
+                  ? { backgroundColor: `rgba(16, 185, 129, ${(0.14 + ratio * 0.34).toFixed(2)})` }
+                  : isRed
+                    ? { backgroundColor: `rgba(244, 63, 94, ${(0.14 + ratio * 0.34).toFixed(2)})` }
+                    : undefined;
+                return (
+                  <button
+                    key={d.day}
+                    type="button"
+                    onClick={() => setDayFilter(active ? null : d.day)}
+                    style={bgStyle}
+                    title={`${d.day} · ${d.netPnl >= 0 ? "+" : ""}$${d.netPnl.toFixed(2)} · W:${d.wins} L:${d.losses}`}
+                    className={`min-w-[68px] rounded-md border px-2 py-1.5 text-left font-mono text-[10px] tabular-nums transition ${
+                      active
+                        ? "border-cyan-400 ring-1 ring-cyan-400/60"
+                        : isGreen
+                          ? "border-emerald-500/35 hover:border-emerald-400"
+                          : isRed
+                            ? "border-rose-500/35 hover:border-rose-400"
+                            : "border-slate-700 bg-slate-800/50 hover:border-slate-500"
+                    }`}
+                  >
+                    <div className="text-[9.5px] text-slate-300">{formatShortUtcDay(d.day)}</div>
+                    <div className={`font-bold ${isGreen ? "text-emerald-200" : isRed ? "text-rose-200" : "text-slate-300"}`}>
+                      {d.netPnl >= 0 ? "+" : ""}${d.netPnl.toFixed(0)}
+                    </div>
+                    <div className="text-[9px] text-slate-400">
+                      {d.trades}{t("jrn.cal.tradesSuffix")}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Per-Symbol Performance Breakdown */}
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -465,12 +553,13 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                     </button>
                   );
                 })}
-                {(tagFilter !== null || symbolFilter !== null) && (
+                {(tagFilter !== null || symbolFilter !== null || dayFilter !== null) && (
                   <button
                     type="button"
                     onClick={() => {
                       setTagFilter(null);
                       setSymbolFilter(null);
+                      setDayFilter(null);
                     }}
                     className="ml-auto flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:border-rose-500/50 hover:text-rose-200"
                   >

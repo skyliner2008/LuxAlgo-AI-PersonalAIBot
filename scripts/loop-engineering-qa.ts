@@ -35,6 +35,11 @@ import {
   summarizeWhaleCallPut,
 } from "../apps/terminal/web/src/whaleFilter.js";
 import {
+  buildDailyPnlCalendar,
+  filterTradesByUtcDay,
+  formatShortUtcDay,
+} from "../apps/terminal/web/src/journalCalendar.js";
+import {
   countAlertsByStatus,
   filterAndSortAlerts,
   formatAlertPrice,
@@ -2336,6 +2341,38 @@ async function main() {
       throw new Error(`Unexpected WhaleUX result: ${JSON.stringify({ counts, cp, callsOnly, byScore, bySize, infCp })}`);
     }
     return `counts=3(2C/1P) cp=${cp.callPutRatio.toFixed(2)} min100K=${callsOnly.length}C topScore=e2 infOk=true`;
+  });
+
+  await check("JournalCalUX", "Daily P&L UTC Calendar, Open/NaN Guard & Win-Day Streak", async () => {
+    const sample = [
+      { id: "1", status: "win" as const, closedAt: "2026-12-20T10:00:00Z", netPnl: 120 },
+      { id: "2", status: "win" as const, closedAt: "2026-12-21T14:00:00Z", netPnl: 80 },
+      { id: "3", status: "loss" as const, closedAt: "2026-12-22T09:00:00Z", netPnl: -150 },
+      { id: "4", status: "win" as const, closedAt: "2026-12-23T12:00:00Z", netPnl: 200 },
+      { id: "5", status: "win" as const, closedAt: "2026-12-23T16:00:00Z", netPnl: 100 },
+      { id: "6", status: "win" as const, closedAt: "2026-12-24T11:00:00Z", netPnl: 50 },
+      { id: "7", status: "win" as const, closedAt: "2026-12-25T08:00:00Z", netPnl: 60 },
+      { id: "8", status: "open" as const, openedAt: "2026-12-25T10:00:00Z", netPnl: 999 },
+      { id: "9", status: "loss" as const, closedAt: "2026-12-25T11:00:00Z", netPnl: Number.NaN },
+    ];
+    const cal = buildDailyPnlCalendar(sample, 30);
+    const dec23 = filterTradesByUtcDay(sample, "2026-12-23");
+    if (
+      cal.totalDays !== 6 ||
+      cal.greenDays !== 5 ||
+      cal.redDays !== 1 ||
+      cal.currentGreenStreak !== 3 ||
+      cal.maxGreenStreak !== 3 ||
+      cal.bestDay?.day !== "2026-12-23" ||
+      cal.bestDay?.netPnl !== 300 ||
+      cal.worstDay?.day !== "2026-12-22" ||
+      cal.worstDay?.netPnl !== -150 ||
+      dec23.length !== 2 ||
+      formatShortUtcDay("2026-12-25") !== "12/25"
+    ) {
+      throw new Error(`Unexpected JournalCalUX result: ${JSON.stringify({ cal, dec23Count: dec23.length })}`);
+    }
+    return `days=${cal.totalDays}(${cal.greenDays}G/${cal.redDays}R) streak=${cal.currentGreenStreak}/${cal.maxGreenStreak} best=$${cal.bestDay.netPnl} dayFilter=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -493,6 +493,16 @@ export const TRANSLATIONS = {
     "jrn.tags.err.empty": "Enter a tag name.",
     "jrn.tags.err.duplicate": "Tag already added.",
     "jrn.tags.err.limit": "Maximum 8 tags per trade.",
+    "jrn.cal.title": "Daily P&L Calendar (UTC)",
+    "jrn.cal.streak": "Green Streak",
+    "jrn.cal.bestStreak": "Best",
+    "jrn.cal.greenRed": "Green / Red",
+    "jrn.cal.bestDay": "Best Day",
+    "jrn.cal.worstDay": "Worst Day",
+    "jrn.cal.empty": "Close trades to populate daily UTC P&L blocks.",
+    "jrn.cal.activeDay": "Day Filter",
+    "jrn.cal.clearDay": "Clear",
+    "jrn.cal.tradesSuffix": "t",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -1254,6 +1264,16 @@ export const TRANSLATIONS = {
     "jrn.tags.err.empty": "กรุณากรอกชื่อแท็ก",
     "jrn.tags.err.duplicate": "มีแท็กนี้แล้ว",
     "jrn.tags.err.limit": "สูงสุด 8 แท็กต่อไม้",
+    "jrn.cal.title": "ปฏิทินกำไร/ขาดทุนรายวัน (UTC)",
+    "jrn.cal.streak": "สตรีควันบวก",
+    "jrn.cal.bestStreak": "สูงสุด",
+    "jrn.cal.greenRed": "บวก / ลบ",
+    "jrn.cal.bestDay": "วันดีสุด",
+    "jrn.cal.worstDay": "วันแย่สุด",
+    "jrn.cal.empty": "ปิดไม้เทรดเพื่อแสดงบล็อกกำไร/ขาดทุนรายวัน (UTC)",
+    "jrn.cal.activeDay": "กรองวันที่",
+    "jrn.cal.clearDay": "ล้าง",
+    "jrn.cal.tradesSuffix": "ไม้",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
