@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { evaluateBrokerGraduation } from "../brokerGraduation";
+import { formatLatencyCompact } from "../agentMetrics";
+import { computeFillLatencyAudit } from "../fillLatencyAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -220,6 +222,10 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const venues: ExecutionVenueView[] = state.execution.venues ?? [];
   const watchAccounts = state.execution.watchAccounts ?? [];
   const venueMatrix = useMemo(() => buildVenueCapabilityMatrix(venues), [venues]);
+  const fillAudit = useMemo(
+    () => computeFillLatencyAudit(state.execution.signals),
+    [state.execution.signals],
+  );
   const graduation = useMemo(
     () =>
       evaluateBrokerGraduation({
@@ -1855,6 +1861,69 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               <RefreshCw className="h-3 w-3" /> {t("intel.refresh")}
             </button>
           </div>
+
+          {fillAudit.totalSignals > 0 && (
+            <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                  {t("exec.lat.title")}
+                </span>
+                <span
+                  className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                    fillAudit.tier === "fast"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : fillAudit.tier === "normal"
+                        ? "bg-cyan-500/20 text-cyan-300"
+                        : fillAudit.tier === "slow"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : "bg-slate-800 text-slate-400"
+                  }`}
+                >
+                  {t(`exec.lat.tier.${fillAudit.tier}`)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-5">
+                <div>
+                  <span className="text-slate-500">{t("exec.lat.passRate")}: </span>
+                  <strong className={fillAudit.passRatePct !== null && fillAudit.passRatePct >= 50 ? "text-emerald-400" : "text-amber-300"}>
+                    {fillAudit.passRatePct !== null ? `${fillAudit.passRatePct.toFixed(0)}%` : "—"}
+                  </strong>{" "}
+                  <span className="text-slate-500">({fillAudit.executedCount}/{fillAudit.totalSignals})</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">{t("exec.lat.avg")}: </span>
+                  <strong className="text-slate-200">{formatLatencyCompact(fillAudit.avgLatencyMs)}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">{t("exec.lat.p95")}: </span>
+                  <strong className="text-cyan-300">{formatLatencyCompact(fillAudit.p95LatencyMs)}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">{t("exec.lat.max")}: </span>
+                  <strong className="text-slate-300">{formatLatencyCompact(fillAudit.maxLatencyMs)}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">{t("exec.lat.verdicts")}: </span>
+                  <strong className="text-emerald-400">{fillAudit.verdictPassCount}</strong>/
+                  <strong className="text-rose-400">{fillAudit.verdictRejectCount}</strong>/
+                  <strong className="text-slate-400">{fillAudit.verdictSkipCount}</strong>
+                </div>
+              </div>
+              {fillAudit.topRejectRules.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[9.5px]">
+                  <span className="text-slate-500">{t("exec.lat.topRejects")}:</span>
+                  {fillAudit.topRejectRules.map((r) => (
+                    <span
+                      key={r.rule}
+                      className="rounded border border-rose-500/30 bg-rose-950/30 px-1.5 py-0.5 text-rose-200"
+                    >
+                      {r.rule} <strong className="text-rose-300">×{r.count}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {state.execution.signals.length === 0 ? (
             <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">

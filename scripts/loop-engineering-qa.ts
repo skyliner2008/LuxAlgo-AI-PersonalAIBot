@@ -75,6 +75,7 @@ import {
   filterAndSortWatchlist,
 } from "../apps/terminal/web/src/watchlistFilter.js";
 import { computeDailyResetBudget } from "../apps/terminal/web/src/riskResetTimer.js";
+import { computeFillLatencyAudit } from "../apps/terminal/web/src/fillLatencyAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3124,6 +3125,57 @@ async function main() {
       throw new Error(`Unexpected RiskResetUX result: ${JSON.stringify({ safe, caution, locked, nanSafe })}`);
     }
     return `utc=05:29:45 1R=$1000 left=5(safe) caution=1 locked=00:01:00`;
+  });
+
+  await check("FillLatencyUX", "Signal Latency Avg/P95/Max & Guardrail Verdict Counts", async () => {
+    const sample = [
+      {
+        status: "executed",
+        latencyMs: 80,
+        decisions: [
+          { rule: "killSwitch", outcome: "pass" },
+          { rule: "maxPositionSize", outcome: "pass" },
+        ],
+      },
+      {
+        status: "rejected",
+        latencyMs: 120,
+        decisions: [
+          { rule: "killSwitch", outcome: "pass" },
+          { rule: "duplicateSignal", outcome: "reject" },
+          { rule: "cooldown", outcome: "skip" },
+        ],
+      },
+      {
+        status: "rejected",
+        latencyMs: 600,
+        decisions: [{ rule: "duplicateSignal", outcome: "reject" }],
+      },
+      { status: "error", latencyMs: Number.NaN },
+    ];
+    const audit = computeFillLatencyAudit(sample);
+    if (
+      audit.totalSignals !== 4 ||
+      audit.executedCount !== 1 ||
+      audit.rejectedCount !== 2 ||
+      audit.errorCount !== 1 ||
+      audit.passRatePct !== 25 ||
+      audit.verdictPassCount !== 3 ||
+      audit.verdictRejectCount !== 2 ||
+      audit.verdictSkipCount !== 1 ||
+      audit.p95LatencyMs !== 600 ||
+      audit.maxLatencyMs !== 600 ||
+      audit.tier !== "slow" ||
+      audit.topRejectRules[0]?.rule !== "duplicateSignal" ||
+      audit.topRejectRules[0]?.count !== 2
+    ) {
+      throw new Error(`Unexpected FillLatencyUX result: ${JSON.stringify(audit)}`);
+    }
+    const empty = computeFillLatencyAudit([]);
+    if (empty.tier !== "no_data" || empty.passRatePct !== null) {
+      throw new Error(`Expected no_data on empty signals: ${JSON.stringify(empty)}`);
+    }
+    return `sigs=4 pass=25% p95=600ms(slow) topReject=duplicateSignal(2) P/R/S=3/2/1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
