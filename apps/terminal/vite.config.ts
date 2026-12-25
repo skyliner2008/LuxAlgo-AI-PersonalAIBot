@@ -20,5 +20,29 @@ export default defineConfig({
     outDir: resolve(import.meta.dirname, "dist/web"),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (
+            norm.includes("/node_modules/react/") ||
+            norm.includes("/node_modules/react-dom/") ||
+            norm.includes("/node_modules/scheduler/")
+          ) {
+            return "vendor-react";
+          }
+          if (norm.includes("/node_modules/lucide-react/")) {
+            return "vendor-icons";
+          }
+          if (norm.includes("/repos/Vela/dist/")) {
+            if (norm.includes("chunk-EFUJPMAV.js")) return "vendor-vela-core";
+            if (norm.includes("chunk-QOSGU2XS.js")) return "vendor-vela-ui";
+            if (norm.includes("chunk-QFAGOXE7.js")) return "vendor-vela-ext";
+            return undefined;
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

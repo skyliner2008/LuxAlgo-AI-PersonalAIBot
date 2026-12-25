@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Award,
@@ -17,18 +17,25 @@ import {
 } from "lucide-react";
 import type { AutonomyMode, FeedMode, PriceTick, TerminalWsEvent, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "./api";
-import { AgentsTab } from "./components/AgentsTab";
 import { AiCommandDrawer } from "./components/AiCommandDrawer";
-import { ExecutionTab } from "./components/ExecutionTab";
-import { IntelligenceTab } from "./components/IntelligenceTab";
-import { JournalTab } from "./components/JournalTab";
-import { RiskTab } from "./components/RiskTab";
 import { TerminalTab } from "./components/TerminalTab";
-import { SystemDiagnosticsModal } from "./components/SystemDiagnosticsModal";
-import { TradingViewSearchModal } from "./components/TradingViewSearchModal";
 import { summarizeEngineHealth } from "./diagnostics";
 import { useI18n } from "./i18n";
 import type { GlobalAppState, SystemDiagnosticsView, WorkspaceTab } from "./types";
+
+const AgentsTab = lazy(() => import("./components/AgentsTab").then((m) => ({ default: m.AgentsTab })));
+const ExecutionTab = lazy(() => import("./components/ExecutionTab").then((m) => ({ default: m.ExecutionTab })));
+const IntelligenceTab = lazy(() =>
+  import("./components/IntelligenceTab").then((m) => ({ default: m.IntelligenceTab })),
+);
+const JournalTab = lazy(() => import("./components/JournalTab").then((m) => ({ default: m.JournalTab })));
+const RiskTab = lazy(() => import("./components/RiskTab").then((m) => ({ default: m.RiskTab })));
+const SystemDiagnosticsModal = lazy(() =>
+  import("./components/SystemDiagnosticsModal").then((m) => ({ default: m.SystemDiagnosticsModal })),
+);
+const TradingViewSearchModal = lazy(() =>
+  import("./components/TradingViewSearchModal").then((m) => ({ default: m.TradingViewSearchModal })),
+);
 
 interface ToastItem {
   id: string;
@@ -593,20 +600,28 @@ export function App() {
               onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}
             />
           )}
-          {activeTab === "intelligence" && (
-            <IntelligenceTab
-              activeSymbol={activeSymbol}
-              onToast={pushToast}
-              onOpenTradingViewSymbol={(sym) => {
-                setActiveTab("terminal");
-                void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
-              }}
-            />
-          )}
-          {activeTab === "risk" && <RiskTab state={state} onRefresh={refreshState} onToast={pushToast} />}
-          {activeTab === "execution" && <ExecutionTab state={state} onRefresh={refreshState} onToast={pushToast} />}
-          {activeTab === "journal" && <JournalTab state={state} onRefresh={refreshState} onToast={pushToast} />}
-          {activeTab === "agents" && <AgentsTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                {t("boot.loading")}
+              </div>
+            }
+          >
+            {activeTab === "intelligence" && (
+              <IntelligenceTab
+                activeSymbol={activeSymbol}
+                onToast={pushToast}
+                onOpenTradingViewSymbol={(sym) => {
+                  setActiveTab("terminal");
+                  void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
+                }}
+              />
+            )}
+            {activeTab === "risk" && <RiskTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+            {activeTab === "execution" && <ExecutionTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+            {activeTab === "journal" && <JournalTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+            {activeTab === "agents" && <AgentsTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+          </Suspense>
         </main>
       </div>
 
@@ -621,25 +636,29 @@ export function App() {
 
       {/* Global TradingView Symbol Search Modal */}
       {tvSearchOpen && (
-        <TradingViewSearchModal
-          onClose={() => setTvSearchOpen(false)}
-          onSelectSymbol={(sym) => {
-            setActiveTab("terminal");
-            void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
-          }}
-        />
+        <Suspense fallback={null}>
+          <TradingViewSearchModal
+            onClose={() => setTvSearchOpen(false)}
+            onSelectSymbol={(sym) => {
+              setActiveTab("terminal");
+              void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Global Live System Diagnostics Modal */}
       {diagnosticsOpen && (
-        <SystemDiagnosticsModal
-          diagnostics={diagnostics}
-          loading={diagnosticsLoading}
-          error={diagnosticsError}
-          wsConnected={wsConnected}
-          onRefresh={() => void refreshDiagnostics()}
-          onClose={() => setDiagnosticsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SystemDiagnosticsModal
+            diagnostics={diagnostics}
+            loading={diagnosticsLoading}
+            error={diagnosticsError}
+            wsConnected={wsConnected}
+            onRefresh={() => void refreshDiagnostics()}
+            onClose={() => setDiagnosticsOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Live Toast Notifications */}
