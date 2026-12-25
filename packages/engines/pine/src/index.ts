@@ -418,11 +418,14 @@ export class PineEngineService {
 
     if (!params.skipCache) {
       this.inFlightRuns.set(cacheKey, promise);
-      promise.finally(() => {
+      const cleanup = () => {
         if (this.inFlightRuns.get(cacheKey) === promise) {
           this.inFlightRuns.delete(cacheKey);
         }
-      });
+      };
+      // IMPORTANT: Use .then(cleanup, cleanup) — NOT .finally(cleanup) — because .finally()
+      // creates a derived Promise that re-rejects unhandled and crashes Node.js on syntax errors!
+      void promise.then(cleanup, cleanup);
     }
     return promise;
   }
