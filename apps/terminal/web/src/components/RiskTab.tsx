@@ -10,6 +10,7 @@ import {
   upsertRiskHistory,
   type RiskHistoryEntry,
 } from "../riskHistory";
+import { computePayoutTracker } from "../payoutTracker";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -74,6 +75,16 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const ddAlert = useMemo(
     () => evaluateDrawdownAlerts(hud.dailyLossPctUsed, hud.maxLossPctUsed),
     [hud.dailyLossPctUsed, hud.maxLossPctUsed],
+  );
+  const payoutTrack = useMemo(
+    () =>
+      computePayoutTracker({
+        startingEquity: state.execution.startingEquity,
+        currentEquity: state.execution.equity.equity,
+        profitTargetPct: cfg.profitTargetPct,
+        maxHeadroomUsd: hud.maxHeadroom,
+      }),
+    [state.execution.startingEquity, state.execution.equity.equity, cfg.profitTargetPct, hud.maxHeadroom],
   );
   const rorResult = useMemo(
     () =>
@@ -245,6 +256,47 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                     }`}
                     style={{ width: `${Math.min(100, hud.maxLossPctUsed)}%` }}
                   />
+                </div>
+              </div>
+
+              <div className="border-t border-slate-800/80 pt-3">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <span>{t("risk.payout.title")}</span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        payoutTrack.tier === "passed"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : payoutTrack.tier === "close"
+                            ? "bg-cyan-500/20 text-cyan-300"
+                            : payoutTrack.tier === "underwater"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {t(`risk.payout.tier.${payoutTrack.tier}`)}
+                    </span>
+                  </span>
+                  <span className={payoutTrack.netProfitUsd >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                    {payoutTrack.progressPct.toFixed(1)}% (${Math.round(payoutTrack.netProfitUsd).toLocaleString()} / ${Math.round(payoutTrack.targetUsd).toLocaleString()})
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full transition-all ${
+                      payoutTrack.passed
+                        ? "bg-emerald-400"
+                        : payoutTrack.tier === "close"
+                          ? "bg-cyan-400"
+                          : "bg-amber-400"
+                    }`}
+                    style={{ width: `${payoutTrack.barPct}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                  <span>{t("risk.payout.remaining")}: ${Math.round(payoutTrack.remainingToTargetUsd).toLocaleString()}</span>
+                  <span>{t("risk.payout.est")}: <strong className="text-emerald-300">${Math.round(payoutTrack.estimatedPayoutUsd).toLocaleString()}</strong></span>
+                  <span>{t("risk.payout.bufRatio")}: <strong className="text-cyan-300">{payoutTrack.bufferToTargetRatio.toFixed(2)}x</strong></span>
                 </div>
               </div>
             </div>

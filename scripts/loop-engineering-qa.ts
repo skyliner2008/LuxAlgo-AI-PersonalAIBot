@@ -57,6 +57,7 @@ import { summarizeAgentConfidence } from "../apps/terminal/web/src/agentConfiden
 import { filterTrackers } from "../apps/terminal/web/src/trackersFilter.js";
 import { buildVenueCapabilityMatrix } from "../apps/terminal/web/src/venueMatrix.js";
 import { evaluateCombinedExposure } from "../apps/terminal/web/src/exposureGuard.js";
+import { computePayoutTracker } from "../apps/terminal/web/src/payoutTracker.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2910,6 +2911,29 @@ async function main() {
       throw new Error(`Unexpected ExposureGuardUX result: ${JSON.stringify({ addBlock, reduceOk, warn })}`);
     }
     return `add=$45K+$10K->$55K(blocked) reduce=$25K(ok) fxMatch=85%(warn)`;
+  });
+
+  await check("PayoutTrackUX", "Profit-Target Progress, Payout Split & Buffer Ratio", async () => {
+    const close = computePayoutTracker({ startingEquity: 100000, currentEquity: 107500, profitTargetPct: 10, maxHeadroomUsd: 10000 });
+    const passed = computePayoutTracker({ startingEquity: 100000, currentEquity: 112000, profitTargetPct: 10, maxHeadroomUsd: 12000 });
+    const under = computePayoutTracker({ startingEquity: 100000, currentEquity: 98000, profitTargetPct: 10, maxHeadroomUsd: 8000 });
+    const nanSafe = computePayoutTracker({ startingEquity: Number.NaN, currentEquity: Number.NaN, profitTargetPct: -5, maxHeadroomUsd: -10 });
+    if (
+      close.tier !== "close" ||
+      Math.abs(close.progressPct - 75) > 0.01 ||
+      close.remainingToTargetUsd !== 2500 ||
+      close.estimatedPayoutUsd !== 6000 ||
+      close.bufferToTargetRatio !== 1 ||
+      !passed.passed ||
+      passed.tier !== "passed" ||
+      under.tier !== "underwater" ||
+      under.barPct !== 0 ||
+      under.estimatedPayoutUsd !== 0 ||
+      !Number.isFinite(nanSafe.targetUsd)
+    ) {
+      throw new Error(`Unexpected PayoutTrackUX result: ${JSON.stringify({ close, passed, under, nanSafe })}`);
+    }
+    return `close=75%(rem=$2500 est=$6000) passed=ok underwater=ok nanSafe=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
