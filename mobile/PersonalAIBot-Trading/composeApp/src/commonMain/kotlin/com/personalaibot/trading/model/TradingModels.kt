@@ -213,6 +213,14 @@ data class PositionItem(
 )
 
 @Serializable
+data class RiskGuardrailsConfig(
+    val maxDailyLossUsd: Double = 5_000.0,
+    val maxPositionNotionalUsd: Double = 25_000.0,
+    val riskPerTradePct: Double = 0.75,
+    val killSwitchArmed: Boolean = false,
+)
+
+@Serializable
 data class RiskHudSnapshot(
     val ruleName: String = "Prop 100K (5% Daily / 10% Max)",
     val currentEquity: Double = 100_000.0,
@@ -415,6 +423,7 @@ data class TradingUiState(
     val latestPineSignal: PineSignal? = null,
     val autonomyMode: String = "co-pilot",
     val killSwitchOn: Boolean = false,
+    val riskGuardrails: RiskGuardrailsConfig = RiskGuardrailsConfig(),
     val quantSubTab: QuantSubTab = QuantSubTab.CHAT,
     val quantChatOpen: Boolean = false,
     val autoBotRunning: Boolean = false,

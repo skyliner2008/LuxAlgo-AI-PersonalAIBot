@@ -47,8 +47,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -85,9 +89,11 @@ import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.AgentRunItem
 import com.personalaibot.trading.model.LiveInsightItem
 import com.personalaibot.trading.model.QuantSubTab
+import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.state.QuantPaperEngine
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.components.AssetEmblem
@@ -120,6 +126,8 @@ fun QuantAiScreen(
     onScanWatchlist: () -> Unit = {},
     onOpenOpportunity: (SignalOpportunityItem) -> Unit = {},
     onProposeOpportunity: (SignalOpportunityItem) -> Unit = {},
+    onSaveRiskGuardrails: (RiskGuardrailsConfig) -> Unit = {},
+    onToggleKillSwitch: () -> Unit = {},
     onToggleReadMessage: (messageId: String, content: String) -> Unit = { _, _ -> },
     onStartVoiceLive: () -> Unit = {},
     onStopVoiceLive: () -> Unit = {},
@@ -288,6 +296,8 @@ fun QuantAiScreen(
                     onScanWatchlist = onScanWatchlist,
                     onOpenOpportunity = onOpenOpportunity,
                     onProposeOpportunity = onProposeOpportunity,
+                    onSaveRiskGuardrails = onSaveRiskGuardrails,
+                    onToggleKillSwitch = onToggleKillSwitch,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -968,8 +978,11 @@ private fun QuantAutoBotView(
     onScanWatchlist: () -> Unit,
     onOpenOpportunity: (SignalOpportunityItem) -> Unit,
     onProposeOpportunity: (SignalOpportunityItem) -> Unit,
+    onSaveRiskGuardrails: (RiskGuardrailsConfig) -> Unit,
+    onToggleKillSwitch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showRiskSheet by remember { mutableStateOf(false) }
     val modeDesc = when (state.autonomyMode) {
         "full-auto" -> strings.botDescFullAuto
         "paused" -> strings.botDescPaused
@@ -1161,6 +1174,27 @@ private fun QuantAutoBotView(
                     strings = strings,
                     onApprove = onApproveProposal,
                     onReject = onRejectProposal,
+                )
+            }
+        }
+
+        // 3a. Risk Guardrails & Persistent Kill-Switch Card
+        item(key = "risk-guardrails-card") {
+            RiskGuardrailsCard(
+                state = state,
+                strings = strings,
+                onConfigure = { showRiskSheet = true },
+                onToggleKillSwitch = onToggleKillSwitch,
+            )
+            if (showRiskSheet) {
+                RiskGuardrailsDialog(
+                    current = state.riskGuardrails.copy(killSwitchArmed = state.killSwitchOn),
+                    strings = strings,
+                    onSave = { cfg ->
+                        showRiskSheet = false
+                        onSaveRiskGuardrails(cfg)
+                    },
+                    onDismiss = { showRiskSheet = false },
                 )
             }
         }
@@ -2388,6 +2422,237 @@ private fun LiveVoiceOverlayDialog(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RiskGuardrailsCard(
+    state: TradingUiState,
+    strings: Strings,
+    onConfigure: () -> Unit,
+    onToggleKillSwitch: () -> Unit,
+) {
+    val g = state.riskGuardrails
+    val armed = state.killSwitchOn
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, if (armed) VelaColors.BearBright.copy(alpha = 0.55f) else VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = if (armed) VelaColors.BearBright else VelaColors.AccentCyan,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = strings.botRiskTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onConfigure)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = strings.botRiskConfigure,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.AccentCyan,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text(strings.botRiskDailyLoss, fontSize = 9.sp, color = VelaColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$${formatPrice(g.maxDailyLossUsd, 0)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text(strings.botRiskMaxPos, fontSize = 9.sp, color = VelaColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$${formatPrice(g.maxPositionNotionalUsd, 0)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text(strings.botRiskPerTrade, fontSize = 9.sp, color = VelaColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${formatPrice(g.riskPerTradePct, 2)}%", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (armed) Color(0x26FF5252) else VelaColors.SurfaceElevated)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = strings.botRiskKillSwitch,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (armed) VelaColors.BearBright else VelaColors.TextPrimary,
+            )
+            Switch(
+                checked = armed,
+                onCheckedChange = { onToggleKillSwitch() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = VelaColors.BearBright,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RiskGuardrailsDialog(
+    current: RiskGuardrailsConfig,
+    strings: Strings,
+    onSave: (RiskGuardrailsConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var dailyText by remember { mutableStateOf(formatPrice(current.maxDailyLossUsd, 0).replace(",", "")) }
+    var maxPosText by remember { mutableStateOf(formatPrice(current.maxPositionNotionalUsd, 0).replace(",", "")) }
+    var riskPctText by remember { mutableStateOf(formatPrice(current.riskPerTradePct, 2).replace(",", "")) }
+    var killArmed by remember { mutableStateOf(current.killSwitchArmed) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.botRiskTitle, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = strings.alertsCancel, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                OutlinedTextField(
+                    value = dailyText,
+                    onValueChange = { dailyText = it; errorMsg = null },
+                    label = { Text(strings.botRiskDailyLoss, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = maxPosText,
+                    onValueChange = { maxPosText = it; errorMsg = null },
+                    label = { Text(strings.botRiskMaxPos, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = riskPctText,
+                    onValueChange = { riskPctText = it; errorMsg = null },
+                    label = { Text(strings.botRiskPerTrade, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                errorMsg?.let { Text(it, fontSize = 11.sp, color = VelaColors.BearBright) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(strings.botRiskKillSwitch, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (killArmed) VelaColors.BearBright else VelaColors.TextPrimary)
+                    Switch(
+                        checked = killArmed,
+                        onCheckedChange = { killArmed = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VelaColors.BearBright),
+                    )
+                }
+                Button(
+                    onClick = {
+                        val daily = dailyText.trim().replace(",", "").toDoubleOrNull()
+                        val maxPos = maxPosText.trim().replace(",", "").toDoubleOrNull()
+                        val riskPct = riskPctText.trim().replace(",", "").toDoubleOrNull()
+                        if (daily == null || daily <= 0.0 || maxPos == null || maxPos <= 0.0 || riskPct == null || riskPct <= 0.0) {
+                            errorMsg = strings.botRiskInvalid
+                        } else {
+                            val clean = QuantPaperEngine.sanitizeGuardrails(
+                                RiskGuardrailsConfig(
+                                    maxDailyLossUsd = daily,
+                                    maxPositionNotionalUsd = maxPos,
+                                    riskPerTradePct = riskPct,
+                                    killSwitchArmed = killArmed,
+                                ),
+                            )
+                            onSave(clean)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.alertsSaveBtn, fontWeight = FontWeight.Bold, color = Color(0xFF0A0D12))
                 }
             }
         }

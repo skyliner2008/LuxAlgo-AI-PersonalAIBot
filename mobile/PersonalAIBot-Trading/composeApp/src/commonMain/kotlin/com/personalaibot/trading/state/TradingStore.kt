@@ -29,6 +29,7 @@ import com.personalaibot.trading.model.PineSignal
 import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.QuantSubTab
+import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.model.SignalOpportunityItem
@@ -97,6 +98,7 @@ class TradingStore {
     private val savedPersona: AiPersonaConfig = loadPersonaConfig()
     private val savedActiveIndicators: Set<String> = loadActiveIndicators()
     private val savedCustomPines: List<CustomPineScript> = loadCustomPineScripts()
+    private val savedGuardrails: RiskGuardrailsConfig = loadRiskGuardrails()
 
     private val initialSymbolItem = savedWatchlist.find { it.symbol == "BTCUSDT" } ?: savedWatchlist.firstOrNull()
     private val initialBars = SeedMarketData.generateSampleBars(
@@ -121,7 +123,9 @@ class TradingStore {
             ema50 = SeedMarketData.computeEma(initialBars, 50),
             activeIndicatorIds = savedActiveIndicators,
             customPineScripts = savedCustomPines,
-            autonomyMode = savedAutonomyMode,
+            autonomyMode = if (savedGuardrails.killSwitchArmed) "paused" else savedAutonomyMode,
+            killSwitchOn = savedGuardrails.killSwitchArmed,
+            riskGuardrails = savedGuardrails,
             aiPersona = savedPersona,
             alerts = savedAlerts,
             liveSession = LiveSessionSnapshot(
@@ -1077,8 +1081,6 @@ class TradingStore {
             dailyStartEquityUsd = saved.dailyStartEquity.coerceAtLeast(1.0)
             val unreal = saved.positions.sumOf { it.unrealizedPnl }
             val eq = saved.cash + unreal
-            val dailyLoss = (dailyStartEquityUsd - eq).coerceAtLeast(0.0)
-            val maxDd = (highWaterMarkUsd - eq).coerceAtLeast(0.0)
             _state.update {
                 it.copy(
                     cash = saved.cash,
@@ -1086,10 +1088,12 @@ class TradingStore {
                     unrealizedPnl = unreal,
                     positions = saved.positions,
                     journal = saved.journal,
-                    riskHud = it.riskHud.copy(
-                        currentEquity = eq,
-                        dailyHeadroom = (5_000.0 - dailyLoss).coerceAtLeast(0.0),
-                        maxHeadroom = (10_000.0 - maxDd).coerceAtLeast(0.0),
+                    riskHud = QuantPaperEngine.computeRiskHud(
+                        equity = eq,
+                        highWaterMark = highWaterMarkUsd,
+                        dailyStartEquity = dailyStartEquityUsd,
+                        existingRuleName = it.riskHud.ruleName,
+                        dailyLossLimitUsd = it.riskGuardrails.maxDailyLossUsd,
                     ),
                 )
             }
@@ -1109,6 +1113,8 @@ class TradingStore {
             tvRating = cur.intelSummary.tvRating,
             tvRsi = cur.intelSummary.tvRsi,
             equity = cur.equity,
+            riskPerTradePct = cur.riskGuardrails.riskPerTradePct,
+            maxPositionNotionalUsd = cur.riskGuardrails.maxPositionNotionalUsd,
         )
 
     fun submitOrder(
@@ -1138,6 +1144,8 @@ class TradingStore {
             tpPct = tpPct,
             slPct = slPct,
             positionId = "pos-${currentTimeMillis()}",
+            maxPositionNotionalUsd = cur.riskGuardrails.maxPositionNotionalUsd,
+            dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
         )
         if (!outcome.accepted || outcome.createdPosition == null) {
             AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action $targetSymbol — ${outcome.rejectReason}")
@@ -1173,6 +1181,7 @@ class TradingStore {
             posId = posId,
             closeReason = closeReason,
             closedAtMs = currentTimeMillis(),
+            dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
         )
         if (!outcome.closed || outcome.closedPosition == null) return
         val pos = outcome.closedPosition
@@ -1209,14 +1218,61 @@ class TradingStore {
             put(cur.activeDisplaySymbol.uppercase(), cur.activePrice)
             put(cur.activeSymbol.uppercase(), cur.activePrice)
         }
-        val mtm = QuantPaperEngine.markToMarket(currentPaperPortfolioState(cur), priceBySym)
+        val mtm = QuantPaperEngine.markToMarket(
+            portfolio = currentPaperPortfolioState(cur),
+            priceBySymbolUpper = priceBySym,
+            dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
+        )
         applyPaperPortfolioState(mtm.state)
         mtm.triggeredCloses.forEach { (id, reason) -> closePosition(id, closeReason = reason) }
+    }
+
+    private fun loadRiskGuardrails(): RiskGuardrailsConfig {
+        val raw = LocalPrefs.getString("risk_guardrails_v1", "")
+        if (raw.isBlank()) return RiskGuardrailsConfig()
+        return runCatching {
+            QuantPaperEngine.sanitizeGuardrails(json.decodeFromString<RiskGuardrailsConfig>(raw))
+        }.getOrDefault(RiskGuardrailsConfig())
+    }
+
+    private fun persistRiskGuardrails(cfg: RiskGuardrailsConfig) {
+        runCatching { LocalPrefs.putString("risk_guardrails_v1", json.encodeToString(cfg)) }
+    }
+
+    fun saveRiskGuardrails(config: RiskGuardrailsConfig) {
+        val clean = QuantPaperEngine.sanitizeGuardrails(config)
+        persistRiskGuardrails(clean)
+        if (clean.killSwitchArmed) {
+            autoBotJob?.cancel()
+            pulseJob?.cancel()
+            LocalPrefs.putString("autonomy_mode", "paused")
+        }
+        _state.update { cur ->
+            cur.copy(
+                riskGuardrails = clean,
+                killSwitchOn = clean.killSwitchArmed,
+                autonomyMode = if (clean.killSwitchArmed) "paused" else cur.autonomyMode,
+                autoBotRunning = if (clean.killSwitchArmed) false else cur.autoBotRunning,
+                pendingProposal = if (clean.killSwitchArmed) null else cur.pendingProposal,
+                liveSession = if (clean.killSwitchArmed) cur.liveSession.copy(pulseEnabled = false) else cur.liveSession,
+                riskHud = QuantPaperEngine.computeRiskHud(
+                    equity = cur.equity,
+                    highWaterMark = highWaterMarkUsd,
+                    dailyStartEquity = dailyStartEquityUsd,
+                    existingRuleName = cur.riskHud.ruleName,
+                    dailyLossLimitUsd = clean.maxDailyLossUsd,
+                ),
+            )
+        }
+        val s = stringsFor(_state.value.lang)
+        showToast("${s.botRiskTitle}: $${formatPrice(clean.maxDailyLossUsd, 0)} / $${formatPrice(clean.maxPositionNotionalUsd, 0)} / ${formatPrice(clean.riskPerTradePct, 2)}%")
     }
 
     fun toggleKillSwitch() {
         val next = !_state.value.killSwitchOn
         AppLog.w(LogTags.APP, "Kill Switch toggled -> $next")
+        val updatedCfg = _state.value.riskGuardrails.copy(killSwitchArmed = next)
+        persistRiskGuardrails(updatedCfg)
         if (next) {
             autoBotJob?.cancel()
             pulseJob?.cancel()
@@ -1225,6 +1281,7 @@ class TradingStore {
         _state.update {
             it.copy(
                 killSwitchOn = next,
+                riskGuardrails = updatedCfg,
                 autonomyMode = if (next) "paused" else it.autonomyMode,
                 autoBotRunning = if (next) false else it.autoBotRunning,
                 pendingProposal = if (next) null else it.pendingProposal,

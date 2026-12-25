@@ -49,6 +49,13 @@ class I18nParityTest {
                 s.botScannerEmpty,
                 s.botScannerOpenChart,
                 s.botScannerPropose,
+                s.botRiskTitle,
+                s.botRiskConfigure,
+                s.botRiskDailyLoss,
+                s.botRiskMaxPos,
+                s.botRiskPerTrade,
+                s.botRiskKillSwitch,
+                s.botRiskInvalid,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
             )

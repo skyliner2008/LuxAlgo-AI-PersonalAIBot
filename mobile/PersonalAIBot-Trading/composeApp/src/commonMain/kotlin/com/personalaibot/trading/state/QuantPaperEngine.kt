@@ -5,6 +5,7 @@ import com.personalaibot.trading.model.ClosedTradeRecord
 import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.PositionItem
+import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.theme.formatPrice
@@ -76,18 +77,32 @@ object QuantPaperEngine {
     const val MAX_NOTIONAL_USD = 25_000.0
     const val MAX_CLOSED_LEDGER_SIZE = 50
 
+    fun sanitizeGuardrails(raw: RiskGuardrailsConfig): RiskGuardrailsConfig {
+        val daily = if (raw.maxDailyLossUsd.isFinite()) raw.maxDailyLossUsd.coerceIn(100.0, 50_000.0) else DAILY_LOSS_LIMIT_USD
+        val maxPos = if (raw.maxPositionNotionalUsd.isFinite()) raw.maxPositionNotionalUsd.coerceIn(MIN_NOTIONAL_USD, 100_000.0) else MAX_NOTIONAL_USD
+        val riskPct = if (raw.riskPerTradePct.isFinite()) raw.riskPerTradePct.coerceIn(0.1, 5.0) else 0.75
+        return RiskGuardrailsConfig(
+            maxDailyLossUsd = daily,
+            maxPositionNotionalUsd = maxPos,
+            riskPerTradePct = riskPct,
+            killSwitchArmed = raw.killSwitchArmed,
+        )
+    }
+
     fun computeRiskHud(
         equity: Double,
         highWaterMark: Double,
         dailyStartEquity: Double,
         existingRuleName: String = "Prop 100K (5% Daily / 10% Max)",
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
     ): RiskHudSnapshot {
+        val safeDailyLimit = if (dailyLossLimitUsd.isFinite() && dailyLossLimitUsd > 0.0) dailyLossLimitUsd else DAILY_LOSS_LIMIT_USD
         val dailyLoss = (dailyStartEquity - equity).coerceAtLeast(0.0)
         val maxDd = (highWaterMark - equity).coerceAtLeast(0.0)
-        val dailyHeadroom = (DAILY_LOSS_LIMIT_USD - dailyLoss).coerceAtLeast(0.0)
+        val dailyHeadroom = (safeDailyLimit - dailyLoss).coerceAtLeast(0.0)
         val maxHeadroom = (MAX_DRAWDOWN_LIMIT_USD - maxDd).coerceAtLeast(0.0)
         val breached = when {
-            dailyLoss >= DAILY_LOSS_LIMIT_USD -> "DAILY_LOSS_LIMIT"
+            dailyLoss >= safeDailyLimit -> "DAILY_LOSS_LIMIT"
             maxDd >= MAX_DRAWDOWN_LIMIT_USD -> "MAX_DRAWDOWN_LIMIT"
             else -> null
         }
@@ -96,7 +111,7 @@ object QuantPaperEngine {
             currentEquity = equity,
             dailyHeadroom = dailyHeadroom,
             maxHeadroom = maxHeadroom,
-            dailyLossPctUsed = ((dailyLoss / DAILY_LOSS_LIMIT_USD) * 100.0).coerceIn(0.0, 100.0),
+            dailyLossPctUsed = ((dailyLoss / safeDailyLimit) * 100.0).coerceIn(0.0, 100.0),
             maxLossPctUsed = ((maxDd / MAX_DRAWDOWN_LIMIT_USD) * 100.0).coerceIn(0.0, 100.0),
             breached = breached,
         )
@@ -119,6 +134,8 @@ object QuantPaperEngine {
         tvRating: String,
         tvRsi: Double?,
         equity: Double,
+        riskPerTradePct: Double = 0.75,
+        maxPositionNotionalUsd: Double = 20_000.0,
     ): QuantConfluenceResult {
         val price = activePrice.coerceAtLeast(0.0001)
         val closes = bars.map { it.close }
@@ -147,11 +164,13 @@ object QuantPaperEngine {
         val slPct = (atrPct * 1.5).coerceIn(0.5, 2.8)
         val tpPct = (slPct * 2.0).coerceIn(1.0, 5.6)
 
-        // Risk-based position sizing: 0.75% equity risk / SL%, capped at min(25% equity, $20,000), $50 increments
+        // Risk-based position sizing: configured risk% / SL%, capped at min(25% equity, maxPositionNotionalUsd), $50 increments
         val safeEquity = equity.coerceAtLeast(1_000.0)
-        val riskBudget = safeEquity * 0.0075
+        val safeRiskPct = if (riskPerTradePct.isFinite()) riskPerTradePct.coerceIn(0.1, 5.0) else 0.75
+        val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(500.0, 100_000.0) else 20_000.0
+        val riskBudget = safeEquity * (safeRiskPct / 100.0)
         val rawNotional = riskBudget / (slPct / 100.0)
-        val maxCap = minOf(safeEquity * 0.25, 20_000.0).coerceAtLeast(500.0)
+        val maxCap = minOf(safeEquity * 0.25, safeMaxPos).coerceAtLeast(500.0)
         val steppedNotional = (rawNotional.coerceIn(500.0, maxCap) / 50.0).toInt() * 50.0
 
         var score = 0
@@ -224,6 +243,8 @@ object QuantPaperEngine {
         tpPct: Double?,
         slPct: Double?,
         positionId: String,
+        maxPositionNotionalUsd: Double = MAX_NOTIONAL_USD,
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -233,18 +254,36 @@ object QuantPaperEngine {
                 rejectReason = "Blocked by Master Kill Switch",
             )
         }
-        val cleanNotional = notionalUsd.coerceIn(MIN_NOTIONAL_USD, MAX_NOTIONAL_USD)
-        val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
-        val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
-        if (
-            portfolio.riskHud.dailyHeadroom <= 0.0 ||
-            portfolio.riskHud.maxHeadroom <= 0.0 ||
-            estRiskUsd > portfolio.riskHud.dailyHeadroom ||
-            estRiskUsd > portfolio.riskHud.maxHeadroom
-        ) {
+        val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(MIN_NOTIONAL_USD, 100_000.0) else MAX_NOTIONAL_USD
+        if (notionalUsd.isFinite() && notionalUsd > safeMaxPos) {
             return OrderSubmitOutcome(
                 accepted = false,
                 state = portfolio,
+                rejectCode = "MAX_POSITION_NOTIONAL",
+                rejectReason = "BLOCKED: Order $${formatPrice(notionalUsd, 0)} exceeds max position cap $${formatPrice(safeMaxPos, 0)}",
+            )
+        }
+        val cleanNotional = (if (notionalUsd.isFinite()) notionalUsd else MIN_NOTIONAL_USD).coerceIn(MIN_NOTIONAL_USD, safeMaxPos)
+        val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
+        val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
+        val effectiveHud = computeRiskHud(
+            equity = portfolio.equity,
+            highWaterMark = portfolio.highWaterMark,
+            dailyStartEquity = portfolio.dailyStartEquity,
+            existingRuleName = portfolio.riskHud.ruleName,
+            dailyLossLimitUsd = dailyLossLimitUsd,
+        )
+        val strictDailyHeadroom = minOf(portfolio.riskHud.dailyHeadroom, effectiveHud.dailyHeadroom)
+        val strictMaxHeadroom = minOf(portfolio.riskHud.maxHeadroom, effectiveHud.maxHeadroom)
+        if (
+            strictDailyHeadroom <= 0.0 ||
+            strictMaxHeadroom <= 0.0 ||
+            estRiskUsd > strictDailyHeadroom ||
+            estRiskUsd > strictMaxHeadroom
+        ) {
+            return OrderSubmitOutcome(
+                accepted = false,
+                state = portfolio.copy(riskHud = effectiveHud),
                 rejectCode = "PROP_RISK_GATE",
                 rejectReason = "BLOCKED by Prop Risk Gate: Est. risk $${formatPrice(estRiskUsd, 0)} exceeds remaining headroom",
             )
@@ -291,7 +330,7 @@ object QuantPaperEngine {
             highWaterMark = nextHwm,
             positions = nextPositions,
             journal = portfolio.journal.copy(totalTrades = portfolio.journal.totalTrades + 1),
-            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
         )
         return OrderSubmitOutcome(
             accepted = true,
@@ -304,6 +343,7 @@ object QuantPaperEngine {
     fun markToMarket(
         portfolio: PaperPortfolioState,
         priceBySymbolUpper: Map<String, Double>,
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
     ): MarkToMarketOutcome {
         if (portfolio.positions.isEmpty()) {
             return MarkToMarketOutcome(portfolio, emptyList())
@@ -339,7 +379,7 @@ object QuantPaperEngine {
                 maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
                 maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
             ),
-            riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+            riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
         )
         return MarkToMarketOutcome(nextState, triggered)
     }
@@ -355,6 +395,7 @@ object QuantPaperEngine {
         posId: String,
         closeReason: String = "MANUAL",
         closedAtMs: Long = 0L,
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
     ): ClosePositionOutcome {
         val pos = portfolio.positions.find { it.id == posId }
             ?: return ClosePositionOutcome(closed = false, state = portfolio)
@@ -423,7 +464,7 @@ object QuantPaperEngine {
             grossWinUsd = nextGrossWin,
             grossLossUsd = nextGrossLoss,
             positions = nextPositions,
-            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
             journal = portfolio.journal.copy(
                 closedTrades = closedTotal,
                 wins = nextWins,
