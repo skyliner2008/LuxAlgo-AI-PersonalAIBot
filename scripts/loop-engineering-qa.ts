@@ -43,6 +43,17 @@ import {
   isGuardrailDraftDirty,
   parseGuardrailDraft,
 } from "../apps/terminal/web/src/guardrailValidation.js";
+import {
+  MAX_EDGE_COMPARISONS,
+  buildIntelExportFilename,
+  computeStabilityDeltaPct,
+  escapeCsvCell,
+  formatIntelSnapshotCsv,
+  formatIntelSnapshotJson,
+  removeEdgeComparison,
+  upsertEdgeComparison,
+  type EdgeComparisonEntry,
+} from "../apps/terminal/web/src/intelExport.js";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
 import {
   MAX_TAGS_PER_TRADE,
@@ -1972,6 +1983,62 @@ async function main() {
       throw new Error(`Unexpected tag counts/filter: ${JSON.stringify({ counts, filtered })}`);
     }
     return `presets=${PRESET_SETUP_TAGS.length} max=${MAX_TAGS_PER_TRADE} top=SMC_OB(2) filtered=2 dedupe=ok`;
+  });
+
+  await check("IntelExportUX", "Edge-Stats Comparison Cap, Stability Drift & Safe CSV/JSON Export", async () => {
+    if (
+      escapeCsvCell("=SUM(A1)") !== "'=SUM(A1)" ||
+      escapeCsvCell('a,"b"') !== '"a,""b"""' ||
+      buildIntelExportFilename("OANDA:XAUUSD", "csv", "2026-12-25T10:00:00Z") !== "luxalgo-intel-oanda-xauusd-2026-12-25.csv"
+    ) {
+      throw new Error("CSV escape or filename slug mismatch");
+    }
+    const base: EdgeComparisonEntry = {
+      id: "preset:gap-fill",
+      label: "Gap Fill",
+      dsl: "gapFill WHERE gapUp",
+      symbol: "SPY",
+      n: 120,
+      successes: 78,
+      estimate: 0.65,
+      ci95: [0.56, 0.73],
+      firstHalf: 0.60,
+      secondHalf: 0.72,
+      lowSample: false,
+      refused: false,
+      capturedAt: "2026-12-25T10:00:00Z",
+    };
+    let list = upsertEdgeComparison([], base);
+    list = upsertEdgeComparison(list, { ...base, estimate: 0.68 });
+    const drift = computeStabilityDeltaPct(base);
+    if (list.length !== 1 || list[0]?.estimate !== 0.68 || drift === null || Math.abs(drift - 12) > 1e-6) {
+      throw new Error(`Unexpected compare dedupe/drift: ${JSON.stringify({ list, drift })}`);
+    }
+    for (let i = 0; i < MAX_EDGE_COMPARISONS + 2; i++) {
+      list = upsertEdgeComparison(list, { ...base, id: `p:${i}`, label: `Preset ${i}` });
+    }
+    if (list.length !== MAX_EDGE_COMPARISONS) {
+      throw new Error(`Expected cap ${MAX_EDGE_COMPARISONS}, got ${list.length}`);
+    }
+    const removed = removeEdgeComparison(list, list[0]!.id, "SPY");
+    if (removed.length !== MAX_EDGE_COMPARISONS - 1) {
+      throw new Error(`Unexpected remove result: ${removed.length}`);
+    }
+    const csv = formatIntelSnapshotCsv({
+      symbol: "SPY",
+      fetchedAt: "2026-12-25T10:00:00Z",
+      edgeSnapshot: {
+        resolvedSymbol: "SPY",
+        edges: [{ id: "e1", title: "=Formula Edge", dsl: "closeGreen,gapUp", n: 50, rate: 0.6, ci95: [0.46, 0.72], status: "ok" }],
+      },
+      edgeComparisons: list,
+    });
+    const jsonRaw = formatIntelSnapshotJson({ symbol: "SPY", edgeComparisons: list }, "2026-12-25T10:00:00Z");
+    const parsed = JSON.parse(jsonRaw) as { schema?: string; edgeComparisons?: unknown[] };
+    if (!csv.includes("'=Formula Edge") || !csv.includes('"closeGreen,gapUp"') || parsed.schema !== "luxalgo-intel-snapshot-v1" || parsed.edgeComparisons?.length !== MAX_EDGE_COMPARISONS) {
+      throw new Error(`Unexpected CSV/JSON export output`);
+    }
+    return `cap=${MAX_EDGE_COMPARISONS} drift=12.0pp csvGuard=ok jsonSchema=v1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -5,16 +5,28 @@ import {
   Building2,
   CandlestickChart,
   Database,
+  Download,
   ExternalLink,
   Flame,
+  Pin,
   Play,
   Radar,
   RefreshCw,
   Search,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import {
+  buildIntelExportFilename,
+  computeStabilityDeltaPct,
+  formatIntelSnapshotCsv,
+  formatIntelSnapshotJson,
+  removeEdgeComparison,
+  upsertEdgeComparison,
+  type EdgeComparisonEntry,
+} from "../intelExport";
 import type { TradingViewQuoteView } from "../types";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -160,6 +172,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const [dsl, setDsl] = useState("closeGreen WHERE orbBroke(15m, 'up')");
   const [selectedPreset, setSelectedPreset] = useState("");
   const [edgeResult, setEdgeResult] = useState<Record<string, unknown> | null>(null);
+  const [edgeComparisons, setEdgeComparisons] = useState<EdgeComparisonEntry[]>([]);
   const [edgeRunning, setEdgeRunning] = useState(false);
 
   // Whale controls
@@ -221,6 +234,90 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     void loadTvScreener(tvMarket, tvQuery);
   }, [subTab, tvMarket, tvQuery, loadTvScreener]);
 
+  const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
+    const r = raw as {
+      query?: { dsl?: string };
+      n?: number;
+      successes?: number;
+      estimate?: number | null;
+      ci95?: [number, number] | null;
+      guards?: { lowSample?: boolean; refused?: boolean };
+      stability?: { firstHalf?: { estimate?: number | null }; secondHalf?: { estimate?: number | null } };
+    };
+    const entry: EdgeComparisonEntry = {
+      id,
+      label,
+      dsl: String(r.query?.dsl ?? dsl),
+      symbol: activeSymbol.toUpperCase(),
+      n: typeof r.n === "number" ? r.n : 0,
+      successes: typeof r.successes === "number" ? r.successes : 0,
+      estimate: typeof r.estimate === "number" ? r.estimate : null,
+      ci95: Array.isArray(r.ci95) && r.ci95.length === 2 ? [Number(r.ci95[0]), Number(r.ci95[1])] : null,
+      firstHalf: typeof r.stability?.firstHalf?.estimate === "number" ? r.stability.firstHalf.estimate : null,
+      secondHalf: typeof r.stability?.secondHalf?.estimate === "number" ? r.stability.secondHalf.estimate : null,
+      lowSample: Boolean(r.guards?.lowSample),
+      refused: Boolean(r.guards?.refused),
+      capturedAt: new Date().toISOString(),
+    };
+    setEdgeComparisons((prev) => upsertEdgeComparison(prev, entry));
+  };
+
+  const handleSeedSnapshotComparisons = () => {
+    const snap = data?.edgeStats?.snapshot;
+    if (!snap || !snap.edges || snap.edges.length === 0) return;
+    const nowIso = new Date().toISOString();
+    setEdgeComparisons((prev) => {
+      let next = prev;
+      for (const e of [...snap.edges].reverse()) {
+        next = upsertEdgeComparison(next, {
+          id: `snap:${e.id}`,
+          label: e.title,
+          dsl: e.dsl,
+          symbol: snap.resolvedSymbol,
+          n: e.n,
+          successes: e.rate !== null ? Math.round(e.rate * e.n) : 0,
+          estimate: e.rate,
+          ci95: e.ci95,
+          firstHalf: null,
+          secondHalf: null,
+          lowSample: e.status.toLowerCase().includes("low"),
+          refused: e.status.toLowerCase().includes("refus"),
+          capturedAt: nowIso,
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleExportIntel = (ext: "csv" | "json") => {
+    if (!data) return;
+    const payload = {
+      symbol: activeSymbol,
+      ...(data.fetchedAt ? { fetchedAt: data.fetchedAt } : {}),
+      ...(data.health ? { health: data.health as Record<string, { ok: boolean; error?: string } | undefined> } : {}),
+      edgeSnapshot: data.edgeStats.snapshot,
+      edgeComparisons,
+      whale: {
+        resolvedUnderlying: data.whale.resolvedUnderlying,
+        topEvents: data.whale.topEvents,
+      },
+      trackers: data.trackers,
+    };
+    const body = ext === "csv" ? formatIntelSnapshotCsv(payload) : formatIntelSnapshotJson(payload);
+    const mime = ext === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8";
+    const filename = buildIntelExportFilename(activeSymbol, ext);
+    const blob = new Blob([body], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onToast("ok", `${t("intel.export.done")}: ${filename}`);
+  };
+
   const handleRunDsl = async () => {
     setEdgeRunning(true);
     try {
@@ -229,6 +326,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
         onToast("err", res.error ?? t("intel.invalidDsl"));
       } else if (res.result) {
         setEdgeResult(res.result);
+        recordComparisonFromResult(`dsl:${dsl.trim().toLowerCase()}`, dsl.trim(), res.result);
         onToast("ok", t("intel.dslDone"));
       }
     } catch (e) {
@@ -243,7 +341,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     setEdgeRunning(true);
     try {
       const res = await api.runEdgePreset({ symbol: activeSymbol, presetId: selectedPreset });
-      setEdgeResult(res.result as Record<string, unknown>);
+      const raw = res.result as Record<string, unknown>;
+      setEdgeResult(raw);
+      const meta = data?.edgeStats.presets.find((p) => p.id === selectedPreset);
+      recordComparisonFromResult(`preset:${selectedPreset}`, meta?.title ?? selectedPreset, raw);
       onToast("ok", `${t("intel.presetDone")}: ${selectedPreset}`);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -362,6 +463,22 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               </span>
             );
           })()}
+          <button
+            type="button"
+            disabled={!data}
+            onClick={() => handleExportIntel("csv")}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-40"
+          >
+            <Download className="h-3 w-3" /> {t("intel.export.csv")}
+          </button>
+          <button
+            type="button"
+            disabled={!data}
+            onClick={() => handleExportIntel("json")}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
+          >
+            <Download className="h-3 w-3" /> {t("intel.export.json")}
+          </button>
           <button
             onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
             className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
@@ -542,6 +659,100 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 </div>
               </div>
             )}
+
+            {/* Side-by-Side Edge-Stats Preset & DSL Comparison Card */}
+            <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="h-4 w-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t("intel.compare.title")} ({edgeComparisons.length}/6)
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={(data.edgeStats.snapshot.edges ?? []).length === 0}
+                    onClick={handleSeedSnapshotComparisons}
+                    className="flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
+                  >
+                    <Pin className="h-3 w-3" /> {t("intel.compare.seedBtn")}
+                  </button>
+                  {edgeComparisons.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEdgeComparisons([])}
+                      className="rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200"
+                    >
+                      {t("intel.compare.clearBtn")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {edgeComparisons.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+                  {t("intel.compare.empty")}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left font-mono text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                        <th className="py-1.5 pr-3">{t("intel.compare.colLabel")}</th>
+                        <th className="py-1.5 pr-3">Symbol</th>
+                        <th className="py-1.5 pr-3">{t("intel.compare.colProb")}</th>
+                        <th className="py-1.5 pr-3">N</th>
+                        <th className="py-1.5 pr-3">{t("intel.compare.colCi")}</th>
+                        <th className="py-1.5 pr-3">{t("intel.compare.colDrift")}</th>
+                        <th className="py-1.5 text-right" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {edgeComparisons.map((c) => {
+                        const drift = computeStabilityDeltaPct(c);
+                        const driftTone =
+                          drift === null
+                            ? "text-slate-500"
+                            : drift <= 10
+                              ? "text-emerald-300"
+                              : drift <= 20
+                                ? "text-amber-300"
+                                : "text-rose-300";
+                        return (
+                          <tr key={`${c.id}:${c.symbol}`} className="hover:bg-slate-800/30">
+                            <td className="max-w-[260px] py-2 pr-3">
+                              <div className="truncate font-sans font-medium text-slate-100">{c.label}</div>
+                              <div className="truncate text-[9.5px] text-slate-500">{c.dsl}</div>
+                            </td>
+                            <td className="py-2 pr-3 text-slate-300">{c.symbol}</td>
+                            <td className="py-2 pr-3 font-bold text-emerald-400">
+                              {c.estimate !== null ? `${(c.estimate * 100).toFixed(1)}%` : "—"}
+                            </td>
+                            <td className="py-2 pr-3 text-slate-300">{c.n}</td>
+                            <td className="py-2 pr-3 text-cyan-300">
+                              {c.ci95 ? `${(c.ci95[0] * 100).toFixed(1)}–${(c.ci95[1] * 100).toFixed(1)}%` : "—"}
+                            </td>
+                            <td className={`py-2 pr-3 font-semibold ${driftTone}`}>
+                              {drift !== null ? `${drift.toFixed(1)}pp` : "—"}
+                            </td>
+                            <td className="py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setEdgeComparisons((prev) => removeEdgeComparison(prev, c.id, c.symbol))}
+                                title={t("intel.compare.removeCd")}
+                                className="rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         ) : subTab === "whale" ? (
           <div className="mx-auto max-w-7xl space-y-5">
