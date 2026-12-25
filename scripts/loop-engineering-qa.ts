@@ -125,6 +125,13 @@ import {
   upsertRiskHistory,
 } from "../apps/terminal/web/src/riskHistory.js";
 import {
+  classifyWorkingOrderKind,
+  countOrdersByKind,
+  filterWorkingOrders,
+  groupOrdersBySymbol,
+  summarizeOrderNotional,
+} from "../apps/terminal/web/src/ordersFilter.js";
+import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
   deleteCustomPineScript,
@@ -2435,6 +2442,30 @@ async function main() {
       throw new Error(`Unexpected RiskHistUX result: ${JSON.stringify({ len: list.length, dLen: deduped.length, delta, afterDel: afterDel.length, corrupt })}`);
     }
     return `cap=${MAX_RISK_HISTORY} dedupe=ok dEV=+$${delta.evTotalUsd} corrupt=0`;
+  });
+
+  await check("OrdersUX", "Working Orders Kind Counts, Grouping, Notional & Symbol Filter", async () => {
+    const sample = [
+      { id: "o1", clientOrderId: "p1:tp", symbol: "BTCUSDT", side: "sell" as const, type: "limit" as const, status: "open", quantity: 0.2, limitPrice: 95000, filledQuantity: 0 },
+      { id: "o2", clientOrderId: "p1:sl", symbol: "BTCUSDT", side: "sell" as const, type: "stop" as const, status: "open", quantity: 0.2, stopPrice: 88000, filledQuantity: 0 },
+      { id: "o3", symbol: "EURUSD", side: "buy" as const, type: "limit" as const, status: "open", quantity: 10000, limitPrice: 1.07234, filledQuantity: 0 },
+      { id: "o4", symbol: "AAPL", side: "buy" as const, type: "stop" as const, status: "open", notional: 5000, filledQuantity: 0 },
+    ];
+    const counts = countOrdersByKind(sample);
+    const groups = groupOrdersBySymbol(sample);
+    const btcOnly = filterWorkingOrders(sample, "btcusdt");
+    const notional = summarizeOrderNotional(sample);
+    if (
+      classifyWorkingOrderKind(sample[0]) !== "tp" ||
+      classifyWorkingOrderKind(sample[1]) !== "sl" ||
+      counts.total !== 4 || counts.tp !== 1 || counts.sl !== 1 || counts.limit !== 1 || counts.stop !== 1 ||
+      groups[0].symbol !== "BTCUSDT" || groups[0].orders.length !== 2 ||
+      btcOnly.length !== 2 ||
+      Math.abs(notional - (19000 + 17600 + 10723.4 + 5000)) > 1e-4
+    ) {
+      throw new Error(`Unexpected OrdersUX result: ${JSON.stringify({ counts, groups: groups.map((g) => g.symbol), btcOnly: btcOnly.length, notional })}`);
+    }
+    return `total=4(1TP/1SL/1LMT/1STP) top=${groups[0].symbol}(2) notional=$${Math.round(notional)}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
