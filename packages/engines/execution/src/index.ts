@@ -1006,6 +1006,18 @@ export class ExecutionEngineService {
     this.bus.emit("executionUpdated", { reason: "order_canceled" });
   }
 
+  async modifyOrder(
+    orderId: string,
+    patch: { limitPrice?: number; stopPrice?: number; quantity?: number },
+  ): Promise<PortOrder> {
+    if (this.activeVenueId !== "simulator") {
+      throw new Error(`Order modification is currently supported only on simulator venue (active: ${this.activeVenueId})`);
+    }
+    const updated = this.simulator.modifyOrder(orderId, patch);
+    this.bus.emit("executionUpdated", { reason: "order_modified", symbol: updated.symbol });
+    return updated;
+  }
+
   async flattenAll(): Promise<{ canceled: number; orders: PortOrder[] }> {
     const result = await this.engine.flattenAll(this.activeVenueId);
     this.bus.emit("executionUpdated", { reason: "flatten_all" });

@@ -48,9 +48,16 @@ export interface PersistentSimulatorOptions {
   onFill?: (order: PortOrder) => void;
 }
 
+export interface ModifyOrderPatch {
+  limitPrice?: number;
+  stopPrice?: number;
+  quantity?: number;
+}
+
 export type PersistentSimulatorPort = SimulatorPort & {
   reset: (newStartingEquity?: number) => void;
   getStartingEquity: () => number;
+  modifyOrder: (orderId: string, patch: ModifyOrderPatch) => PortOrder;
   getRawOrderMeta: (orderId: string) => { parentId?: string; ocoSiblingId?: string } | undefined;
   closeDb: () => void;
 };
@@ -372,6 +379,53 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         order.status = "canceled";
         persist();
       }
+    },
+
+    modifyOrder: (orderId: string, patch: ModifyOrderPatch): PortOrder => {
+      const order = orders.get(orderId);
+      if (!order) throw new Error(`simulator: no order ${orderId}`);
+      if (order.status !== "open" && order.status !== "pending") {
+        throw new Error(`simulator: cannot modify ${order.status} order ${orderId}`);
+      }
+      let changed = false;
+      if (patch.limitPrice !== undefined) {
+        if (!Number.isFinite(patch.limitPrice) || patch.limitPrice <= 0) {
+          throw new Error("simulator: limitPrice must be a positive finite number");
+        }
+        if (order.type !== "limit" && order.type !== "stop_limit") {
+          throw new Error(`simulator: ${order.type} order does not accept limitPrice`);
+        }
+        order.limitPrice = Number(patch.limitPrice.toFixed(8));
+        changed = true;
+      }
+      if (patch.stopPrice !== undefined) {
+        if (!Number.isFinite(patch.stopPrice) || patch.stopPrice <= 0) {
+          throw new Error("simulator: stopPrice must be a positive finite number");
+        }
+        if (order.type !== "stop" && order.type !== "stop_limit" && order.type !== "trailing_stop") {
+          throw new Error(`simulator: ${order.type} order does not accept stopPrice`);
+        }
+        order.stopPrice = Number(patch.stopPrice.toFixed(8));
+        changed = true;
+      }
+      if (patch.quantity !== undefined) {
+        if (!Number.isFinite(patch.quantity) || patch.quantity <= 0) {
+          throw new Error("simulator: quantity must be a positive finite number");
+        }
+        order.quantity = Number(patch.quantity.toFixed(8));
+        changed = true;
+      }
+      if (!changed) {
+        throw new Error("simulator: provide at least one of limitPrice, stopPrice, or quantity");
+      }
+      if (order.parentId) {
+        const parent = orders.get(order.parentId);
+        if (parent?.legs) {
+          parent.legs = parent.legs.map((leg) => (leg.id === order.id ? publicOrder(order) : leg));
+        }
+      }
+      persist();
+      return publicOrder(order);
     },
 
     cancelAllOrders: async () => {

@@ -343,6 +343,24 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
     return c.json({ ok: true, snapshot: await kernel.execution.getSnapshot() });
   });
 
+  api.patch("/execution/orders/:id", async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        limitPrice?: number;
+        stopPrice?: number;
+        quantity?: number;
+      };
+      const patch: { limitPrice?: number; stopPrice?: number; quantity?: number } = {};
+      if (body.limitPrice !== undefined) patch.limitPrice = Number(body.limitPrice);
+      if (body.stopPrice !== undefined) patch.stopPrice = Number(body.stopPrice);
+      if (body.quantity !== undefined) patch.quantity = Number(body.quantity);
+      const order = await kernel.execution.modifyOrder(c.req.param("id"), patch);
+      return c.json({ ok: true, order, snapshot: await kernel.execution.getSnapshot() });
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
   api.post("/execution/flatten", async (c) => {
     const result = await kernel.execution.flattenAll();
     const snapshot = await kernel.execution.getSnapshot();

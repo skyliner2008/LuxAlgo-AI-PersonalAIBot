@@ -72,6 +72,12 @@ export const api = {
   cancelOrder: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/execution/orders/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
+  modifyOrder: (id: string, patch: { limitPrice?: number; stopPrice?: number; quantity?: number }) =>
+    requestJson<{ ok: boolean; error?: string; order?: import("./types").OrderView }>(
+      `/api/execution/orders/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+
   flattenAll: () => requestJson<{ ok: boolean }>("/api/execution/flatten", { method: "POST" }),
 
   setKillSwitch: (on: boolean, reason?: string) =>

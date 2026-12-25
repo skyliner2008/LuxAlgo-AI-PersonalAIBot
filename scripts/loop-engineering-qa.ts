@@ -753,6 +753,69 @@ async function main() {
 
       return `closed=1 open=0 wins=1 netPnl=$${ov.metrics.netPnl.toFixed(2)} dust=0 openBracketLegsLeft=${snap.openOrders.length} tinyCapBlocked=true`;
     });
+
+    await check("AgentsE2E", "OCO Bracket Leg Modify & Single-Leg Cancel (PATCH/DELETE /api/execution/orders/:id)", async () => {
+      await appJson("/execution/guardrails", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ maxPositionNotional: 10_000, unlimitedPositionSize: false }),
+      });
+      const openResp = await appJson<{ ok: boolean }>("/execution/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "buy",
+          symbol: "BTCUSDT",
+          notional: 5_000,
+          takeProfit: 55_000,
+          stopLoss: 47_500,
+          price: 50_000,
+        }),
+      });
+      if (!openResp.ok) throw new Error("Failed to open BTCUSDT with OCO bracket");
+
+      const s1 = await appJson<{
+        openOrders: Array<{ id: string; clientOrderId?: string; limitPrice?: number; stopPrice?: number }>;
+      }>("/execution/snapshot");
+      const tpLeg = s1.openOrders.find((o) => o.clientOrderId?.endsWith(":tp"));
+      const slLeg = s1.openOrders.find((o) => o.clientOrderId?.endsWith(":sl"));
+      if (!tpLeg || !slLeg) throw new Error(`Expected both TP and SL bracket legs, got ${JSON.stringify(s1.openOrders)}`);
+
+      const modResp = await appJson<{ ok: boolean; order: { limitPrice?: number } }>(`/execution/orders/${encodeURIComponent(tpLeg.id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ limitPrice: 56_500 }),
+      });
+      if (!modResp.ok || modResp.order.limitPrice !== 56_500) {
+        throw new Error(`Expected modified TP limitPrice=56500, got ${JSON.stringify(modResp)}`);
+      }
+
+      const badRes = await qaApp.request(`/execution/orders/${encodeURIComponent(tpLeg.id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ limitPrice: -100 }),
+      });
+      if (badRes.status !== 400) throw new Error(`Expected HTTP 400 on negative limitPrice, got ${badRes.status}`);
+
+      await appJson(`/execution/orders/${encodeURIComponent(tpLeg.id)}`, { method: "DELETE" });
+      const s2 = await appJson<{
+        openOrders: Array<{ id: string; clientOrderId?: string }>;
+      }>("/execution/snapshot");
+      if (s2.openOrders.length !== 1 || s2.openOrders[0]!.id !== slLeg.id) {
+        throw new Error(`Expected only SL leg to remain open after canceling TP, got ${JSON.stringify(s2.openOrders)}`);
+      }
+
+      await appJson("/execution/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "close", symbol: "BTCUSDT", price: 50_000 }),
+      });
+      const s3 = await appJson<{ openOrders: unknown[]; positions: unknown[] }>("/execution/snapshot");
+      if (s3.positions.length !== 0 || s3.openOrders.length !== 0) {
+        throw new Error(`Expected clean close with 0 positions & 0 legs, got pos=${s3.positions.length} legs=${s3.openOrders.length}`);
+      }
+      return "tpModified=56500 badPatch=HTTP400 slKeptAfterTpCancel=true closedClean=true";
+    });
   } finally {
     if (tempKernel) {
       await tempKernel.stop();

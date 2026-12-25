@@ -10,10 +10,12 @@ import {
   FlaskConical,
   KeyRound,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Send,
   Shield,
   ShieldCheck,
@@ -21,11 +23,12 @@ import {
   Trash2,
   Upload,
   Webhook,
+  X,
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import type { ChaosSuiteReportView, ExecutionVenueId, ExecutionVenueView, GlobalAppState } from "../types";
+import type { ChaosSuiteReportView, ExecutionVenueId, ExecutionVenueView, GlobalAppState, OrderView } from "../types";
 import { BrokerConnectPanel } from "./BrokerConnectPanel";
 
 interface ExecutionTabProps {
@@ -62,7 +65,64 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
   const [chaosReport, setChaosReport] = useState<ChaosSuiteReportView | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
   const [tvWebhookBusy, setTvWebhookBusy] = useState(false);
+  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const [editPriceText, setEditPriceText] = useState("");
+  const [editQtyText, setEditQtyText] = useState("");
+  const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openEditOrder = (ord: OrderView) => {
+    setEditingOrderId(ord.id);
+    const price = ord.limitPrice ?? ord.stopPrice ?? 0;
+    setEditPriceText(price > 0 ? String(price) : "");
+    setEditQtyText(ord.quantity !== undefined ? String(ord.quantity) : "");
+  };
+
+  const handleSaveOrderEdit = async (ord: OrderView) => {
+    const parsedPrice = Number(editPriceText);
+    const parsedQty = editQtyText.trim() ? Number(editQtyText) : undefined;
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      onToast("err", "Price must be a positive number");
+      return;
+    }
+    if (parsedQty !== undefined && (!Number.isFinite(parsedQty) || parsedQty <= 0)) {
+      onToast("err", "Quantity must be a positive number");
+      return;
+    }
+    const patch: { limitPrice?: number; stopPrice?: number; quantity?: number } = {};
+    if (ord.type === "limit" || ord.type === "stop_limit") patch.limitPrice = parsedPrice;
+    else patch.stopPrice = parsedPrice;
+    if (parsedQty !== undefined) patch.quantity = parsedQty;
+    setOrderBusyId(ord.id);
+    try {
+      const res = await api.modifyOrder(ord.id, patch);
+      if (!res.ok) {
+        onToast("err", res.error ?? "Failed to modify order");
+        return;
+      }
+      onToast("ok", `Updated ${ord.symbol} ${ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase()} -> $${parsedPrice}`);
+      setEditingOrderId(null);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setOrderBusyId(null);
+    }
+  };
+
+  const handleCancelLeg = async (ord: OrderView) => {
+    setOrderBusyId(ord.id);
+    try {
+      await api.cancelOrder(ord.id);
+      onToast("warn", `Canceled ${ord.symbol} ${ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase()} leg`);
+      if (editingOrderId === ord.id) setEditingOrderId(null);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setOrderBusyId(null);
+    }
+  };
 
   const tvWebhookUrl = `${window.location.origin}/api/webhooks/tradingview`;
   const tvSamplePayload = JSON.stringify(
@@ -413,6 +473,215 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Wave 2: Open Positions & OCO Bracket Leg Manager + Fee Breakdown */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <ShieldCheck className="h-4 w-4 text-cyan-400" />
+                {t("exec.ocoTitle")}
+              </h3>
+              <p className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                {t("exec.ocoFees")}: Gross {state.journal.metrics.grossPnl >= 0 ? "+" : ""}${state.journal.metrics.grossPnl.toFixed(2)} · Fees ${state.journal.metrics.fees.toFixed(2)} · Net{" "}
+                <span className={state.journal.metrics.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                  {state.journal.metrics.netPnl >= 0 ? "+" : ""}${state.journal.metrics.netPnl.toFixed(2)}
+                </span>
+              </p>
+            </div>
+            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+              {state.execution.positions.length} Pos · {state.execution.openOrders.length} Legs
+            </span>
+          </div>
+
+          {state.execution.positions.length === 0 && state.execution.openOrders.length === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+              {t("exec.ocoEmpty")}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {state.execution.positions.map((pos) => {
+                const posSym = pos.symbol.toUpperCase();
+                const legs = state.execution.openOrders.filter((o) => o.symbol.toUpperCase() === posSym);
+                const estEntryFee = Math.abs(pos.quantity * pos.averageEntryPrice) * 0.0004;
+                const estExitFee = Math.abs(pos.quantity * pos.currentPrice) * 0.0004;
+                const pxDec = pos.currentPrice > 0 && pos.currentPrice < 10 ? 5 : 2;
+                return (
+                  <div key={pos.symbol} className="rounded-lg border border-slate-800 bg-[#090c13] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            pos.quantity > 0 ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                          }`}
+                        >
+                          {pos.quantity > 0 ? "LONG" : "SHORT"}
+                        </span>
+                        <span className="font-bold text-slate-100">{pos.symbol}</span>
+                        <span className="text-slate-300">
+                          {Math.abs(pos.quantity)} @ ${pos.averageEntryPrice.toFixed(pxDec)}
+                        </span>
+                        <span className="text-slate-500">→ ${pos.currentPrice.toFixed(pxDec)}</span>
+                        <span className={pos.unrealizedPnl >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                          {pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)} ({pos.unrealizedPnlPct.toFixed(2)}%)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                          {t("exec.ocoEstTaker")}: ${estEntryFee.toFixed(2)} / ${estExitFee.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await api.placeOrder({ action: "close", symbol: pos.symbol });
+                            onToast(res.ok ? "ok" : "err", res.ok ? `Closed ${pos.symbol}` : (res.error ?? "Close failed"));
+                            await onRefresh();
+                          }}
+                          className="rounded bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-rose-300 hover:bg-rose-500/30"
+                        >
+                          {t("exec.ocoClosePos")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {legs.length > 0 && (
+                      <div className="mt-2 space-y-1.5 border-t border-slate-800/80 pt-2">
+                        {legs.map((ord) => {
+                          const isTp = Boolean(ord.clientOrderId?.endsWith(":tp")) || ord.type === "limit";
+                          const isSl = Boolean(ord.clientOrderId?.endsWith(":sl")) || ord.type === "stop" || ord.type === "stop_limit";
+                          const legTag = ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase();
+                          const level = ord.limitPrice ?? ord.stopPrice ?? 0;
+                          const isEditing = editingOrderId === ord.id;
+                          return (
+                            <div
+                              key={ord.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#0d121c] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                    isTp
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : isSl
+                                        ? "bg-rose-500/15 text-rose-300"
+                                        : "bg-slate-800 text-slate-300"
+                                  }`}
+                                >
+                                  {legTag}
+                                </span>
+                                <span className="uppercase text-slate-400">{ord.side}</span>
+                                {isEditing ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={editPriceText}
+                                      onChange={(e) => setEditPriceText(e.target.value)}
+                                      className="w-28 rounded border border-cyan-500/60 bg-[#080b11] px-1.5 py-0.5 text-[11px] text-slate-100 focus:outline-none"
+                                    />
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={editQtyText}
+                                      onChange={(e) => setEditQtyText(e.target.value)}
+                                      placeholder="qty"
+                                      className="w-20 rounded border border-slate-700 bg-[#080b11] px-1.5 py-0.5 text-[11px] text-slate-200 focus:outline-none"
+                                    />
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-100">
+                                    {ord.quantity ?? "—"} @ ${level > 0 ? level.toFixed(pxDec) : "MKT"}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {isEditing ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={orderBusyId === ord.id}
+                                      onClick={() => void handleSaveOrderEdit(ord)}
+                                      className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50"
+                                    >
+                                      <Save className="h-3 w-3" /> {t("exec.ocoSave")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingOrderId(null)}
+                                      className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    {activeVenueId === "simulator" && (ord.type === "limit" || ord.type === "stop" || ord.type === "stop_limit") && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditOrder(ord)}
+                                        className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] text-cyan-300 hover:bg-slate-700"
+                                      >
+                                        <Pencil className="h-3 w-3" /> {t("exec.ocoEdit")}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={orderBusyId === ord.id}
+                                      onClick={() => void handleCancelLeg(ord)}
+                                      className="rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-50"
+                                    >
+                                      {t("exec.ocoCancelLeg")}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {(() => {
+                const posSyms = new Set(state.execution.positions.map((p) => p.symbol.toUpperCase()));
+                const standalone = state.execution.openOrders.filter((o) => !posSyms.has(o.symbol.toUpperCase()));
+                if (standalone.length === 0) return null;
+                return (
+                  <div className="rounded-lg border border-slate-800/80 bg-[#090c13] p-3">
+                    <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                      {t("exec.ocoStandalone")}
+                    </div>
+                    <div className="space-y-1.5">
+                      {standalone.map((ord) => {
+                        const level = ord.limitPrice ?? ord.stopPrice ?? 0;
+                        return (
+                          <div
+                            key={ord.id}
+                            className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums"
+                          >
+                            <span className="text-slate-200">
+                              {ord.symbol} · {ord.type.toUpperCase()} {ord.side.toUpperCase()} {ord.quantity ?? "—"} @ ${level > 0 ? level.toFixed(2) : "MKT"}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={orderBusyId === ord.id}
+                              onClick={() => void handleCancelLeg(ord)}
+                              className="rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/25"
+                            >
+                              {t("exec.ocoCancelLeg")}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
 
         {/* Milestone 4: Broker Graduation (Execution Venues) */}
