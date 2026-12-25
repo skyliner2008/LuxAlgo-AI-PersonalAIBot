@@ -24,6 +24,7 @@ import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
+import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
@@ -252,6 +253,57 @@ async function main() {
       throw new Error(`Expected syntax error pointing to line 3, got: ${payload.error}`);
     }
     return `gracefully handled (HTTP ${res.status}, line=${m[1]}:${m[2]})`;
+  });
+
+  await check("PineTS", "Pine Signal Marker De-Cluttering (1m Overlap & Label Condensing)", async () => {
+    const t0 = 1_766_500_000;
+    const denseTrades = Array.from({ length: 30 }, (_, i) => ({
+      id: i + 1,
+      entryId: i % 2 === 0 ? "Long Entry" : "Short Entry",
+      exitId: i % 3 === 0 ? "Take Profit" : i % 3 === 1 ? "Stop Loss" : "Close entry(s) order Long",
+      entryTime: t0 + i * 60,
+      entryPrice: 50_000 + i * 10,
+      exitTime: t0 + i * 60 + 30,
+      exitPrice: 50_050 + i * 10,
+      size: i % 2 === 0 ? 1 : -1,
+      profit: 50,
+      status: "closed" as const,
+    }));
+    const kept1m = declutterPineTrades(denseTrades, "1m");
+    if (kept1m.length === 0 || kept1m.length > 16) {
+      throw new Error(`Expected 1..16 markers on 1m, got ${kept1m.length}`);
+    }
+    for (let i = 1; i < kept1m.length; i++) {
+      const gap = kept1m[i]!.time - kept1m[i - 1]!.time;
+      if (gap < 120) throw new Error(`Expected >=120s gap on 1m markers, got ${gap}s`);
+    }
+    if (kept1m[kept1m.length - 1]!.time !== denseTrades[denseTrades.length - 1]!.exitTime) {
+      throw new Error("Newest 1m marker (latest exit) must be preserved");
+    }
+    if (
+      condenseTradeLabel("Long Entry", "entry", "buy") !== "L" ||
+      condenseTradeLabel("Short Entry", "entry", "sell") !== "S" ||
+      condenseTradeLabel("Take Profit", "exit", "sell") !== "TP" ||
+      condenseTradeLabel("Stop Loss", "exit", "sell") !== "SL" ||
+      condenseTradeLabel("Close entry(s) order Long", "exit", "sell") !== "X"
+    ) {
+      throw new Error("Unexpected condensed trade label mapping");
+    }
+    const dupLabels = Array.from({ length: 30 }, (_, i) => ({
+      id: `lb-${i}`,
+      x: i < 5 ? t0 : t0 + i * 60,
+      y: i < 5 ? 100 : 100 + i,
+      xloc: "bar_time" as const,
+      yloc: "price" as const,
+      text: i < 5 ? "BOS" : `L${i}`,
+      style: "label_up",
+      size: "small" as const,
+    }));
+    const keptLabels = declutterPineLabels(dupLabels, "1m");
+    if (keptLabels.length > 24 || keptLabels.filter((l) => l.text === "BOS").length > 1) {
+      throw new Error(`Expected deduped <=24 labels on 1m, got ${keptLabels.length}`);
+    }
+    return `1m trades 60->${kept1m.length} markers (minGap>=120s, newestKept=true), labels 30->${keptLabels.length}`;
   });
 
   // 4. Unified 360° Market Intelligence (Edge-Stats + Whale Options + Trackers + TV TA)

@@ -17,6 +17,7 @@ import type {
   TradeExecution,
 } from "@luxalgo/vela/plugin";
 import type { AgentDecisionMark, MarketBar, PineRunResult, PriceTick, RiskHudState, Timeframe } from "@luxalgo-ai/shared";
+import { declutterPineLabels, declutterPineTrades } from "../pineMarkers";
 import type { OrderView, PositionView } from "../types";
 
 interface OverlayState {
@@ -139,7 +140,7 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
       });
     }
 
-    for (const lb of state.pineResult.labels ?? []) {
+    for (const lb of declutterPineLabels(state.pineResult.labels ?? [], state.timeframe)) {
       labels.push({
         id: lb.id,
         paneId: "price",
@@ -193,30 +194,7 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
       });
     }
 
-    for (const t of state.pineResult.trades.slice(-30)) {
-      if (t.entryTime > 0 && t.entryPrice > 0) {
-        trades.push({
-          time: t.entryTime,
-          price: t.entryPrice,
-          side: t.size >= 0 ? "buy" : "sell",
-          kind: "entry",
-          label: t.entryId,
-          qty: Math.abs(t.size),
-          tradeId: String(t.id),
-        });
-      }
-      if (t.exitTime && t.exitPrice) {
-        trades.push({
-          time: t.exitTime,
-          price: t.exitPrice,
-          side: t.size >= 0 ? "sell" : "buy",
-          kind: "exit",
-          label: t.exitId ?? "Exit",
-          qty: Math.abs(t.size),
-          tradeId: String(t.id),
-        });
-      }
-    }
+    trades.push(...declutterPineTrades(state.pineResult.trades, state.timeframe));
   }
 
   // Live position avgEntry line on Vela price pane
