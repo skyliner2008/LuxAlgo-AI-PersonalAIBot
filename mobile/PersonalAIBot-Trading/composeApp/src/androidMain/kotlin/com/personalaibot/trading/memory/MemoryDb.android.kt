@@ -252,6 +252,29 @@ actual object PlatformMemoryDb {
         return out
     }
 
+    actual fun listArchivalFacts(rawPrefix: String, limit: Int): List<ArchivalFactRow> {
+        val database = db() ?: return emptyList()
+        val out = mutableListOf<ArchivalFactRow>()
+        database.rawQuery(
+            """
+            SELECT id, content, embedding_json, embedding_model, source_role, importance, access_count, timestamp
+            FROM archival_facts
+            WHERE content NOT LIKE ?
+            ORDER BY timestamp DESC, importance DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf("$rawPrefix%", limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(readArchivalRow(c))
+        }
+        return out
+    }
+
+    actual fun deleteArchivalFact(id: Long): Boolean {
+        val database = db() ?: return false
+        return database.delete("archival_facts", "id = ?", arrayOf(id.toString())) > 0
+    }
+
     actual fun getArchivalInVectorSpace(vectorSpace: String): List<ArchivalFactRow> {
         val database = db() ?: return emptyList()
         val out = mutableListOf<ArchivalFactRow>()

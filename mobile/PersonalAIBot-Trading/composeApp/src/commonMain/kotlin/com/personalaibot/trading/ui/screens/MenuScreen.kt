@@ -35,6 +35,8 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +97,8 @@ fun MenuScreen(
     onPreviewPersonaVoice: (AiPersonaConfig) -> Unit = {},
     onSaveCoreIdentity: (userName: String, agentName: String, tradingStyle: String, riskRule: String) -> Unit = { _, _, _, _ -> },
     onArchiveFact: (String) -> Unit = {},
+    onSearchMemory: (String) -> Unit = {},
+    onDeleteFact: (Long) -> Unit = {},
     onDownloadOnnx: () -> Unit = {},
     onDeleteOnnx: () -> Unit = {},
     onReembedMemory: () -> Unit = {},
@@ -484,6 +488,8 @@ fun MenuScreen(
             state = state,
             onSaveIdentity = onSaveCoreIdentity,
             onArchiveFact = onArchiveFact,
+            onSearchMemory = onSearchMemory,
+            onDeleteFact = onDeleteFact,
             onDownloadOnnx = onDownloadOnnx,
             onDeleteOnnx = onDeleteOnnx,
             onReembed = onReembedMemory,
@@ -1056,6 +1062,8 @@ private fun FiveLayerMemoryDialog(
     state: TradingUiState,
     onSaveIdentity: (String, String, String, String) -> Unit,
     onArchiveFact: (String) -> Unit,
+    onSearchMemory: (String) -> Unit,
+    onDeleteFact: (Long) -> Unit,
     onDownloadOnnx: () -> Unit,
     onDeleteOnnx: () -> Unit,
     onReembed: () -> Unit,
@@ -1282,6 +1290,170 @@ private fun FiveLayerMemoryDialog(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(t5("+ บันทึกเข้า Archival (768d)", "+ Save to Archival (768d)", "+ 保存至档案库 (768d)", "+ Lưu vào kho lưu trữ (768d)", "+ Simpan ke Arsip (768d)"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BullBright)
+                    }
+                }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+
+                // Layer 3 Semantic / Keyword Recall Test & Fact Curation
+                Text(
+                    t5(
+                        "ค้นหา & จัดการความจำระยะยาว (L3 Curation)",
+                        "Search & Curate Archival Facts (L3)",
+                        "检索与整理长期记忆 (L3)",
+                        "Tìm kiếm & quản lý ký ức dài hạn (L3)",
+                        "Cari & Kurasi Memori Arsip (L3)",
+                    ),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.AccentCyan,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = state.memorySearchQuery,
+                        onValueChange = { onSearchMemory(it) },
+                        placeholder = {
+                            Text(
+                                t5("พิมพ์คำค้น เช่น XAUUSD, SMC, risk...", "Test recall query (e.g. SMC, XAUUSD)...", "输入关键词测试召回...", "Nhập từ khóa tìm ký ức...", "Cari memori (mis. SMC, XAUUSD)..."),
+                                fontSize = 11.sp,
+                                color = VelaColors.TextMuted,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(16.dp))
+                        },
+                        trailingIcon = {
+                            if (state.memorySearchQuery.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = VelaColors.TextSecondary,
+                                    modifier = Modifier.size(16.dp).clickable { onSearchMemory("") },
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VelaColors.AccentCyan,
+                            unfocusedBorderColor = VelaColors.BorderSubtle,
+                            focusedTextColor = VelaColors.TextPrimary,
+                            unfocusedTextColor = VelaColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.AccentCyan.copy(alpha = 0.16f))
+                            .border(0.8.dp, VelaColors.AccentCyan, RoundedCornerShape(10.dp))
+                            .clickable { onSearchMemory(state.memorySearchQuery) }
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            t5("ค้นหา", "Recall", "召回", "Tìm", "Cari"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.AccentCyan,
+                        )
+                    }
+                }
+
+                val isQueryMode = state.memorySearchQuery.trim().isNotEmpty()
+                val shownFacts = remember(isQueryMode, state.memorySearchResults, state.archivalFactsPreview) {
+                    if (isQueryMode) {
+                        state.memorySearchResults
+                    } else {
+                        state.archivalFactsPreview.take(12).map { row ->
+                            com.personalaibot.trading.memory.MemorySearchHit(
+                                id = row.id,
+                                content = row.content,
+                                score = row.importance.toFloat(),
+                                sourceRole = row.sourceRole,
+                                vectorSpace = row.embeddingModel,
+                                semantic = false,
+                            )
+                        }
+                    }
+                }
+
+                if (state.memorySearching) {
+                    Text(
+                        t5("กำลังค้นหาเวกเตอร์ 768d...", "Running semantic recall...", "正在检索向量...", "Đang truy hồi ngữ nghĩa...", "Menjalankan pencarian semantik..."),
+                        fontSize = 11.sp,
+                        color = VelaColors.AccentCyan,
+                    )
+                } else if (shownFacts.isEmpty()) {
+                    Text(
+                        text = if (isQueryMode) {
+                            t5("ไม่พบความจำที่ตรงกับคำค้น", "No matching archival facts found", "未找到匹配的记忆条目", "Không tìm thấy mục ký ức phù hợp", "Tidak ada fakta arsip yang cocok")
+                        } else {
+                            t5("ยังไม่มีบทเรียนใน Archival Memory", "No archival facts stored yet", "档案库暂无记录", "Chưa có ký ức lưu trữ nào", "Belum ada fakta arsip tersimpan")
+                        },
+                        fontSize = 11.sp,
+                        color = VelaColors.TextMuted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        shownFacts.forEach { hit ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(0.7.dp, if (hit.semantic) VelaColors.BullBright.copy(alpha = 0.45f) else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = hit.content,
+                                        fontSize = 11.sp,
+                                        color = VelaColors.TextPrimary,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        val badgeLabel = when {
+                                            hit.semantic -> "SEM ${(hit.score * 100).toInt()}%"
+                                            isQueryMode -> "KW ${(hit.score * 100).toInt()}%"
+                                            hit.vectorSpace != null -> "768d"
+                                            else -> "TEXT"
+                                        }
+                                        val badgeColor = if (hit.semantic) VelaColors.BullBright else VelaColors.AccentCyan
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(badgeColor.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(badgeLabel, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = badgeColor)
+                                        }
+                                        Text(
+                                            text = "#${hit.id} · ${hit.sourceRole}",
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.TextMuted,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = t5("ลบ", "Delete", "删除", "Xóa", "Hapus"),
+                                    tint = VelaColors.BearBright,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onDeleteFact(hit.id) }
+                                        .padding(1.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

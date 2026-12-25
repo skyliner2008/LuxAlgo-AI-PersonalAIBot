@@ -1,0 +1,45 @@
+package com.personalaibot.trading.memory
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class MemoryCurationHelperTest {
+
+    private val sampleFacts = listOf(
+        ArchivalFactRow(1L, "Always check HTF 4H Order Block before entering XAUUSD 15m", null, null, "user", 0.9, 2, 1000L),
+        ArchivalFactRow(2L, "Raw Transcript (pre-sleep): XAUUSD chat backup should stay hidden", null, null, "system", 1.0, 0, 5000L),
+        ArchivalFactRow(3L, "Risk rule: cap Prop challenge daily loss strictly at 2%", null, "gemini-768", "user", 0.85, 1, 2000L),
+        ArchivalFactRow(4L, "SMC liquidity sweep on BTCUSDT London open gives best R:R", null, "onnx-768", "assistant", 0.7, 0, 3000L),
+        ArchivalFactRow(5L, "Order Block retest works cleanly on XAUUSD NY session", null, "onnx-768", "assistant", 0.8, 1, 4000L),
+    )
+
+    @Test
+    fun ranksKeywordMatchesAndHidesRawPreSleepTranscripts() {
+        val blank = MemoryCurationHelper.rankKeywordMatches(sampleFacts, "", limit = 10)
+        assertEquals(4, blank.size, "Raw pre-sleep transcript must be hidden")
+        assertEquals(1L, blank.first().id, "Blank query must return highest-importance facts first")
+
+        val hits = MemoryCurationHelper.rankKeywordMatches(sampleFacts, "XAUUSD Order Block", limit = 10)
+        assertTrue(hits.size == 2 && hits.none { it.id == 2L }, "Only matching non-raw facts must appear")
+        assertEquals(1L, hits.first().id, "Higher importance multi-token match ranks first")
+
+        val empty = MemoryCurationHelper.rankKeywordMatches(sampleFacts, "nonexistent_ticker_xyz", limit = 10)
+        assertTrue(empty.isEmpty(), "Unrelated query must return empty list")
+    }
+
+    @Test
+    fun mergesSemanticAndKeywordResultsWithoutDuplicates() {
+        val semantic = listOf(
+            MemorySearchHit(5L, "Order Block retest", 0.89f, "assistant", "onnx-768", semantic = true),
+            MemorySearchHit(4L, "SMC sweep", 0.77f, "assistant", "onnx-768", semantic = true),
+        )
+        val keyword = listOf(
+            MemorySearchHit(5L, "Order Block retest", 0.65f, "assistant", "onnx-768", semantic = false),
+            MemorySearchHit(1L, "HTF 4H Order Block", 0.82f, "user", null, semantic = false),
+        )
+        val merged = MemoryCurationHelper.mergeSemanticAndKeyword(semantic, keyword, limit = 10)
+        assertEquals(listOf(5L, 4L, 1L), merged.map { it.id }, "Semantic hits keep priority & duplicates are dropped")
+        assertTrue(merged.first().semantic, "Semantic hit metadata must be preserved on id collision")
+    }
+}

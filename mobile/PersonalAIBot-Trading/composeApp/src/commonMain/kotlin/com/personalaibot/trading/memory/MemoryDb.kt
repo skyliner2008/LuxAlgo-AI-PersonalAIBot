@@ -81,6 +81,8 @@ expect object PlatformMemoryDb {
         timestamp: Long,
     ): Long
     fun getTopArchivalFacts(limit: Int): List<ArchivalFactRow>
+    fun listArchivalFacts(rawPrefix: String, limit: Int): List<ArchivalFactRow>
+    fun deleteArchivalFact(id: Long): Boolean
     fun getArchivalInVectorSpace(vectorSpace: String): List<ArchivalFactRow>
     fun getArchivalNeedingEmbedding(targetVectorSpace: String, rawPrefix: String, limit: Int): List<ArchivalFactRow>
     fun updateArchivalEmbedding(id: Long, embeddingJson: String, embeddingModel: String)

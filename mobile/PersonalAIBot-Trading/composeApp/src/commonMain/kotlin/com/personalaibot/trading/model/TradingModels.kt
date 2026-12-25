@@ -2,6 +2,8 @@ package com.personalaibot.trading.model
 
 import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.indicators.CustomPineScript
+import com.personalaibot.trading.memory.ArchivalFactRow
+import com.personalaibot.trading.memory.MemorySearchHit
 import com.personalaibot.trading.memory.MemoryStatsSnapshot
 import com.personalaibot.trading.voice.VoiceLiveState
 import kotlinx.serialization.Serializable
@@ -413,6 +415,10 @@ data class TradingUiState(
     val searching: Boolean = false,
     val intelSummary: IntelSummarySnapshot = IntelSummarySnapshot(),
     val memoryStats: MemoryStatsSnapshot = MemoryStatsSnapshot(),
+    val archivalFactsPreview: List<ArchivalFactRow> = emptyList(),
+    val memorySearchQuery: String = "",
+    val memorySearchResults: List<MemorySearchHit> = emptyList(),
+    val memorySearching: Boolean = false,
     val coreIdentity: Map<String, String> = emptyMap(),
     val aiPersona: AiPersonaConfig = AiPersonaConfig(),
     val onnxLoaded: Boolean = false,

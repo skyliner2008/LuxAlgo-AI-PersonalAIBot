@@ -14,6 +14,79 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+data class MemorySearchHit(
+    val id: Long,
+    val content: String,
+    val score: Float,
+    val sourceRole: String,
+    val vectorSpace: String?,
+    val semantic: Boolean,
+)
+
+/**
+ * Pure KMP keyword ranking & hybrid semantic/keyword merge helper for Layer 3 Archival Memory curation.
+ */
+object MemoryCurationHelper {
+    const val RAW_PREFIX = "Raw Transcript (pre-sleep):"
+
+    fun rankKeywordMatches(
+        facts: List<ArchivalFactRow>,
+        query: String,
+        limit: Int = 12,
+    ): List<MemorySearchHit> {
+        val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
+        val tokens = query.lowercase()
+            .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+        if (query.trim().isEmpty() || tokens.isEmpty()) {
+            return visible
+                .sortedWith(compareByDescending<ArchivalFactRow> { it.importance }.thenByDescending { it.timestamp })
+                .take(limit)
+                .map { row ->
+                    MemorySearchHit(
+                        id = row.id,
+                        content = row.content,
+                        score = row.importance.toFloat(),
+                        sourceRole = row.sourceRole,
+                        vectorSpace = row.embeddingModel,
+                        semantic = false,
+                    )
+                }
+        }
+        return visible.mapNotNull { row ->
+            val lower = row.content.lowercase()
+            val matched = tokens.count { lower.contains(it) }
+            if (matched == 0) return@mapNotNull null
+            val ratio = matched.toFloat() / tokens.size.toFloat()
+            val exactBonus = if (lower.contains(query.trim().lowercase())) 0.25f else 0f
+            val score = (ratio * 0.75f + exactBonus + (row.importance.toFloat() * 0.1f)).coerceIn(0f, 1f)
+            MemorySearchHit(
+                id = row.id,
+                content = row.content,
+                score = score,
+                sourceRole = row.sourceRole,
+                vectorSpace = row.embeddingModel,
+                semantic = false,
+            )
+        }.sortedByDescending { it.score }.take(limit)
+    }
+
+    fun mergeSemanticAndKeyword(
+        semanticHits: List<MemorySearchHit>,
+        keywordHits: List<MemorySearchHit>,
+        limit: Int = 10,
+    ): List<MemorySearchHit> {
+        val seen = linkedMapOf<Long, MemorySearchHit>()
+        for (h in semanticHits) seen[h.id] = h
+        for (h in keywordHits) {
+            if (h.id !in seen) seen[h.id] = h
+        }
+        return seen.values.take(limit)
+    }
+}
+
 /**
  * 5-Layer Memory Engine for PersonalAIBot-Trading:
  *  - Layer 1: Core Memory       — User/AI Identity & Trading Risk Profile (Settings/Tool-only for identity keys; never overwritten by heuristics!)
@@ -218,6 +291,55 @@ class FiveLayerMemoryEngine(
             scored.forEach { (id, _, _) -> PlatformMemoryDb.incrementArchivalAccess(id) }
             AppLog.d(LogTags.MEMORY, "Layer 3 Semantic Recall | space=$space candidates=${rows.size} hits=${scored.size}")
             scored.map { it.second to it.third }
+        }
+
+    suspend fun listCuratedFacts(limit: Int = 25): List<ArchivalFactRow> = withContext(Dispatchers.Default) {
+        PlatformMemoryDb.listArchivalFacts(RAW_TRANSCRIPT_PREFIX, limit)
+    }
+
+    suspend fun deleteFact(id: Long): Boolean = withContext(Dispatchers.Default) {
+        val deleted = PlatformMemoryDb.deleteArchivalFact(id)
+        if (deleted) {
+            AppLog.i(LogTags.MEMORY, "Layer 3 Deleted archival fact #$id")
+        }
+        deleted
+    }
+
+    suspend fun searchMemoryInteractive(query: String, limit: Int = 10): List<MemorySearchHit> =
+        withContext(Dispatchers.Default) {
+            val clean = query.trim()
+            val allFacts = PlatformMemoryDb.listArchivalFacts(RAW_TRANSCRIPT_PREFIX, 100)
+            if (clean.isEmpty()) {
+                return@withContext MemoryCurationHelper.rankKeywordMatches(allFacts, "", limit)
+            }
+            val keywordHits = MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit)
+            val embedder = activeEmbedder()
+            if (embedder == null || !embedder.isAvailable()) {
+                return@withContext keywordHits
+            }
+            val qVec = embedder.embed(clean, "RETRIEVAL_QUERY")
+            if (qVec.isEmpty()) return@withContext keywordHits
+            val space = embedder.vectorSpace
+            val semanticHits = PlatformMemoryDb.getArchivalInVectorSpace(space)
+                .filterNot { it.content.startsWith(RAW_TRANSCRIPT_PREFIX) }
+                .mapNotNull { row ->
+                    val vec = row.embeddingJson?.let { runCatching { json.decodeFromString<List<Float>>(it) }.getOrNull() }
+                        ?: return@mapNotNull null
+                    val sim = cosineSimilarity(qVec, vec)
+                    if (sim >= embedder.relevanceFloor) {
+                        MemorySearchHit(
+                            id = row.id,
+                            content = row.content,
+                            score = sim,
+                            sourceRole = row.sourceRole,
+                            vectorSpace = row.embeddingModel,
+                            semantic = true,
+                        )
+                    } else null
+                }
+                .sortedByDescending { it.score }
+                .take(limit)
+            MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, limit)
         }
 
     // ── LAYER 4: GraphRAG Knowledge Graph + Real `recallMemory()` ────────────

@@ -135,6 +135,7 @@ class TradingStore {
     private var searchJob: Job? = null
     private var barLoadSeq: Long = 0L
     private var mtfLoadSeq: Long = 0L
+    private var memorySearchSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
     private var grossWinUsd = 0.0
@@ -308,6 +309,7 @@ class TradingStore {
         scope.launch {
             val stats = memoryEngine.getStats()
             val core = memoryEngine.getCoreMemoryMap()
+            val preview = memoryEngine.listCuratedFacts(25)
             _state.update { st ->
                 // Merge existing SQLite Layer 1 Core Identity into Persona if LocalPrefs wasn't populated yet
                 val p = st.aiPersona
@@ -317,7 +319,12 @@ class TradingStore {
                     tradingStyle = if (p.tradingStyle == "SMC / ICT 15m" && !core["trading_style"].isNullOrBlank()) core["trading_style"]!! else p.tradingStyle,
                     riskRule = if (p.riskRule == "Max 1% risk/trade" && !core["risk_rule"].isNullOrBlank()) core["risk_rule"]!! else p.riskRule,
                 )
-                st.copy(memoryStats = stats, coreIdentity = core, aiPersona = mergedPersona)
+                st.copy(
+                    memoryStats = stats,
+                    coreIdentity = core,
+                    archivalFactsPreview = preview,
+                    aiPersona = mergedPersona,
+                )
             }
         }
     }
@@ -394,7 +401,54 @@ class TradingStore {
             memoryEngine.archiveFact(clean, sourceRole = "user", importance = 0.9f)
             memoryEngine.updateKnowledgeGraphFromTurn(clean, _state.value.activeDisplaySymbol)
             refreshMemoryStats()
-            showToast(if (_state.value.lang == AppLang.TH) "บันทึกเข้า Archival Memory (768d) แล้ว" else "Archived to Long-Term Memory (768d)")
+            val q = _state.value.memorySearchQuery
+            if (q.isNotBlank()) searchArchivalMemory(q)
+            val msg = when (_state.value.lang) {
+                AppLang.TH -> "บันทึกเข้า Archival Memory (768d) แล้ว"
+                AppLang.EN -> "Archived to Long-Term Memory (768d)"
+                AppLang.ZH -> "已保存至长期档案记忆 (768d)"
+                AppLang.VI -> "Đã lưu vào bộ nhớ lưu trữ (768d)"
+                AppLang.ID -> "Disimpan ke Memori Arsip (768d)"
+            }
+            showToast(msg)
+        }
+    }
+
+    fun searchArchivalMemory(query: String) {
+        val seq = ++memorySearchSeq
+        val clean = query.trim()
+        _state.update { it.copy(memorySearchQuery = query, memorySearching = clean.isNotEmpty()) }
+        if (clean.isEmpty()) {
+            _state.update { it.copy(memorySearchResults = emptyList(), memorySearching = false) }
+            return
+        }
+        scope.launch {
+            val hits = memoryEngine.searchMemoryInteractive(clean, limit = 10)
+            if (seq != memorySearchSeq) return@launch
+            _state.update { it.copy(memorySearchResults = hits, memorySearching = false) }
+        }
+    }
+
+    fun deleteArchivalFact(id: Long) {
+        scope.launch {
+            val deleted = memoryEngine.deleteFact(id)
+            if (deleted) {
+                _state.update { st ->
+                    st.copy(
+                        archivalFactsPreview = st.archivalFactsPreview.filterNot { it.id == id },
+                        memorySearchResults = st.memorySearchResults.filterNot { it.id == id },
+                    )
+                }
+                refreshMemoryStats()
+                val msg = when (_state.value.lang) {
+                    AppLang.TH -> "ลบความจำรายการ #$id แล้ว"
+                    AppLang.EN -> "Deleted archival fact #$id"
+                    AppLang.ZH -> "已删除记忆条目 #$id"
+                    AppLang.VI -> "Đã xóa mục ký ức #$id"
+                    AppLang.ID -> "Fakta arsip #$id dihapus"
+                }
+                showToast(msg)
+            }
         }
     }
 

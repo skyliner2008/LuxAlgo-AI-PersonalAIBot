@@ -31,6 +31,9 @@ actual object PlatformMemoryDb {
     }
     actual fun getTopArchivalFacts(limit: Int): List<ArchivalFactRow> =
         archival.filterNot { it.content.startsWith("Raw Transcript (pre-sleep):") }.sortedByDescending { it.importance }.take(limit)
+    actual fun listArchivalFacts(rawPrefix: String, limit: Int): List<ArchivalFactRow> =
+        archival.filterNot { it.content.startsWith(rawPrefix) }.sortedByDescending { it.timestamp }.take(limit)
+    actual fun deleteArchivalFact(id: Long): Boolean = archival.removeAll { it.id == id }
     actual fun getArchivalInVectorSpace(vectorSpace: String): List<ArchivalFactRow> =
         archival.filter { it.embeddingModel == vectorSpace && it.embeddingJson != null }
     actual fun getArchivalNeedingEmbedding(targetVectorSpace: String, rawPrefix: String, limit: Int): List<ArchivalFactRow> =
