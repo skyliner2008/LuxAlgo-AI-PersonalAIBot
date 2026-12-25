@@ -1,0 +1,911 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  Bot,
+  Brain,
+  CheckCircle2,
+  Copy,
+  Gauge,
+  KeyRound,
+  Play,
+  Plus,
+  Plug,
+  Radio,
+  Sparkles,
+  Trash2,
+  Volume2,
+  Wrench,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import { captureActiveVelaChartJpeg } from "../liveWebRtc";
+import type { GlobalAppState, LiveInsightView, LiveSessionStatusView } from "../types";
+
+interface AgentsTabProps {
+  state: GlobalAppState;
+  onRefresh: () => Promise<void>;
+  onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
+}
+
+interface AgentStudioData {
+  settings: {
+    provider: "gemini-live" | "gemini" | "openai-compatible" | "local-quant";
+    geminiApiKey: string;
+    geminiModel: string;
+    liveModel: string;
+    liveTransport: "live-interactions" | "bidi-ws";
+    liveVoice: string;
+    liveThinkingLevel: "minimal" | "low" | "medium" | "high";
+    liveOutputMode: "text+audio" | "text";
+    liveTpmLimit: number;
+    realtimePulseEnabled: boolean;
+    realtimePulseIntervalSec: number;
+    openaiBaseUrl: string;
+    openaiApiKey: string;
+    openaiModel: string;
+    minConfidenceToTrade: number;
+    autoReflectOnClose: boolean;
+    hasGeminiKey: boolean;
+    hasOpenAiKey: boolean;
+  };
+  geminiModels: Array<{ id: string; label: string }>;
+  geminiLiveModels: Array<{ id: string; label: string; surface: string; tierNote: string }>;
+  geminiLiveVoices: Array<{ id: string; label: string }>;
+  liveStatus: LiveSessionStatusView;
+  liveInsights: LiveInsightView[];
+  runs: Array<{
+    id: string;
+    startedAt: string;
+    symbol: string;
+    trigger: string;
+    providerUsed: string;
+    modelUsed: string;
+    finalAction: string;
+    orderSummary?: string;
+    stages: Array<{
+      role: string;
+      title: string;
+      status: string;
+      summary: string;
+      thoughts: string[];
+      toolCalls: Array<{ id: string; name: string; durationMs: number; ok: boolean; resultPreview: string }>;
+    }>;
+  }>;
+  memory: Array<{ id: string; createdAt: string; category: string; symbol?: string; content: string; source: string }>;
+  tools: Array<{ name: string; category: string; readOnly: boolean; description: string }>;
+}
+
+export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
+  const { lang, t } = useI18n();
+  const [studio, setStudio] = useState<AgentStudioData | null>(null);
+  const [provider, setProvider] = useState<"gemini-live" | "gemini" | "openai-compatible" | "local-quant">("gemini-live");
+  const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [geminiModel, setGeminiModel] = useState("gemini-helium");
+  const [liveModel, setLiveModel] = useState("gemini-live-1");
+  const [liveTransport, setLiveTransport] = useState<"live-interactions" | "bidi-ws">("live-interactions");
+  const [liveVoice, setLiveVoice] = useState("Fola");
+  const [liveThinkingLevel, setLiveThinkingLevel] = useState<"minimal" | "low" | "medium" | "high">("minimal");
+  const [liveOutputMode, setLiveOutputMode] = useState<"text+audio" | "text">("text+audio");
+  const [liveTpmLimit, setLiveTpmLimit] = useState("65000");
+  const [pulseIntervalSec, setPulseIntervalSec] = useState("15");
+  const [openaiBaseUrl, setOpenaiBaseUrl] = useState("http://localhost:11434/v1");
+  const [openaiModel, setOpenaiModel] = useState("llama3.2");
+  const [minConf, setMinConf] = useState("60");
+  const [runningCycle, setRunningCycle] = useState(false);
+  const [pulsingNow, setPulsingNow] = useState(false);
+  const [connectingLive, setConnectingLive] = useState(false);
+  const [newMemory, setNewMemory] = useState("");
+  const [memCategory, setMemCategory] = useState<"playbook" | "mistake" | "regime">("playbook");
+
+  const loadStudio = useCallback(async () => {
+    try {
+      const res = (await api.getAgentsState()) as unknown as AgentStudioData & { ok: boolean };
+      setStudio(res);
+      setProvider(res.settings.provider);
+      setGeminiModel(res.settings.geminiModel);
+      setLiveModel(res.settings.liveModel || "gemini-live-1");
+      setLiveTransport(res.settings.liveTransport || "live-interactions");
+      setLiveVoice(res.settings.liveVoice || "Fola");
+      setLiveThinkingLevel(res.settings.liveThinkingLevel || "minimal");
+      setLiveOutputMode(res.settings.liveOutputMode || "text+audio");
+      setLiveTpmLimit(String(res.settings.liveTpmLimit || 65000));
+      setPulseIntervalSec(String(res.settings.realtimePulseIntervalSec || 15));
+      setOpenaiBaseUrl(res.settings.openaiBaseUrl);
+      setOpenaiModel(res.settings.openaiModel);
+      setMinConf(String(res.settings.minConfidenceToTrade));
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  }, [onToast]);
+
+  useEffect(() => {
+    void loadStudio();
+  }, [loadStudio]);
+
+  // Keep liveStatus & liveInsights reactive from WebSocket updates in GlobalAppState
+  const liveStatus = state.agents?.liveStatus ?? studio?.liveStatus ?? null;
+  const liveInsights =
+    (state.agents?.liveInsights && state.agents.liveInsights.length > 0
+      ? state.agents.liveInsights
+      : studio?.liveInsights) ?? [];
+
+  const handleSaveSettings = async () => {
+    try {
+      await api.updateAgentSettings({
+        provider,
+        ...(geminiApiKey.trim() ? { geminiApiKey: geminiApiKey.trim() } : {}),
+        geminiModel,
+        liveModel,
+        liveTransport,
+        liveVoice,
+        liveThinkingLevel,
+        liveOutputMode,
+        liveTpmLimit: Number(liveTpmLimit) || 65000,
+        realtimePulseIntervalSec: Number(pulseIntervalSec) || 15,
+        openaiBaseUrl,
+        openaiModel,
+        minConfidenceToTrade: Number(minConf) || 60,
+      });
+      setGeminiApiKey("");
+      const activeId =
+        provider === "gemini-live" ? liveModel : provider === "gemini" ? geminiModel : provider === "openai-compatible" ? openaiModel : "local-quant";
+      onToast("ok", `Saved AI Brain config (${provider} / ${activeId})`);
+      await loadStudio();
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleToggleLiveConnect = async () => {
+    if (!liveStatus) return;
+    setConnectingLive(true);
+    try {
+      if (liveStatus.connected) {
+        await api.disconnectLive();
+        onToast("warn", "Disconnected persistent Gemini Live session");
+      } else {
+        const res = await api.connectLive(lang);
+        if (!res.ok) throw new Error(res.error || "Failed to connect");
+        onToast("ok", `Connected Gemini Live (${res.liveStatus?.model} · ${res.liveStatus?.transport})`);
+      }
+      await loadStudio();
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setConnectingLive(false);
+    }
+  };
+
+  const handleTogglePulse = async () => {
+    if (!liveStatus) return;
+    try {
+      const next = !liveStatus.realtimePulse.enabled;
+      await api.updateLivePulse({
+        enabled: next,
+        intervalSec: Number(pulseIntervalSec) || 15,
+      });
+      onToast("ok", next ? `Real-Time High-Frequency Pulse ON (${pulseIntervalSec}s)` : "Real-Time Pulse PAUSED");
+      await loadStudio();
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handlePulseNow = async () => {
+    setPulsingNow(true);
+    try {
+      const snap = captureActiveVelaChartJpeg();
+      const res = await api.updateLivePulse({
+        triggerNow: true,
+        symbol: state.market.activeSymbol,
+        lang,
+        ...(snap ? { chartImageBase64: snap.dataB64 } : {}),
+        includeAudioOutput: liveOutputMode === "text+audio",
+      });
+      if (res.insight) {
+        onToast("ok", `Live Pulse (${res.insight.symbol}): ${res.insight.bias.toUpperCase()} (${res.insight.confidence}%)`);
+      }
+      await loadStudio();
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setPulsingNow(false);
+    }
+  };
+
+  const handleRunCycle = async (forceExecute = false) => {
+    setRunningCycle(true);
+    try {
+      const snap = captureActiveVelaChartJpeg();
+      const res = await api.runAgentCycle({
+        symbol: state.market.activeSymbol,
+        trigger: forceExecute ? "studio-manual-execute" : "studio-manual-cycle",
+        forceExecuteInCoPilot: forceExecute,
+        ...(snap ? { chartImageBase64: snap.dataB64 } : {}),
+      });
+      const run = res.run as { finalAction?: string; orderSummary?: string };
+      onToast(
+        run.finalAction === "executed" ? "ok" : "warn",
+        `4-Agent Cycle -> ${run.finalAction?.toUpperCase()}: ${run.orderSummary ?? "see trace below"}`,
+      );
+      await loadStudio();
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunningCycle(false);
+    }
+  };
+
+  const handleReflect = async () => {
+    try {
+      await api.runAgentReflect(state.market.activeSymbol);
+      onToast("ok", "Reflection Coach added a new lesson to Agent Playbook Memory");
+      await loadStudio();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const mcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        "luxalgo-ai": {
+          url: `${window.location.origin}/mcp`,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  if (!studio) {
+    return (
+      <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+        {t("ag.loading")}
+      </div>
+    );
+  }
+
+  const tpm = liveStatus?.tpm;
+  const tpmPct = tpm?.utilizationPct ?? 0;
+  const tpmBarColor = tpm?.throttled
+    ? "bg-rose-500"
+    : tpm?.compactMode
+      ? "bg-amber-400"
+      : "bg-emerald-400";
+
+  return (
+    <div className="h-full overflow-y-auto p-5">
+      <div className="mx-auto max-w-7xl space-y-5">
+        {/* Top Row: Central AI Brain Router (Gemini Live / Interactions) + 4-Agent Pipeline */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* Central AI Brain Settings */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-100">{t("ag.routerTitle")}</h3>
+              </div>
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                  studio.settings.hasGeminiKey
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : "bg-amber-500/15 text-amber-300"
+                }`}
+              >
+                {studio.settings.hasGeminiKey ? t("ag.geminiConfigured") : t("ag.localFallback")}
+              </span>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+              <label className="text-slate-400">
+                {t("ag.activeProvider")}
+                <select
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value as typeof provider)}
+                  className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                >
+                  <option value="gemini-live">Gemini Live API (Real-Time Multimodal · 65K TPM)</option>
+                  <option value="gemini">Gemini Interactions API (Unary Fast)</option>
+                  <option value="openai-compatible">Ollama / OpenAI-Compatible</option>
+                  <option value="local-quant">Local Quant Mode (Zero Key)</option>
+                </select>
+              </label>
+
+              <label className="text-slate-400">
+                {t("ag.minConf")}
+                <input
+                  type="number"
+                  value={minConf}
+                  onChange={(e) => setMinConf(e.target.value)}
+                  className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                />
+              </label>
+
+              {provider === "gemini-live" && (
+                <>
+                  <label className="col-span-2 text-slate-400">
+                    {t("ag.liveModel")}
+                    <select
+                      value={liveModel}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setLiveModel(next);
+                        if (next === "gemini-4-live") setLiveTransport("bidi-ws");
+                        else if (next === "gemini-live-duplex-1") {
+                          setLiveTransport("live-interactions");
+                          if (liveThinkingLevel === "minimal") setLiveThinkingLevel("low");
+                        }
+                      }}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      {(studio.geminiLiveModels ?? []).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-slate-400">
+                    {t("ag.liveTransport")}
+                    <select
+                      value={liveTransport}
+                      disabled={liveModel === "gemini-4-live" || liveModel === "gemini-live-duplex-1"}
+                      onChange={(e) => setLiveTransport(e.target.value as typeof liveTransport)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100 disabled:opacity-60"
+                    >
+                      <option value="live-interactions">Live Interactions v1beta (WS + WebRTC)</option>
+                      <option value="bidi-ws">BidiGenerateContent WS (v1beta)</option>
+                    </select>
+                  </label>
+
+                  <label className="text-slate-400">
+                    {t("ag.liveVoice")}
+                    <select
+                      value={liveVoice}
+                      onChange={(e) => setLiveVoice(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      {(studio.geminiLiveVoices ?? []).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-slate-400">
+                    {t("ag.liveThinking")}
+                    <select
+                      value={liveThinkingLevel}
+                      onChange={(e) => setLiveThinkingLevel(e.target.value as typeof liveThinkingLevel)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      {liveModel !== "gemini-live-duplex-1" && (
+                        <option value="minimal">minimal (Lowest Latency / Lowest TPM)</option>
+                      )}
+                      <option value="low">low (Fast Reasoning)</option>
+                      <option value="medium">medium (Balanced)</option>
+                      <option value="high">high (Deep Quant Reasoning)</option>
+                    </select>
+                  </label>
+
+                  <label className="text-slate-400">
+                    {t("ag.liveOutput")}
+                    <select
+                      value={liveOutputMode}
+                      onChange={(e) => setLiveOutputMode(e.target.value as typeof liveOutputMode)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      <option value="text+audio">Text + Audio (24 kHz Voice)</option>
+                      <option value="text">Text Only (Lowest TPM)</option>
+                    </select>
+                  </label>
+
+                  <label className="text-slate-400">
+                    {t("ag.liveTpmCap")}
+                    <input
+                      type="number"
+                      min={5000}
+                      step={5000}
+                      value={liveTpmLimit}
+                      onChange={(e) => setLiveTpmLimit(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+
+                  <label className="text-slate-400">
+                    GEMINI_API_KEY {studio.settings.hasGeminiKey ? `(${studio.settings.geminiApiKey})` : ""}
+                    <input
+                      type="password"
+                      placeholder={t("ag.pasteKey")}
+                      value={geminiApiKey}
+                      onChange={(e) => setGeminiApiKey(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                </>
+              )}
+
+              {provider === "gemini" && (
+                <>
+                  <label className="text-slate-400">
+                    {t("ag.geminiModel")}
+                    <select
+                      value={geminiModel}
+                      onChange={(e) => setGeminiModel(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      {studio.geminiModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-slate-400">
+                    GEMINI_API_KEY {studio.settings.hasGeminiKey ? `(${studio.settings.geminiApiKey})` : ""}
+                    <input
+                      type="password"
+                      placeholder={t("ag.pasteKey")}
+                      value={geminiApiKey}
+                      onChange={(e) => setGeminiApiKey(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                </>
+              )}
+
+              {provider === "openai-compatible" && (
+                <>
+                  <label className="text-slate-400">
+                    {t("ag.baseUrl")}
+                    <input
+                      value={openaiBaseUrl}
+                      onChange={(e) => setOpenaiBaseUrl(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                  <label className="text-slate-400">
+                    {t("ag.modelId")}
+                    <input
+                      value={openaiModel}
+                      onChange={(e) => setOpenaiModel(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+
+            {provider === "gemini-live" && (
+              <div className="mt-2.5 rounded border border-cyan-500/20 bg-cyan-950/20 px-2.5 py-2 text-[11px] leading-relaxed text-cyan-200/90">
+                {t("ag.liveNote")}
+              </div>
+            )}
+
+            <div className="mt-3 flex justify-end">
+              <button
+                onClick={() => void handleSaveSettings()}
+                className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                {t("ag.saveRouter")}
+              </button>
+            </div>
+          </div>
+
+          {/* 4-Agent Orchestrator Control */}
+          <div className="flex flex-col justify-between rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Bot className="h-4 w-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t("ag.pipelineTitle")} ({state.market.activeSymbol})
+                  </h3>
+                </div>
+                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
+                  {t("ag.mode")} {t(`autonomy.${state.app.autonomyMode}`)}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                1. <strong>Analyst</strong> (Gemini Live + PineTS + TradingView TA + edge-stats + whale-options + trackers + Memory) → 2.{" "}
+                <strong>Risk Officer</strong> (prop-firm-sim RuleState Gate) → 3. <strong>Execution</strong>{" "}
+                (trade-relay 9 Guardrails) → 4. <strong>Reflection Coach</strong> (Journal Edge Score v2).
+              </p>
+
+              {/* Supported Multimodal I/O Pill Matrix */}
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
+                <div className="rounded border border-slate-800 bg-[#090c13] p-2">
+                  <div className="text-slate-500">SUPPORTED INPUTS</div>
+                  <div className="mt-1 text-emerald-300">Text · Images/Chart · Audio (16kHz) · Video (1 FPS)</div>
+                </div>
+                <div className="rounded border border-slate-800 bg-[#090c13] p-2">
+                  <div className="text-slate-500">SUPPORTED OUTPUTS & TOOLS</div>
+                  <div className="mt-1 text-cyan-300">Text + Audio (24kHz) · {studio.tools.length} Function Tools</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                disabled={runningCycle}
+                onClick={() => void handleRunCycle(false)}
+                className="flex items-center gap-1.5 rounded bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {runningCycle ? t("ag.runningAgents") : `${t("ag.runCycle")} (${state.market.activeSymbol})`}
+              </button>
+              <button
+                disabled={runningCycle || state.execution.status.killSwitch.on}
+                onClick={() => void handleRunCycle(true)}
+                className="flex items-center gap-1.5 rounded bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> {t("ag.runExecute")}
+              </button>
+              <button
+                onClick={() => void handleReflect()}
+                className="flex items-center gap-1.5 rounded bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Brain className="h-3.5 w-3.5 text-amber-400" /> {t("ag.runReflect")}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Real-Time High-Frequency Gemini Live Analyzer & 65,000 TPM Governor */}
+        <div className="rounded-lg border border-emerald-500/30 bg-[#0d121c] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Radio className={`h-4 w-4 ${liveStatus?.realtimePulse.enabled ? "animate-pulse text-emerald-400" : "text-cyan-400"}`} />
+              <h3 className="text-sm font-semibold text-slate-100">{t("ag.liveHubTitle")}</h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+              <span
+                className={`rounded px-2 py-0.5 ${
+                  liveStatus?.connected ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                {liveStatus?.connected ? t("ag.liveConnected") : t("ag.liveStandby")} ({liveStatus?.model ?? liveModel})
+              </span>
+              {studio.settings.hasGeminiKey && (
+                <button
+                  disabled={connectingLive}
+                  onClick={() => void handleToggleLiveConnect()}
+                  className="rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-slate-200 hover:border-cyan-500/60 hover:text-cyan-300 disabled:opacity-50"
+                >
+                  {liveStatus?.connected ? t("ag.liveDisconnectBtn") : t("ag.liveConnectBtn")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 65,000 TPM Sliding-Window Meter + Pulse Controls */}
+          <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
+            {/* TPM Gauge */}
+            <div className="rounded-md border border-slate-800 bg-[#090c13] p-3 lg:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                <span className="flex items-center gap-1.5 text-slate-300">
+                  <Gauge className="h-3.5 w-3.5 text-cyan-400" />
+                  {t("ag.tpmBudget")}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-slate-100">
+                    {(tpm?.usedTpm ?? 0).toLocaleString()} / {(tpm?.limitTpm ?? 65000).toLocaleString()} TPM ({tpmPct}%)
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      tpm?.throttled
+                        ? "bg-rose-500/20 text-rose-300"
+                        : tpm?.compactMode
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/20 text-emerald-300"
+                    }`}
+                  >
+                    {tpm?.throttled ? t("ag.tpmThrottled") : tpm?.compactMode ? t("ag.tpmCompact") : t("ag.tpmHealthy")}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className={`h-full transition-all duration-300 ${tpmBarColor}`} style={{ width: `${Math.min(100, Math.max(2, tpmPct))}%` }} />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
+                <span>
+                  RPM: <strong className="text-slate-200">{tpm?.requestsLastMin ?? 0}</strong> · Lifetime Tokens:{" "}
+                  <strong className="text-slate-200">{(tpm?.totalTokensLifetime ?? 0).toLocaleString()}</strong>
+                </span>
+                <span>
+                  Adaptive Cadence:{" "}
+                  <strong className="text-cyan-300">{liveStatus?.realtimePulse.effectiveIntervalSec ?? 15}s</strong> · Pulses:{" "}
+                  <strong className="text-emerald-300">{liveStatus?.realtimePulse.pulseCount ?? 0}</strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Real-Time Pulse Controls */}
+            <div className="flex flex-col justify-between gap-2 rounded-md border border-slate-800 bg-[#090c13] p-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-200">{t("ag.pulseTitle")}</span>
+                <select
+                  value={pulseIntervalSec}
+                  onChange={async (e) => {
+                    const sec = Number(e.target.value) || 15;
+                    setPulseIntervalSec(String(sec));
+                    await api.updateLivePulse({ intervalSec: sec });
+                    await loadStudio();
+                  }}
+                  className="rounded border border-slate-700 bg-[#0d121c] px-1.5 py-0.5 font-mono text-[11px] text-slate-100"
+                >
+                  <option value="10">10s</option>
+                  <option value="15">15s (Free 65K Optimal)</option>
+                  <option value="30">30s</option>
+                  <option value="60">60s</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => void handleTogglePulse()}
+                  className={`flex-1 rounded px-2.5 py-1.5 text-xs font-semibold transition ${
+                    liveStatus?.realtimePulse.enabled
+                      ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                      : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <Activity className="h-3.5 w-3.5" />
+                    {liveStatus?.realtimePulse.enabled ? t("ag.pulseOn") : t("ag.pulseOff")}
+                  </span>
+                </button>
+                <button
+                  disabled={pulsingNow}
+                  onClick={() => void handlePulseNow()}
+                  className="rounded bg-cyan-500/20 px-2.5 py-1.5 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <Zap className="h-3.5 w-3.5" />
+                    {pulsingNow ? "..." : t("ag.pulseNow")}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Insights Stream */}
+          <div className="mt-3">
+            <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-slate-400">
+              <span>{t("ag.liveStreamTitle")} ({liveInsights.length})</span>
+              {liveStatus?.lastError && <span className="text-rose-400">Last error: {liveStatus.lastError}</span>}
+            </div>
+            {liveInsights.length === 0 ? (
+              <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+                {t("ag.liveStreamEmpty")}
+              </div>
+            ) : (
+              <div className="max-h-56 space-y-2 overflow-y-auto">
+                {liveInsights.slice(0, 10).map((ins) => (
+                  <div key={ins.id} className="rounded border border-slate-800/90 bg-[#090c13] p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-bold uppercase ${
+                            ins.bias === "long"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : ins.bias === "short"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : "bg-slate-700 text-slate-300"
+                          }`}
+                        >
+                          {ins.bias} {ins.confidence}%
+                        </span>
+                        <span className="font-bold text-slate-100">
+                          {ins.symbol} @ ${ins.price.toFixed(2)}
+                        </span>
+                        <span className="text-cyan-400">
+                          {ins.providerUsed} / {ins.modelUsed}
+                        </span>
+                        {ins.tokensUsed > 0 && <span className="text-slate-500">{ins.tokensUsed} tok</span>}
+                      </div>
+                      <span className="text-slate-500">{new Date(ins.at).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="mt-1 text-slate-300">{ins.summary}</p>
+                    {ins.audioWavBase64 && (
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <audio
+                          controls
+                          className="h-7 max-w-xs"
+                          src={`data:audio/wav;base64,${ins.audioWavBase64}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-Agent Execution Trace */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <h3 className="mb-3 text-sm font-semibold text-slate-100">
+            {t("ag.tracesTitle")} ({studio.runs.length})
+          </h3>
+          {studio.runs.length === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+              {t("ag.noRuns")}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {studio.runs.slice(0, 6).map((run) => (
+                <div key={run.id} className="rounded-lg border border-slate-800/90 bg-[#090c13] p-3.5 text-xs">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 font-mono">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          run.finalAction === "executed"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : run.finalAction === "proposed"
+                              ? "bg-cyan-500/20 text-cyan-300"
+                              : run.finalAction === "blocked"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : "bg-slate-700 text-slate-300"
+                        }`}
+                      >
+                        {run.finalAction}
+                      </span>
+                      <span className="font-bold text-slate-100">{run.symbol}</span>
+                      <span className="text-slate-400">{run.providerUsed} / {run.modelUsed}</span>
+                      <span className="text-slate-500">{run.trigger}</span>
+                    </div>
+                    <span className="text-slate-500">{new Date(run.startedAt).toLocaleTimeString()}</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-4">
+                    {run.stages.map((st, idx) => (
+                      <div key={idx} className="rounded border border-slate-800/80 bg-[#0d121c] p-2.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span className="text-slate-200">{st.title}</span>
+                          {st.status === "ok" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : st.status === "blocked" ? (
+                            <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                          ) : (
+                            <span className="font-mono text-[9px] uppercase text-slate-400">{st.status}</span>
+                          )}
+                        </div>
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{st.summary}</p>
+                        {st.toolCalls.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {st.toolCalls.map((tc) => (
+                              <span
+                                key={tc.id}
+                                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] text-cyan-300"
+                              >
+                                <Wrench className="h-2.5 w-2.5" />
+                                {tc.name} ({tc.durationMs}ms)
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Row: Playbook Memory + Unified MCP Gateway */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* Playbook Memory */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <Brain className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                {t("ag.memoryTitle")} ({studio.memory.length})
+              </h3>
+            </div>
+            <div className="mb-3 flex gap-1.5 text-xs">
+              <select
+                value={memCategory}
+                onChange={(e) => setMemCategory(e.target.value as typeof memCategory)}
+                className="rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-[11px] text-slate-200"
+              >
+                <option value="playbook">playbook</option>
+                <option value="mistake">mistake</option>
+                <option value="regime">regime</option>
+              </select>
+              <input
+                value={newMemory}
+                onChange={(e) => setNewMemory(e.target.value)}
+                placeholder={t("ag.memPlaceholder")}
+                className="min-w-0 flex-1 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <button
+                onClick={async () => {
+                  if (!newMemory.trim()) return;
+                  await api.addAgentMemory({ category: memCategory, content: newMemory.trim() });
+                  setNewMemory("");
+                  onToast("ok", "Added rule to Agent Memory");
+                  await loadStudio();
+                }}
+                className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                <Plus className="h-3.5 w-3.5" /> {t("ag.add")}
+              </button>
+            </div>
+            <div className="max-h-60 space-y-1.5 overflow-y-auto text-xs">
+              {studio.memory.map((m) => (
+                <div key={m.id} className="flex items-start justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] p-2.5">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 uppercase text-amber-300">{m.category}</span>
+                      <span className="text-slate-500">{m.source}</span>
+                      {m.symbol && <span className="text-cyan-300">{m.symbol}</span>}
+                    </div>
+                    <p className="mt-1 text-slate-300">{m.content}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      await api.deleteAgentMemory(m.id);
+                      await loadStudio();
+                    }}
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Unified MCP Gateway */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Plug className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-100">
+                  {t("ag.mcpTitle")} ({studio.tools.length} Tools — All 9 Repos)
+                </h3>
+              </div>
+              <button
+                onClick={() => {
+                  void navigator.clipboard.writeText(mcpSnippet);
+                  onToast("ok", "Copied MCP Streamable HTTP config snippet");
+                }}
+                className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 font-mono text-[10px] text-slate-200 hover:bg-slate-700"
+              >
+                <Copy className="h-3 w-3" /> {t("ag.copyConfig")}
+              </button>
+            </div>
+            <pre className="rounded border border-slate-800 bg-[#080a10] p-2.5 font-mono text-[11px] text-emerald-300">
+              {mcpSnippet}
+            </pre>
+            <div className="mt-3 max-h-44 space-y-1 overflow-y-auto">
+              {studio.tools.map((tool) => (
+                <div key={tool.name} className="flex items-center justify-between rounded bg-[#090c13] px-2.5 py-1 font-mono text-[11px]">
+                  <span className="text-cyan-300">{tool.name}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300">{tool.category}</span>
+                    <span className={`text-[9px] ${tool.readOnly ? "text-slate-500" : "text-amber-400"}`}>
+                      {tool.readOnly ? "READ" : "WRITE"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

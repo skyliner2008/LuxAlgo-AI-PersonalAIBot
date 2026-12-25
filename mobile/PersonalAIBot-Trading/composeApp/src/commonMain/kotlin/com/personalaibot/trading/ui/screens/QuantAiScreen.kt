@@ -1,0 +1,2201 @@
+package com.personalaibot.trading.ui.screens
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.personalaibot.trading.i18n.AppLang
+import com.personalaibot.trading.i18n.Strings
+import com.personalaibot.trading.model.AgentRunItem
+import com.personalaibot.trading.model.LiveInsightItem
+import com.personalaibot.trading.model.QuantSubTab
+import com.personalaibot.trading.model.TradeProposalItem
+import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.theme.VelaColors
+import com.personalaibot.trading.theme.formatPrice
+import com.personalaibot.trading.ui.components.AssetEmblem
+import com.personalaibot.trading.ui.components.PersonalBotEmblem
+import com.personalaibot.trading.voice.VoiceLiveStatus
+
+/**
+ * Screen 3: Quant AI Command Center — Clean 2-Mode Architecture:
+ *  - Sub-tab 1 (`แชท AI`): Focused AI Chat + Real-Time Gemini Live Voice, clear 1-tap prompts,
+ *    TRUE recent chat resumption (never overwrites with pulse), and non-destructive `←` Back navigation!
+ *  - Sub-tab 2 (`บอทอัตโนมัติ`): Dedicated Auto-Bot hub for Co-Pilot / Full-Auto / Paused,
+ *    Continuous Auto-Scan loop toggle, 4-Agent Pipeline with inline 4-stage cards + Co-Pilot
+ *    Approve/Reject trade proposal, and Live Pulse insights feed!
+ */
+@Composable
+fun QuantAiScreen(
+    state: TradingUiState,
+    strings: Strings,
+    onSendChat: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onRun4Agents: () -> Unit,
+    onTriggerLivePulse: () -> Unit,
+    onSelectAutonomy: (String) -> Unit,
+    onSelectQuantSubTab: (QuantSubTab) -> Unit = {},
+    onOpenQuantChat: () -> Unit = {},
+    onBackToQuantHub: () -> Unit = {},
+    onToggleAutoBotLoop: (Boolean) -> Unit = {},
+    onApproveProposal: () -> Unit = {},
+    onRejectProposal: () -> Unit = {},
+    onToggleReadMessage: (messageId: String, content: String) -> Unit = { _, _ -> },
+    onStartVoiceLive: () -> Unit = {},
+    onStopVoiceLive: () -> Unit = {},
+    onToggleVoiceMute: () -> Unit = {},
+    onInterruptVoice: () -> Unit = {},
+    onVoiceQuickPrompt: (String) -> Unit = {},
+) {
+    var input by remember { mutableStateOf("") }
+    var showTpmSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+
+    val tpm = state.liveSession.tpm
+    val inActiveChat = state.quantSubTab == QuantSubTab.CHAT && state.quantChatOpen
+    val chatListState = rememberLazyListState()
+
+    LaunchedEffect(state.chatMessages.size, state.chatSending, inActiveChat) {
+        if (inActiveChat) {
+            val totalItems = state.chatMessages.size + if (state.chatSending) 1 else 0
+            if (totalItems > 0) {
+                chatListState.animateScrollToItem(totalItems - 1)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VelaColors.ObsidianBg)
+            .statusBarsPadding(),
+    ) {
+        // ── Top Bar: [← or ≡] | [BTC-USD · 15m] | [+ New Chat or ⋮ TPM] ──────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(VelaColors.SurfaceElevated)
+                    .border(
+                        1.dp,
+                        if (inActiveChat) VelaColors.AccentCyan.copy(alpha = 0.45f) else VelaColors.BorderSubtle,
+                        CircleShape,
+                    )
+                    .clickable {
+                        if (inActiveChat) onBackToQuantHub() else showHistorySheet = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (inActiveChat) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Menu,
+                    contentDescription = if (inActiveChat) "Back to Quant Hub" else "History",
+                    tint = if (inActiveChat) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            // Center Active Symbol Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .clickable { showTpmSheet = true }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                AssetEmblem(symbol = state.activeSymbol, size = 21.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = state.activeDisplaySymbol,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                )
+                Text(
+                    text = "  ·  ${state.activeTimeframe}",
+                    fontSize = 13.5.sp,
+                    color = VelaColors.TextSecondary,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(VelaColors.SurfaceElevated)
+                    .border(1.dp, if (tpm.throttled) VelaColors.BearRed else VelaColors.BorderSubtle, CircleShape)
+                    .clickable {
+                        if (inActiveChat) onClearChat() else showTpmSheet = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (inActiveChat) Icons.Rounded.Add else Icons.Rounded.MoreVert,
+                    contentDescription = if (inActiveChat) "New Chat" else "TPM Monitor",
+                    tint = VelaColors.TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        // ── Clean 2-Tab Segmented Switcher: [แชท AI] | [บอทอัตโนมัติ] ─────────
+        QuantSubTabBar(
+            activeSubTab = state.quantSubTab,
+            autonomyMode = state.autonomyMode,
+            autoBotRunning = state.autoBotRunning,
+            hasProposal = state.pendingProposal != null,
+            chatCount = state.chatMessages.size,
+            strings = strings,
+            onSelect = onSelectQuantSubTab,
+        )
+
+        Spacer(Modifier.height(6.dp))
+
+        // ── Main Body ────────────────────────────────────────────────────────
+        when (state.quantSubTab) {
+            QuantSubTab.CHAT -> {
+                if (!state.quantChatOpen) {
+                    QuantChatHubView(
+                        state = state,
+                        strings = strings,
+                        input = input,
+                        onInputChange = { input = it },
+                        onSend = { prompt ->
+                            onSendChat(prompt)
+                            input = ""
+                        },
+                        onStartVoiceLive = onStartVoiceLive,
+                        onOpenRecentChat = onOpenQuantChat,
+                        onClearChat = onClearChat,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    QuantActiveChatView(
+                        state = state,
+                        strings = strings,
+                        input = input,
+                        onInputChange = { input = it },
+                        listState = chatListState,
+                        onSend = { prompt ->
+                            onSendChat(prompt)
+                            input = ""
+                        },
+                        onToggleReadMessage = onToggleReadMessage,
+                        onStartVoiceLive = onStartVoiceLive,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            QuantSubTab.AUTOBOT -> {
+                QuantAutoBotView(
+                    state = state,
+                    strings = strings,
+                    onSelectAutonomy = onSelectAutonomy,
+                    onToggleAutoBotLoop = onToggleAutoBotLoop,
+                    onRun4Agents = onRun4Agents,
+                    onTriggerLivePulse = onTriggerLivePulse,
+                    onApproveProposal = onApproveProposal,
+                    onRejectProposal = onRejectProposal,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    if (state.voiceLive.active) {
+        LiveVoiceOverlayDialog(
+            state = state,
+            strings = strings,
+            onToggleMute = onToggleVoiceMute,
+            onInterrupt = onInterruptVoice,
+            onQuickPrompt = onVoiceQuickPrompt,
+            onRetry = onStartVoiceLive,
+            onEndCall = onStopVoiceLive,
+        )
+    }
+
+    if (showTpmSheet) {
+        GeminiLiveTpmDialog(state = state, strings = strings, onDismiss = { showTpmSheet = false })
+    }
+
+    if (showHistorySheet) {
+        AgentHistoryDialog(
+            state = state,
+            strings = strings,
+            onOpenChat = {
+                showHistorySheet = false
+                onOpenQuantChat()
+            },
+            onOpenAutoBot = {
+                showHistorySheet = false
+                onSelectQuantSubTab(QuantSubTab.AUTOBOT)
+            },
+            onClear = onClearChat,
+            onDismiss = { showHistorySheet = false },
+        )
+    }
+}
+
+@Composable
+private fun QuantSubTabBar(
+    activeSubTab: QuantSubTab,
+    autonomyMode: String,
+    autoBotRunning: Boolean,
+    hasProposal: Boolean,
+    chatCount: Int,
+    strings: Strings,
+    onSelect: (QuantSubTab) -> Unit,
+) {
+    val botDotColor = when {
+        autonomyMode == "paused" -> VelaColors.BearBright
+        autonomyMode == "full-auto" -> VelaColors.BullBright
+        else -> VelaColors.AccentCyan
+    }
+    val botShortMode = when (autonomyMode) {
+        "full-auto" -> "Full-Auto"
+        "paused" -> strings.botPausedLabel
+        else -> "Co-Pilot"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val chatSelected = activeSubTab == QuantSubTab.CHAT
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (chatSelected) VelaColors.SurfaceElevated else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (chatSelected) VelaColors.AccentCyan.copy(alpha = 0.45f) else Color.Transparent,
+                    RoundedCornerShape(12.dp),
+                )
+                .clickable { onSelect(QuantSubTab.CHAT) }
+                .padding(vertical = 9.dp, horizontal = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Chat,
+                contentDescription = null,
+                tint = if (chatSelected) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = strings.quantTabChat,
+                fontSize = 13.sp,
+                fontWeight = if (chatSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (chatSelected) VelaColors.TextPrimary else VelaColors.TextSecondary,
+                maxLines = 1,
+            )
+            if (chatCount > 0) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.AccentCyan.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "$chatCount",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.AccentCyan,
+                    )
+                }
+            }
+        }
+
+        val botSelected = activeSubTab == QuantSubTab.AUTOBOT
+        Row(
+            modifier = Modifier
+                .weight(1.15f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (botSelected) VelaColors.SurfaceElevated else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (botSelected) botDotColor.copy(alpha = 0.55f) else Color.Transparent,
+                    RoundedCornerShape(12.dp),
+                )
+                .clickable { onSelect(QuantSubTab.AUTOBOT) }
+                .padding(vertical = 9.dp, horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SmartToy,
+                contentDescription = null,
+                tint = if (botSelected) botDotColor else VelaColors.TextSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = strings.quantTabAutoBot,
+                fontSize = 13.sp,
+                fontWeight = if (botSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (botSelected) VelaColors.TextPrimary else VelaColors.TextSecondary,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(5.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (autoBotRunning) VelaColors.BullBright else botDotColor),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (hasProposal) "!" else botShortMode,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (hasProposal) Color(0xFFF59E0B) else botDotColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sub-tab 1A: Clean Chat Hub (Hero + Clean Composer + 3 Clear Prompts + Real Recent Chat)
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun QuantChatHubView(
+    state: TradingUiState,
+    strings: Strings,
+    input: String,
+    onInputChange: (String) -> Unit,
+    onSend: (String) -> Unit,
+    onStartVoiceLive: () -> Unit,
+    onOpenRecentChat: () -> Unit,
+    onClearChat: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tpm = state.liveSession.tpm
+    val sym = state.activeDisplaySymbol
+    val tf = state.activeTimeframe
+    val aiName = state.aiPersona.agentName.ifBlank { "PersonalAIBot" }
+    val aiLang = state.aiPersona.resolvedLanguage(state.lang)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Spacer(Modifier.height(14.dp))
+        PersonalBotEmblem(modifier = Modifier.size(42.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = strings.quantReadyLine1,
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Bold,
+            color = VelaColors.TextPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = aiName,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Bold,
+            color = VelaColors.TextPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${if (state.liveSession.hasApiKey) "Auto Free-Tier" else "Local Quant"}  ·  🔊 ${state.aiPersona.voiceName}  ·  ${tpm.usedTpm / 1000}K/${tpm.limitTpm / 1000}K TPM",
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            color = VelaColors.AccentCyan.copy(alpha = 0.88f),
+        )
+
+        Spacer(Modifier.height(22.dp))
+
+        // Clean Distraction-Free Composer (Text + Prominent Live Voice Mic + Send)
+        CleanChatComposerCard(
+            input = input,
+            onInputChange = onInputChange,
+            strings = strings,
+            sending = state.chatSending,
+            voiceActive = state.voiceLive.active,
+            showVoiceLabel = true,
+            onMicClick = onStartVoiceLive,
+            onSend = { if (input.isNotBlank()) onSend(input) },
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            text = "${strings.quantQuickPromptsTitle} $sym ($tf)",
+            fontSize = 11.5.sp,
+            color = VelaColors.TextMuted,
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickPromptPill(
+                label = strings.quantQuick360,
+                accent = VelaColors.AccentCyan,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    onSend(
+                        when (aiLang) {
+                            AppLang.TH -> "วิเคราะห์เชิงปริมาณ 360° ของ $sym ($tf) ทั้งแนวโน้ม, RSI, EMA, แนวรับแนวต้าน และแผนเทรด"
+                            AppLang.ZH -> "请对 $sym ($tf) 进行 360° 量化分析，包括趋势、RSI、EMA、支撑阻力位与交易计划"
+                            AppLang.VI -> "Phân tích định lượng 360° cho $sym ($tf) gồm xu hướng, RSI, EMA, hỗ trợ/kháng cự và kế hoạch giao dịch"
+                            AppLang.ID -> "Berikan analisis kuantitatif 360° untuk $sym ($tf) mencakup tren, RSI, EMA, support/resistance, dan rencana trading"
+                            AppLang.EN -> "Give a complete 360° quant analysis of $sym ($tf) covering trend, RSI, EMA, support/resistance, and trade plan"
+                        },
+                    )
+                },
+            )
+            QuickPromptPill(
+                label = strings.quantQuickSmc,
+                accent = VelaColors.BullBright,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    onSend(
+                        when (aiLang) {
+                            AppLang.TH -> "วิเคราะห์โครงสร้าง SMC, Order Block (OB), FVG และ Liquidity ของ $sym ($tf) พร้อมจุด Entry / SL / TP"
+                            AppLang.ZH -> "请分析 $sym ($tf) 的 SMC 结构、订单块 (OB)、FVG 与流动性，并给出入场/止损/止盈点位"
+                            AppLang.VI -> "Phân tích cấu trúc SMC, Order Block (OB), FVG và thanh khoản của $sym ($tf) kèm điểm Entry / SL / TP"
+                            AppLang.ID -> "Analisis struktur SMC, Order Block (OB), FVG, dan Likuiditas untuk $sym ($tf) beserta Entry / SL / TP"
+                            AppLang.EN -> "Analyze SMC structure, Order Block (OB), FVG, and Liquidity for $sym ($tf) with Entry / SL / TP"
+                        },
+                    )
+                },
+            )
+            QuickPromptPill(
+                label = strings.quantQuickPortfolio,
+                accent = Color(0xFFF59E0B),
+                modifier = Modifier.weight(0.92f),
+                onClick = {
+                    onSend(
+                        when (aiLang) {
+                            AppLang.TH -> "ประเมินสถานะพอร์ตจำลอง ออเดอร์ที่เปิดอยู่ และวงเงินเสี่ยง Prop Risk Gate วันนี้ให้หน่อย"
+                            AppLang.ZH -> "请评估当前模拟账户仓位、持仓风险以及今日 Prop 风控剩余额度"
+                            AppLang.VI -> "Đánh giá danh mục mô phỏng, vị thế đang mở và hạn mức rủi ro Prop Risk Gate hôm nay"
+                            AppLang.ID -> "Evaluasi portofolio simulasi, posisi terbuka, dan sisa batas risiko Prop Risk Gate hari ini"
+                            AppLang.EN -> "Review my current paper portfolio, open positions, and Prop Risk Gate daily headroom"
+                        },
+                    )
+                },
+            )
+        }
+
+        // REAL Recent Chat Resume Card (ONLY shown when actual chatMessages exist!)
+        if (state.chatMessages.isNotEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            val lastUser = state.chatMessages.lastOrNull { it.role == "user" }
+            val lastMsg = state.chatMessages.last()
+            val previewRaw = (lastUser?.content ?: lastMsg.content)
+                .replace("###", "")
+                .replace("**", "")
+                .replace("\n", " ")
+                .trim()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenRecentChat)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = strings.quantRecentChat,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.AccentCyan,
+                        )
+                        Text(
+                            text = "· ${state.chatMessages.size} ${strings.quantMsgsCount}",
+                            fontSize = 11.sp,
+                            color = VelaColors.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = previewRaw.ifBlank { strings.quantRecentChat },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = strings.quantClearShort,
+                    fontSize = 11.5.sp,
+                    color = VelaColors.TextMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClearChat)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "Resume Chat", tint = VelaColors.AccentCyan)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun QuickPromptPill(
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = VelaColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sub-tab 1B: Active Chat Conversation (← Back preserves chat, + starts new)
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun QuantActiveChatView(
+    state: TradingUiState,
+    strings: Strings,
+    input: String,
+    onInputChange: (String) -> Unit,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onSend: (String) -> Unit,
+    onToggleReadMessage: (String, String) -> Unit,
+    onStartVoiceLive: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.chatMessages.isEmpty() && !state.chatSending) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = strings.quantChatEmptyHint,
+                            fontSize = 13.sp,
+                            color = VelaColors.TextMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+            items(state.chatMessages, key = { it.id }) { msg ->
+                val isUser = msg.role == "user"
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(if (isUser) 0.84f else 0.96f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (isUser) Color(0xFF142A2E) else VelaColors.SurfaceCard)
+                            .border(
+                                1.dp,
+                                if (isUser) VelaColors.AccentCyan.copy(alpha = 0.35f) else VelaColors.BorderSubtle,
+                                RoundedCornerShape(16.dp),
+                            )
+                            .padding(12.dp),
+                    ) {
+                        if (!isUser) {
+                            val isSpeakingThis = state.speakingMessageId == msg.id
+                            val isLoadingThis = isSpeakingThis && state.speakingMessageLoading
+                            val speakerAccent = when {
+                                isLoadingThis -> Color(0xFFF59E0B)
+                                isSpeakingThis -> VelaColors.BearBright
+                                else -> VelaColors.AccentCyan
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (!msg.modelUsed.isNullOrBlank()) {
+                                        "${state.aiPersona.agentName} · ${msg.modelUsed}"
+                                    } else {
+                                        state.aiPersona.agentName
+                                    },
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.AccentCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                // Speaker / Stop Live AI Summary Read-Aloud Button
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isSpeakingThis) speakerAccent.copy(alpha = 0.18f)
+                                            else VelaColors.SurfaceElevated,
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isSpeakingThis) speakerAccent else VelaColors.AccentCyan.copy(alpha = 0.4f),
+                                            RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { onToggleReadMessage(msg.id, msg.content) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSpeakingThis) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = if (isSpeakingThis) "Stop Reading" else "Read Summary Aloud",
+                                        tint = speakerAccent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = when {
+                                            isLoadingThis -> strings.quantLoadingAudio
+                                            isSpeakingThis -> strings.quantStopReading
+                                            else -> strings.quantListenSummary
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = speakerAccent,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        if (isUser) {
+                            Text(
+                                text = msg.content,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                color = VelaColors.TextPrimary,
+                            )
+                        } else {
+                            val formatted = remember(msg.content) { buildMarkdownAnnotatedString(msg.content) }
+                            Text(
+                                text = formatted,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                color = VelaColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+            if (state.chatSending) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF102028))
+                            .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(strings.quantThinking, fontSize = 12.sp, color = VelaColors.AccentCyan)
+                    }
+                }
+            }
+        }
+
+        // Clean Docked Composer (Zero overlapping mode dropdowns!)
+        Box(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)) {
+            CleanChatComposerCard(
+                input = input,
+                onInputChange = onInputChange,
+                strings = strings,
+                sending = state.chatSending,
+                voiceActive = state.voiceLive.active,
+                showVoiceLabel = false,
+                onMicClick = onStartVoiceLive,
+                onSend = { if (input.isNotBlank()) onSend(input) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CleanChatComposerCard(
+    input: String,
+    onInputChange: (String) -> Unit,
+    strings: Strings,
+    sending: Boolean,
+    voiceActive: Boolean,
+    showVoiceLabel: Boolean,
+    onMicClick: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.ComposerGlowBrush, RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (input.isEmpty()) {
+                Text(
+                    text = strings.quantInputHint,
+                    fontSize = 14.5.sp,
+                    color = VelaColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = input,
+                onValueChange = onInputChange,
+                textStyle = TextStyle(color = VelaColors.TextPrimary, fontSize = 15.sp),
+                cursorBrush = SolidColor(VelaColors.AccentCyan),
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Left: Prominent Real-Time Gemini Live Voice Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (voiceActive) VelaColors.AccentCyan.copy(alpha = 0.22f) else VelaColors.SurfaceElevated)
+                    .border(
+                        1.dp,
+                        if (voiceActive) VelaColors.AccentCyan else VelaColors.AccentCyan.copy(alpha = 0.4f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable(onClick = onMicClick)
+                    .padding(horizontal = if (showVoiceLabel) 12.dp else 10.dp, vertical = 8.dp),
+            ) {
+                Icon(
+                    imageVector = if (voiceActive) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                    contentDescription = "Gemini Live Voice",
+                    tint = VelaColors.AccentCyan,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (showVoiceLabel) {
+                    Text(
+                        text = strings.quantLiveVoiceBtn,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.AccentCyan,
+                    )
+                }
+            }
+
+            // Right: Send Button
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (input.isNotBlank() && !sending) VelaColors.AccentCyan else VelaColors.SurfaceElevated)
+                    .clickable(enabled = input.isNotBlank() && !sending, onClick = onSend),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Send",
+                    tint = if (input.isNotBlank() && !sending) Color(0xFF041416) else VelaColors.TextSecondary,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sub-tab 2: Dedicated Auto-Bot Control Center (Co-Pilot / Full-Auto / Paused,
+//            Continuous Auto-Loop, 4-Agent Pipeline Cards & Live Pulse Feed!)
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun QuantAutoBotView(
+    state: TradingUiState,
+    strings: Strings,
+    onSelectAutonomy: (String) -> Unit,
+    onToggleAutoBotLoop: (Boolean) -> Unit,
+    onRun4Agents: () -> Unit,
+    onTriggerLivePulse: () -> Unit,
+    onApproveProposal: () -> Unit,
+    onRejectProposal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val modeDesc = when (state.autonomyMode) {
+        "full-auto" -> strings.botDescFullAuto
+        "paused" -> strings.botDescPaused
+        else -> strings.botDescCoPilot
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.botModeTitle,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                    Text(
+                        text = if (state.killSwitchOn) "KILL SWITCH ON" else "Risk Gate $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (state.killSwitchOn) VelaColors.BearBright else VelaColors.BullBright,
+                    )
+                }
+
+                val modes = listOf(
+                    Triple("co-pilot", "Co-Pilot", strings.botCoPilotSub),
+                    Triple("full-auto", "Full-Auto", strings.botFullAutoSub),
+                    Triple("paused", strings.botPausedLabel, strings.botPausedSub),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    modes.forEach { (id, label, sub) ->
+                        val selected = state.autonomyMode == id
+                        val accent = when (id) {
+                            "full-auto" -> VelaColors.BullBright
+                            "paused" -> VelaColors.BearBright
+                            else -> VelaColors.AccentCyan
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) accent.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (selected) accent else VelaColors.BorderSubtle,
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onSelectAutonomy(id) }
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) accent else VelaColors.TextPrimary,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = sub,
+                                fontSize = 9.5.sp,
+                                color = if (selected) accent.copy(alpha = 0.85f) else VelaColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = modeDesc,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = VelaColors.TextSecondary,
+                )
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.botAutoScanTitle,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.TextPrimary,
+                        )
+                        Text(
+                            text = if (state.autoBotRunning) strings.botAutoScanOn else strings.botAutoScanOff,
+                            fontSize = 10.5.sp,
+                            color = if (state.autoBotRunning) VelaColors.BullBright else VelaColors.TextMuted,
+                        )
+                    }
+                    Switch(
+                        checked = state.autoBotRunning,
+                        onCheckedChange = onToggleAutoBotLoop,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF041416),
+                            checkedTrackColor = VelaColors.BullBright,
+                            uncheckedThumbColor = VelaColors.TextSecondary,
+                            uncheckedTrackColor = VelaColors.SurfaceElevated,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // 2. Instant Trigger Buttons
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                        .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !state.cycleRunning, onClick = onRun4Agents)
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (state.cycleRunning) strings.botRunning4Agents else strings.quantRun4Agents,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.AccentCyan,
+                        maxLines = 1,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(VelaColors.BullGreen.copy(alpha = 0.16f))
+                        .border(1.dp, VelaColors.BullBright.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !state.pulseRunning, onClick = onTriggerLivePulse)
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
+                ) {
+                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = VelaColors.BullBright, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (state.pulseRunning) strings.botScanningPulse else strings.quantLivePulseNow,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.BullBright,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // 3. Interactive Co-Pilot Trade Proposal Card (Approve / Reject!)
+        state.pendingProposal?.let { proposal ->
+            item(key = proposal.id) {
+                CoPilotProposalCard(
+                    proposal = proposal,
+                    strings = strings,
+                    onApprove = onApproveProposal,
+                    onReject = onRejectProposal,
+                )
+            }
+        }
+
+        // 4. Inline 4-Agent Pipeline Result Card
+        item {
+            val latestRun = state.agentRuns.firstOrNull()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.botLatest4AgentTitle,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                    if (latestRun != null) {
+                        val badgeColor = when (latestRun.finalAction) {
+                            "executed" -> VelaColors.BullBright
+                            "proposed" -> Color(0xFFF59E0B)
+                            "blocked" -> VelaColors.BearBright
+                            else -> VelaColors.TextSecondary
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(badgeColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = latestRun.finalAction.uppercase(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeColor,
+                            )
+                        }
+                    }
+                }
+
+                if (latestRun == null) {
+                    Text(
+                        text = strings.botNoRunsYet,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = VelaColors.TextMuted,
+                    )
+                } else {
+                    AgentRunDetailBlock(run = latestRun)
+                }
+            }
+        }
+
+        // 5. Dedicated Live Pulse Results Feed
+        item {
+            Text(
+                text = "${strings.botLivePulseTitle} (${state.liveInsights.size})",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextSecondary,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+            )
+        }
+
+        if (state.liveInsights.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = strings.botNoPulseYet,
+                        fontSize = 12.sp,
+                        color = VelaColors.TextMuted,
+                    )
+                }
+            }
+        } else {
+            items(state.liveInsights.take(6), key = { it.id }) { insight ->
+                LivePulseCard(insight = insight)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoPilotProposalCard(
+    proposal: TradeProposalItem,
+    strings: Strings,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+) {
+    val isLong = proposal.side == "buy"
+    val sideColor = if (isLong) VelaColors.BullBright else VelaColors.BearBright
+    val sideText = if (isLong) "LONG" else "SHORT"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF102026))
+            .border(1.2.dp, Color(0xFFF59E0B).copy(alpha = 0.75f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                Text(
+                    text = strings.botProposalTitle,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF59E0B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(sideColor.copy(alpha = 0.18f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "$sideText · ${proposal.confidence}%",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = sideColor,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Text(
+            text = "${proposal.displaySymbol} (${proposal.timeframe})  @  ${formatPrice(proposal.entryPrice)}",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = VelaColors.TextPrimary,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.BullGreen.copy(alpha = 0.10f))
+                    .border(1.dp, VelaColors.BullBright.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text("TP (+${formatPrice(proposal.tpPct, 2)}%)", fontSize = 10.sp, color = VelaColors.BullBright.copy(alpha = 0.85f))
+                Text(
+                    formatPrice(proposal.takeProfitPrice),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.BullBright,
+                    maxLines = 1,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.BearRed.copy(alpha = 0.10f))
+                    .border(1.dp, VelaColors.BearBright.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text("SL (-${formatPrice(proposal.slPct, 2)}%)", fontSize = 10.sp, color = VelaColors.BearBright.copy(alpha = 0.85f))
+                Text(
+                    formatPrice(proposal.stopLossPrice),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.BearBright,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Text(
+            text = proposal.reason,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = VelaColors.TextSecondary,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .weight(1.25f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(VelaColors.BullGreen)
+                    .clickable(onClick = onApprove)
+                    .padding(vertical = 10.dp),
+            ) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(0xFF041416), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "${strings.botApproveOrder} ($${formatPrice(proposal.notionalUsd, 0)})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF041416),
+                    maxLines = 1,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .weight(0.75f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onReject)
+                    .padding(vertical = 10.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = strings.botSkipProposal,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentRunDetailBlock(run: AgentRunItem) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "${run.symbol}  ·  ${run.orderSummary ?: run.finalAction.uppercase()}",
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            color = VelaColors.AccentCyan,
+        )
+        run.stages.forEach { st ->
+            val stColor = when (st.status) {
+                "ok" -> VelaColors.BullBright
+                "pending" -> Color(0xFFF59E0B)
+                "blocked" -> VelaColors.BearBright
+                else -> VelaColors.TextMuted
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 5.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(stColor),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(st.title, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Text(st.summary, fontSize = 11.5.sp, lineHeight = 16.sp, color = VelaColors.TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LivePulseCard(insight: LiveInsightItem) {
+    val isLong = insight.bias.equals("long", ignoreCase = true)
+    val biasColor = if (isLong) VelaColors.BullBright else VelaColors.BearBright
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${insight.symbol} @ ${formatPrice(insight.price)}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(biasColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "${insight.bias.uppercase()} ${insight.confidence}%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = biasColor,
+                    )
+                }
+            }
+            Text(
+                text = insight.at,
+                fontSize = 10.5.sp,
+                color = VelaColors.TextMuted,
+            )
+        }
+        Text(
+            text = insight.summary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            color = VelaColors.TextPrimary,
+        )
+        Text(
+            text = "${insight.modelUsed} · ${insight.tokensUsed} tok",
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            color = VelaColors.AccentCyan.copy(alpha = 0.75f),
+        )
+    }
+}
+
+/**
+ * Lightweight Compose Multiplatform Markdown renderer for Quant chat bubbles:
+ * renders ### headings, **bold**, *italic*, `inline code`, > blockquotes, and bullets cleanly.
+ */
+private fun buildMarkdownAnnotatedString(raw: String): AnnotatedString = buildAnnotatedString {
+    val lines = raw.replace("\r\n", "\n").split("\n")
+    lines.forEachIndexed { idx, line ->
+        val trimmed = line.trimStart()
+        val leadingSpaces = line.length - trimmed.length
+        when {
+            trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                val content = trimmed.dropWhile { it == '#' }.trimStart()
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = VelaColors.AccentCyan)) {
+                    appendInlineMarkdown(content, 0)
+                }
+            }
+            trimmed.startsWith("> ") -> {
+                withStyle(SpanStyle(color = VelaColors.AccentCyan.copy(alpha = 0.7f), fontWeight = FontWeight.Bold)) {
+                    append("│ ")
+                }
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = VelaColors.TextSecondary)) {
+                    appendInlineMarkdown(trimmed.removePrefix("> "), 0)
+                }
+            }
+            trimmed.startsWith("* ") || trimmed.startsWith("- ") -> {
+                val bullet = if (leadingSpaces >= 2) "   ◦ " else "• "
+                withStyle(SpanStyle(color = VelaColors.AccentCyan, fontWeight = FontWeight.Bold)) {
+                    append(bullet)
+                }
+                appendInlineMarkdown(trimmed.drop(2), 0)
+            }
+            trimmed == "---" || trimmed == "***" -> {
+                withStyle(SpanStyle(color = VelaColors.BorderStrong)) {
+                    append("──────────────")
+                }
+            }
+            else -> {
+                appendInlineMarkdown(line, 0)
+            }
+        }
+        if (idx < lines.lastIndex) append("\n")
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(text: String, depth: Int) {
+    if (depth > 3) {
+        append(text)
+        return
+    }
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)) {
+                        appendInlineMarkdown(text.substring(i + 2, end), depth + 1)
+                    }
+                    i = end + 2
+                } else {
+                    append('*')
+                    i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.AccentCyan,
+                            background = Color(0xFF0E252B),
+                        ),
+                    ) {
+                        append(" ${text.substring(i + 1, end)} ")
+                    }
+                    i = end + 1
+                } else {
+                    append('`')
+                    i++
+                }
+            }
+            text[i] == '*' && i + 1 < text.length && text[i + 1] != ' ' && text[i + 1] != '*' -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1 && text[end - 1] != ' ') {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = VelaColors.TextSecondary)) {
+                        appendInlineMarkdown(text.substring(i + 1, end), depth + 1)
+                    }
+                    i = end + 1
+                } else {
+                    append('*')
+                    i++
+                }
+            }
+            else -> {
+                append(text[i])
+                i++
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeminiLiveTpmDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onDismiss: () -> Unit,
+) {
+    val ls = state.liveSession
+    val tpm = ls.tpm
+    val barFraction = (tpm.utilizationPct / 100.0).toFloat().coerceIn(0.02f, 1f)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.quantTpmTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Text(
+                    "Model: ${ls.model} (${ls.transport})\nMode: ${if (ls.hasApiKey) "Direct Gemini Live" else "On-Device Local Quant"} · Standalone",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.AccentCyan,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Sliding 60s Usage", fontSize = 12.sp, color = VelaColors.TextSecondary)
+                        Text("${tpm.usedTpm} / ${tpm.limitTpm} TPM (${formatPrice(tpm.utilizationPct, 1)}%)", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(VelaColors.SurfaceElevated),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(barFraction)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(VelaColors.BullGreen, if (tpm.throttled) VelaColors.BearRed else VelaColors.AccentCyan),
+                                    ),
+                                ),
+                        )
+                    }
+                }
+                Text(
+                    "Router: Auto Free-Tier (Complexity-Based)\nMemory: 5-Layer SQLite (${state.memoryStats.activeVectorSpace}, L3=${state.memoryStats.archivalCount}, Graph=${state.memoryStats.graphNodesCount})\nLive Voice: gemini-4-live (∞ Bidi Audio) → gemini-live-1 (Fallback)\nPulse/Fast: 3.5/3.1-flash-lite (500/d) → 4-live (∞) → gemma-4\nDeep SMC: 3.5/3.1-flash-lite → 4-live → helium/hydrogen → gemma-4 → live-1",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = VelaColors.TextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentHistoryDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onOpenChat: () -> Unit,
+    onOpenAutoBot: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.botHistoryTitle,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+
+                // Quick Jump to Saved Chat
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .clickable(onClick = onOpenChat)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${strings.quantTabChat} (${state.chatMessages.size} ${strings.quantMsgsCount})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.AccentCyan,
+                        )
+                        Text(
+                            state.chatMessages.lastOrNull()?.content?.replace("\n", " ")?.take(52)
+                                ?: strings.quantChatEmptyHint,
+                            fontSize = 11.5.sp,
+                            color = VelaColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = VelaColors.AccentCyan)
+                }
+
+                // 4-Agent Run History
+                Text(
+                    "${strings.botLatest4AgentTitle} (${state.agentRuns.size})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextSecondary,
+                )
+                if (state.agentRuns.isEmpty()) {
+                    Text(
+                        strings.botNoRunsYet,
+                        fontSize = 12.sp,
+                        color = VelaColors.TextMuted,
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.height(170.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.agentRuns.take(8)) { run ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .clickable(onClick = onOpenAutoBot)
+                                    .padding(10.dp),
+                            ) {
+                                Text("${run.finalAction.uppercase()} · ${run.symbol} (${run.modelUsed})", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                                run.orderSummary?.let {
+                                    Text(it, fontSize = 11.sp, color = VelaColors.TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+                Text(
+                    text = strings.botClearAllChats,
+                    fontSize = 13.sp,
+                    color = VelaColors.BearBright,
+                    modifier = Modifier.clickable {
+                        onClear()
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveVoiceOverlayDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onToggleMute: () -> Unit,
+    onInterrupt: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
+    onRetry: () -> Unit,
+    onEndCall: () -> Unit,
+) {
+    val vs = state.voiceLive
+    val aiName = state.aiPersona.agentName.ifBlank { "PersonalAIBot" }
+    val aiLang = state.aiPersona.resolvedLanguage(state.lang)
+    val activeEnergy = when {
+        vs.status == VoiceLiveStatus.SPEAKING -> vs.speakerLevel.coerceIn(0.12f, 1f)
+        vs.status == VoiceLiveStatus.LISTENING && !vs.muted -> vs.micLevel.coerceIn(0.04f, 1f)
+        else -> 0f
+    }
+    val outerScale by animateFloatAsState(
+        targetValue = 1f + activeEnergy * 0.42f,
+        animationSpec = tween(durationMillis = 120),
+        label = "voiceOuterScale",
+    )
+    val innerScale by animateFloatAsState(
+        targetValue = 1f + activeEnergy * 0.22f,
+        animationSpec = tween(durationMillis = 100),
+        label = "voiceInnerScale",
+    )
+
+    val orbColor = when {
+        vs.status == VoiceLiveStatus.ERROR -> VelaColors.BearBright
+        vs.muted -> VelaColors.TextMuted
+        vs.status == VoiceLiveStatus.SPEAKING -> VelaColors.BullBright
+        vs.status == VoiceLiveStatus.CONNECTING -> Color(0xFFF59E0B)
+        else -> VelaColors.AccentCyan
+    }
+
+    val statusText = when {
+        vs.status == VoiceLiveStatus.ERROR -> strings.voiceStatusError
+        vs.status == VoiceLiveStatus.CONNECTING -> strings.voiceStatusConnecting
+        vs.muted -> strings.voiceStatusMuted
+        vs.status == VoiceLiveStatus.SPEAKING -> "$aiName · ${strings.voiceStatusSpeaking}"
+        else -> strings.voiceStatusListening
+    }
+
+    val sym = state.activeDisplaySymbol
+    val quickPrompts = when (aiLang) {
+        AppLang.TH -> listOf(
+            "สรุปกราฟ $sym ตอนนี้ให้ฟังหน่อย",
+            "วิเคราะห์แนวโน้ม SMC และจุดเข้า SL TP",
+            "สถานะพอร์ตและความเสี่ยงวันนี้เป็นยังไง",
+        )
+        AppLang.ZH -> listOf(
+            "总结一下 $sym 当前的走势",
+            "分析 SMC 结构和入场止损止盈位",
+            "今天的模拟仓位和风控额度怎么样",
+        )
+        AppLang.VI -> listOf(
+            "Tóm tắt biểu đồ $sym hiện tại giúp tôi",
+            "Phân tích SMC và điểm vào SL TP",
+            "Tình trạng danh mục và hạn mức rủi ro hôm nay thế nào",
+        )
+        AppLang.ID -> listOf(
+            "Ringkas grafik $sym saat ini",
+            "Analisis SMC beserta titik entry SL dan TP",
+            "Bagaimana status portofolio dan batas risiko hari ini",
+        )
+        AppLang.EN -> listOf(
+            "Summarize $sym right now",
+            "Analyze SMC structure with entry SL and TP",
+            "How is my paper portfolio and risk headroom?",
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onEndCall,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = VelaColors.ObsidianBg,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .border(1.dp, orbColor.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(VelaColors.SurfaceCard)
+                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            AssetEmblem(symbol = state.activeSymbol, size = 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${state.activeDisplaySymbol} · ${state.activeTimeframe} · ${formatPrice(state.activePrice)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextPrimary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(VelaColors.SurfaceElevated)
+                                .clickable(onClick = onEndCall),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close Voice", tint = VelaColors.TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    Text(
+                        text = "$aiName  ·  🔊 ${vs.voiceName}  ·  ${vs.modelUsed}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = orbColor,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.size(170.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(136.dp)
+                                .scale(outerScale)
+                                .clip(CircleShape)
+                                .background(orbColor.copy(alpha = 0.14f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(104.dp)
+                                .scale(innerScale)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(orbColor.copy(alpha = 0.42f), orbColor.copy(alpha = 0.10f)),
+                                    ),
+                                )
+                                .border(1.5.dp, orbColor, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    vs.muted -> Icons.Rounded.MicOff
+                                    vs.status == VoiceLiveStatus.SPEAKING -> Icons.AutoMirrored.Rounded.VolumeUp
+                                    else -> Icons.Rounded.GraphicEq
+                                },
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = statusText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (vs.status == VoiceLiveStatus.ERROR && !vs.errorMessage.isNullOrBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(VelaColors.BearRed.copy(alpha = 0.14f))
+                                .border(1.dp, VelaColors.BearBright.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(vs.errorMessage, fontSize = 12.5.sp, color = VelaColors.BearBright, lineHeight = 18.sp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VelaColors.AccentCyan)
+                                    .clickable(onClick = onRetry)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    strings.voiceRetry,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF041416),
+                                )
+                            }
+                        }
+                    } else {
+                        val userLine = vs.userTranscript.ifBlank { vs.lastUserTurn }
+                        val aiLine = vs.aiTranscript.ifBlank { vs.lastAiTurn }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(152.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(VelaColors.SurfaceCard)
+                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (userLine.isBlank() && aiLine.isBlank()) {
+                                Text(
+                                    text = strings.voiceEmptyHint,
+                                    fontSize = 12.5.sp,
+                                    color = VelaColors.TextMuted,
+                                    lineHeight = 18.sp,
+                                )
+                            } else {
+                                if (userLine.isNotBlank()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = strings.voiceYouLabel,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VelaColors.AccentCyan,
+                                        )
+                                        Text(
+                                            text = userLine,
+                                            fontSize = 13.sp,
+                                            color = if (vs.userTranscript.isNotBlank()) VelaColors.TextPrimary else VelaColors.TextSecondary,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                }
+                                if (aiLine.isNotBlank()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "$aiName (Live Voice)",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VelaColors.BullBright,
+                                        )
+                                        Text(
+                                            text = aiLine,
+                                            fontSize = 13.sp,
+                                            color = if (vs.aiTranscript.isNotBlank()) VelaColors.TextPrimary else VelaColors.TextSecondary,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (vs.status == VoiceLiveStatus.LISTENING || vs.status == VoiceLiveStatus.SPEAKING) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                quickPrompts.forEachIndexed { idx, promptText ->
+                                    val shortLabel = when (idx) {
+                                        0 -> strings.voiceChipSummary
+                                        1 -> strings.voiceChipSmc
+                                        else -> strings.voiceChipPortfolio
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(VelaColors.SurfaceElevated)
+                                            .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(12.dp))
+                                            .clickable { onQuickPrompt(promptText) }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = shortLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = VelaColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(if (vs.muted) Color(0xFF332125) else VelaColors.SurfaceElevated)
+                                    .border(1.dp, if (vs.muted) VelaColors.BearBright else VelaColors.BorderStrong, CircleShape)
+                                    .clickable(onClick = onToggleMute),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (vs.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = "Mute",
+                                    tint = if (vs.muted) VelaColors.BearBright else VelaColors.TextPrimary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            Text(
+                                if (vs.muted) strings.voiceUnmute else strings.voiceMute,
+                                fontSize = 11.sp,
+                                color = VelaColors.TextSecondary,
+                            )
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(VelaColors.BearRed)
+                                    .clickable(onClick = onEndCall),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = "End Call",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Text(
+                                strings.voiceEndCall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.BearBright,
+                            )
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (vs.status == VoiceLiveStatus.SPEAKING) VelaColors.AccentCyan else VelaColors.BorderStrong,
+                                        CircleShape,
+                                    )
+                                    .clickable(onClick = onInterrupt),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Interrupt",
+                                    tint = if (vs.status == VoiceLiveStatus.SPEAKING) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            Text(
+                                strings.voiceInterrupt,
+                                fontSize = 11.sp,
+                                color = VelaColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

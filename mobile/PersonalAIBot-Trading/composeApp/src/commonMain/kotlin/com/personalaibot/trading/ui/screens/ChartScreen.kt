@@ -1,0 +1,857 @@
+package com.personalaibot.trading.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.rounded.AreaChart
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.personalaibot.trading.i18n.Strings
+import com.personalaibot.trading.indicators.IndicatorEngine
+import com.personalaibot.trading.model.AVAILABLE_TIMEFRAMES
+import com.personalaibot.trading.model.ChartStyle
+import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.theme.VelaColors
+import com.personalaibot.trading.theme.formatPercent
+import com.personalaibot.trading.theme.formatPrice
+import com.personalaibot.trading.ui.components.AssetEmblem
+import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
+import com.personalaibot.trading.ui.components.VelaCandlestickChart
+
+/**
+ * Screen 2: Interactive Chart (กราฟ) — Standalone Vela Mobile Chart:
+ *  - Draggable Right Price Axis (vertical candle scaling) + Draggable Bottom Time Axis (horizontal candle scaling)
+ *  - Clean Modal Timeframe Picker (1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, 1w)
+ *  - Clean Modal Chart / Candle Type Picker (Candles, Hollow Candles, Heikin Ashi, OHLC Bars, Line, Area)
+ *  - Full Indicator Library (26 Verified Native Studies + Custom `.pine` Import), Overlays + Sub-Panes
+ */
+@Composable
+fun ChartScreen(
+    state: TradingUiState,
+    strings: Strings,
+    onSelectTimeframe: (String) -> Unit,
+    onSelectChartStyle: (ChartStyle) -> Unit,
+    onToggleIndicator: (String) -> Unit,
+    onClearIndicators: () -> Unit,
+    onPickPineFile: () -> Unit,
+    onImportPineText: (fileName: String, source: String) -> Unit,
+    onDeleteCustomPine: (String) -> Unit,
+    onRunPine: (String) -> Unit,
+    onSubmitOrder: (action: String, notionalUsd: Double, tpPct: Double?, slPct: Double?) -> Unit,
+    onQuickAddAlert: (symbol: String, cond: String, target: Double, note: String) -> Unit,
+    onOpenWatchlist: () -> Unit,
+) {
+    var showOverlays by remember { mutableStateOf(true) }
+    var showTfDialog by remember { mutableStateOf(false) }
+    var showStyleDialog by remember { mutableStateOf(false) }
+    var showTradeDialog by remember { mutableStateOf(false) }
+    var showIndicatorLibrary by remember { mutableStateOf(false) }
+    var openLibraryOnChartTab by remember { mutableStateOf(false) }
+    var showIntelDialog by remember { mutableStateOf(false) }
+
+    val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
+        IndicatorEngine.computeBundle(state.bars, state.activeIndicatorIds, state.customPineScripts)
+    }
+
+    val isUp = state.activeChangePct >= 0.0
+    val decimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VelaColors.ChartBg)
+            .statusBarsPadding(),
+    ) {
+        // Top Vela Quote Overlay Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssetEmblem(symbol = state.activeSymbol, size = 22.dp)
+                    Text(
+                        text = "${state.activeDisplaySymbol}  ·  ${state.activeExchange}  ·  ${state.activeTimeframe}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(VelaColors.BullPillBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (state.liveFeedOnline) VelaColors.BullBright else VelaColors.AccentCyan),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                val sign = if (isUp) "+" else "-"
+                val lastBar = state.bars.lastOrNull()
+                Text(
+                    text = "C ${formatPrice(state.activePrice, decimals)}  $sign${formatPrice(kotlin.math.abs(state.activeChangeAbs), decimals)} ($sign${formatPercent(state.activeChangePct)})",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isUp) VelaColors.BullBright else VelaColors.BearBright,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (lastBar != null) {
+                    Text(
+                        text = "O ${formatPrice(lastBar.open, decimals)}  H ${formatPrice(lastBar.high, decimals)}  L ${formatPrice(lastBar.low, decimals)}",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Compact active Candle Type chip (quick tap to switch candle style!)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                    .clickable { showStyleDialog = true }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = shortStyleLabel(state.chartStyle),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.AccentCyan,
+                )
+            }
+        }
+
+        // Full-Bleed Interactive Vela Candlestick Chart (with Overlays, Sub-Panes & Y/X-Axis Drag Scaling!)
+        VelaCandlestickChart(
+            displaySymbol = state.activeDisplaySymbol,
+            timeframe = state.activeTimeframe,
+            chartStyle = state.chartStyle,
+            bars = state.bars,
+            indicatorBundle = indicatorBundle,
+            decisionMarks = state.decisionMarks,
+            showOverlays = showOverlays,
+            autoLabel = strings.chartAutoScale,
+            onOpenIndicators = {
+                openLibraryOnChartTab = true
+                showIndicatorLibrary = true
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+
+        // Bottom Chart Control Strip (Cleanly above non-overlapping bottom nav!)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(VelaColors.ObsidianBg)
+                .padding(top = 4.dp, bottom = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(bottom = 6.dp)
+                    .width(34.dp)
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(VelaColors.BorderStrong),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // 1. Symbol Picker
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenWatchlist)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = state.activeDisplaySymbol.take(10),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Rounded.UnfoldMore, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+
+                // 2. Timeframe Picker Button (Opens full 10-timeframe selector dialog!)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { showTfDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = state.activeTimeframe,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.AccentCyan,
+                    )
+                }
+
+                // 3. Candle / Chart Type Picker Button (Candles, Hollow, Heikin Ashi, Bars, Line, Area!)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(9.dp))
+                        .clickable { showStyleDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = styleIcon(state.chartStyle),
+                        contentDescription = strings.chartStyleTitle,
+                        tint = VelaColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                // 4. Full Indicator Library & Custom .pine Importer (with active count badge!)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (state.activeIndicatorIds.isNotEmpty()) Color(0xFF102430) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (state.activeIndicatorIds.isNotEmpty()) VelaColors.AccentCyan.copy(alpha = 0.5f) else Color.Transparent,
+                            RoundedCornerShape(9.dp),
+                        )
+                        .clickable {
+                            openLibraryOnChartTab = false
+                            showIndicatorLibrary = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoGraph,
+                        contentDescription = strings.chartIndicators,
+                        tint = if (showOverlays) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    if (state.activeIndicatorIds.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 2.dp)
+                                .clip(CircleShape)
+                                .background(VelaColors.AccentCyan)
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = state.activeIndicatorIds.size.toString(),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF061016),
+                            )
+                        }
+                    }
+                }
+
+                // 5. Paper Order & OCO Bracket Ticket (⇄)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { showTradeDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = strings.chartTrade,
+                        tint = VelaColors.TextPrimary,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+
+                // 6. Quick Price Alert
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable {
+                            onQuickAddAlert(
+                                state.activeSymbol,
+                                "ABOVE",
+                                state.activePrice * 1.005,
+                                "${state.activeDisplaySymbol} breakout +0.5%",
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = strings.alertsNewBtn,
+                        tint = Color(0xFFDCEBFF),
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                // 7. Intel 360° (TradingView TA + Support/Resistance + Toggle EMA)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { showIntelDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = strings.chartIntel,
+                        tint = VelaColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showTfDialog) {
+        TimeframePickerDialog(
+            title = strings.chartTimeframeTitle,
+            activeTimeframe = state.activeTimeframe,
+            onPick = { tf ->
+                showTfDialog = false
+                onSelectTimeframe(tf)
+            },
+            onDismiss = { showTfDialog = false },
+        )
+    }
+
+    if (showStyleDialog) {
+        ChartStylePickerDialog(
+            strings = strings,
+            activeStyle = state.chartStyle,
+            onPick = { st ->
+                showStyleDialog = false
+                onSelectChartStyle(st)
+            },
+            onDismiss = { showStyleDialog = false },
+        )
+    }
+
+    if (showTradeDialog) {
+        QuickTradeTicketDialog(
+            state = state,
+            strings = strings,
+            onSubmit = { side, notional, tp, sl ->
+                showTradeDialog = false
+                onSubmitOrder(side, notional, tp, sl)
+            },
+            onDismiss = { showTradeDialog = false },
+        )
+    }
+
+    if (showIndicatorLibrary) {
+        IndicatorLibraryDialog(
+            lang = state.lang,
+            strings = strings,
+            activeIndicatorIds = state.activeIndicatorIds,
+            customPineScripts = state.customPineScripts,
+            initialCategory = null,
+            initialOnChartTab = openLibraryOnChartTab,
+            onToggleIndicator = onToggleIndicator,
+            onClearAll = onClearIndicators,
+            onPickPineFile = onPickPineFile,
+            onImportPineText = onImportPineText,
+            onDeleteCustomPine = onDeleteCustomPine,
+            onOpenChart = { showIndicatorLibrary = false },
+            onDismiss = { showIndicatorLibrary = false },
+        )
+    }
+
+    if (showIntelDialog) {
+        Intel360Dialog(
+            state = state,
+            strings = strings,
+            onDismiss = { showIntelDialog = false },
+        )
+    }
+}
+
+private fun shortStyleLabel(style: ChartStyle): String = when (style) {
+    ChartStyle.CANDLES -> "Candles"
+    ChartStyle.HOLLOW_CANDLES -> "Hollow"
+    ChartStyle.HEIKIN_ASHI -> "Heikin Ashi"
+    ChartStyle.BARS -> "OHLC"
+    ChartStyle.LINE -> "Line"
+    ChartStyle.AREA -> "Area"
+}
+
+private fun styleIcon(style: ChartStyle) = when (style) {
+    ChartStyle.CANDLES, ChartStyle.HOLLOW_CANDLES, ChartStyle.HEIKIN_ASHI -> Icons.Outlined.CandlestickChart
+    ChartStyle.BARS -> Icons.Rounded.BarChart
+    ChartStyle.LINE -> Icons.AutoMirrored.Rounded.ShowChart
+    ChartStyle.AREA -> Icons.Rounded.AreaChart
+}
+
+@Composable
+private fun TimeframePickerDialog(
+    title: String,
+    activeTimeframe: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Spacer(Modifier.height(14.dp))
+                AVAILABLE_TIMEFRAMES.chunked(5).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowItems.forEach { tf ->
+                            val selected = tf == activeTimeframe
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) VelaColors.BullPillBg else VelaColors.SurfaceElevated)
+                                    .border(1.2.dp, if (selected) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                    .clickable { onPick(tf) }
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = tf,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (selected) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartStylePickerDialog(
+    strings: Strings,
+    activeStyle: ChartStyle,
+    onPick: (ChartStyle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = listOf(
+        ChartStyle.CANDLES to strings.chartStyleCandles,
+        ChartStyle.HOLLOW_CANDLES to strings.chartStyleHollow,
+        ChartStyle.HEIKIN_ASHI to strings.chartStyleHeikinAshi,
+        ChartStyle.BARS to strings.chartStyleBars,
+        ChartStyle.LINE to strings.chartStyleLine,
+        ChartStyle.AREA to strings.chartStyleArea,
+    )
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.chartStyleTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Spacer(Modifier.height(10.dp))
+                options.forEach { (style, label) ->
+                    val selected = style == activeStyle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) VelaColors.BullPillBg else Color.Transparent)
+                            .clickable { onPick(style) }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(
+                                imageVector = styleIcon(style),
+                                contentDescription = null,
+                                tint = if (selected) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = label,
+                                fontSize = 14.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickTradeTicketDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onSubmit: (String, Double, Double?, Double?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var side by remember { mutableStateOf("buy") }
+    var notional by remember { mutableStateOf("2500") }
+    var tpPct by remember { mutableStateOf("3.0") }
+    var slPct by remember { mutableStateOf("1.5") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${strings.chartTrade} · ${state.activeDisplaySymbol}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("buy" to strings.buyLong, "sell" to strings.sellShort).forEach { (id, lbl) ->
+                        val active = side == id
+                        val bg = if (!active) VelaColors.SurfaceElevated else if (id == "buy") VelaColors.BullGreen else VelaColors.BearRed
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bg)
+                                .clickable { side = id }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(lbl, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = notional,
+                    onValueChange = { notional = it },
+                    label = { Text(strings.orderNotional, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = tpPct,
+                        onValueChange = { tpPct = it },
+                        label = { Text(strings.takeProfitPct, fontSize = 11.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VelaColors.BullBright,
+                            unfocusedBorderColor = VelaColors.BorderSubtle,
+                            focusedTextColor = VelaColors.TextPrimary,
+                            unfocusedTextColor = VelaColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = slPct,
+                        onValueChange = { slPct = it },
+                        label = { Text(strings.stopLossPct, fontSize = 11.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VelaColors.BearBright,
+                            unfocusedBorderColor = VelaColors.BorderSubtle,
+                            focusedTextColor = VelaColors.TextPrimary,
+                            unfocusedTextColor = VelaColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "On-Device Prop Risk Gate Daily Headroom: $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
+                    fontSize = 11.sp,
+                    color = VelaColors.TextSecondary,
+                )
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        onSubmit(
+                            side,
+                            notional.toDoubleOrNull() ?: 2500.0,
+                            tpPct.toDoubleOrNull(),
+                            slPct.toDoubleOrNull(),
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (side == "buy") VelaColors.BullGreen else VelaColors.BearRed,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.submitOrder, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PineStrategyDialog(
+    state: TradingUiState,
+    strings: Strings,
+    showOverlays: Boolean,
+    onToggleOverlays: () -> Unit,
+    onRun: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.pineStudioTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Spacer(Modifier.height(10.dp))
+                // EMA Overlay toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .clickable(onClick = onToggleOverlays)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("EMA 20 / EMA 50 Overlay", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextPrimary)
+                    Text(
+                        if (showOverlays) "ON" else "OFF",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (showOverlays) VelaColors.AccentCyan else VelaColors.TextMuted,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                state.pineStrategies.forEach { strat ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onRun(strat.id) }
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strat.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextPrimary)
+                            Text(strat.description.ifEmpty { strat.id }, fontSize = 11.sp, color = VelaColors.TextMuted)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VelaColors.BullPillBg)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("RUN", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                        }
+                    }
+                    HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.5.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Intel360Dialog(
+    state: TradingUiState,
+    strings: Strings,
+    onDismiss: () -> Unit,
+) {
+    val intel = state.intelSummary
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.intel360Title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("TradingView Live TA (${intel.symbol})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                        Text(
+                            "Rating: ${intel.tvRating}  ·  RSI(14): ${intel.tvRsi?.let { formatPrice(it, 1) } ?: "—"}",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Key Structure Levels (On-Device)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BullBright)
+                        Text(
+                            "Support: ${intel.supportLevel?.let { formatPrice(it) } ?: "—"}  ·  Resistance: ${intel.resistanceLevel?.let { formatPrice(it) } ?: "—"}",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                        )
+                    }
+                }
+                if (intel.edgeSummary.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Quant Summary", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.WarnAmber)
+                            intel.edgeSummary.forEach { line ->
+                                Text("• $line", fontSize = 11.5.sp, color = VelaColors.TextPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

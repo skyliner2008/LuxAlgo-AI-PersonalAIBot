@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+.vault-key
+**/node_modules
+apps/terminal/dist
+*.log

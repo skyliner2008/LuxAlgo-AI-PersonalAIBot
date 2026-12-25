@@ -1,0 +1,25 @@
+node_modules/
+dist/
+data/
+.env
+.env.local
+.vault-key
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
+Thumbs.db
+repos/
+
+# Mobile Kotlin Multiplatform / Android Gradle artifacts
+mobile/**/build/
+mobile/**/.gradle/
+mobile/**/.kotlin/
+mobile/**/.idea/
+mobile/**/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.hprof

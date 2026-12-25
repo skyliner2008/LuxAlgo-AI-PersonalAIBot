@@ -1,0 +1,21 @@
+{
+  "name": "@luxalgo-ai/engine-journal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@luxalgo-ai/shared": "workspace:*",
+    "@luxalgo/journal-core": "link:../../../repos/trade-journal/packages/core",
+    "@luxalgo/journal-importers": "link:../../../repos/trade-journal/packages/importers"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit"
+  }
+}

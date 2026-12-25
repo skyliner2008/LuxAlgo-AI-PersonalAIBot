@@ -1,0 +1,967 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  BarChart3,
+  Building2,
+  CandlestickChart,
+  Database,
+  ExternalLink,
+  Flame,
+  Play,
+  Radar,
+  RefreshCw,
+  Search,
+  TrendingUp,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type { TradingViewQuoteView } from "../types";
+import { ratingBadgeClass } from "./TradingViewSearchModal";
+
+interface IntelligenceTabProps {
+  activeSymbol: string;
+  onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
+  onOpenTradingViewSymbol?: (symbol: string) => void;
+}
+
+interface IntelSummaryData {
+  symbol: string;
+  tradingviewTa?: TradingViewQuoteView | null;
+  edgeStats: {
+    status: { ready: boolean; error: string | null; presetCount: number; symbols: string[] };
+    snapshot: {
+      requestedSymbol: string;
+      resolvedSymbol: string;
+      edges: Array<{
+        id: string;
+        title: string;
+        dsl: string;
+        n: number;
+        rate: number | null;
+        ci95: [number, number] | null;
+        status: string;
+      }>;
+      error?: string;
+    };
+    presets: Array<{ id: string; title: string; category: string; summary: string; outcome: string; where?: string }>;
+  };
+  whale: {
+    requestedSymbol: string;
+    resolvedUnderlying: string;
+    topEvents: Array<{
+      id: string;
+      ts: number;
+      underlying: string;
+      contract: string;
+      kind: string;
+      side: string;
+      premium: number;
+      size: number;
+      reasons?: string[];
+      score: { total: number; reasons?: string[] };
+    }>;
+    gex: {
+      spot: number;
+      totalGex: number;
+      zeroGamma: { level: number; method: string } | number | null;
+    } | null;
+    heatmap: {
+      spot: number;
+      totalGex: number;
+      expiries: string[];
+      strikes: number[];
+      cells: number[][];
+      strikeTotals: number[];
+      spotRowIndex: number | null;
+    } | null;
+    maxPain: { expiries?: Array<{ maxPainStrike: number; expiry: string }> } | null;
+    netFlow: Array<{ underlying: string; netPremium: number; callPremium: number; putPremium: number; events: number }>;
+    status: { underlyings: string[]; ticksStored?: number; eventsStored?: number };
+  };
+  trackers: {
+    requestedSymbol: string;
+    congress: Array<{
+      id: string;
+      chamber: string;
+      filedAt: string;
+      transactedAt: string;
+      ticker: string | null;
+      side: string;
+      member: { name: string; party: string | null; state: string | null };
+      amountRange: { text: string };
+      assetDescription: string;
+      provenance: { sourceUrl: string };
+    }>;
+    insiders: Array<{
+      id: string;
+      ticker: string | null;
+      issuerName: string;
+      filedAt: string;
+      code: string | null;
+      shares: number | null;
+      pricePerShare: number | null;
+      insider: { name: string; title: string | null };
+      provenance: { sourceUrl: string };
+    }>;
+    contracts: Array<{
+      id: string;
+      agency: string;
+      actionDate: string;
+      amountUsd: number | null;
+      description: string | null;
+      recipient: { name: string; tickers: string[] };
+      provenance: { sourceUrl: string };
+    }>;
+    fed: Array<{
+      id: string;
+      type: string;
+      date: string;
+      title: string;
+      speaker: string | null;
+      url: string;
+    }>;
+  };
+}
+
+export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol }: IntelligenceTabProps) {
+  const { t } = useI18n();
+  const [subTab, setSubTab] = useState<"edge" | "whale" | "trackers" | "tv">("edge");
+  const [data, setData] = useState<IntelSummaryData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // TradingView Screener state
+  const [tvMarket, setTvMarket] = useState<"america" | "thailand" | "crypto" | "forex" | "cfd">("america");
+  const [tvQuery, setTvQuery] = useState("");
+  const [tvRows, setTvRows] = useState<TradingViewQuoteView[]>([]);
+  const [tvLoading, setTvLoading] = useState(false);
+
+  // Edge-Stats controls (DSL syntax: <outcome> [WHERE <boolExpr>])
+  const [dsl, setDsl] = useState("closeGreen WHERE orbBroke(15m, 'up')");
+  const [selectedPreset, setSelectedPreset] = useState("");
+  const [edgeResult, setEdgeResult] = useState<Record<string, unknown> | null>(null);
+  const [edgeRunning, setEdgeRunning] = useState(false);
+
+  // Whale controls
+  const [whaleSym, setWhaleSym] = useState(activeSymbol.endsWith("USDT") ? "NVDA" : activeSymbol);
+
+  // Trackers controls
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<unknown[] | null>(null);
+  const [syncingGov, setSyncingGov] = useState(false);
+
+  const loadSummary = useCallback(
+    async (sym: string) => {
+      setLoading(true);
+      try {
+        const res = (await api.getIntelSummary(sym)) as unknown as IntelSummaryData & { ok: boolean };
+        setData(res);
+        if (!selectedPreset && res.edgeStats.presets[0]) {
+          setSelectedPreset(res.edgeStats.presets[0].id);
+        }
+      } catch (e) {
+        onToast("err", e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onToast, selectedPreset],
+  );
+
+  useEffect(() => {
+    const target = subTab === "whale" ? whaleSym : activeSymbol;
+    void loadSummary(target);
+  }, [activeSymbol, whaleSym, subTab, loadSummary]);
+
+  const loadTvScreener = useCallback(async (mkt: typeof tvMarket, q: string) => {
+    setTvLoading(true);
+    try {
+      const res = q.trim()
+        ? await api.searchTradingView(q.trim(), mkt, 16)
+        : await api.getTradingViewScreener(mkt);
+      setTvRows(res.results ?? []);
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setTvLoading(false);
+    }
+  }, [onToast]);
+
+  useEffect(() => {
+    if (subTab !== "tv") return;
+    void loadTvScreener(tvMarket, tvQuery);
+  }, [subTab, tvMarket, tvQuery, loadTvScreener]);
+
+  const handleRunDsl = async () => {
+    setEdgeRunning(true);
+    try {
+      const res = (await api.runEdgeQuery({ symbol: activeSymbol, dsl })) as { ok: boolean; result?: Record<string, unknown>; error?: string };
+      if (!res.ok) {
+        onToast("err", res.error ?? "Invalid edge-stats DSL");
+      } else if (res.result) {
+        setEdgeResult(res.result);
+        onToast("ok", `edge-stats DuckDB query completed`);
+      }
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setEdgeRunning(false);
+    }
+  };
+
+  const handleRunPreset = async () => {
+    if (!selectedPreset) return;
+    setEdgeRunning(true);
+    try {
+      const res = await api.runEdgePreset({ symbol: activeSymbol, presetId: selectedPreset });
+      setEdgeResult(res.result as Record<string, unknown>);
+      onToast("ok", `Ran preset "${selectedPreset}"`);
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setEdgeRunning(false);
+    }
+  };
+
+  const handleTrackerSearch = async () => {
+    if (!searchQ.trim()) {
+      setSearchResults(null);
+      return;
+    }
+    try {
+      const res = await api.searchTrackers(searchQ.trim());
+      setSearchResults(res.results);
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSyncGov = async () => {
+    setSyncingGov(true);
+    try {
+      const res = await api.syncTrackers(["federalreserve"]);
+      onToast(res.ok ? "ok" : "warn", res.ok ? "Synced live Federal Reserve JSON feed into SQLite!" : "Sync completed with partial errors");
+      await loadSummary(activeSymbol);
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncingGov(false);
+    }
+  };
+
+  const eqResult = edgeResult as
+    | {
+        query?: { dsl?: string };
+        n?: number;
+        successes?: number;
+        estimate?: number | null;
+        ci95?: [number, number] | null;
+        guards?: { lowSample?: boolean; refused?: boolean };
+        stability?: { firstHalf?: { estimate?: number | null }; secondHalf?: { estimate?: number | null } };
+      }
+    | null;
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Intel 360° Header & Sub-Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0c1018] px-5 py-2.5">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
+            <Radar className="h-4 w-4 text-cyan-400" />
+            <span>{t("intel.title")}</span>
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-emerald-300">{activeSymbol}</span>
+          </div>
+
+          <div className="flex rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-xs">
+            <button
+              onClick={() => setSubTab("edge")}
+              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                subTab === "edge" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" /> {t("intel.subEdge")}
+            </button>
+            <button
+              onClick={() => setSubTab("whale")}
+              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                subTab === "whale" ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" /> {t("intel.subWhale")}
+            </button>
+            <button
+              onClick={() => setSubTab("trackers")}
+              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                subTab === "trackers" ? "bg-amber-500/20 text-amber-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" /> {t("intel.subTrackers")}
+            </button>
+            <button
+              onClick={() => setSubTab("tv")}
+              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                subTab === "tv" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <TrendingUp className="h-3.5 w-3.5" /> {t("intel.subTv")}
+            </button>
+          </div>
+        </div>
+
+        <button
+          onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
+          className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+        >
+          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> {t("intel.refresh")}
+        </button>
+      </div>
+
+      {/* Main Content */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        {!data ? (
+          <div className="flex h-48 items-center justify-center font-mono text-xs text-slate-400">
+            {t("intel.loading")}
+          </div>
+        ) : subTab === "edge" ? (
+          <div className="mx-auto max-w-7xl space-y-5">
+            {/* Instant Conditional Edge Cards */}
+            <div>
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">
+                  {t("intel.condProbTitle")} — {data.edgeStats.snapshot.resolvedSymbol} (DuckDB + Parquet)
+                </span>
+                <span className="font-mono text-[11px] text-emerald-400">
+                  {data.edgeStats.status.presetCount} {t("intel.presetsReady")}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {data.edgeStats.snapshot.edges.map((e) => (
+                  <div key={e.id} className="rounded-lg border border-slate-800 bg-[#0d121c] p-3.5">
+                    <div className="text-xs font-medium text-slate-300">{e.title}</div>
+                    <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-2xl font-bold text-emerald-400">
+                        {e.rate !== null ? `${(e.rate * 100).toFixed(1)}%` : "—"}
+                      </span>
+                      <span className="text-xs text-slate-400">N={e.n}</span>
+                    </div>
+                    {e.ci95 && (
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
+                        Wilson 95% CI: [{(e.ci95[0] * 100).toFixed(1)}% – {(e.ci95[1] * 100).toFixed(1)}%]
+                      </div>
+                    )}
+                    <div className="mt-1.5 truncate font-mono text-[10px] text-slate-500">{e.dsl}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Interactive DSL Query + 42 Presets Runner */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="text-sm font-semibold text-slate-100">{t("intel.dslTitle")}</h3>
+                <p className="mt-1 text-xs text-slate-400">{t("intel.dslDesc")}</p>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={dsl}
+                    onChange={(e) => setDsl(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-emerald-300 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    disabled={edgeRunning}
+                    onClick={() => void handleRunDsl()}
+                    className="flex items-center gap-1 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" /> {t("intel.queryBtn")}
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {[
+                    "gapFill WHERE gapUp",
+                    "gapFill WHERE gapDown",
+                    "closeGreen WHERE orbBroke(15m, 'up')",
+                    "touchPrevHigh WHERE gapUp",
+                  ].map((sample) => (
+                    <button
+                      key={sample}
+                      onClick={() => setDsl(sample)}
+                      className="rounded bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-700"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  {t("intel.catalogTitle")} ({data.edgeStats.presets.length})
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">{t("intel.catalogDesc")}</p>
+                <div className="mt-3 flex gap-2">
+                  <select
+                    value={selectedPreset}
+                    onChange={(e) => setSelectedPreset(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  >
+                    {data.edgeStats.presets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        [{p.category}] {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={edgeRunning || !selectedPreset}
+                    onClick={() => void handleRunPreset()}
+                    className="flex items-center gap-1 rounded bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" /> {t("intel.runPreset")}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {eqResult && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-4 font-mono text-xs tabular-nums">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-semibold text-emerald-300">{String(eqResult.query?.dsl ?? "")}</span>
+                  <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-300">
+                    {t("intel.sample")} {eqResult.guards?.refused ? "refused" : eqResult.guards?.lowSample ? "low-sample" : "ok"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div>
+                    <div className="text-[10px] text-slate-400">{t("intel.probability")}</div>
+                    <div className="text-xl font-bold text-emerald-400">
+                      {eqResult.estimate != null ? `${(eqResult.estimate * 100).toFixed(1)}%` : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400">{t("intel.sampleSize")}</div>
+                    <div className="text-xl font-bold text-slate-100">
+                      {eqResult.successes ?? 0} / {eqResult.n ?? 0}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400">{t("intel.wilsonCi")}</div>
+                    <div className="text-base font-bold text-cyan-300">
+                      {eqResult.ci95
+                        ? `${(eqResult.ci95[0] * 100).toFixed(1)}% – ${(eqResult.ci95[1] * 100).toFixed(1)}%`
+                        : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400">{t("intel.halfSplit")}</div>
+                    <div className="text-sm font-semibold text-slate-200">
+                      H1 {eqResult.stability?.firstHalf?.estimate != null ? `${(eqResult.stability.firstHalf.estimate * 100).toFixed(0)}%` : "—"} vs H2{" "}
+                      {eqResult.stability?.secondHalf?.estimate != null ? `${(eqResult.stability.secondHalf.estimate * 100).toFixed(0)}%` : "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : subTab === "whale" ? (
+          <div className="mx-auto max-w-7xl space-y-5">
+            {/* Underlying Picker + GEX/MaxPain KPIs */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                {(data.whale.status?.underlyings ?? []).map((u) => (
+                  <button
+                    key={u}
+                    onClick={() => setWhaleSym(u)}
+                    className={`rounded px-2.5 py-1 font-mono text-xs font-semibold transition ${
+                      data.whale.resolvedUnderlying === u
+                        ? "bg-cyan-500/25 text-cyan-300 ring-1 ring-cyan-500/40"
+                        : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono text-[11px] text-slate-400">
+                @luxalgo/whale-core (node:sqlite) • {data.whale.status.eventsStored ?? data.whale.topEvents.length} {t("intel.classifiedEvents")}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono tabular-nums">
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-3">
+                <div className="text-[10px] text-slate-400">{t("intel.spot")}</div>
+                <div className="mt-1 text-xl font-bold text-slate-100">
+                  ${(data.whale.gex?.spot ?? 0).toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-3">
+                <div className="text-[10px] text-slate-400">{t("intel.netGex")}</div>
+                <div className={`mt-1 text-xl font-bold ${(data.whale.gex?.totalGex ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  ${((data.whale.gex?.totalGex ?? 0) / 1e6).toFixed(2)}M
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-3">
+                <div className="text-[10px] text-slate-400">{t("intel.zeroGamma")}</div>
+                <div className="mt-1 text-xl font-bold text-amber-300">
+                  {(() => {
+                    const zg = data.whale.gex?.zeroGamma;
+                    const lvl = zg && typeof zg === "object" ? zg.level : typeof zg === "number" ? zg : null;
+                    return lvl != null && Number.isFinite(lvl) ? `$${lvl.toFixed(2)}` : "—";
+                  })()}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-3">
+                <div className="text-[10px] text-slate-400">{t("intel.maxPain")}</div>
+                <div className="mt-1 text-xl font-bold text-cyan-300">
+                  {data.whale.maxPain?.expiries?.[0]?.maxPainStrike ? `$${data.whale.maxPain.expiries[0].maxPainStrike}` : "—"}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Top Whale Tape + Strike x Expiry GEX Heatmap */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.topWhaleFlow")} ({data.whale.resolvedUnderlying})
+                </h3>
+                <div className="space-y-2">
+                  {(data.whale.topEvents ?? []).map((ev) => {
+                    const reasonTrail = (ev.reasons ?? ev.score?.reasons ?? []).slice(0, 2);
+                    return (
+                      <div
+                        key={ev.id}
+                        className="flex items-center justify-between rounded border border-slate-800/80 bg-[#090c13] px-3 py-2 font-mono text-xs tabular-nums"
+                      >
+                        <div className="min-w-0 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                              {ev.kind}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold uppercase ${
+                                ev.side === "buy" ? "text-emerald-400" : ev.side === "sell" ? "text-rose-400" : "text-slate-400"
+                              }`}
+                            >
+                              {ev.side}
+                            </span>
+                            <span className="truncate font-semibold text-slate-100">{ev.contract}</span>
+                          </div>
+                          <div className="mt-1 truncate font-sans text-[11px] text-slate-400">
+                            {reasonTrail.length > 0 ? reasonTrail.join(" • ") : `${ev.size ?? 0} contracts`}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-bold text-cyan-300">Score {(ev.score?.total ?? 0).toFixed(0)}</div>
+                          <div className="text-[11px] text-slate-300">${Math.round(ev.premium ?? 0).toLocaleString()}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Strike x Expiry GEX Heatmap */}
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">
+                  {t("intel.gexHeatmap")} ({data.whale.resolvedUnderlying})
+                </h3>
+                {data.whale.heatmap && Array.isArray(data.whale.heatmap.strikes) && data.whale.heatmap.strikes.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full font-mono text-[11px] tabular-nums">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                          <th className="py-1.5 text-left">Strike</th>
+                          {(data.whale.heatmap.expiries ?? []).slice(0, 4).map((ex) => (
+                            <th key={ex} className="py-1.5 text-right">
+                              {String(ex ?? "").slice(5)}
+                            </th>
+                          ))}
+                          <th className="py-1.5 text-right">Total GEX</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/50">
+                        {data.whale.heatmap.strikes.map((strike, rowIdx) => {
+                          const rowCells = data.whale.heatmap?.cells?.[rowIdx] ?? [];
+                          const rowTotal = data.whale.heatmap?.strikeTotals?.[rowIdx] ?? 0;
+                          const isSpot = data.whale.heatmap?.spotRowIndex === rowIdx;
+                          return (
+                            <tr key={strike} className={isSpot ? "bg-cyan-950/30" : undefined}>
+                              <td className="py-1.5 font-semibold text-slate-200">
+                                ${strike} {isSpot ? <span className="ml-1 text-[9px] text-cyan-400">SPOT</span> : null}
+                              </td>
+                              {rowCells.slice(0, 4).map((val, idx) => (
+                                <td
+                                  key={idx}
+                                  className={`py-1.5 text-right ${
+                                    val > 0 ? "text-emerald-400" : val < 0 ? "text-rose-400" : "text-slate-600"
+                                  }`}
+                                >
+                                  {Math.abs(val) > 1000 ? `${(val / 1e6).toFixed(2)}M` : "—"}
+                                </td>
+                              ))}
+                              <td
+                                className={`py-1.5 text-right font-bold ${
+                                  rowTotal >= 0 ? "text-emerald-300" : "text-rose-300"
+                                }`}
+                              >
+                                ${(rowTotal / 1e6).toFixed(2)}M
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-500">{t("intel.noChain")}</div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : subTab === "tv" ? (
+          /* Sub-tab D: TradingView Live Technical Analysis & Multi-Market Screener */
+          <div className="mx-auto max-w-7xl space-y-5">
+            {data.tradingviewTa && (
+              <div className="rounded-lg border border-sky-500/30 bg-[#0d121c] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4 text-sky-400" />
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      {t("tv.taTitle")} — {data.tradingviewTa.symbol}
+                    </h3>
+                    <span className="text-xs text-slate-400">{data.tradingviewTa.description}</span>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-xs">
+                    <span className="font-bold text-slate-100">{data.tradingviewTa.close.toLocaleString()}</span>
+                    {data.tradingviewTa.changePct !== null && (
+                      <span className={data.tradingviewTa.changePct >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {data.tradingviewTa.changePct >= 0 ? "+" : ""}
+                        {data.tradingviewTa.changePct.toFixed(2)}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3 TradingView Rating Gauges */}
+                <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {[
+                    { label: t("tv.overall"), rating: data.tradingviewTa.rating, score: data.tradingviewTa.recommendAll },
+                    { label: t("tv.movingAvg"), rating: data.tradingviewTa.maRating, score: data.tradingviewTa.recommendMa },
+                    { label: t("tv.oscillators"), rating: data.tradingviewTa.oscRating, score: data.tradingviewTa.recommendOsc },
+                  ].map((g) => (
+                    <div key={g.label} className="flex items-center justify-between rounded border border-slate-800 bg-[#090c13] px-3 py-2.5">
+                      <div>
+                        <div className="text-[10px] text-slate-400">{g.label}</div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                          Score: {g.score !== null ? g.score.toFixed(2) : "—"}
+                        </div>
+                      </div>
+                      <span className={`rounded px-2 py-1 font-mono text-xs font-bold ${ratingBadgeClass(g.rating)}`}>
+                        {g.rating.replace("_", " ")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Key Technical Indicators */}
+                <div className="grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-4 lg:grid-cols-7">
+                  {[
+                    { k: "RSI (14)", v: data.tradingviewTa.rsi?.toFixed(1) ?? "—" },
+                    { k: "MACD", v: data.tradingviewTa.macd?.toFixed(3) ?? "—" },
+                    { k: "MACD Sig", v: data.tradingviewTa.macdSignal?.toFixed(3) ?? "—" },
+                    { k: "EMA 20", v: data.tradingviewTa.ema20?.toLocaleString() ?? "—" },
+                    { k: "EMA 50", v: data.tradingviewTa.ema50?.toLocaleString() ?? "—" },
+                    { k: "EMA 200", v: data.tradingviewTa.ema200?.toLocaleString() ?? "—" },
+                    { k: "ADX (14)", v: data.tradingviewTa.adx?.toFixed(1) ?? "—" },
+                  ].map((ind) => (
+                    <div key={ind.k} className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
+                      <div className="text-[10px] text-slate-500">{ind.k}</div>
+                      <div className="mt-0.5 font-semibold text-slate-200">{ind.v}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Market TradingView Screener */}
+            <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-100">{t("tv.screenerTitle")}</h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "america", label: t("tv.mktUs") },
+                      { id: "thailand", label: t("tv.mktTh") },
+                      { id: "crypto", label: t("tv.mktCrypto") },
+                      { id: "forex", label: t("tv.mktForex") },
+                      { id: "cfd", label: t("tv.mktCfd") },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => {
+                        setTvMarket(m.id);
+                        setTvQuery("");
+                      }}
+                      className={`rounded px-2.5 py-1 text-xs font-medium transition ${
+                        tvMarket === m.id
+                          ? "bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/40"
+                          : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mb-3 flex items-center gap-2 rounded-md border border-slate-800 bg-[#090c13] px-3 py-1.5">
+                <Search className="h-3.5 w-3.5 text-slate-400" />
+                <input
+                  value={tvQuery}
+                  onChange={(e) => setTvQuery(e.target.value)}
+                  placeholder={t("tv.searchPlaceholder")}
+                  className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                />
+              </div>
+
+              {tvLoading ? (
+                <div className="py-8 text-center font-mono text-xs text-slate-400">
+                  Fetching live TradingView Scanner data...
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left font-mono text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                        <th className="py-2 pr-3">Symbol</th>
+                        <th className="py-2 pr-3">Price</th>
+                        <th className="py-2 pr-3">Chg %</th>
+                        <th className="py-2 pr-3">RSI 14</th>
+                        <th className="py-2 pr-3">EMA 20</th>
+                        <th className="py-2 pr-3">Rating</th>
+                        <th className="py-2 text-right">Chart</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {tvRows.map((row) => (
+                        <tr key={row.symbol} className="hover:bg-slate-800/30">
+                          <td className="py-2 pr-3">
+                            <div className="font-bold text-slate-100">{row.symbol}</div>
+                            <div className="max-w-[220px] truncate font-sans text-[10px] text-slate-400">
+                              {row.description}
+                            </div>
+                          </td>
+                          <td className="py-2 pr-3 font-semibold text-slate-100">{row.close.toLocaleString()}</td>
+                          <td
+                            className={`py-2 pr-3 font-semibold ${
+                              (row.changePct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {row.changePct !== null ? `${row.changePct >= 0 ? "+" : ""}${row.changePct.toFixed(2)}%` : "—"}
+                          </td>
+                          <td className="py-2 pr-3 text-slate-300">{row.rsi !== null ? row.rsi.toFixed(1) : "—"}</td>
+                          <td className="py-2 pr-3 text-slate-300">{row.ema20 !== null ? row.ema20.toLocaleString() : "—"}</td>
+                          <td className="py-2 pr-3">
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${ratingBadgeClass(row.rating)}`}>
+                              {row.rating.replace("_", " ")}
+                            </span>
+                          </td>
+                          <td className="py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onOpenTradingViewSymbol?.(row.symbol)}
+                              className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-2.5 py-1 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/30"
+                            >
+                              <CandlestickChart className="h-3 w-3" /> {t("tv.openChart")}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Sub-tab C: Public Market Trackers */
+          <div className="mx-auto max-w-7xl space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0d121c] p-3.5">
+              <div className="flex flex-1 items-center gap-2">
+                <Search className="h-4 w-4 text-slate-400" />
+                <input
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleTrackerSearch();
+                  }}
+                  placeholder={t("intel.searchPlaceholder")}
+                  className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                />
+                <button
+                  onClick={() => void handleTrackerSearch()}
+                  className="rounded bg-slate-800 px-3 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  {t("intel.searchBtn")}
+                </button>
+              </div>
+              <button
+                disabled={syncingGov}
+                onClick={() => void handleSyncGov()}
+                className="flex items-center gap-1.5 rounded bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-500/40 hover:bg-amber-500/30 disabled:opacity-50"
+              >
+                <Database className="h-3.5 w-3.5" />
+                {syncingGov ? t("intel.syncingGov") : t("intel.syncGov")}
+              </button>
+            </div>
+
+            {searchResults && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-950/15 p-3 text-xs">
+                <div className="mb-2 font-semibold text-amber-300">
+                  {t("intel.searchHeading")} ({searchResults.length} {t("intel.matchesFor")} "{searchQ}")
+                </div>
+                {searchResults.length === 0 ? (
+                  <div className="text-slate-400">{t("intel.noMatches")} "{searchQ}".</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {(searchResults as Array<{ dataset?: string; ticker?: string | null; title?: string; detail?: string; date?: string }>).map(
+                      (m, idx) => (
+                        <div key={idx} className="flex items-center justify-between rounded bg-[#090c13] px-2.5 py-1.5 font-mono text-[11px]">
+                          <div>
+                            <span className="mr-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] uppercase text-amber-300">
+                              {m.dataset ?? "match"}
+                            </span>
+                            <span className="font-semibold text-slate-100">{m.title ?? JSON.stringify(m)}</span>
+                            {m.detail && <span className="ml-2 font-sans text-slate-400">{m.detail}</span>}
+                          </div>
+                          {m.date && <span className="text-[10px] text-slate-500">{m.date}</span>}
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {/* Congressional PTR Disclosures */}
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.congressTitle")}</h3>
+                <div className="space-y-2 text-xs">
+                  {data.trackers.congress.map((c) => (
+                    <div key={c.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
+                      <div className="flex items-center justify-between font-mono">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              c.side === "buy" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                            }`}
+                          >
+                            {c.side}
+                          </span>
+                          <span className="font-bold text-slate-100">{c.ticker ?? "N/A"}</span>
+                          <span className="text-slate-300">
+                            {c.member.name} ({c.member.party ?? "?"}-{c.member.state ?? "?"})
+                          </span>
+                        </div>
+                        <span className="text-amber-300">{c.amountRange.text}</span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                        <span>{c.assetDescription}</span>
+                        <a
+                          href={c.provenance.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
+                        >
+                          {c.filedAt} <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* SEC Form 4 Insiders */}
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.insidersTitle")}</h3>
+                <div className="space-y-2 text-xs">
+                  {data.trackers.insiders.map((ins) => (
+                    <div key={ins.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
+                      <div className="flex items-center justify-between font-mono">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              ins.code === "P" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                            }`}
+                          >
+                            Code {ins.code ?? "?"}
+                          </span>
+                          <span className="font-bold text-slate-100">{ins.ticker}</span>
+                          <span className="text-slate-300">{ins.insider.name}</span>
+                        </div>
+                        <span className="text-slate-200">
+                          {ins.shares?.toLocaleString()} sh @ ${ins.pricePerShare?.toFixed(2) ?? "—"}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                        <span>{ins.insider.title ?? ins.issuerName}</span>
+                        <span>Filed {ins.filedAt}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Federal Contracts */}
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.contractsTitle")}</h3>
+                <div className="space-y-2 text-xs">
+                  {data.trackers.contracts.map((ct) => (
+                    <div key={ct.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
+                      <div className="flex items-center justify-between font-mono">
+                        <span className="font-bold text-emerald-300">
+                          {ct.recipient.tickers.join(", ") || ct.recipient.name}
+                        </span>
+                        <span className="font-bold text-slate-100">
+                          ${((ct.amountUsd ?? 0) / 1e6).toFixed(1)}M
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-300">{ct.description}</div>
+                      <div className="mt-1 text-[10px] text-slate-500">
+                        {ct.agency} • {ct.actionDate}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Federal Reserve / FOMC Comms */}
+              <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.fedTitle")}</h3>
+                <div className="space-y-2 text-xs">
+                  {data.trackers.fed.map((f) => (
+                    <div key={f.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] uppercase text-indigo-300">
+                          {f.type}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">{f.date}</span>
+                      </div>
+                      <a
+                        href={f.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1.5 block font-medium text-slate-100 hover:text-cyan-300"
+                      >
+                        {f.title}
+                      </a>
+                      {f.speaker && <div className="mt-0.5 text-[11px] text-slate-400">{f.speaker}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

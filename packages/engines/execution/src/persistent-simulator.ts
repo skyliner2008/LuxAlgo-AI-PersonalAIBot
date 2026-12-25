@@ -1,0 +1,463 @@
+import { randomUUID } from "node:crypto";
+import {
+  simulatedBars,
+  type BracketSpec,
+  type PortBar,
+  type PortBarRequest,
+  type PortCapabilities,
+  type PortEquity,
+  type PortOrder,
+  type PortOrderRequest,
+  type PortPosition,
+  type PriceAnchor,
+  type SimulatorPort,
+} from "@luxalgo/trade-relay";
+import { openSqlite, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
+
+interface SimPosition {
+  quantity: number;
+  avgEntryPrice: number;
+}
+
+type SimOrder = PortOrder & {
+  timeInForce: string;
+  watermark?: number;
+  trailAmount?: number;
+  trailPercent?: number;
+  ocoSiblingId?: string;
+  parentId?: string;
+  bracketSpec?: BracketSpec | undefined;
+};
+
+interface PersistedSimSnapshot {
+  startingEquity: number;
+  cash: number;
+  positions: Array<[string, SimPosition]>;
+  orders: Array<[string, SimOrder]>;
+  byClientId: Array<[string, string]>;
+  prices: Array<[string, number]>;
+  anchors: Array<[string, PriceAnchor[]]>;
+}
+
+export interface PersistentSimulatorOptions {
+  id: string;
+  dbPath: string;
+  startingEquity: number;
+  defaultFillPrice: number;
+  currency: string;
+  onFill?: (order: PortOrder) => void;
+}
+
+export type PersistentSimulatorPort = SimulatorPort & {
+  reset: (newStartingEquity?: number) => void;
+  getStartingEquity: () => number;
+  getRawOrderMeta: (orderId: string) => { parentId?: string; ocoSiblingId?: string } | undefined;
+  closeDb: () => void;
+};
+
+const CAPABILITIES: PortCapabilities = {
+  orderTypes: ["market", "limit", "stop", "stop_limit", "trailing_stop"],
+  brackets: true,
+  trailing: true,
+  notionalMarket: true,
+  fractional: true,
+};
+
+const MAX_ANCHORS_PER_SYMBOL = 600;
+
+export function createPersistentSimulator(options: PersistentSimulatorOptions): PersistentSimulatorPort {
+  const db: NodeSqliteDatabase = openSqlite(options.dbPath);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS simulator_state (
+      id TEXT PRIMARY KEY,
+      snapshot_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  let startingEquity = options.startingEquity;
+  let cash = options.startingEquity;
+  const positions = new Map<string, SimPosition>();
+  const orders = new Map<string, SimOrder>();
+  const byClientId = new Map<string, string>();
+  const prices = new Map<string, number>();
+  const anchors = new Map<string, PriceAnchor[]>();
+  let lastPricePersistAt = 0;
+
+  const persist = (): void => {
+    const trimmedAnchors: Array<[string, PriceAnchor[]]> = [];
+    for (const [sym, list] of anchors.entries()) {
+      trimmedAnchors.push([sym, list.slice(-MAX_ANCHORS_PER_SYMBOL)]);
+    }
+    const snapshot: PersistedSimSnapshot = {
+      startingEquity,
+      cash,
+      positions: [...positions.entries()],
+      orders: [...orders.entries()].slice(-1000),
+      byClientId: [...byClientId.entries()].slice(-1000),
+      prices: [...prices.entries()],
+      anchors: trimmedAnchors,
+    };
+    db.prepare(
+      `INSERT INTO simulator_state (id, snapshot_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at`,
+    ).run(options.id, JSON.stringify(snapshot), new Date().toISOString());
+  };
+
+  // Restore saved state from SQLite on boot so paper positions & brackets survive restarts!
+  const saved = db
+    .prepare("SELECT snapshot_json FROM simulator_state WHERE id = ?")
+    .get<{ snapshot_json: string }>(options.id);
+  if (saved?.snapshot_json) {
+    try {
+      const parsed = JSON.parse(saved.snapshot_json) as PersistedSimSnapshot;
+      if (typeof parsed.startingEquity === "number") startingEquity = parsed.startingEquity;
+      if (typeof parsed.cash === "number") cash = parsed.cash;
+      for (const [k, v] of parsed.positions ?? []) positions.set(k, v);
+      for (const [k, v] of parsed.orders ?? []) orders.set(k, v);
+      for (const [k, v] of parsed.byClientId ?? []) byClientId.set(k, v);
+      for (const [k, v] of parsed.prices ?? []) prices.set(k, v);
+      for (const [k, v] of parsed.anchors ?? []) anchors.set(k, v);
+    } catch {
+      // Ignore corrupt snapshot and fall back to fresh equity
+    }
+  } else {
+    persist();
+  }
+
+  const publicOrder = (order: SimOrder): PortOrder => {
+    const {
+      timeInForce: _t,
+      watermark: _w,
+      trailAmount: _ta,
+      trailPercent: _tp,
+      ocoSiblingId: _o,
+      parentId: _p,
+      bracketSpec: _b,
+      ...pub
+    } = order;
+    return structuredClone(pub);
+  };
+
+  const mark = (symbol: string, price: number): void => {
+    prices.set(symbol, price);
+    const list = anchors.get(symbol) ?? [];
+    list.push({ time: Date.now(), price });
+    if (list.length > MAX_ANCHORS_PER_SYMBOL) list.splice(0, list.length - MAX_ANCHORS_PER_SYMBOL);
+    anchors.set(symbol, list);
+  };
+
+  const priceFor = (symbol: string, reference?: number): number => {
+    if (reference !== undefined) mark(symbol, reference);
+    return prices.get(symbol) ?? options.defaultFillPrice;
+  };
+
+  type MakeRequest = Omit<PortOrderRequest, "clientOrderId" | "timeInForce"> & {
+    clientOrderId?: string;
+    timeInForce: string;
+  };
+
+  const makeOrder = (request: MakeRequest, parentId?: string): SimOrder => {
+    const order: SimOrder = {
+      id: randomUUID(),
+      ...(request.clientOrderId ? { clientOrderId: request.clientOrderId } : {}),
+      symbol: request.symbol,
+      side: request.side,
+      type: request.type,
+      status: "open",
+      ...(request.quantity !== undefined ? { quantity: request.quantity } : {}),
+      ...(request.notional !== undefined ? { notional: request.notional } : {}),
+      ...(request.limitPrice !== undefined ? { limitPrice: request.limitPrice } : {}),
+      ...(request.stopPrice !== undefined ? { stopPrice: request.stopPrice } : {}),
+      filledQuantity: 0,
+      submittedAt: new Date().toISOString(),
+      timeInForce: request.timeInForce,
+      ...(request.trailAmount !== undefined ? { trailAmount: request.trailAmount } : {}),
+      ...(request.trailPercent !== undefined ? { trailPercent: request.trailPercent } : {}),
+      ...(parentId ? { parentId } : {}),
+    };
+    orders.set(order.id, order);
+    if (order.clientOrderId) byClientId.set(order.clientOrderId, order.id);
+    return order;
+  };
+
+  const spawnBracketLegs = (parent: SimOrder): void => {
+    if (!parent.bracketSpec) return;
+    const spec = parent.bracketSpec;
+    parent.bracketSpec = undefined;
+    const exitSide = parent.side === "buy" ? "sell" : "buy";
+    const quantity = parent.filledQuantity;
+    const legs: SimOrder[] = [];
+    if (spec.takeProfitPrice !== undefined) {
+      legs.push(
+        makeOrder(
+          {
+            symbol: parent.symbol,
+            side: exitSide,
+            type: "limit",
+            quantity,
+            limitPrice: spec.takeProfitPrice,
+            timeInForce: "gtc",
+            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp`,
+          },
+          parent.id,
+        ),
+      );
+    }
+    if (spec.stopLossPrice !== undefined) {
+      legs.push(
+        makeOrder(
+          {
+            symbol: parent.symbol,
+            side: exitSide,
+            type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
+            quantity,
+            stopPrice: spec.stopLossPrice,
+            ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
+            timeInForce: "gtc",
+            clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
+          },
+          parent.id,
+        ),
+      );
+    }
+    if (legs.length === 2) {
+      legs[0]!.ocoSiblingId = legs[1]!.id;
+      legs[1]!.ocoSiblingId = legs[0]!.id;
+    }
+    parent.legs = legs.map(publicOrder);
+  };
+
+  const applyFill = (order: SimOrder, fillPrice: number): void => {
+    const rawQty = order.quantity ?? (order.notional !== undefined ? order.notional / fillPrice : 0);
+    const quantity = Number(rawQty.toFixed(8));
+    const signed = order.side === "buy" ? quantity : -quantity;
+    const existing = positions.get(order.symbol) ?? { quantity: 0, avgEntryPrice: 0 };
+
+    const increasing = existing.quantity === 0 || Math.sign(existing.quantity) === Math.sign(signed);
+    const next = existing.quantity + signed;
+    if (increasing) {
+      const totalCost = existing.avgEntryPrice * Math.abs(existing.quantity) + fillPrice * Math.abs(signed);
+      existing.avgEntryPrice = Math.abs(next) > 0 ? totalCost / Math.abs(next) : fillPrice;
+    } else if (Math.sign(next) !== Math.sign(existing.quantity) && next !== 0) {
+      existing.avgEntryPrice = fillPrice;
+    }
+    existing.quantity = Number(next.toFixed(8));
+    if (Math.abs(existing.quantity) < 1e-8) positions.delete(order.symbol);
+    else positions.set(order.symbol, existing);
+
+    cash -= signed * fillPrice;
+    if (prices.get(order.symbol) !== fillPrice) mark(order.symbol, fillPrice);
+    order.status = "filled";
+    order.filledQuantity = quantity;
+    order.filledAvgPrice = fillPrice;
+    if (order.quantity === undefined) order.quantity = quantity;
+
+    if (order.ocoSiblingId) {
+      const sibling = orders.get(order.ocoSiblingId);
+      if (sibling && (sibling.status === "open" || sibling.status === "pending")) {
+        sibling.status = "canceled";
+      }
+    }
+    spawnBracketLegs(order);
+    persist();
+    options.onFill?.(publicOrder(order));
+  };
+
+  const fillPriceAt = (order: SimOrder, price: number): number | undefined => {
+    switch (order.type) {
+      case "market":
+        return price;
+      case "limit": {
+        const limit = order.limitPrice!;
+        if (order.side === "buy" ? price <= limit : price >= limit) return price;
+        return undefined;
+      }
+      case "stop": {
+        const stop = order.stopPrice!;
+        if (order.side === "buy" ? price >= stop : price <= stop) return price;
+        return undefined;
+      }
+      case "stop_limit": {
+        const stop = order.stopPrice!;
+        const limit = order.limitPrice!;
+        const triggered = order.side === "buy" ? price >= stop : price <= stop;
+        if (!triggered) return undefined;
+        if (order.side === "buy" ? price <= limit : price >= limit) return price;
+        return undefined;
+      }
+      case "trailing_stop": {
+        if (order.watermark === undefined) order.watermark = price;
+        order.watermark = order.side === "sell" ? Math.max(order.watermark, price) : Math.min(order.watermark, price);
+        const distance = order.trailAmount ?? (order.watermark * (order.trailPercent ?? 0)) / 100;
+        const stop = order.side === "sell" ? order.watermark - distance : order.watermark + distance;
+        order.stopPrice = Number(stop.toFixed(8));
+        if (order.side === "sell" ? price <= stop : price >= stop) return price;
+        return undefined;
+      }
+    }
+  };
+
+  const sweep = (symbol: string, price: number): PortOrder[] => {
+    const filled: PortOrder[] = [];
+    for (const order of orders.values()) {
+      if (order.symbol !== symbol || order.status !== "open") continue;
+      const fillPrice = fillPriceAt(order, price);
+      if (fillPrice !== undefined) {
+        applyFill(order, fillPrice);
+        filled.push(publicOrder(order));
+      }
+    }
+    return filled;
+  };
+
+  return {
+    id: options.id,
+    broker: "simulator",
+    environment: "simulated",
+    capabilities: () => ({ ...CAPABILITIES, orderTypes: [...CAPABILITIES.orderTypes] }),
+
+    placeOrder: async (request) => {
+      if ((request.type === "limit" || request.type === "stop_limit") && !(request.limitPrice! > 0)) {
+        throw new Error(`simulator: ${request.type} orders need a positive limitPrice`);
+      }
+      if ((request.type === "stop" || request.type === "stop_limit") && !(request.stopPrice! > 0)) {
+        throw new Error(`simulator: ${request.type} orders need a positive stopPrice`);
+      }
+      if (request.type === "trailing_stop" && !(request.trailAmount! > 0) && !(request.trailPercent! > 0)) {
+        throw new Error("simulator: trailing_stop orders need trailAmount or trailPercent");
+      }
+      if ((request.quantity === undefined) === (request.notional === undefined)) {
+        throw new Error("simulator: provide exactly one of quantity or notional");
+      }
+      if (request.notional !== undefined && request.type !== "market") {
+        throw new Error("simulator: notional sizing is only supported for market orders");
+      }
+      const existingId = byClientId.get(request.clientOrderId);
+      if (existingId) return publicOrder(orders.get(existingId)!);
+
+      const price = priceFor(request.symbol, request.referencePrice);
+      const order = makeOrder(request);
+      if (request.bracket) order.bracketSpec = request.bracket;
+
+      const fillPrice = fillPriceAt(order, price);
+      if (fillPrice !== undefined) {
+        applyFill(order, fillPrice);
+      } else {
+        persist();
+      }
+      return publicOrder(order);
+    },
+
+    getOrder: async (orderId) => {
+      const order = orders.get(orderId);
+      if (!order) throw new Error(`simulator: no order ${orderId}`);
+      return publicOrder(order);
+    },
+
+    listOrders: async (listOptions) => {
+      const status = listOptions?.status ?? "open";
+      const all = [...orders.values()].reverse();
+      const matching = all.filter((order) =>
+        status === "all" ? true : status === "open" ? order.status === "open" : order.status !== "open",
+      );
+      return matching.slice(0, listOptions?.limit ?? 100).map(publicOrder);
+    },
+
+    cancelOrder: async (orderId) => {
+      const order = orders.get(orderId);
+      if (!order) throw new Error(`simulator: no order ${orderId}`);
+      if (order.status === "open" || order.status === "pending") {
+        order.status = "canceled";
+        persist();
+      }
+    },
+
+    cancelAllOrders: async () => {
+      let count = 0;
+      for (const order of orders.values()) {
+        if (order.status === "open" || order.status === "pending") {
+          order.status = "canceled";
+          count += 1;
+        }
+      }
+      if (count > 0) persist();
+      return count;
+    },
+
+    getPositions: async () =>
+      [...positions.entries()].map(([symbol, position]): PortPosition => ({
+        symbol,
+        quantity: position.quantity,
+        marketValue: Number((position.quantity * (prices.get(symbol) ?? position.avgEntryPrice)).toFixed(2)),
+        averageEntryPrice: Number(position.avgEntryPrice.toFixed(4)),
+      })),
+
+    getEquity: async (): Promise<PortEquity> => {
+      let value = cash;
+      for (const [symbol, position] of positions) {
+        value += position.quantity * (prices.get(symbol) ?? position.avgEntryPrice);
+      }
+      return {
+        equity: Number(value.toFixed(2)),
+        currency: options.currency,
+        cash: Number(cash.toFixed(2)),
+      };
+    },
+
+    getTrades: async () =>
+      [...orders.values()]
+        .filter((order) => order.status === "filled" && order.filledAvgPrice !== undefined && order.filledQuantity > 0)
+        .map((order) => ({
+          symbol: order.symbol,
+          side: order.side,
+          quantity: order.filledQuantity,
+          price: order.filledAvgPrice!,
+          ...(order.submittedAt ? { executedAt: order.submittedAt } : {}),
+        })),
+
+    getBars: async (symbol: string, request: PortBarRequest): Promise<PortBar[]> =>
+      simulatedBars(symbol, anchors.get(symbol) ?? [], request),
+
+    updatePrice: (symbol, price) => {
+      mark(symbol, price);
+      const filled = sweep(symbol, price);
+      const nowMs = Date.now();
+      if (filled.length === 0 && nowMs - lastPricePersistAt > 15_000) {
+        lastPricePersistAt = nowMs;
+        persist();
+      }
+      return filled;
+    },
+
+    lastPrice: (symbol) => prices.get(symbol),
+
+    reset: (newStartingEquity?: number) => {
+      if (newStartingEquity && newStartingEquity > 0) {
+        startingEquity = newStartingEquity;
+      }
+      cash = startingEquity;
+      positions.clear();
+      orders.clear();
+      byClientId.clear();
+      persist();
+    },
+
+    getStartingEquity: () => startingEquity,
+
+    getRawOrderMeta: (orderId: string) => {
+      const o = orders.get(orderId);
+      if (!o) return undefined;
+      return {
+        ...(o.parentId ? { parentId: o.parentId } : {}),
+        ...(o.ocoSiblingId ? { ocoSiblingId: o.ocoSiblingId } : {}),
+      };
+    },
+
+    closeDb: () => {
+      persist();
+      db.close();
+    },
+  };
+}

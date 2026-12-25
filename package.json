@@ -1,0 +1,26 @@
+{
+  "name": "luxalgo-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LuxAlgo-AI Unified Super-App — All-in-One AI Agent Trading Terminal integrating Vela, PineTS, trade-relay, broker-sdk, prop-firm-sim, trade-journal, edge-stats, whale-options, and market-trackers.",
+  "type": "module",
+  "packageManager": "pnpm@11.0.8",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @luxalgo-ai/terminal dev",
+    "build": "pnpm -r build",
+    "start": "pnpm --filter @luxalgo-ai/terminal start",
+    "prod": "pnpm build && pnpm start",
+    "test": "tsx scripts/run-chaos-tests.ts",
+    "qa:loop": "tsx scripts/loop-engineering-qa.ts",
+    "check-upstream": "tsx scripts/check-upstream.ts",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.3"
+  }
+}

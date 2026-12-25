@@ -1,0 +1,7 @@
+# LuxAlgo-AI Continuous Loop Engineering Ledger
+
+| Cycle | Date (ICT) | Focus Area | Key Fixes & Upgrades | Verification Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Baseline (Cycles 1–3)** | 2026-12-24 | QA Harness, Mobile Chart & Alerts | Created `loop-engineering-qa.ts`, `mobile-loop-qa.ps1`, `/api/system/diagnostics`; fixed Mobile right-axis price clipping (`84.dp`), real wall-clock candle countdown, 2-line OHLC header, Alerts i18n & triggered logs. | Web `22/22` · Chaos `10/10` · S22 Ultra `0 errors` |
+| **Baseline (Cycles 4–7)** | 2026-12-24 | Browser E2E, Vela Indicators & Crosshair | Fixed empty Web Vela Indicator Library (`All (0)` → `All (107)` + `On Chart (1)`), fixed header `AI`/`KILL` overflow at `1015px` & `1440px`, moved OHLC overlay off Vela top-left legend, eliminated all Kotlin compiler warnings, upgraded Mobile 3-line Crosshair HUD. | Web `24/24` · Browser `4/4` (0 console err) · S22 Ultra `0 warnings/errors` |
+| **Baseline (Cycle 8)** | 2026-12-25 | Auto-Bot, Quant Confluence & Paper Sim | Fixed Web Risk Officer notional oversize, added duplicate-stacking guard, stopped AAPL Whale cross-contamination on BTCUSDT, filtered `1e-6` Journal dust; upgraded Mobile to 5-factor Quant Confluence, real ATR(14) SL/TP, risk-based sizing, `LocalPrefs` Paper Portfolio persistence, fixed entry-fee double-count & 2-decimal TP/SL formatting. | Web `10/10` + Live Full-Auto PASS · S22 Ultra Persistence PASS (`User 95=false`) |

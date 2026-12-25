@@ -1,0 +1,185 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  normalizeLiveThinkingLevel,
+  pcm24kChunksToWavBase64,
+  resolveEffectiveLiveTransport,
+  sanitizeGeminiLiveModel,
+  TpmBudgetGovernor,
+} from "../packages/llm-router/src/index.js";
+import { exportWorkspaceBackup, restoreWorkspaceBackup } from "../apps/terminal/server/backup.js";
+import { runSafetyChaosSuite } from "../apps/terminal/server/chaos.js";
+import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+
+async function main(): Promise<void> {
+  console.log("\n=== LuxAlgo-AI Milestone 4 — Automated Safety, Chaos & Backup Suite ===\n");
+
+  const tempRoot = mkdtempSync(join(tmpdir(), "luxalgo-ai-e2e-"));
+  const dataDir = join(tempRoot, "data");
+  const strategiesDir = join(tempRoot, "strategies");
+
+  let kernel: LuxAlgoKernel | null = null;
+  try {
+    kernel = new LuxAlgoKernel({
+      rootDir: process.cwd(),
+      dataDir,
+      strategiesDir,
+      defaultFeedMode: "synthetic-us",
+      defaultSymbol: "NVDA",
+      defaultTimeframe: "1m",
+      startingEquity: 100_000,
+    });
+
+    // Seed a strategy, memory note, and fill so backup/restore round-trip is tested end-to-end
+    kernel.pine.saveStrategy(
+      "chaos-backup-test",
+      '//@version=6\nstrategy("Chaos Test", overlay=true)\nplot(close)\n',
+      false,
+    );
+    kernel.agents.addMemory({
+      category: "playbook",
+      symbol: "NVDA",
+      content: "Never size above 1% risk when GEX is deeply negative.",
+      source: "user",
+    });
+
+    const report = await runSafetyChaosSuite(kernel);
+
+    // Extra Check 8: Full Backup Export -> Restore Round-Trip on a fresh kernel
+    const exported = exportWorkspaceBackup(kernel);
+    const dataDir2 = join(tempRoot, "data-restored");
+    const stratDir2 = join(tempRoot, "strategies-restored");
+    const kernel2 = new LuxAlgoKernel({
+      rootDir: process.cwd(),
+      dataDir: dataDir2,
+      strategiesDir: stratDir2,
+      defaultFeedMode: "synthetic-us",
+      defaultSymbol: "NVDA",
+      defaultTimeframe: "1m",
+      startingEquity: 100_000,
+    });
+    let roundTripPassed = false;
+    let roundTripDetail = "";
+    try {
+      const summary = restoreWorkspaceBackup(kernel2, exported, { replaceJournal: true });
+      const restoredStrat = kernel2.pine.getStrategy("chaos-backup-test");
+      const restoredMem = kernel2.agents.listMemory().find((m) => m.content.includes("GEX is deeply negative"));
+      if (!restoredStrat || !restoredMem) {
+        throw new Error("Restored kernel missing strategy or playbook memory");
+      }
+      roundTripPassed = true;
+      roundTripDetail = `Restored ${summary.restoredStrategies} strategy, ${summary.restoredMemory} memory note(s), guardrails=${summary.guardrailsRestored}, risk=${summary.riskConfigRestored}.`;
+    } catch (e) {
+      roundTripDetail = e instanceof Error ? e.message : String(e);
+    } finally {
+      await kernel2.stop();
+    }
+
+    // Extra Check 9: Gemini Live Model Sanitizer, Transport Guardrails & 24kHz PCM->WAV
+    let liveCompliancePassed = false;
+    let liveComplianceDetail = "";
+    try {
+      const m38 = sanitizeGeminiLiveModel("gemini-3.8-live");
+      const m4 = sanitizeGeminiLiveModel("gemini-4-live");
+      const mDup = sanitizeGeminiLiveModel("gemini-live-duplex-1");
+      if (m38.model !== "gemini-live-1" || !m38.substituted) throw new Error("gemini-3.8-live did not upgrade to gemini-live-1");
+      if (m4.model !== "gemini-4-live" || resolveEffectiveLiveTransport("gemini-4-live", "live-interactions") !== "bidi-ws") {
+        throw new Error("gemini-4-live must lock transport to bidi-ws");
+      }
+      if (
+        mDup.model !== "gemini-live-duplex-1" ||
+        resolveEffectiveLiveTransport("gemini-live-duplex-1", "bidi-ws") !== "live-interactions" ||
+        normalizeLiveThinkingLevel("gemini-live-duplex-1", "minimal") !== "low"
+      ) {
+        throw new Error("gemini-live-duplex-1 transport/thinking guardrail failed");
+      }
+      const zeroLeading = Buffer.from([0, 0, 0, 0]).toString("base64");
+      const audioSample = Buffer.from([12, 34, 56, 78, 90, 12]).toString("base64");
+      const wavB64 = pcm24kChunksToWavBase64([zeroLeading, audioSample]);
+      const wavBuf = wavB64 ? Buffer.from(wavB64, "base64") : null;
+      if (!wavBuf || wavBuf.toString("ascii", 0, 4) !== "RIFF" || wavBuf.toString("ascii", 8, 12) !== "WAVE" || wavBuf.length !== 50) {
+        throw new Error("PCM 24kHz -> WAV wrapper or leading-zero filter failed");
+      }
+      liveCompliancePassed = true;
+      liveComplianceDetail = `gemini-3.8-live -> ${m38.model}, gemini-4-live -> bidi-ws, duplex minimal -> low, WAV header valid (${wavBuf.length}B).`;
+    } catch (e) {
+      liveComplianceDetail = e instanceof Error ? e.message : String(e);
+    }
+
+    // Extra Check 10: Free-Tier 65,000 TPM Sliding-Window Governor + Real-Time Pulse & 26 Tools
+    let tpmGovPassed = false;
+    let tpmGovDetail = "";
+    try {
+      const gov = new TpmBudgetGovernor(65_000);
+      const t0 = 1_000_000;
+      const c1 = gov.canSpend(20_000, t0);
+      if (!c1.allowed || c1.compactMode) throw new Error("20K spend should be allowed in normal mode");
+      gov.record(49_000, "request", t0); // > 75% soft limit (48,750)
+      const sCompact = gov.getStatus(15, t0 + 1000);
+      if (!sCompact.compactMode || sCompact.throttled || sCompact.recommendedPulseIntervalSec < 25) {
+        throw new Error(`Expected compactMode + adaptive slowdown, got ${JSON.stringify(sCompact)}`);
+      }
+      const cBlock = gov.canSpend(12_000, t0 + 2000); // 49K + 12K = 61K > 58.5K hard limit
+      if (cBlock.allowed || cBlock.waitMs <= 0) throw new Error("Hard 90% TPM ceiling did not block overflow");
+      const sAfterWindow = gov.getStatus(15, t0 + 61_000);
+      if (sAfterWindow.usedTpm !== 0 || sAfterWindow.throttled) throw new Error("Sliding window failed to expire after 60s");
+
+      const pulse = await kernel.agents.runRealtimePulse({ symbol: "NVDA", trigger: "manual-pulse-readonly", lang: "th" });
+      const toolCount = kernel.getTools().length;
+      if (!pulse.id || toolCount < 26) throw new Error(`Expected >= 26 unified tools and valid pulse, got tools=${toolCount}`);
+      tpmGovPassed = true;
+      tpmGovDetail = `65K TPM compact@75% (${sCompact.recommendedPulseIntervalSec}s), hard-gate@90%, 60s expiry ok; pulse=${pulse.bias}(${pulse.confidence}%), tools=${toolCount}.`;
+    } catch (e) {
+      tpmGovDetail = e instanceof Error ? e.message : String(e);
+    }
+
+    const allChecks = [
+      ...report.checks,
+      {
+        id: "backup-restore-roundtrip",
+        name: "Backup Export -> Fresh Kernel Restore Round-Trip",
+        passed: roundTripPassed,
+        durationMs: 0,
+        detail: roundTripDetail,
+      },
+      {
+        id: "gemini-live-compliance",
+        name: "Gemini Live Model Sanitizer, Transport & 24kHz WAV Audio Guardrails",
+        passed: liveCompliancePassed,
+        durationMs: 0,
+        detail: liveComplianceDetail,
+      },
+      {
+        id: "gemini-live-65k-tpm-governor",
+        name: "Free-Tier 65,000 TPM Sliding-Window Governor & Real-Time Pulse",
+        passed: tpmGovPassed,
+        durationMs: 0,
+        detail: tpmGovDetail,
+      },
+    ];
+
+    for (const check of allChecks) {
+      const icon = check.passed ? "PASS" : "FAIL";
+      console.log(`[${icon}] ${check.name} (${check.durationMs}ms)`);
+      console.log(`       ${check.detail}`);
+    }
+
+    const passed = allChecks.filter((c) => c.passed).length;
+    console.log(`\nSummary: ${passed}/${allChecks.length} checks passed.\n`);
+    if (passed !== allChecks.length) {
+      process.exitCode = 1;
+    }
+  } finally {
+    if (kernel) {
+      await kernel.stop();
+    }
+    try {
+      rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // ignore Windows cleanup race
+    }
+  }
+}
+
+void main();

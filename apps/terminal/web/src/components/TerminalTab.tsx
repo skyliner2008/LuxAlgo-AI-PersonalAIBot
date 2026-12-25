@@ -1,0 +1,922 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Check,
+  Code2,
+  FolderUp,
+  Layers,
+  Play,
+  Radio,
+  Save,
+  Search,
+  Send,
+  ShieldAlert,
+  TrendingDown,
+  TrendingUp,
+  X,
+  XCircle,
+} from "lucide-react";
+import { nativeIndicatorDescriptors } from "@luxalgo/vela";
+import type { PriceTick, Timeframe } from "@luxalgo-ai/shared";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type { GlobalAppState } from "../types";
+import { VelaChartView } from "./VelaChartView";
+
+const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+
+function resolveDescriptorLabel(title: unknown, fallback: string): string {
+  if (typeof title === "string") return title;
+  if (title && typeof title === "object" && "fallback" in title && typeof (title as { fallback?: unknown }).fallback === "string") {
+    return (title as { fallback: string }).fallback;
+  }
+  return fallback;
+}
+
+interface TerminalTabProps {
+  state: GlobalAppState;
+  latestTick: PriceTick | null;
+  onRefresh: () => Promise<void>;
+  onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
+  onSelectTimeframe: (tf: Timeframe) => Promise<void>;
+}
+
+export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTimeframe }: TerminalTabProps) {
+  const { lang, t } = useI18n();
+  const [rightPane, setRightPane] = useState<"order" | "pine">("order");
+  const [selectedStrategyId, setSelectedStrategyId] = useState<string>(
+    state.pine.strategies[0]?.id ?? "ema-rsi-momentum",
+  );
+  const [pineCode, setPineCode] = useState<string>(state.pine.strategies[0]?.source ?? "");
+  const [pineRunning, setPineRunning] = useState(false);
+  const pineFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showIndicatorPicker, setShowIndicatorPicker] = useState(false);
+  const [indicatorSearch, setIndicatorSearch] = useState("");
+  const [indicatorTab, setIndicatorTab] = useState<"all" | "active">("all");
+  const [activeNativeIndicators, setActiveNativeIndicators] = useState<string[]>(["volume"]);
+
+  // Re-read Vela's native indicator registry after Vela mounts (and whenever the picker opens)
+  // so built-in studies (Volume, VPVR, EMA, SMA, RSI, MACD, BB, etc.) are always populated!
+  const availableVelaIndicators = useMemo(() => {
+    const raw = nativeIndicatorDescriptors();
+    return raw
+      .map((d) => ({
+        type: d.type,
+        title: resolveDescriptorLabel(d.title, d.type),
+        shortTitle: resolveDescriptorLabel(d.shortTitle, d.type),
+        overlay: d.overlay,
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [showIndicatorPicker, state.market.bars.length]);
+
+  const filteredVelaIndicators = useMemo(() => {
+    const q = indicatorSearch.trim().toLowerCase();
+    const base =
+      indicatorTab === "active"
+        ? availableVelaIndicators.filter((ind) => activeNativeIndicators.includes(ind.type))
+        : availableVelaIndicators;
+    if (!q) return base;
+    return base.filter(
+      (ind) =>
+        ind.title.toLowerCase().includes(q) ||
+        ind.shortTitle.toLowerCase().includes(q) ||
+        ind.type.toLowerCase().includes(q),
+    );
+  }, [availableVelaIndicators, indicatorSearch, indicatorTab, activeNativeIndicators]);
+
+  const toggleNativeIndicator = (type: string) => {
+    setActiveNativeIndicators((prev) =>
+      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type],
+    );
+  };
+
+  const handleImportPineFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const source = await file.text();
+      if (!source.trim()) {
+        onToast("warn", "Empty Pine Script file.");
+        return;
+      }
+      const baseId = file.name
+        .replace(/\.(pine|txt|pinescript)$/i, "")
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .toLowerCase()
+        .slice(0, 60) || "imported-pine";
+
+      setSelectedStrategyId(baseId);
+      setPineCode(source);
+      setRightPane("pine");
+      await api.savePineStrategy({ id: baseId, source, enabledForLiveScan: false });
+      onToast("ok", `Imported ${file.name} (${(source.length / 1024).toFixed(1)} KB) — running PineTS...`);
+      await onRefresh();
+
+      setPineRunning(true);
+      const res = await api.runPine({
+        strategyId: baseId,
+        source,
+        symbol: activeSymbol,
+        timeframe: state.market.activeTimeframe,
+      });
+      if (!res.ok) {
+        onToast("err", res.error ?? "PineTS execution failed");
+      } else {
+        const boxes = res.result?.boxes?.length ?? 0;
+        const lines = res.result?.lines?.length ?? 0;
+        const labels = res.result?.labels?.length ?? 0;
+        onToast(
+          "ok",
+          `PineTS ran ${baseId} (${res.result?.durationMs ?? 0}ms) · plots=${res.result?.plots.length ?? 0}, boxes=${boxes}, lines=${lines}, labels=${labels}`,
+        );
+        await onRefresh();
+      }
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setPineRunning(false);
+    }
+  };
+
+  // Order Ticket state
+  const [side, setSide] = useState<"buy" | "sell">("buy");
+  const [orderType, setOrderType] = useState<"market" | "limit" | "stop" | "trailing_stop">("market");
+  const [notional, setNotional] = useState<string>("5000");
+  const [quantity, setQuantity] = useState<string>("");
+  const [limitPrice, setLimitPrice] = useState<string>("");
+  const [stopPrice, setStopPrice] = useState<string>("");
+  const [trailPercent, setTrailPercent] = useState<string>("1.5");
+  const [useBracket, setUseBracket] = useState<boolean>(true);
+  const [slPct, setSlPct] = useState<string>("1.5");
+  const [tpPct, setTpPct] = useState<string>("3.0");
+  const [submitting, setSubmitting] = useState(false);
+
+  const activeSymbol = state.market.activeSymbol;
+  const livePrice =
+    (latestTick?.symbol === activeSymbol ? latestTick.price : undefined) ??
+    state.market.bars[state.market.bars.length - 1]?.close ??
+    100;
+
+  useEffect(() => {
+    const strat = state.pine.strategies.find((s) => s.id === selectedStrategyId);
+    if (strat && !pineCode) {
+      setPineCode(strat.source);
+    }
+  }, [state.pine.strategies, selectedStrategyId, pineCode]);
+
+  const handleSelectStrategy = (id: string) => {
+    setSelectedStrategyId(id);
+    const found = state.pine.strategies.find((s) => s.id === id);
+    if (found) setPineCode(found.source);
+  };
+
+  const handleRunPine = async () => {
+    setPineRunning(true);
+    try {
+      const res = await api.runPine({
+        strategyId: selectedStrategyId,
+        source: pineCode,
+        symbol: activeSymbol,
+        timeframe: state.market.activeTimeframe,
+      });
+      if (!res.ok) {
+        onToast("err", res.error ?? "PineTS execution failed");
+      } else {
+        const boxes = res.result?.boxes?.length ?? 0;
+        const lines = res.result?.lines?.length ?? 0;
+        const labels = res.result?.labels?.length ?? 0;
+        const drawSummary = boxes + lines + labels > 0 ? ` · boxes=${boxes}, lines=${lines}, labels=${labels}` : "";
+        onToast(
+          "ok",
+          `PineTS ran ${res.result?.barsEvaluated ?? 0} bars in ${res.result?.durationMs ?? 0}ms (${res.result?.trades.length ?? 0} trades${drawSummary})`,
+        );
+        await onRefresh();
+      }
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setPineRunning(false);
+    }
+  };
+
+  const handleSavePine = async () => {
+    try {
+      await api.savePineStrategy({ id: selectedStrategyId, source: pineCode, enabledForLiveScan: true });
+      onToast("ok", `Saved ${selectedStrategyId}.pine and enabled for live scan`);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleToggleScanner = async () => {
+    const next = !state.pine.liveScannerEnabled;
+    await api.setPineScanner(next);
+    onToast("ok", `PineTS Live Scanner ${next ? "ENABLED" : "PAUSED"}`);
+    await onRefresh();
+  };
+
+  const handleTriggerPineSignal = async (action: "buy" | "sell") => {
+    try {
+      const res = await api.triggerPineSignal({
+        action,
+        symbol: activeSymbol,
+        strategyId: selectedStrategyId,
+      });
+      onToast(
+        res.outcome.status === "executed" ? "ok" : "warn",
+        `Signal -> ${res.outcome.status}: ${res.outcome.detail}`,
+      );
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSubmitOrder = async () => {
+    setSubmitting(true);
+    try {
+      const qtyVal = quantity.trim() ? Number(quantity) : undefined;
+      const notionalVal = !qtyVal && notional.trim() ? Number(notional) : undefined;
+      const resolvedQty =
+        orderType !== "market" && !qtyVal && notionalVal
+          ? Number((notionalVal / livePrice).toFixed(activeSymbol.endsWith("USDT") ? 4 : 2))
+          : qtyVal;
+
+      const sl = useBracket
+        ? Number((side === "buy" ? livePrice * (1 - Number(slPct) / 100) : livePrice * (1 + Number(slPct) / 100)).toFixed(2))
+        : undefined;
+      const tp = useBracket
+        ? Number((side === "buy" ? livePrice * (1 + Number(tpPct) / 100) : livePrice * (1 - Number(tpPct) / 100)).toFixed(2))
+        : undefined;
+
+      const res = await api.placeOrder({
+        action: side,
+        symbol: activeSymbol,
+        ...(resolvedQty !== undefined ? { quantity: resolvedQty } : { notional: notionalVal }),
+        orderType,
+        ...(orderType === "limit" ? { limitPrice: Number(limitPrice || livePrice) } : {}),
+        ...(orderType === "stop" ? { stopPrice: Number(stopPrice || livePrice) } : {}),
+        ...(orderType === "trailing_stop" ? { trailPercent: Number(trailPercent || 1.5) } : {}),
+        ...(tp !== undefined ? { takeProfit: tp } : {}),
+        ...(sl !== undefined ? { stopLoss: sl } : {}),
+        price: livePrice,
+      });
+
+      if (!res.ok) {
+        const blockReasons = res.riskCheck && !res.riskCheck.approved
+          ? res.riskCheck.reasons.join("; ")
+          : res.signalRecord?.decisions
+              ?.filter((d) => d.outcome === "reject")
+              .map((d) => `${d.rule}: ${d.reason ?? "blocked"}`)
+              .join("; ") || res.signalRecord?.error || res.error || "Order rejected";
+        onToast("warn", `Blocked: ${blockReasons}`);
+      } else {
+        onToast("ok", `${side.toUpperCase()} ${activeSymbol} executed via trade-relay @ $${livePrice.toFixed(2)}`);
+      }
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCloseSymbol = async (symbol: string) => {
+    const res = await api.placeOrder({ action: "close", symbol });
+    onToast(res.ok ? "ok" : "warn", res.ok ? `Closed ${symbol} position` : `Close failed: ${res.error ?? "blocked"}`);
+    await onRefresh();
+  };
+
+  const pineStats = state.pine.lastResult?.strategy;
+  const activePositions = state.execution.positions;
+  const openOrders = state.execution.openOrders;
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+      {/* Left Main Area: Vela Chart + Bottom Positions Strip */}
+      <div className="flex min-w-0 flex-1 flex-col border-r border-slate-800/80">
+        {/* Chart Toolbar */}
+        <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0c1018] px-3 py-1.5">
+          <div className="flex items-center gap-1">
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                onClick={() => void onSelectTimeframe(tf)}
+                className={`rounded px-2 py-0.5 font-mono text-xs transition ${
+                  state.market.activeTimeframe === tf
+                    ? "bg-emerald-500/20 font-semibold text-emerald-300 ring-1 ring-emerald-500/40"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+
+            <div className="mx-1 h-4 w-px bg-slate-800" />
+            <button
+              onClick={() => setShowIndicatorPicker((v) => !v)}
+              className={`flex items-center gap-1.5 rounded px-2.5 py-0.5 text-xs font-medium transition ${
+                showIndicatorPicker || activeNativeIndicators.length > 0
+                  ? "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>
+                {lang === "th" ? "อินดิเคเตอร์" : "Indicators"} ({activeNativeIndicators.length})
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs">
+            {state.pine.lastResult && (
+              <span className="hidden items-center gap-1.5 font-mono text-[11px] text-slate-400 lg:flex">
+                <Code2 className="h-3.5 w-3.5 text-amber-400" />
+                {state.pine.lastResult.strategyId}
+                <span className="text-slate-600">|</span>
+                <span className={(pineStats?.netProfit ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                  {t("term.simPnl")} ${(pineStats?.netProfit ?? 0).toLocaleString()}
+                </span>
+              </span>
+            )}
+            <button
+              onClick={() => void handleToggleScanner()}
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[11px] transition ${
+                state.pine.liveScannerEnabled
+                  ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                  : "bg-slate-800 text-slate-400"
+              }`}
+            >
+              <Radio className="h-3 w-3" />
+              {state.pine.liveScannerEnabled ? t("term.scannerOn") : t("term.scannerOff")}
+            </button>
+          </div>
+        </div>
+
+        {/* Vela WebGL2 Canvas */}
+        <div className="relative min-h-0 flex-1">
+          <VelaChartView
+            symbol={activeSymbol}
+            timeframe={state.market.activeTimeframe}
+            source={state.market.source}
+            bars={state.market.bars}
+            latestTick={latestTick}
+            pineResult={state.pine.lastResult}
+            activeNativeIndicators={activeNativeIndicators}
+            positions={activePositions}
+            openOrders={openOrders}
+            decisionMarks={state.decisionMarks}
+            riskHud={state.risk.hud}
+          />
+
+          {/* Vela Built-in Indicator Library Picker Overlay */}
+          {showIndicatorPicker && (
+            <div className="absolute left-4 top-3 z-30 flex max-h-[78%] w-80 flex-col rounded-xl border border-cyan-500/35 bg-[#0c111b]/95 shadow-2xl backdrop-blur">
+              <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+                  <Layers className="h-3.5 w-3.5" />
+                  Vela Indicator Library ({availableVelaIndicators.length})
+                </div>
+                <button
+                  onClick={() => setShowIndicatorPicker(false)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="space-y-1.5 border-b border-slate-800 p-2">
+                <div className="flex items-center gap-1.5 rounded border border-slate-700 bg-[#080b12] px-2 py-1">
+                  <Search className="h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    type="text"
+                    value={indicatorSearch}
+                    onChange={(e) => setIndicatorSearch(e.target.value)}
+                    placeholder="Search RSI, MACD, Supertrend, VWAP, VPVR..."
+                    className="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setIndicatorTab("active")}
+                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      indicatorTab === "active"
+                        ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
+                        : "bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    On Chart ({activeNativeIndicators.length})
+                  </button>
+                  <button
+                    onClick={() => setIndicatorTab("all")}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      indicatorTab === "all"
+                        ? "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/50"
+                        : "bg-slate-800/70 text-slate-400 hover:bg-slate-800"
+                    }`}
+                  >
+                    All ({availableVelaIndicators.length})
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto p-1.5">
+                {filteredVelaIndicators.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    {indicatorTab === "active" ? "No active indicators on chart" : "No matching indicators"}
+                  </div>
+                ) : (
+                  filteredVelaIndicators.map((ind) => {
+                    const active = activeNativeIndicators.includes(ind.type);
+                    return (
+                      <button
+                        key={ind.type}
+                        onClick={() => toggleNativeIndicator(ind.type)}
+                        className={`mb-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40"
+                            : "text-slate-300 hover:bg-slate-800/80"
+                        }`}
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="truncate font-medium">{ind.title}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {ind.overlay ? "Overlay" : "Sub-Pane"} · {ind.type}
+                          </div>
+                        </div>
+                        {active ? (
+                          indicatorTab === "active" ? (
+                            <span className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                              <X className="h-3 w-3" /> Off
+                            </span>
+                          ) : (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                          )
+                        ) : (
+                          <span className="shrink-0 text-[10px] text-slate-500">+ Add</span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Dock: Live Positions & Working Brackets */}
+        <div className="h-44 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0b0e15] px-3 py-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <div className="flex items-center gap-3 text-xs font-medium text-slate-300">
+              <span>{t("term.livePositions")} ({activePositions.length})</span>
+              <span className="text-slate-600">•</span>
+              <span className="text-slate-400">{t("term.workingOrders")} ({openOrders.length})</span>
+            </div>
+            {(activePositions.length > 0 || openOrders.length > 0) && (
+              <button
+                onClick={async () => {
+                  await api.flattenAll();
+                  onToast("warn", "Flattened all positions & canceled open orders");
+                  await onRefresh();
+                }}
+                className="flex items-center gap-1 rounded bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/25"
+              >
+                <XCircle className="h-3 w-3" /> {t("term.flattenAll")}
+              </button>
+            )}
+          </div>
+
+          {activePositions.length === 0 && openOrders.length === 0 ? (
+            <div className="flex h-24 items-center justify-center rounded border border-dashed border-slate-800 text-xs text-slate-500">
+              {t("term.noPositions")}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {activePositions.map((pos) => (
+                <div
+                  key={pos.symbol}
+                  className="flex items-center justify-between rounded border border-slate-800/90 bg-[#101521] px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        pos.quantity > 0 ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                      }`}
+                    >
+                      {pos.quantity > 0 ? "LONG" : "SHORT"}
+                    </span>
+                    <span className="font-semibold text-slate-100">{pos.symbol}</span>
+                    <span className="text-slate-400">Qty {Math.abs(pos.quantity)}</span>
+                    <span className="text-slate-400">Avg ${pos.averageEntryPrice.toFixed(2)}</span>
+                    <span className="text-slate-300">Mark ${pos.currentPrice.toFixed(2)}</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className={pos.unrealizedPnl >= 0 ? "font-semibold text-emerald-400" : "font-semibold text-rose-400"}>
+                      {pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)} ({pos.unrealizedPnlPct}%)
+                    </span>
+                    <button
+                      onClick={() => void handleCloseSymbol(pos.symbol)}
+                      className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-rose-600/80"
+                    >
+                      {t("term.close")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {openOrders.map((ord) => (
+                <div
+                  key={ord.id}
+                  className="flex items-center justify-between rounded border border-slate-800/60 bg-[#0e121c] px-2.5 py-1 font-mono text-[11px] tabular-nums text-slate-300"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">
+                      {ord.clientOrderId?.endsWith(":tp")
+                        ? "OCO TP"
+                        : ord.clientOrderId?.endsWith(":sl")
+                          ? "OCO SL"
+                          : ord.type}
+                    </span>
+                    <span>{ord.side.toUpperCase()}</span>
+                    <span className="font-semibold text-slate-100">{ord.symbol}</span>
+                    <span className="text-slate-400">
+                      Qty {ord.quantity !== undefined ? Number(ord.quantity.toFixed(6)) : "—"}
+                    </span>
+                    <span className="text-slate-300">
+                      @ ${(ord.limitPrice ?? ord.stopPrice ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      await api.cancelOrder(ord.id);
+                      onToast("warn", `Canceled ${ord.symbol} order`);
+                      await onRefresh();
+                    }}
+                    className="text-slate-400 hover:text-rose-400"
+                  >
+                    {t("term.cancel")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Dock: Order Ticket + PineTS Studio */}
+      <div className="flex w-[370px] shrink-0 flex-col bg-[#0c1018]">
+        <div className="grid grid-cols-2 border-b border-slate-800/80">
+          <button
+            onClick={() => setRightPane("order")}
+            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold transition ${
+              rightPane === "order"
+                ? "border-b-2 border-emerald-400 bg-[#111725] text-emerald-300"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" /> {t("term.orderBracketsTab")}
+          </button>
+          <button
+            onClick={() => setRightPane("pine")}
+            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold transition ${
+              rightPane === "pine"
+                ? "border-b-2 border-amber-400 bg-[#111725] text-amber-300"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" /> {t("term.pineStudioTab")}
+          </button>
+        </div>
+
+        {rightPane === "order" ? (
+          <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
+            <div className="flex items-center justify-between rounded-md border border-slate-800 bg-[#101522] px-3 py-2">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">{t("term.activeSymbol")}</div>
+                <div className="font-mono text-sm font-bold text-slate-100">{activeSymbol}</div>
+              </div>
+              <div className="text-right font-mono tabular-nums">
+                <div className="text-[10px] text-slate-400">{t("term.liveMark")}</div>
+                <div className="text-sm font-bold text-emerald-400">${livePrice.toFixed(2)}</div>
+              </div>
+            </div>
+
+            {/* Buy / Sell Segmented Toggle */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => setSide("buy")}
+                className={`flex items-center justify-center gap-1.5 rounded-md py-2 font-semibold transition ${
+                  side === "buy"
+                    ? "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30"
+                    : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <TrendingUp className="h-3.5 w-3.5" /> {t("term.buyLong")}
+              </button>
+              <button
+                onClick={() => setSide("sell")}
+                className={`flex items-center justify-center gap-1.5 rounded-md py-2 font-semibold transition ${
+                  side === "sell"
+                    ? "bg-rose-500 text-white shadow-sm shadow-rose-500/30"
+                    : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <TrendingDown className="h-3.5 w-3.5" /> {t("term.sellShort")}
+              </button>
+            </div>
+
+            {/* Order Type */}
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">{t("term.orderType")}</label>
+              <div className="grid grid-cols-4 gap-1">
+                {(["market", "limit", "stop", "trailing_stop"] as const).map((ot) => (
+                  <button
+                    key={ot}
+                    onClick={() => setOrderType(ot)}
+                    className={`rounded py-1 font-mono text-[10px] uppercase transition ${
+                      orderType === ot
+                        ? "bg-slate-700 font-semibold text-white ring-1 ring-slate-500"
+                        : "bg-slate-900 text-slate-400 hover:bg-slate-800"
+                    }`}
+                  >
+                    {ot === "trailing_stop" ? "Trail" : ot}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Sizing */}
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">{t("term.notional")}</label>
+                <input
+                  type="number"
+                  value={notional}
+                  onChange={(e) => {
+                    setNotional(e.target.value);
+                    setQuantity("");
+                  }}
+                  className="w-full rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">{t("term.exactQty")}</label>
+                <input
+                  type="number"
+                  placeholder="auto"
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {orderType === "limit" && (
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">{t("term.limitPrice")}</label>
+                <input
+                  type="number"
+                  placeholder={livePrice.toFixed(2)}
+                  value={limitPrice}
+                  onChange={(e) => setLimitPrice(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {orderType === "stop" && (
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">{t("term.stopPrice")}</label>
+                <input
+                  type="number"
+                  placeholder={livePrice.toFixed(2)}
+                  value={stopPrice}
+                  onChange={(e) => setStopPrice(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {orderType === "trailing_stop" && (
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">{t("term.trailDist")}</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={trailPercent}
+                  onChange={(e) => setTrailPercent(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* OCO Bracket TP/SL */}
+            <div className="rounded-md border border-slate-800 bg-[#101522] p-2.5">
+              <label className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-slate-200">
+                <span>{t("term.attachBracket")}</span>
+                <input
+                  type="checkbox"
+                  checked={useBracket}
+                  onChange={(e) => setUseBracket(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+              </label>
+              {useBracket && (
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] text-emerald-400">{t("term.takeProfit")}</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      value={tpPct}
+                      onChange={(e) => setTpPct(e.target.value)}
+                      className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-emerald-300"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-rose-400">{t("term.stopLoss")}</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      value={slPct}
+                      onChange={(e) => setSlPct(e.target.value)}
+                      className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-rose-300"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              disabled={submitting || state.execution.status.killSwitch.on}
+              onClick={() => void handleSubmitOrder()}
+              className={`flex w-full items-center justify-center gap-2 rounded-md py-2.5 font-semibold transition disabled:opacity-40 ${
+                side === "buy"
+                  ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                  : "bg-rose-500 text-white hover:bg-rose-400"
+              }`}
+            >
+              <Send className="h-3.5 w-3.5" />
+              {state.execution.status.killSwitch.on
+                ? t("term.blockedKill")
+                : submitting
+                  ? t("term.routing")
+                  : side === "buy"
+                    ? t("term.submitBuy")
+                    : t("term.submitSell")}
+            </button>
+
+            {/* Pre-Trade Safety Summary */}
+            <div className="space-y-1.5 rounded-md border border-slate-800/80 bg-[#090c12] p-2.5 text-[11px] text-slate-400">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-300">
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                {t("term.safetyPipeline")}
+              </div>
+              <div className="flex justify-between font-mono">
+                <span>{t("term.dailyFloorHeadroom")}</span>
+                <span className="text-emerald-400">${state.risk.hud.dailyHeadroom.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between font-mono">
+                <span>{t("term.maxDdHeadroom")}</span>
+                <span className="text-cyan-400">${state.risk.hud.maxHeadroom.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between font-mono">
+                <span>{t("term.maxPosCap")}</span>
+                <span className="text-slate-200">
+                  ${(state.execution.guardrails.maxPositionSize?.notional ?? 50000).toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {/* One-Click Signal Simulation Trigger */}
+            <div className="rounded-md border border-indigo-500/30 bg-indigo-950/20 p-2.5">
+              <div className="mb-1.5 text-[11px] font-semibold text-indigo-300">
+                {t("term.testClosedLoop")}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => void handleTriggerPineSignal("buy")}
+                  className="rounded bg-emerald-500/15 py-1.5 font-mono text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
+                >
+                  {t("term.fireBuy")}
+                </button>
+                <button
+                  onClick={() => void handleTriggerPineSignal("sell")}
+                  className="rounded bg-rose-500/15 py-1.5 font-mono text-[11px] font-medium text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/25"
+                >
+                  {t("term.fireSell")}
+                </button>
+              </div>
+              <div className="mt-1 text-[10px] text-slate-400">
+                {t("term.modeLabel")} <strong className="text-slate-200">{t(`autonomy.${state.app.autonomyMode}`)}</strong>{" "}
+                {t("term.modeHint")}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col p-3 text-xs">
+            <input
+              ref={pineFileInputRef}
+              type="file"
+              accept=".pine,.txt,.pinescript"
+              className="hidden"
+              onChange={(e) => {
+                void handleImportPineFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <div className="mb-2 flex items-center gap-1.5">
+              <select
+                value={selectedStrategyId}
+                onChange={(e) => handleSelectStrategy(e.target.value)}
+                className="min-w-0 flex-1 rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-xs text-slate-100"
+              >
+                {state.pine.strategies.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.id}.pine)
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => pineFileInputRef.current?.click()}
+                title="Import .pine / .txt file"
+                className="flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1.5 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+              >
+                <FolderUp className="h-3.5 w-3.5" />
+                <span>.pine</span>
+              </button>
+              <button
+                onClick={() => void handleSavePine()}
+                title={t("term.savePineTitle")}
+                className="rounded border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700"
+              >
+                <Save className="h-3.5 w-3.5" />
+              </button>
+              <button
+                disabled={pineRunning}
+                onClick={() => void handleRunPine()}
+                className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" /> {pineRunning ? t("term.running") : t("term.run")}
+              </button>
+            </div>
+
+            {state.pine.lastResult &&
+              ((state.pine.lastResult.boxes?.length ?? 0) +
+                (state.pine.lastResult.lines?.length ?? 0) +
+                (state.pine.lastResult.labels?.length ?? 0) >
+                0) && (
+                <div className="mb-2 flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-950/20 px-2.5 py-1 font-mono text-[10px] text-emerald-300">
+                  <span>{state.pine.lastResult.strategyId}</span>
+                  <span>
+                    Boxes {state.pine.lastResult.boxes?.length ?? 0} · Lines {state.pine.lastResult.lines?.length ?? 0} · Labels{" "}
+                    {state.pine.lastResult.labels?.length ?? 0}
+                  </span>
+                </div>
+              )}
+
+            <textarea
+              value={pineCode}
+              onChange={(e) => setPineCode(e.target.value)}
+              spellCheck={false}
+              className="min-h-0 flex-1 resize-none rounded border border-slate-800 bg-[#080a10] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 focus:border-amber-500/60 focus:outline-none"
+            />
+
+            {pineStats && (
+              <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded border border-slate-800 bg-[#101522] p-2 font-mono text-[11px] tabular-nums">
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.netProfit")}</div>
+                  <div className={pineStats.netProfit >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                    ${pineStats.netProfit.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.winRate")}</div>
+                  <div className="font-bold text-slate-100">{pineStats.winRatePct}%</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.profitFactor")}</div>
+                  <div className="font-bold text-cyan-400">{pineStats.profitFactor ?? "—"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.trades")}</div>
+                  <div className="text-slate-200">{pineStats.totalClosedTrades}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.maxDd")}</div>
+                  <div className="text-rose-300">{pineStats.maxDrawdownPct}%</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("term.plotsAlerts")}</div>
+                  <div className="text-amber-300">
+                    {state.pine.lastResult?.plots.length ?? 0} / {state.pine.lastResult?.alerts.length ?? 0}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

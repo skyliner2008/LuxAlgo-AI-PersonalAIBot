@@ -1,0 +1,26 @@
+services:
+  luxalgo-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: luxalgo-ai-terminal
+    ports:
+      - "4000:4000"
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=4000
+      - LUXALGO_AI_DATA_DIR=/app/data
+      - DEFAULT_FEED_MODE=${DEFAULT_FEED_MODE:-crypto-live}
+      - DEFAULT_SYMBOL=${DEFAULT_SYMBOL:-BTCUSDT}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-4-hydrogen}
+      - ALPACA_API_KEY=${ALPACA_API_KEY:-}
+      - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
+      - BINANCE_TESTNET_API_KEY=${BINANCE_TESTNET_API_KEY:-}
+      - BINANCE_TESTNET_API_SECRET=${BINANCE_TESTNET_API_SECRET:-}
+      - TRADIER_ACCESS_TOKEN=${TRADIER_ACCESS_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./strategies:/app/strategies
+    restart: unless-stopped

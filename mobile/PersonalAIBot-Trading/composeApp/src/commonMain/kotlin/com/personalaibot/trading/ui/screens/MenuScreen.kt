@@ -1,0 +1,1340 @@
+package com.personalaibot.trading.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.personalaibot.trading.i18n.AppLang
+import com.personalaibot.trading.i18n.Strings
+import com.personalaibot.trading.indicators.IndicatorCategory
+import com.personalaibot.trading.indicators.IndicatorEngine
+import com.personalaibot.trading.model.AiPersonaConfig
+import com.personalaibot.trading.model.GeminiVoiceCatalog
+import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.theme.VelaColors
+import com.personalaibot.trading.theme.formatPrice
+import com.personalaibot.trading.theme.formatSignedMoney
+import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
+import com.personalaibot.trading.voice.GeminiLiveSpeechReader
+
+/**
+ * Screen 5: Standalone Menu (เมนู) — 100% On-Device (ZERO PC server settings!):
+ *  - Profile card ("PersonalAIBot-Trading" + STANDALONE badge)
+ *  - Paper Portfolio (with Close Position button) & Journal Edge Score / Prop Risk Gate
+ *  - Glowing cyan "The LuxAlgo Library" card
+ *  - On-Device Settings: Language (ไทย | EN), Direct Gemini Live Model (`gemini-live-1` / `gemini-4-live`),
+ *    Direct GEMINI_API_KEY, Free-Tier 65,000 TPM Cap, Paper Reset, and Master Kill Switch!
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MenuScreen(
+    state: TradingUiState,
+    strings: Strings,
+    openSettingsInitially: Boolean = false,
+    onSaveSettings: (liveModel: String, tpmCap: Int, apiKey: String) -> Unit,
+    onTestGeminiKey: (liveModel: String, apiKeyInput: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
+    onSavePersona: (AiPersonaConfig) -> Unit = {},
+    onPreviewPersonaVoice: (AiPersonaConfig) -> Unit = {},
+    onSaveCoreIdentity: (userName: String, agentName: String, tradingStyle: String, riskRule: String) -> Unit = { _, _, _, _ -> },
+    onArchiveFact: (String) -> Unit = {},
+    onDownloadOnnx: () -> Unit = {},
+    onDeleteOnnx: () -> Unit = {},
+    onReembedMemory: () -> Unit = {},
+    onRunSleepCycle: () -> Unit = {},
+    onResetPortfolio: () -> Unit,
+    onClosePosition: (String) -> Unit,
+    onSelectLang: (AppLang) -> Unit,
+    onToggleKillSwitch: () -> Unit,
+    onToggleIndicator: (String) -> Unit = {},
+    onClearIndicators: () -> Unit = {},
+    onPickPineFile: () -> Unit = {},
+    onImportPineText: (fileName: String, source: String) -> Unit = { _, _ -> },
+    onDeleteCustomPine: (String) -> Unit = {},
+    onOpenChart: () -> Unit = {},
+    onOpenAlerts: () -> Unit,
+) {
+    var showSettingsDialog by remember(openSettingsInitially) { mutableStateOf(openSettingsInitially) }
+    var showPersonaDialog by remember { mutableStateOf(false) }
+    var showMemoryDialog by remember { mutableStateOf(false) }
+    var showPortfolioDialog by remember { mutableStateOf(false) }
+    var showJournalDialog by remember { mutableStateOf(false) }
+    var showLibraryDialog by remember { mutableStateOf(false) }
+    var libraryInitialCategory by remember { mutableStateOf<IndicatorCategory?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VelaColors.ObsidianBg)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = strings.menuTitle,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+            )
+            // Quick 1-Tap Language Indicator Pill (opens 5-language picker inside Settings)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(VelaColors.SurfaceCard)
+                    .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .clickable { showSettingsDialog = true }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = state.lang.displayWithFlag,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextPrimary,
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Card 1: Standalone Profile + Portfolio + Journal
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(22.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSettingsDialog = true }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF0E131B))
+                                .border(1.5.dp, Color(0xFFB7C5DF), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("P", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.appName,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = strings.menuStandaloneSub,
+                                fontSize = 12.sp,
+                                color = VelaColors.BullBright,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(strings.menuFreeBadge, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                        }
+                    }
+
+                    HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.7.dp)
+
+                    MenuNavRow(
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        title = strings.menuExecutionBroker,
+                        subtitle = "Equity $${formatPrice(state.equity, 0)} · ${state.positions.size} Open",
+                        onClick = { showPortfolioDialog = true },
+                    )
+                    HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    MenuNavRow(
+                        icon = Icons.Outlined.Person,
+                        title = strings.menuJournalRisk,
+                        subtitle = "Edge Score: ${state.journal.edgeScore?.let { formatPrice(it, 1) } ?: "—"} · Daily DD $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
+                        onClick = { showJournalDialog = true },
+                    )
+                }
+            }
+
+            // Section 2: LIBRARY — Glowing Cyan Card ("The LuxAlgo Library")
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = strings.menuLibrarySection,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp,
+                        color = VelaColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF10222C), Color(0xFF121822)),
+                                ),
+                            )
+                            .border(1.4.dp, VelaColors.LibraryGlowBrush, RoundedCornerShape(22.dp))
+                            .clickable {
+                                libraryInitialCategory = null
+                                showLibraryDialog = true
+                            }
+                            .padding(18.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF223442)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = Color(0xFFDCEBFF), modifier = Modifier.size(24.dp))
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(strings.menuLibraryTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(VelaColors.AccentCyan.copy(alpha = 0.18f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "${IndicatorEngine.catalog.size + state.customPineScripts.size}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VelaColors.AccentCyan,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "${strings.menuLibraryDesc} · ${state.activeIndicatorIds.size} ON",
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = VelaColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = VelaColors.AccentCyan)
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                strings.menuChipTrend to IndicatorCategory.TREND,
+                                strings.menuChipMomentum to IndicatorCategory.MOMENTUM,
+                                strings.menuChipVolume to IndicatorCategory.VOLUME,
+                                strings.menuChipSmc to IndicatorCategory.SMC,
+                                ".pine" to IndicatorCategory.PINE,
+                            ).forEach { (chip, cat) ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (cat == IndicatorCategory.PINE) Color(0xFF142A36) else Color(0xFF1E2630))
+                                        .border(
+                                            1.dp,
+                                            if (cat == IndicatorCategory.PINE) VelaColors.AccentCyan.copy(alpha = 0.55f) else Color(0xFF2B3543),
+                                            RoundedCornerShape(18.dp),
+                                        )
+                                        .clickable {
+                                            libraryInitialCategory = cat
+                                            showLibraryDialog = true
+                                        }
+                                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = if (cat == IndicatorCategory.PINE) "+ .pine (${state.customPineScripts.size})" else chip,
+                                        fontSize = 13.sp,
+                                        color = if (cat == IndicatorCategory.PINE) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                                        fontWeight = if (cat == IndicatorCategory.PINE) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 3: General Settings & Safety
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = strings.menuGeneralSection,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VelaColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(VelaColors.SurfaceCard)
+                            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(22.dp)),
+                    ) {
+                        val p = state.aiPersona
+                        val pGender = when (p.gender) {
+                            "female" -> strings.personaGenderFemale
+                            "neutral" -> strings.personaGenderNeutral
+                            else -> strings.personaGenderMale
+                        }
+                        val pEnd = when (p.politeness) {
+                            "kha" -> strings.personaEndingKha
+                            "casual" -> strings.personaEndingCasual
+                            else -> strings.personaEndingKhrap
+                        }
+                        val pLang = if (p.aiLanguage == "auto") "${strings.personaAiLangAuto} (${state.lang.flag})" else AppLang.fromCode(p.aiLanguage).displayWithFlag
+                        MenuNavRow(
+                            icon = Icons.Outlined.Face,
+                            title = strings.menuPersonaTitle,
+                            subtitle = "${p.agentName} · 🔊 ${p.voiceName} · $pGender ($pEnd) · $pLang",
+                            onClick = { showPersonaDialog = true },
+                        )
+                        HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        MenuNavRow(
+                            icon = Icons.Outlined.Settings,
+                            title = strings.menuSettings,
+                            subtitle = "${if (state.liveSession.hasApiKey) "Auto Free-Tier Router" else strings.localQuantBadge} · ${state.lang.displayWithFlag}",
+                            onClick = { showSettingsDialog = true },
+                        )
+                        HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        MenuNavRow(
+                            icon = Icons.Outlined.Memory,
+                            title = strings.menuMemoryTitle,
+                            subtitle = "L2:${state.memoryStats.workingCount} · L3:${state.memoryStats.archivalCount} · Graph:${state.memoryStats.graphNodesCount} · ${if (state.onnxLoaded) "Gemma2 Q4 768d" else state.memoryStats.activeVectorSpace}",
+                            onClick = { showMemoryDialog = true },
+                        )
+                        HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        MenuNavRow(
+                            icon = Icons.Outlined.Notifications,
+                            title = strings.menuAlertsSafety,
+                            subtitle = if (state.killSwitchOn) "KILL SWITCH ACTIVE" else "On-Device Risk Gate Armed",
+                            onClick = onOpenAlerts,
+                        )
+                    }
+                }
+            }
+
+            // Master Kill Switch Direct Emergency Button
+            item {
+                Button(
+                    onClick = onToggleKillSwitch,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (state.killSwitchOn) VelaColors.BullGreen else Color(0xFF3A161D),
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text(
+                        text = if (state.killSwitchOn) strings.killSwitchDisarm else strings.killSwitchArm,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (state.killSwitchOn) Color.White else VelaColors.BearBright,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showLibraryDialog) {
+        IndicatorLibraryDialog(
+            lang = state.lang,
+            strings = strings,
+            activeIndicatorIds = state.activeIndicatorIds,
+            customPineScripts = state.customPineScripts,
+            initialCategory = libraryInitialCategory,
+            onToggleIndicator = onToggleIndicator,
+            onClearAll = onClearIndicators,
+            onPickPineFile = onPickPineFile,
+            onImportPineText = onImportPineText,
+            onDeleteCustomPine = onDeleteCustomPine,
+            onOpenChart = {
+                showLibraryDialog = false
+                onOpenChart()
+            },
+            onDismiss = { showLibraryDialog = false },
+        )
+    }
+
+    if (showSettingsDialog) {
+        StandaloneSettingsDialog(
+            state = state,
+            strings = strings,
+            onSelectLang = onSelectLang,
+            onResetPortfolio = onResetPortfolio,
+            onTestKey = onTestGeminiKey,
+            onSave = { model, tpm, key ->
+                showSettingsDialog = false
+                onSaveSettings(model, tpm, key)
+            },
+            onDismiss = { showSettingsDialog = false },
+        )
+    }
+
+    if (showPersonaDialog) {
+        AiPersonaDialog(
+            state = state,
+            strings = strings,
+            onPreviewVoice = onPreviewPersonaVoice,
+            onSave = { persona ->
+                showPersonaDialog = false
+                onSavePersona(persona)
+            },
+            onDismiss = { showPersonaDialog = false },
+        )
+    }
+
+    if (showMemoryDialog) {
+        FiveLayerMemoryDialog(
+            state = state,
+            onSaveIdentity = onSaveCoreIdentity,
+            onArchiveFact = onArchiveFact,
+            onDownloadOnnx = onDownloadOnnx,
+            onDeleteOnnx = onDeleteOnnx,
+            onReembed = onReembedMemory,
+            onRunSleepCycle = onRunSleepCycle,
+            onDismiss = { showMemoryDialog = false },
+        )
+    }
+
+    if (showPortfolioDialog) {
+        PortfolioSnapshotDialog(
+            state = state,
+            onClosePosition = onClosePosition,
+            onDismiss = { showPortfolioDialog = false },
+        )
+    }
+
+    if (showJournalDialog) {
+        JournalRiskDialog(state = state, onDismiss = { showJournalDialog = false })
+    }
+}
+
+@Composable
+private fun MenuNavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(VelaColors.SurfaceElevated),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = VelaColors.TextPrimary, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextPrimary)
+            Text(subtitle, fontSize = 11.5.sp, color = VelaColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = VelaColors.TextSecondary)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StandaloneSettingsDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onSelectLang: (AppLang) -> Unit,
+    onResetPortfolio: () -> Unit,
+    onTestKey: (String, String, (Boolean, String) -> Unit) -> Unit,
+    onSave: (String, Int, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var liveModel by remember { mutableStateOf(state.liveSession.model) }
+    var tpmCap by remember { mutableStateOf(state.liveSession.tpm.limitTpm.toString()) }
+    var apiKey by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.menuSettings, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+
+                // 5-Language App UI Selector (🇹🇭 ไทย · 🇺🇸 English · 🇨🇳 中文 · 🇻🇳 Tiếng Việt · 🇮🇩 Bahasa Indonesia)
+                Text(strings.settingsLanguage, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.AccentCyan)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppLang.entries.forEach { l ->
+                        val active = state.lang == l
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (active) VelaColors.BullPillBg else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(11.dp))
+                                .clickable { onSelectLang(l) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = l.displayWithFlag,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+
+                // 100% Automatic Free-Tier Complexity Router (No manual model picker!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (state.lang == AppLang.TH) "โหมดจัดสรรโมเดลอัตโนมัติ (Auto Free-Tier Router)" else "Auto Free-Tier Smart Router",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.AccentCyan,
+                    )
+                    Text(
+                        text = if (state.lang == AppLang.TH) {
+                            "• งานเร็ว/Pulse: 3.5/3.1-flash-lite (500/วัน) → 4-live (∞) → gemma-4 (14.4K/วัน)\n" +
+                                "• แชท/เรียลไทม์: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (ท้ายสุด)\n" +
+                                "• วิเคราะห์ลึก SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                        } else {
+                            "• Fast/Pulse: 3.5/3.1-flash-lite (500/d) → 4-live (∞) → gemma-4 (14.4K/d)\n" +
+                                "• Live Chat: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (last)\n" +
+                                "• Deep SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                        },
+                        fontSize = 10.sp,
+                        lineHeight = 14.5.sp,
+                        color = VelaColors.TextSecondary,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = tpmCap,
+                    onValueChange = { tpmCap = it },
+                    label = { Text(strings.settingsTpmCap, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text(strings.settingsGeminiKey, fontSize = 11.sp) },
+                    placeholder = {
+                        Text(
+                            if (state.liveSession.hasApiKey) "•••••••• (Key saved on device)" else "AIza...",
+                            fontSize = 12.sp,
+                            color = VelaColors.TextMuted,
+                        )
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // 1-Tap API Key Connection Self-Test
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !testing) {
+                            testing = true
+                            testStatus = null
+                            onTestKey(liveModel, apiKey) { ok, msg ->
+                                testing = false
+                                testStatus = ok to msg
+                            }
+                        }
+                        .padding(vertical = 9.dp, horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (testing) "Testing Gemini Live..." else if (state.lang == AppLang.TH) "ทดสอบเชื่อมต่อ Gemini Live API Key" else "Test Gemini Live API Key",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.AccentCyan,
+                    )
+                }
+
+                testStatus?.let { (ok, msg) ->
+                    Text(
+                        text = msg,
+                        fontSize = 11.5.sp,
+                        color = if (ok) VelaColors.BullBright else VelaColors.BearBright,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Button(
+                    onClick = { onSave(liveModel, tpmCap.toIntOrNull() ?: 65000, apiKey) },
+                    colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.settingsSave, fontWeight = FontWeight.Bold, color = Color(0xFF041416))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .clickable {
+                            onResetPortfolio()
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(strings.settingsResetSim, fontSize = 12.5.sp, color = VelaColors.TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiPersonaDialog(
+    state: TradingUiState,
+    strings: Strings,
+    onPreviewVoice: (AiPersonaConfig) -> Unit,
+    onSave: (AiPersonaConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initP = state.aiPersona
+    var agentName by remember(initP) { mutableStateOf(initP.agentName) }
+    var userName by remember(initP) { mutableStateOf(initP.userName) }
+    var voiceName by remember(initP) { mutableStateOf(initP.voiceName) }
+    var gender by remember(initP) { mutableStateOf(initP.gender) }
+    var politeness by remember(initP) { mutableStateOf(initP.politeness) }
+    var aiLanguage by remember(initP) { mutableStateOf(initP.aiLanguage) }
+    var tradingStyle by remember(initP) { mutableStateOf(initP.tradingStyle) }
+    var riskRule by remember(initP) { mutableStateOf(initP.riskRule) }
+
+    val draftPersona = AiPersonaConfig(
+        agentName = agentName.trim().ifBlank { "PersonalAIBot" },
+        userName = userName.trim(),
+        voiceName = voiceName,
+        gender = gender,
+        politeness = politeness,
+        aiLanguage = aiLanguage,
+        tradingStyle = tradingStyle.trim().ifBlank { "SMC / ICT 15m" },
+        riskRule = riskRule.trim().ifBlank { "Max 1% risk/trade" },
+    )
+    val isPreviewing = state.speakingMessageId == GeminiLiveSpeechReader.PREVIEW_MSG_ID
+    val isThUi = state.lang == AppLang.TH
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.personaDialogTitle,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+
+                // 1. AI Name + User Name
+                OutlinedTextField(
+                    value = agentName,
+                    onValueChange = { agentName = it },
+                    label = { Text(strings.personaAiName, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = userName,
+                    onValueChange = { userName = it },
+                    label = { Text(strings.personaUserName, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // 2. AI Gender Persona (Male / Female / Neutral)
+                Text(strings.personaGenderTitle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.AccentCyan)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        "male" to strings.personaGenderMale,
+                        "female" to strings.personaGenderFemale,
+                        "neutral" to strings.personaGenderNeutral,
+                    ).forEach { (id, label) ->
+                        val active = gender == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    gender = id
+                                    // Smart default pairing while still allowing full manual override below!
+                                    if (id == "female" && politeness == "khrap") politeness = "kha"
+                                    if (id == "male" && politeness == "kha") politeness = "khrap"
+                                    if (id == "female" && voiceName in setOf("Charon", "Puck", "Orus", "Fenrir")) voiceName = "Kore"
+                                    if (id == "male" && voiceName in setOf("Kore", "Aoede", "Zephyr", "Leda", "Sulafat")) voiceName = "Charon"
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, color = if (active) VelaColors.AccentCyan else VelaColors.TextPrimary)
+                        }
+                    }
+                }
+
+                // 3. Politeness / Thai Ending (ครับ / ค่ะ / กันเอง)
+                Text(strings.personaEndingTitle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.AccentCyan)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        "khrap" to strings.personaEndingKhrap,
+                        "kha" to strings.personaEndingKha,
+                        "casual" to strings.personaEndingCasual,
+                    ).forEach { (id, label) ->
+                        val active = politeness == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) VelaColors.BullPillBg else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (active) VelaColors.BullBright else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { politeness = id }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) VelaColors.BullBright else VelaColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // 4. AI Reply & Voice Language (Auto follow UI / TH / EN / ZH / VI / ID)
+                Text(strings.personaAiLangTitle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.AccentCyan)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val langOptions = listOf("auto" to "🌐 ${strings.personaAiLangAuto}") +
+                        AppLang.entries.map { it.code to it.displayWithFlag }
+                    langOptions.forEach { (code, label) ->
+                        val active = aiLanguage.equals(code, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { aiLanguage = code }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+
+                // 5. Gemini Live AI Voice Picker + Live Preview Button!
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(strings.personaVoiceTitle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.AccentCyan)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isPreviewing) VelaColors.BearRed.copy(alpha = 0.2f) else VelaColors.AccentCyan.copy(alpha = 0.16f))
+                            .border(1.dp, if (isPreviewing) VelaColors.BearBright else VelaColors.AccentCyan, RoundedCornerShape(10.dp))
+                            .clickable { onPreviewVoice(draftPersona) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Preview Voice",
+                            tint = if (isPreviewing) VelaColors.BearBright else VelaColors.AccentCyan,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (isPreviewing) strings.personaStopPreview else strings.personaPreviewVoice,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPreviewing) VelaColors.BearBright else VelaColors.AccentCyan,
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    GeminiVoiceCatalog.presets.forEach { preset ->
+                        val active = voiceName.equals(preset.id, ignoreCase = true)
+                        val gIcon = when (preset.gender) {
+                            "female" -> "♀"
+                            "male" -> "♂"
+                            else -> "◎"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(1.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { voiceName = preset.id }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "$gIcon ${preset.id}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) VelaColors.AccentCyan else VelaColors.TextPrimary,
+                            )
+                            Text(
+                                text = if (isThUi) preset.styleTh else preset.styleEn,
+                                fontSize = 9.5.sp,
+                                color = VelaColors.TextMuted,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+
+                // 6. Trading Style & Risk Rule (synced to Layer 1 Core Memory)
+                OutlinedTextField(
+                    value = tradingStyle,
+                    onValueChange = { tradingStyle = it },
+                    label = { Text(strings.personaTradingStyle, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = riskRule,
+                    onValueChange = { riskRule = it },
+                    label = { Text(strings.personaRiskRule, fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = { onSave(draftPersona) },
+                    colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(strings.personaSaveBtn, fontWeight = FontWeight.Bold, color = Color(0xFF041416))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FiveLayerMemoryDialog(
+    state: TradingUiState,
+    onSaveIdentity: (String, String, String, String) -> Unit,
+    onArchiveFact: (String) -> Unit,
+    onDownloadOnnx: () -> Unit,
+    onDeleteOnnx: () -> Unit,
+    onReembed: () -> Unit,
+    onRunSleepCycle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isTh = state.lang == AppLang.TH
+    val stats = state.memoryStats
+    var userName by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["user_name"] ?: "") }
+    var agentName by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["agent_name"] ?: "PersonalAIBot") }
+    var tradingStyle by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["trading_style"] ?: "SMC / ICT 15m") }
+    var riskRule by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["risk_rule"] ?: "Max 1% risk/trade") }
+    var customFact by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (isTh) "สมองความจำ 5 ชั้น (5-Layer Memory)" else "5-Layer Memory Engine",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+
+                // Live 5-Layer Counters
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "L1 Core: ${stats.coreCount} · L2 SQLite Working: ${stats.workingCount}",
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.AccentCyan,
+                    )
+                    Text(
+                        "L3 Archival: ${stats.archivalCount} (Embedded: ${stats.embeddedCount}) · Space: ${stats.activeVectorSpace}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextPrimary,
+                    )
+                    Text(
+                        "L4 GraphRAG: ${stats.graphNodesCount} nodes / ${stats.graphEdgesCount} edges · L5 Sleep: ${stats.totalSleepCycles}x",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextSecondary,
+                    )
+                }
+
+                // Layer 3: LocalOnnx (EmbeddingGemma 2 text q4, ~205 MB offline, 768d)
+                Text(
+                    if (isTh) "Layer 3 · LocalOnnx (EmbeddingGemma 2 Q4 · ~205MB · 768d)" else "Layer 3 · LocalOnnx (EmbeddingGemma 2 Q4 · ~205MB · 768d)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.AccentCyan,
+                )
+                Text(
+                    text = state.onnxStatus,
+                    fontSize = 11.sp,
+                    color = if (state.onnxLoaded) VelaColors.BullBright else VelaColors.TextSecondary,
+                )
+                if (state.onnxDownloadProgress in 0f..0.999f) {
+                    LinearProgressIndicator(
+                        progress = { state.onnxDownloadProgress },
+                        color = VelaColors.AccentCyan,
+                        trackColor = VelaColors.SurfaceElevated,
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onDownloadOnnx,
+                        enabled = state.onnxDownloadProgress !in 0f..0.999f,
+                        colors = ButtonDefaults.buttonColors(containerColor = if (state.onnxLoaded) VelaColors.BullGreen else VelaColors.AccentCyan),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = when {
+                                state.onnxDownloadProgress in 0f..0.999f -> "${(state.onnxDownloadProgress * 100).toInt()}%"
+                                state.onnxLoaded -> if (isTh) "✓ พร้อมใช้งานออฟไลน์" else "✓ Offline Ready"
+                                else -> if (isTh) "ดาวน์โหลด (~205 MB)" else "Download (~205 MB)"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF041416),
+                            maxLines = 1,
+                        )
+                    }
+                    if (state.onnxLoaded) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF3A161D))
+                                .clickable(onClick = onDeleteOnnx)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(if (isTh) "ลบ" else "Del", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.BearBright)
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onReembed)
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (isTh) "Re-Embed Vector" else "Re-Embed Vectors", fontSize = 11.5.sp, color = VelaColors.TextPrimary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !state.sleepCycleRunning, onClick = onRunSleepCycle)
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (state.sleepCycleRunning) "Running..." else if (isTh) "รัน Sleep Cycle (L5)" else "Run Sleep Cycle (L5)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.AccentCyan,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+
+                // Layer 1: Protected Core Identity (Settings-only — never overwritten by heuristics!)
+                Text(
+                    if (isTh) "Layer 1 · Core Identity (แก้ไขผ่านตั้งค่าเท่านั้น กันทับ)" else "Layer 1 · Core Identity (Protected)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.AccentCyan,
+                )
+                OutlinedTextField(
+                    value = userName,
+                    onValueChange = { userName = it },
+                    label = { Text(if (isTh) "ชื่อผู้ใช้ / เทรดเดอร์" else "Trader Name", fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = tradingStyle,
+                    onValueChange = { tradingStyle = it },
+                    label = { Text(if (isTh) "สไตล์เทรด (เช่น SMC 15m, Swing)" else "Trading Style", fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = riskRule,
+                    onValueChange = { riskRule = it },
+                    label = { Text(if (isTh) "กฎคุมความเสี่ยง (เช่น Max 1%/ไม้)" else "Risk Rule", fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { onSaveIdentity(userName, agentName, tradingStyle, riskRule) },
+                    colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (isTh) "บันทึก Core Identity" else "Save Core Identity", fontWeight = FontWeight.Bold, color = Color(0xFF041416))
+                }
+
+                // Quick add long-term trading lesson to Layer 3 Archival Memory
+                OutlinedTextField(
+                    value = customFact,
+                    onValueChange = { customFact = it },
+                    label = { Text(if (isTh) "เพิ่มบทเรียน/กฎเทรดลงความจำระยะยาว (L3)" else "Add Long-Term Rule to Archival (L3)", fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (customFact.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.BullPillBg)
+                            .border(1.dp, VelaColors.BullGreen, RoundedCornerShape(10.dp))
+                            .clickable {
+                                onArchiveFact(customFact)
+                                customFact = ""
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (isTh) "+ บันทึกเข้า Archival (768d)" else "+ Save to Archival (768d)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BullBright)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortfolioSnapshotDialog(
+    state: TradingUiState,
+    onClosePosition: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("On-Device Paper Portfolio", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Text("Equity: $${formatPrice(state.equity, 2)}", fontSize = 15.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                Text(
+                    "Unrealized P&L: ${formatSignedMoney(state.unrealizedPnl)}",
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (state.unrealizedPnl >= 0) VelaColors.BullBright else VelaColors.BearBright,
+                )
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+                if (state.positions.isEmpty()) {
+                    Text("No open positions. Place a trade from the Chart tab.", fontSize = 12.sp, color = VelaColors.TextSecondary)
+                } else {
+                    state.positions.forEach { pos ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${pos.side.uppercase()} ${pos.symbol}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                                Text(
+                                    formatSignedMoney(pos.unrealizedPnl),
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (pos.unrealizedPnl >= 0) VelaColors.BullBright else VelaColors.BearBright,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(VelaColors.BearPillBg)
+                                    .clickable { onClosePosition(pos.id) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text("Close", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = VelaColors.BearBright)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JournalRiskDialog(state: TradingUiState, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Journal Edge Score & Risk Gate", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                Text("Rule: ${state.riskHud.ruleName}", fontSize = 13.sp, color = VelaColors.AccentCyan)
+                Text("Daily Loss Headroom: $${formatPrice(state.riskHud.dailyHeadroom, 2)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                Text("Trailing Max DD Headroom: $${formatPrice(state.riskHud.maxHeadroom, 2)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+                Text("Closed Trades: ${state.journal.closedTrades} / Total: ${state.journal.totalTrades}", fontSize = 13.sp, color = VelaColors.TextPrimary)
+                Text("Net Realized P&L: ${formatSignedMoney(state.journal.netPnl)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.BullBright)
+                Text("Edge Score: ${state.journal.edgeScore?.let { formatPrice(it, 1) } ?: "Unlocks at 3 closed trades"}", fontSize = 13.sp, color = VelaColors.WarnAmber)
+            }
+        }
+    }
+}

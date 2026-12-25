@@ -1,0 +1,1164 @@
+package com.personalaibot.trading.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.personalaibot.trading.indicators.ChartIndicatorBundle
+import com.personalaibot.trading.indicators.SubPaneModel
+import com.personalaibot.trading.model.ChartStyle
+import com.personalaibot.trading.model.DecisionMark
+import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.SeedMarketData
+import com.personalaibot.trading.network.currentTimeMillis
+import com.personalaibot.trading.theme.VelaColors
+import com.personalaibot.trading.theme.formatPrice
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Native Compose Multiplatform Vela-style Interactive Financial Chart:
+ *  - 2-Finger Pinch-to-Zoom & 1-Finger Pan on main plot
+ *  - Vertical Drag on Right Price Axis -> stretches/compresses candle height (Y-axis scale)
+ *  - Horizontal Drag on Bottom Time Axis -> zooms candle width/spacing (X-axis scale)
+ *  - 6 Chart Types: Candles, Hollow Candles, Heikin Ashi, OHLC Bars, Line, Area
+ *  - Full Indicator Rendering: Polylines, Parabolic SAR dots, Shaded Bands & Ichimoku Kumo,
+ *    OB / FVG / P&D / SMC V15.6 Wall Boxes, BOS/CHoCH & Liquidity Dashed Lines, VPVR Profile,
+ *    and Synchronized Lower Sub-Panes (Volume, RSI, MACD, Stochastic, ATR, ADX, MFI, OBV, Custom Pine)
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VelaCandlestickChart(
+    displaySymbol: String,
+    timeframe: String,
+    chartStyle: ChartStyle,
+    bars: List<MarketBar>,
+    indicatorBundle: ChartIndicatorBundle,
+    decisionMarks: List<DecisionMark>,
+    showOverlays: Boolean,
+    autoLabel: String,
+    onOpenIndicators: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    // Single stable State instances (NEVER recreated on timeframe switch so pointerInput never captures stale state!)
+    var visibleCount by remember { mutableFloatStateOf(52f) }
+    var rightOffsetBars by remember { mutableFloatStateOf(0f) }
+    var priceZoomScale by remember { mutableFloatStateOf(1f) }
+    var pricePanRatio by remember { mutableFloatStateOf(0f) }
+    var crosshairIndex by remember { mutableStateOf<Int?>(null) }
+    var countdownSec by remember { mutableIntStateOf(computeRealBarCountdownSec(timeframe)) }
+
+    LaunchedEffect(displaySymbol, timeframe) {
+        visibleCount = 52f
+        rightOffsetBars = 0f
+        priceZoomScale = 1f
+        pricePanRatio = 0f
+        crosshairIndex = null
+        countdownSec = computeRealBarCountdownSec(timeframe)
+    }
+
+    LaunchedEffect(timeframe) {
+        while (true) {
+            countdownSec = computeRealBarCountdownSec(timeframe)
+            delay(1000)
+        }
+    }
+
+    val renderBars = remember(bars, chartStyle) {
+        if (chartStyle == ChartStyle.HEIKIN_ASHI) SeedMarketData.computeHeikinAshi(bars) else bars
+    }
+
+    val total = renderBars.size
+    val latestTotal by rememberUpdatedState(total)
+    val safeVisible = visibleCount.roundToInt().coerceIn(12, max(12, min(160, total)))
+    val maxRightOffset = max(0, total - safeVisible)
+    val clampedRightOffset = rightOffsetBars.roundToInt().coerceIn(0, maxRightOffset)
+    val endIdx = (total - clampedRightOffset).coerceIn(0, total)
+    val startIdx = (endIdx - safeVisible).coerceAtLeast(0)
+    val visibleBars = if (startIdx < endIdx) renderBars.subList(startIdx, endIdx) else renderBars
+
+    val rawMax = visibleBars.maxOfOrNull { it.high } ?: 100.0
+    val rawMin = visibleBars.minOfOrNull { it.low } ?: 90.0
+    val baseSpan = max((rawMax - rawMin) * 1.28, rawMax * 0.004)
+    val midPrice = (rawMax + rawMin) / 2.0 + (baseSpan * pricePanRatio.toDouble())
+    val scaledSpan = max(1e-6, baseSpan * priceZoomScale.toDouble())
+    val priceHigh = midPrice + scaledSpan / 2.0
+    val priceLow = midPrice - scaledSpan / 2.0
+    val priceRange = max(1e-6, priceHigh - priceLow)
+
+    val liveBar = bars.lastOrNull()
+    val livePrice = liveBar?.close ?: 0.0
+    val isLiveBull = liveBar == null || liveBar.close >= liveBar.open
+    val decimals = when {
+        livePrice >= 1000.0 -> 2
+        livePrice >= 50.0 -> 2
+        livePrice >= 5.0 -> 3
+        else -> 5
+    }
+
+    val priceAxisWidth = 84.dp
+    val timeAxisHeight = 30.dp
+    val isManualY = abs(priceZoomScale - 1f) > 0.03f || abs(pricePanRatio) > 0.02f
+    val visibleSubPanes = if (showOverlays) indicatorBundle.subPanes.take(3) else emptyList()
+
+    Column(
+        modifier = modifier.background(VelaColors.ChartBg),
+    ) {
+        // Upper Row: [Main Plot Canvas (weight 1f)] + [Interactive Draggable Right Price Axis (76.dp)]
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            // Main Plot Area
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clipToBounds()
+                    .pointerInput(displaySymbol, timeframe) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val curTotal = latestTotal
+                            if (zoom != 1f) {
+                                visibleCount = (visibleCount / zoom).coerceIn(12f, max(20f, curTotal.toFloat()))
+                            }
+                            if (pan.x != 0f) {
+                                val candleW = max(3f, size.width / visibleCount)
+                                val deltaBars = pan.x / candleW
+                                rightOffsetBars = (rightOffsetBars + deltaBars).coerceIn(0f, max(0f, curTotal - visibleCount))
+                            }
+                            if (pan.y != 0f && abs(priceZoomScale - 1f) > 0.03f) {
+                                val deltaRatio = (pan.y / max(100f, size.height.toFloat())) * priceZoomScale
+                                pricePanRatio = (pricePanRatio + deltaRatio).coerceIn(-2.0f, 2.0f)
+                            }
+                        }
+                    }
+                    .pointerInput(startIdx, endIdx) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                priceZoomScale = 1f
+                                pricePanRatio = 0f
+                                visibleCount = 52f
+                                rightOffsetBars = 0f
+                                crosshairIndex = null
+                            },
+                            onTap = { offset ->
+                                val plotW = size.width * 0.92f
+                                if (plotW > 0f && visibleBars.isNotEmpty()) {
+                                    val slot = (offset.x / (plotW / visibleBars.size)).toInt().coerceIn(0, visibleBars.lastIndex)
+                                    val globalIdx = startIdx + slot
+                                    crosshairIndex = if (crosshairIndex == globalIdx) null else globalIdx
+                                } else {
+                                    crosshairIndex = null
+                                }
+                            },
+                        )
+                    },
+            ) {
+                val plotPxHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                val plotPxWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+
+                // Centered Vela Watermark
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "$displaySymbol  ·  $timeframe",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.042f),
+                        letterSpacing = 1.sp,
+                    )
+                }
+
+                // Financial Chart Canvas (Grid + Bands + Boxes + VPVR + HLines + Overlay Lines + 6 Chart Styles + Crosshair)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 6.dp, bottom = 4.dp),
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    if (visibleBars.isEmpty() || w <= 0f || h <= 0f) return@Canvas
+
+                    fun priceToY(p: Double): Float {
+                        val frac = ((priceHigh - p) / priceRange).toFloat().coerceIn(-0.4f, 1.4f)
+                        return frac * h
+                    }
+
+                    // Subtle dark gridlines
+                    val gridColor = Color(0xFF151922)
+                    val hGrid = 8
+                    for (i in 0..hGrid) {
+                        val y = h * (i.toFloat() / hGrid)
+                        drawLine(color = gridColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = 1f)
+                    }
+                    val vGrid = 4
+                    for (i in 1 until vGrid) {
+                        val x = w * (i.toFloat() / vGrid)
+                        drawLine(color = gridColor, start = Offset(x, 0f), end = Offset(x, h), strokeWidth = 1f)
+                    }
+
+                    val plotW = w * 0.92f
+                    val stepX = plotW / max(1, visibleBars.size)
+                    val bodyW = max(2.2f, stepX * 0.64f)
+
+                    fun barIdxToX(globalIdx: Int): Float {
+                        val local = globalIdx - startIdx
+                        return local * stepX + stepX * 0.5f
+                    }
+
+                    // 1. VPVR (Right-Edge Horizontal Volume Profile)
+                    if (showOverlays && indicatorBundle.vpvrBuckets.isNotEmpty()) {
+                        val maxVol = indicatorBundle.vpvrBuckets.maxOfOrNull { it.bullVolume + it.bearVolume } ?: 1.0
+                        val maxBarW = w * 0.24f
+                        for (bucket in indicatorBundle.vpvrBuckets) {
+                            val yTop = priceToY(bucket.priceHigh)
+                            val yBot = priceToY(bucket.priceLow)
+                            if (yBot < 0f || yTop > h) continue
+                            val rowH = max(2f, abs(yBot - yTop) - 1f)
+                            val totalW = (((bucket.bullVolume + bucket.bearVolume) / max(1e-6, maxVol)) * maxBarW).toFloat()
+                            val bullFrac = (bucket.bullVolume / max(1e-6, bucket.bullVolume + bucket.bearVolume)).toFloat()
+                            val bullW = totalW * bullFrac
+                            val bearW = totalW - bullW
+                            if (bullW > 0.5f) {
+                                drawRect(
+                                    color = Color(0x4500D69F),
+                                    topLeft = Offset(w - totalW, min(yTop, yBot)),
+                                    size = Size(bullW, rowH),
+                                )
+                            }
+                            if (bearW > 0.5f) {
+                                drawRect(
+                                    color = Color(0x45FF5252),
+                                    topLeft = Offset(w - bearW, min(yTop, yBot)),
+                                    size = Size(bearW, rowH),
+                                )
+                            }
+                            if (bucket.isPoc) {
+                                val pocY = (yTop + yBot) / 2f
+                                drawLine(
+                                    color = Color(0xCCFBBF24),
+                                    start = Offset(w * 0.35f, pocY),
+                                    end = Offset(w, pocY),
+                                    strokeWidth = 1.5f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. Shaded Bands & Clouds (Bollinger, Keltner, Donchian, VWAP, Ichimoku Kumo)
+                    if (showOverlays) {
+                        for (band in indicatorBundle.bands) {
+                            if (band.bearFillHex == null) {
+                                val fillPath = Path()
+                                val lowerPts = mutableListOf<Offset>()
+                                var started = false
+                                for (i in visibleBars.indices) {
+                                    val g = startIdx + i
+                                    val u = band.upper.getOrNull(g)
+                                    val l = band.lower.getOrNull(g)
+                                    if (u == null || l == null) continue
+                                    val x = i * stepX + stepX * 0.5f
+                                    if (!started) {
+                                        fillPath.moveTo(x, priceToY(u))
+                                        started = true
+                                    } else {
+                                        fillPath.lineTo(x, priceToY(u))
+                                    }
+                                    lowerPts += Offset(x, priceToY(l))
+                                }
+                                if (started && lowerPts.size >= 2) {
+                                    for (k in lowerPts.lastIndex downTo 0) {
+                                        fillPath.lineTo(lowerPts[k].x, lowerPts[k].y)
+                                    }
+                                    fillPath.close()
+                                    drawPath(fillPath, color = Color(band.fillHex))
+                                }
+                            } else {
+                                // Segment-by-segment bull/bear cloud fill (Ichimoku Kumo)
+                                for (i in 0 until visibleBars.lastIndex) {
+                                    val g0 = startIdx + i
+                                    val g1 = g0 + 1
+                                    val u0 = band.upper.getOrNull(g0) ?: continue
+                                    val l0 = band.lower.getOrNull(g0) ?: continue
+                                    val u1 = band.upper.getOrNull(g1) ?: continue
+                                    val l1 = band.lower.getOrNull(g1) ?: continue
+                                    val x0 = i * stepX + stepX * 0.5f
+                                    val x1 = (i + 1) * stepX + stepX * 0.5f
+                                    val quad = Path().apply {
+                                        moveTo(x0, priceToY(u0))
+                                        lineTo(x1, priceToY(u1))
+                                        lineTo(x1, priceToY(l1))
+                                        lineTo(x0, priceToY(l0))
+                                        close()
+                                    }
+                                    val c = if ((u0 + u1) >= (l0 + l1)) Color(band.fillHex) else Color(band.bearFillHex)
+                                    drawPath(quad, color = c)
+                                }
+                            }
+                        }
+
+                        // 3. Zone Boxes (Order Blocks, FVG, Premium/Discount, SMC MTF OB Walls V15.6)
+                        for (box in indicatorBundle.boxes) {
+                            val leftX = barIdxToX(box.startIndex).coerceIn(0f, w)
+                            val rightX = if (box.endIndex < 0) w else barIdxToX(box.endIndex).coerceIn(leftX + 4f, w)
+                            val topY = priceToY(box.topPrice)
+                            val botY = priceToY(box.bottomPrice)
+                            if (botY < -10f || topY > h + 10f) continue
+                            val yStart = min(topY, botY).coerceIn(0f, h)
+                            val yEnd = max(topY, botY).coerceIn(0f, h)
+                            val boxH = max(3f, yEnd - yStart)
+                            val boxW = max(6f, rightX - leftX)
+                            drawRect(
+                                color = Color(box.fillHex),
+                                topLeft = Offset(leftX, yStart),
+                                size = Size(boxW, boxH),
+                            )
+                            drawRect(
+                                color = Color(box.borderHex),
+                                topLeft = Offset(leftX, yStart),
+                                size = Size(boxW, boxH),
+                                style = Stroke(width = 1.2f),
+                            )
+                        }
+
+                        // 4. Horizontal Lines (BOS, CHoCH, Liquidity Walls, Pivots, Equilibrium)
+                        for (hl in indicatorBundle.hLines) {
+                            val y = priceToY(hl.price)
+                            if (y < 0f || y > h) continue
+                            val x1 = barIdxToX(hl.startIndex).coerceIn(0f, w)
+                            val x2 = if (hl.endIndex < 0) w else barIdxToX(hl.endIndex).coerceIn(x1 + 4f, w)
+                            drawLine(
+                                color = Color(hl.colorHex),
+                                start = Offset(x1, y),
+                                end = Offset(x2, y),
+                                strokeWidth = hl.strokeWidthDp * 1.2f,
+                                pathEffect = if (hl.dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 5f)) else null,
+                            )
+                        }
+
+                        // 5. Overlay Lines & Parabolic SAR Dots
+                        for (series in indicatorBundle.lines) {
+                            if (series.isDots) {
+                                for (i in visibleBars.indices) {
+                                    val g = startIdx + i
+                                    val v = series.values.getOrNull(g) ?: continue
+                                    val x = i * stepX + stepX * 0.5f
+                                    val y = priceToY(v)
+                                    val col = Color(series.perBarColors?.getOrNull(g) ?: series.colorHex)
+                                    drawCircle(color = col, radius = max(2.2f, min(4.2f, stepX * 0.22f)), center = Offset(x, y))
+                                }
+                            } else {
+                                val path = Path()
+                                var started = false
+                                for (i in visibleBars.indices) {
+                                    val v = series.values.getOrNull(startIdx + i)
+                                    if (v == null) {
+                                        started = false
+                                        continue
+                                    }
+                                    val x = i * stepX + stepX * 0.5f
+                                    val y = priceToY(v)
+                                    if (!started) {
+                                        path.moveTo(x, y)
+                                        started = true
+                                    } else {
+                                        path.lineTo(x, y)
+                                    }
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = Color(series.colorHex),
+                                    style = Stroke(
+                                        width = series.strokeWidthDp * 1.35f,
+                                        pathEffect = if (series.dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 5f)) else null,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    // 6. Render Selected Chart Style (All 6 Types!)
+                    when (chartStyle) {
+                        ChartStyle.LINE, ChartStyle.AREA -> {
+                            val linePath = Path()
+                            var firstX = 0f
+                            var lastX = 0f
+                            for (i in visibleBars.indices) {
+                                val x = i * stepX + stepX * 0.5f
+                                val y = priceToY(visibleBars[i].close)
+                                if (i == 0) {
+                                    firstX = x
+                                    linePath.moveTo(x, y)
+                                } else {
+                                    linePath.lineTo(x, y)
+                                }
+                                lastX = x
+                            }
+                            if (chartStyle == ChartStyle.AREA && visibleBars.size >= 2) {
+                                val fillPath = Path().apply {
+                                    addPath(linePath)
+                                    lineTo(lastX, h)
+                                    lineTo(firstX, h)
+                                    close()
+                                }
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(VelaColors.AccentCyan.copy(alpha = 0.32f), Color.Transparent),
+                                    ),
+                                )
+                            }
+                            drawPath(linePath, color = VelaColors.AccentCyan, style = Stroke(width = 3.0f))
+                        }
+
+                        ChartStyle.BARS -> {
+                            val tickW = max(3f, bodyW * 0.55f)
+                            val strokeW = max(1.6f, bodyW * 0.22f)
+                            for (i in visibleBars.indices) {
+                                val bar = visibleBars[i]
+                                val cx = i * stepX + stepX * 0.5f
+                                val cColor = if (bar.close >= bar.open) VelaColors.BullGreen else VelaColors.BearRed
+                                val highY = priceToY(bar.high)
+                                val lowY = priceToY(bar.low)
+                                val openY = priceToY(bar.open)
+                                val closeY = priceToY(bar.close)
+                                drawLine(cColor, Offset(cx, highY), Offset(cx, lowY), strokeWidth = strokeW)
+                                drawLine(cColor, Offset(cx - tickW, openY), Offset(cx, openY), strokeWidth = strokeW)
+                                drawLine(cColor, Offset(cx, closeY), Offset(cx + tickW, closeY), strokeWidth = strokeW)
+                            }
+                        }
+
+                        ChartStyle.CANDLES, ChartStyle.HOLLOW_CANDLES, ChartStyle.HEIKIN_ASHI -> {
+                            for (i in visibleBars.indices) {
+                                val bar = visibleBars[i]
+                                val cx = i * stepX + stepX * 0.5f
+                                val bull = bar.close >= bar.open
+                                val cColor = if (bull) VelaColors.BullGreen else VelaColors.BearRed
+                                val highY = priceToY(bar.high)
+                                val lowY = priceToY(bar.low)
+                                val openY = priceToY(bar.open)
+                                val closeY = priceToY(bar.close)
+                                val topY = min(openY, closeY)
+                                val bodyH = max(1.8f, abs(closeY - openY))
+
+                                if (chartStyle == ChartStyle.HOLLOW_CANDLES && bull) {
+                                    drawLine(cColor, Offset(cx, highY), Offset(cx, topY), strokeWidth = max(1.2f, bodyW * 0.20f))
+                                    drawLine(cColor, Offset(cx, topY + bodyH), Offset(cx, lowY), strokeWidth = max(1.2f, bodyW * 0.20f))
+                                    drawRect(
+                                        color = cColor,
+                                        topLeft = Offset(cx - bodyW * 0.5f, topY),
+                                        size = Size(bodyW, bodyH),
+                                        style = Stroke(width = max(1.5f, bodyW * 0.16f)),
+                                    )
+                                } else {
+                                    drawLine(cColor, Offset(cx, highY), Offset(cx, lowY), strokeWidth = max(1.2f, bodyW * 0.20f))
+                                    drawRect(
+                                        color = cColor,
+                                        topLeft = Offset(cx - bodyW * 0.5f, topY),
+                                        size = Size(bodyW, bodyH),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 7. Indicator Signal Markers & Decision Marks
+                    if (showOverlays) {
+                        for (mk in indicatorBundle.markers) {
+                            val local = mk.barIndex - startIdx
+                            if (local !in visibleBars.indices) continue
+                            val cx = local * stepX + stepX * 0.5f
+                            val y = priceToY(mk.price)
+                            drawCircle(Color(mk.colorHex), radius = 4.2f, center = Offset(cx, if (mk.isAbove) y - 7f else y + 7f))
+                        }
+                    }
+
+                    for (mark in decisionMarks) {
+                        val idx = visibleBars.indexOfLast { it.time <= mark.time }
+                        if (idx >= 0) {
+                            val cx = idx * stepX + stepX * 0.5f
+                            val y = priceToY(mark.price)
+                            val isBuy = mark.action.equals("buy", ignoreCase = true)
+                            val color = if (isBuy) VelaColors.BullBright else VelaColors.BearBright
+                            val tri = Path().apply {
+                                if (isBuy) {
+                                    moveTo(cx, y + 10f)
+                                    lineTo(cx - 7f, y + 22f)
+                                    lineTo(cx + 7f, y + 22f)
+                                } else {
+                                    moveTo(cx, y - 10f)
+                                    lineTo(cx - 7f, y - 22f)
+                                    lineTo(cx + 7f, y - 22f)
+                                }
+                                close()
+                            }
+                            drawPath(tri, color = color)
+                        }
+                    }
+
+                    // Live dashed price line
+                    val liveY = priceToY(livePrice)
+                    if (liveY in 0f..h) {
+                        drawLine(
+                            color = (if (isLiveBull) VelaColors.BullGreen else VelaColors.BearRed).copy(alpha = 0.72f),
+                            start = Offset(0f, liveY),
+                            end = Offset(w, liveY),
+                            strokeWidth = 1.4f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
+                        )
+                    }
+
+                    // Crosshair lines
+                    crosshairIndex?.let { gIdx ->
+                        val localIdx = gIdx - startIdx
+                        if (localIdx in visibleBars.indices) {
+                            val bar = visibleBars[localIdx]
+                            val cx = localIdx * stepX + stepX * 0.5f
+                            val cy = priceToY(bar.close)
+                            val crossColor = Color.White.copy(alpha = 0.48f)
+                            drawLine(crossColor, Offset(cx, 0f), Offset(cx, h), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)))
+                            drawLine(crossColor, Offset(0f, cy), Offset(w, cy), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)))
+                            drawCircle(VelaColors.AccentCyan, radius = 5f, center = Offset(cx, cy))
+                        }
+                    }
+                }
+
+                // Crisp Compact Floating Labels for OB/Liquidity Walls & BOS/CHoCH (aligned to price Y!)
+                if (showOverlays) {
+                    val labelPlacements = remember(indicatorBundle.boxes, indicatorBundle.hLines, priceHigh, priceLow, plotPxHeight) {
+                        val placedYs = mutableListOf<Float>()
+                        val out = mutableListOf<Triple<String, Long, Float>>()
+                        fun tryPlace(text: String, colorHex: Long, price: Double) {
+                            if (text.isBlank()) return
+                            val frac = ((priceHigh - price) / priceRange).toFloat()
+                            if (frac !in 0.04f..0.93f) return
+                            val yPx = frac * plotPxHeight
+                            if (placedYs.any { abs(it - yPx) < 34f }) return
+                            placedYs += yPx
+                            out += Triple(text, colorHex, yPx)
+                        }
+                        indicatorBundle.boxes.take(6).forEach { b ->
+                            tryPlace(b.label, b.labelColorHex, (b.topPrice + b.bottomPrice) / 2.0)
+                        }
+                        indicatorBundle.hLines.takeLast(6).forEach { hl ->
+                            tryPlace(hl.label, hl.colorHex, hl.price)
+                        }
+                        out
+                    }
+
+                    labelPlacements.forEach { (txt, colHex, yPx) ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset { IntOffset(-8, (yPx - 14f).roundToInt().coerceAtLeast(4)) }
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xD90E131B))
+                                .border(0.7.dp, Color(colHex).copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = txt,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(colHex),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Top-Left Active Indicator Legend Chips OR Upgraded Crosshair OHLCV + Time HUD
+                if (crosshairIndex != null) {
+                    bars.getOrNull(crosshairIndex!!)?.let { b ->
+                        val barUp = b.close >= b.open
+                        val pct = if (b.open > 0.0) ((b.close - b.open) / b.open) * 100.0 else 0.0
+                        val pctSign = if (pct >= 0.0) "+" else ""
+                        val timeLbl = formatEpochLabel(b.time, timeframe == "1d" || timeframe == "1w")
+                        val volLbl = when {
+                            b.volume >= 1_000_000.0 -> "${formatPrice(b.volume / 1_000_000.0, 2)}M"
+                            b.volume >= 1_000.0 -> "${formatPrice(b.volume / 1_000.0, 1)}K"
+                            else -> formatPrice(b.volume, 1)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 8.dp, top = 6.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xEB10151E))
+                                .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "$timeLbl  ·  $pctSign${formatPrice(pct, 2)}%  ·  Vol $volLbl",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (barUp) VelaColors.BullBright else VelaColors.BearBright,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "O ${formatPrice(b.open, decimals)}   H ${formatPrice(b.high, decimals)}",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "L ${formatPrice(b.low, decimals)}   C ${formatPrice(b.close, decimals)}",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else if (showOverlays && indicatorBundle.legendChips.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 8.dp, top = 5.dp, end = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        indicatorBundle.legendChips.take(5).forEach { (lbl, hex) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC0D1219))
+                                    .border(0.7.dp, Color(hex).copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpenIndicators)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(hex),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (indicatorBundle.legendChips.size > 5) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC0D1219))
+                                    .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpenIndicators)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "+${indicatorBundle.legendChips.size - 5}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.AccentCyan,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom-left Signature Emblem
+                PersonalBotEmblem(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = 8.dp)
+                        .size(20.dp),
+                    color = Color.White.copy(alpha = 0.72f),
+                )
+
+                // Manual Y-scale Auto Reset Pill
+                if (isManualY) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                priceZoomScale = 1f
+                                pricePanRatio = 0f
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(autoLabel, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                    }
+                }
+            }
+
+            // RIGHT PRICE AXIS (Dedicated Vertical Drag Zone to Zoom/Scale Candles Vertically!)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .width(priceAxisWidth)
+                    .fillMaxHeight()
+                    .background(Color(0xFF0C0E13))
+                    .pointerInput(displaySymbol, timeframe) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val factor = 1f + (dragAmount / 180f)
+                            priceZoomScale = (priceZoomScale * factor).coerceIn(0.22f, 4.5f)
+                        }
+                    }
+                    .pointerInput(displaySymbol, timeframe) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                priceZoomScale = 1f
+                                pricePanRatio = 0f
+                            },
+                        )
+                    },
+            ) {
+                val axisHeight = maxHeight
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF1A1F2B)),
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    for (i in 0..7) {
+                        val level = priceHigh - priceRange * (i.toDouble() / 7.0)
+                        Text(
+                            text = formatPrice(level, decimals),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isManualY) VelaColors.AccentCyan.copy(alpha = 0.85f) else VelaColors.TextMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Live Price Tag + Real Bar-Close Countdown Timer
+                val frac = ((priceHigh - livePrice) / priceRange).toFloat().coerceIn(0.03f, 0.86f)
+                val countdownLabel = formatCountdownLabel(countdownSec)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = axisHeight * frac)
+                        .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                        .background(if (isLiveBull) VelaColors.BullPriceTag else VelaColors.BearRed)
+                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                ) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = formatPrice(livePrice, decimals),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = countdownLabel,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        // SYNCHRONIZED LOWER SUB-PANES (Volume, RSI, MACD, Stochastic, ATR, ADX, MFI, OBV, Custom Pine)
+        visibleSubPanes.forEach { pane ->
+            SubPaneStrip(
+                pane = pane,
+                startIdx = startIdx,
+                visibleCount = visibleBars.size,
+                priceAxisWidth = priceAxisWidth,
+                heightDp = if (visibleSubPanes.size >= 3) 64 else if (visibleSubPanes.size == 2) 76 else 88,
+            )
+        }
+
+        // BOTTOM TIME AXIS (Dedicated Horizontal Drag Zone to Zoom/Scale Candles Horizontally!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(timeAxisHeight)
+                .background(Color(0xFF0C0E13))
+                .border(0.5.dp, Color(0xFF1A1F2B)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(displaySymbol, timeframe) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val factor = 1f - (dragAmount / 240f)
+                            visibleCount = (visibleCount * factor).coerceIn(12f, max(20f, latestTotal.toFloat()))
+                        }
+                    }
+                    .pointerInput(displaySymbol, timeframe) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                visibleCount = 52f
+                                rightOffsetBars = 0f
+                            },
+                        )
+                    }
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val labels = computeTimeAxisLabels(visibleBars, timeframe)
+                labels.forEach { lbl ->
+                    Text(
+                        text = lbl,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextMuted,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Corner Auto-Reset button
+            Box(
+                modifier = Modifier
+                    .width(priceAxisWidth)
+                    .fillMaxHeight()
+                    .clickable {
+                        priceZoomScale = 1f
+                        pricePanRatio = 0f
+                        visibleCount = 52f
+                        rightOffsetBars = 0f
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isManualY) autoLabel else "A",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isManualY) VelaColors.AccentCyan else VelaColors.TextMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubPaneStrip(
+    pane: SubPaneModel,
+    startIdx: Int,
+    visibleCount: Int,
+    priceAxisWidth: androidx.compose.ui.unit.Dp,
+    heightDp: Int,
+) {
+    // Compute Y bounds over visible window
+    var minV = Double.POSITIVE_INFINITY
+    var maxV = Double.NEGATIVE_INFINITY
+    for (s in pane.series) {
+        for (i in 0 until visibleCount) {
+            val v = s.values.getOrNull(startIdx + i) ?: continue
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+    }
+    for (ref in pane.refLevels) {
+        if (ref < minV) minV = ref
+        if (ref > maxV) maxV = ref
+    }
+    if (!minV.isFinite() || !maxV.isFinite()) {
+        minV = 0.0
+        maxV = 100.0
+    }
+    val lo = pane.fixedMin ?: (minV - abs(maxV - minV) * 0.12)
+    val hi = pane.fixedMax ?: (maxV + abs(maxV - minV) * 0.12)
+    val span = max(1e-6, hi - lo)
+
+    val latestVal = pane.series.lastOrNull()?.values?.lastOrNull { it != null }
+    val fmtLatest = latestVal?.let {
+        when {
+            abs(it) >= 10000 -> "${(it / 1000).roundToInt()}K"
+            abs(it) >= 100 -> formatPrice(it, 1)
+            else -> formatPrice(it, 2)
+        }
+    } ?: "—"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .background(Color(0xFF0A0D12))
+            .border(0.5.dp, Color(0xFF1A202D)),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 14.dp, bottom = 4.dp),
+            ) {
+                val w = size.width
+                val h = size.height
+                if (visibleCount <= 0 || w <= 0f || h <= 0f) return@Canvas
+
+                fun valToY(v: Double): Float {
+                    val f = ((hi - v) / span).toFloat().coerceIn(0f, 1f)
+                    return f * h
+                }
+
+                // Reference level dashed lines (70/50/30, 80/20, 0)
+                for (ref in pane.refLevels) {
+                    val y = valToY(ref)
+                    drawLine(
+                        color = Color(0x55718096),
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                    )
+                }
+
+                val plotW = w * 0.92f
+                val stepX = plotW / max(1, visibleCount)
+                val barW = max(1.8f, stepX * 0.62f)
+                val zeroY = valToY(0.0)
+
+                for (s in pane.series) {
+                    if (s.isHistogram) {
+                        for (i in 0 until visibleCount) {
+                            val g = startIdx + i
+                            val v = s.values.getOrNull(g) ?: continue
+                            val cx = i * stepX + stepX * 0.5f
+                            val y = valToY(v)
+                            val baseY = if (lo >= 0.0) h else zeroY
+                            val topY = min(y, baseY)
+                            val barH = max(1.5f, abs(baseY - y))
+                            val col = Color(s.perBarColors?.getOrNull(g) ?: s.colorHex)
+                            drawRect(
+                                color = col,
+                                topLeft = Offset(cx - barW * 0.5f, topY),
+                                size = Size(barW, barH),
+                            )
+                        }
+                    } else {
+                        val path = Path()
+                        var started = false
+                        for (i in 0 until visibleCount) {
+                            val v = s.values.getOrNull(startIdx + i)
+                            if (v == null) {
+                                started = false
+                                continue
+                            }
+                            val x = i * stepX + stepX * 0.5f
+                            val y = valToY(v)
+                            if (!started) {
+                                path.moveTo(x, y)
+                                started = true
+                            } else {
+                                path.lineTo(x, y)
+                            }
+                        }
+                        drawPath(path, color = Color(s.colorHex), style = Stroke(width = s.strokeWidthDp * 1.25f))
+                    }
+                }
+            }
+
+            // Sub-pane title & live numeric readout
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 8.dp, top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = pane.title,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextSecondary,
+                )
+                Text(
+                    text = fmtLatest,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(pane.series.lastOrNull()?.colorHex ?: 0xFF38BDF8),
+                )
+            }
+        }
+
+        // Right Mini Scale Column aligned with main price axis
+        Column(
+            modifier = Modifier
+                .width(priceAxisWidth)
+                .fillMaxHeight()
+                .background(Color(0xFF0C0E13))
+                .border(0.5.dp, Color(0xFF1A1F2B))
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.End,
+        ) {
+            Text(
+                text = compactAxisVal(hi),
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextMuted,
+                maxLines = 1,
+            )
+            Text(
+                text = fmtLatest,
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = Color(pane.series.lastOrNull()?.colorHex ?: 0xFFE2E8F0),
+                maxLines = 1,
+            )
+            Text(
+                text = compactAxisVal(lo),
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextMuted,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun compactAxisVal(v: Double): String = when {
+    abs(v) >= 1_000_000 -> "${formatPrice(v / 1_000_000, 1)}M"
+    abs(v) >= 10_000 -> "${formatPrice(v / 1_000, 0)}K"
+    abs(v) >= 100 -> formatPrice(v, 0)
+    else -> formatPrice(v, 1)
+}
+
+/** Pure KMP UTC+7 (Bangkok) timestamp labels from actual visible bars. */
+private fun computeTimeAxisLabels(bars: List<MarketBar>, timeframe: String): List<String> {
+    if (bars.isEmpty()) return listOf("--:--", "--:--", "--:--", "--:--")
+    val indices = listOf(
+        (bars.size * 0.12).toInt().coerceIn(0, bars.lastIndex),
+        (bars.size * 0.38).toInt().coerceIn(0, bars.lastIndex),
+        (bars.size * 0.64).toInt().coerceIn(0, bars.lastIndex),
+        (bars.size * 0.90).toInt().coerceIn(0, bars.lastIndex),
+    )
+    val isDailyOrHigher = timeframe == "1d" || timeframe == "1w"
+    return indices.map { idx -> formatEpochLabel(bars[idx].time, isDailyOrHigher) }
+}
+
+private fun formatEpochLabel(epochMs: Long, dateOnly: Boolean): String {
+    if (epochMs <= 0L) return "--:--"
+    val localSec = (epochMs / 1000L) + (7L * 3600L)
+    val daySec = ((localSec % 86400L) + 86400L) % 86400L
+    val hh = (daySec / 3600L).toString().padStart(2, '0')
+    val mm = ((daySec % 3600L) / 60L).toString().padStart(2, '0')
+    if (!dateOnly) return "$hh:$mm"
+
+    val z = (localSec / 86400L) + 719468L
+    val era = (if (z >= 0) z else z - 146096L) / 146097L
+    val doe = z - era * 146097L
+    val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    val mp = (5L * doy + 2L) / 153L
+    val day = doy - (153L * mp + 2L) / 5L + 1L
+    val month = mp + (if (mp < 10L) 3L else -9L)
+    val monthsTh = listOf("ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.")
+    val mStr = monthsTh.getOrNull((month - 1).toInt()) ?: "$month"
+    return "$day $mStr"
+}
+
+private fun timeframePeriodSeconds(tf: String): Long = when (tf.lowercase()) {
+    "1m" -> 60L
+    "3m" -> 180L
+    "5m" -> 300L
+    "15m" -> 900L
+    "30m" -> 1_800L
+    "1h" -> 3_600L
+    "2h" -> 7_200L
+    "4h" -> 14_400L
+    "1d" -> 86_400L
+    "1w" -> 604_800L
+    else -> 900L
+}
+
+private fun computeRealBarCountdownSec(tf: String): Int {
+    val period = timeframePeriodSeconds(tf)
+    val nowSec = currentTimeMillis() / 1000L
+    val rem = period - (nowSec % period)
+    return rem.coerceIn(1L, period).toInt()
+}
+
+private fun formatCountdownLabel(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val hrs = safe / 3600
+    val mins = (safe % 3600) / 60
+    val secs = safe % 60
+    return if (hrs > 0) {
+        "${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+    } else {
+        "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+    }
+}

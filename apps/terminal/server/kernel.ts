@@ -1,0 +1,466 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { EdgeStatsEngineService } from "@luxalgo-ai/engine-edge-stats";
+import {
+  ExecutionEngineService,
+  LIVE_TRADING_ACKNOWLEDGEMENT,
+  type SubmitOrderInput,
+} from "@luxalgo-ai/engine-execution";
+import { JournalEngineService } from "@luxalgo-ai/engine-journal";
+import { MarketFeedHub } from "@luxalgo-ai/engine-market-feed";
+import { PineEngineService } from "@luxalgo-ai/engine-pine";
+import { RiskEngineService } from "@luxalgo-ai/engine-risk";
+import { MarketTrackersEngineService } from "@luxalgo-ai/engine-trackers";
+import { WhaleOptionsEngineService } from "@luxalgo-ai/engine-whale";
+import { MultiAgentOrchestrator, type ToolSpec } from "@luxalgo-ai/llm-router";
+import {
+  KernelEventBus,
+  openSqlite,
+  type AgentDecisionMark,
+  type AutonomyMode,
+  type FeedMode,
+  type NodeSqliteDatabase,
+  type Timeframe,
+} from "@luxalgo-ai/shared";
+import { buildUnifiedTools } from "./tools.js";
+
+export interface KernelConfig {
+  rootDir: string;
+  dataDir: string;
+  strategiesDir: string;
+  defaultFeedMode: FeedMode;
+  defaultSymbol: string;
+  defaultTimeframe: Timeframe;
+  startingEquity: number;
+}
+
+export class LuxAlgoKernel {
+  readonly bus: KernelEventBus;
+  readonly market: MarketFeedHub;
+  readonly pine: PineEngineService;
+  readonly execution: ExecutionEngineService;
+  readonly risk: RiskEngineService;
+  readonly journal: JournalEngineService;
+  readonly edgeStats: EdgeStatsEngineService;
+  readonly whale: WhaleOptionsEngineService;
+  readonly trackers: MarketTrackersEngineService;
+  readonly agents: MultiAgentOrchestrator;
+
+  private readonly metaDb: NodeSqliteDatabase;
+  private autonomyMode: AutonomyMode = "co-pilot";
+  private readonly decisionMarks: AgentDecisionMark[] = [];
+  private toolsCache: ToolSpec[] | null = null;
+  private lastClosedTradeCount = 0;
+
+  constructor(config: KernelConfig) {
+    if (!existsSync(config.dataDir)) {
+      mkdirSync(config.dataDir, { recursive: true });
+    }
+
+    this.bus = new KernelEventBus();
+    this.metaDb = openSqlite(join(config.dataDir, "terminal-meta.db"));
+    this.metaDb.exec(`
+      CREATE TABLE IF NOT EXISTS kv (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS decision_marks (
+        id TEXT PRIMARY KEY,
+        time INTEGER NOT NULL,
+        symbol TEXT NOT NULL,
+        price REAL NOT NULL,
+        action TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        source TEXT NOT NULL,
+        signal_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_marks_time ON decision_marks(time DESC);
+    `);
+
+    const savedMode = this.metaDb.prepare("SELECT value FROM kv WHERE key = ?").get<{ value: string }>("autonomyMode");
+    if (savedMode?.value === "full-auto" || savedMode?.value === "co-pilot" || savedMode?.value === "paused") {
+      this.autonomyMode = savedMode.value;
+    }
+
+    const savedMarks = this.metaDb
+      .prepare("SELECT * FROM decision_marks ORDER BY time DESC LIMIT 120")
+      .all<{
+        id: string;
+        time: number;
+        symbol: string;
+        price: number;
+        action: AgentDecisionMark["action"];
+        title: string;
+        summary: string;
+        source: AgentDecisionMark["source"];
+        signal_id: string | null;
+      }>();
+
+    for (const row of savedMarks.reverse()) {
+      this.decisionMarks.push({
+        id: row.id,
+        time: row.time,
+        symbol: row.symbol,
+        price: row.price,
+        action: row.action,
+        title: row.title,
+        summary: row.summary,
+        source: row.source,
+        ...(row.signal_id ? { signalId: row.signal_id } : {}),
+      });
+    }
+
+    // All 9 LuxAlgo Engines unified in ONE process
+    this.market = new MarketFeedHub({
+      bus: this.bus,
+      initialMode: config.defaultFeedMode,
+      initialSymbol: config.defaultSymbol,
+      initialTimeframe: config.defaultTimeframe,
+    });
+
+    this.execution = new ExecutionEngineService({
+      dataDir: config.dataDir,
+      bus: this.bus,
+      startingEquity: config.startingEquity,
+    });
+
+    this.risk = new RiskEngineService({
+      bus: this.bus,
+      initialConfig: { accountSize: config.startingEquity },
+    });
+
+    this.journal = new JournalEngineService({
+      dataDir: config.dataDir,
+      bus: this.bus,
+      initialBalance: config.startingEquity,
+    });
+
+    this.pine = new PineEngineService({
+      strategiesDir: config.strategiesDir,
+      bus: this.bus,
+    });
+
+    this.edgeStats = new EdgeStatsEngineService({
+      dataDir: config.dataDir,
+      repoRoot: config.rootDir,
+    });
+
+    this.whale = new WhaleOptionsEngineService({
+      dataDir: config.dataDir,
+      bus: this.bus,
+    });
+
+    this.trackers = new MarketTrackersEngineService({
+      dataDir: config.dataDir,
+    });
+
+    this.agents = new MultiAgentOrchestrator({
+      dbPath: join(config.dataDir, "agents.db"),
+      ctx: {
+        getTools: () => this.getTools(),
+        getActiveSymbol: () => this.market.getState().activeSymbol,
+        getAutonomyMode: () => this.autonomyMode,
+        isKillSwitchOn: () => this.execution.listSignals(1).length >= 0 && this.getKillSwitchSync(),
+        onDecisionMark: (m) => {
+          this.bus.emit("decisionMark", {
+            id: randomUUID(),
+            time: Date.now(),
+            ...m,
+          });
+        },
+        onRunComplete: () => {
+          this.bus.emit("executionUpdated", { reason: "agent_run_complete" });
+        },
+        onLiveInsight: (insight) => {
+          this.bus.emit("liveInsight", insight);
+        },
+        onLiveStatusChange: (status) => {
+          this.bus.emit("liveStatus", status);
+        },
+      },
+    });
+
+    this.lastClosedTradeCount = this.journal.getOverview().metrics.closedTrades;
+    this.wireCrossEngineLoops();
+  }
+
+  private getKillSwitchSync(): boolean {
+    return Boolean(this.execution.getGuardrails() && this.killSwitchCached);
+  }
+
+  private killSwitchCached = false;
+
+  getTools(): ToolSpec[] {
+    if (!this.toolsCache) {
+      this.toolsCache = buildUnifiedTools(this);
+    }
+    return this.toolsCache;
+  }
+
+  private wireCrossEngineLoops(): void {
+    this.bus.on("decisionMark", (mark) => {
+      this.recordMark(mark);
+    });
+
+    this.bus.on("killSwitch", (ks) => {
+      this.killSwitchCached = ks.on;
+    });
+
+    let lastRiskSyncAt = 0;
+    this.bus.on("tick", () => {
+      const now = Date.now();
+      if (now - lastRiskSyncAt < 2500) return;
+      lastRiskSyncAt = now;
+      void this.syncRiskEquity();
+    });
+    this.bus.on("executionUpdated", () => {
+      void this.syncRiskEquity();
+    });
+
+    // Closed-Loop PineTS -> 4-Agent Orchestrator -> Risk Gate -> trade-relay Pipeline
+    this.bus.on("pineSignal", (sig) => {
+      void this.handlePineSignal(sig);
+    });
+
+    // Auto-Reflection Coach when a round-trip trade closes
+    this.bus.on("journalUpdated", () => {
+      const ov = this.journal.getOverview();
+      if (ov.metrics.closedTrades > this.lastClosedTradeCount) {
+        this.lastClosedTradeCount = ov.metrics.closedTrades;
+        if (this.agents.getSettings(false).autoReflectOnClose) {
+          const latestSym = ov.trades[0]?.symbol;
+          void this.agents.runReflection(latestSym);
+        }
+      }
+    });
+  }
+
+  private recordMark(mark: AgentDecisionMark): void {
+    this.decisionMarks.push(mark);
+    if (this.decisionMarks.length > 200) {
+      this.decisionMarks.shift();
+    }
+    this.metaDb
+      .prepare(
+        `INSERT OR REPLACE INTO decision_marks (id, time, symbol, price, action, title, summary, source, signal_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        mark.id,
+        mark.time,
+        mark.symbol,
+        mark.price,
+        mark.action,
+        mark.title,
+        mark.summary,
+        mark.source,
+        mark.signalId ?? null,
+      );
+  }
+
+  async syncRiskEquity(): Promise<void> {
+    try {
+      const snap = await this.execution.getSnapshot();
+      this.killSwitchCached = snap.status.killSwitch.on;
+      this.risk.syncEquity(snap.equity.equity);
+    } catch {
+      // ignore transient sync error
+    }
+  }
+
+  async handlePineSignal(sig: {
+    strategyId: string;
+    symbol: string;
+    action: "buy" | "sell";
+    price: number;
+    time: number;
+    message: string;
+  }): Promise<{ status: string; detail: string; agentRunId?: string }> {
+    const run = await this.agents.runCycle({
+      symbol: sig.symbol,
+      trigger: `pine:${sig.strategyId}:${sig.action}`,
+    });
+    return {
+      status: run.finalAction,
+      detail: run.orderSummary ?? run.stages[1]?.summary ?? run.stages[0]?.summary ?? run.finalAction,
+      agentRunId: run.id,
+    };
+  }
+
+  async placeOrderWithRiskGate(input: SubmitOrderInput & { bypassRiskGate?: boolean }): Promise<{
+    riskCheck: ReturnType<RiskEngineService["checkPreTrade"]>;
+    signalRecord: Awaited<ReturnType<ExecutionEngineService["submitOrder"]>> | null;
+  }> {
+    const symbol = input.symbol.toUpperCase();
+    const refPrice = input.price ?? this.market.getLastPrice(symbol) ?? 100;
+    const isReduceOnly = input.action === "close";
+
+    let estRiskUsd = 0;
+    if (!isReduceOnly) {
+      const qty = input.quantity ?? (input.notional ? input.notional / refPrice : 0);
+      const stopDist = input.stopLoss ? Math.abs(refPrice - input.stopLoss) : refPrice * 0.02;
+      estRiskUsd = Number((qty * stopDist).toFixed(2));
+    }
+
+    const riskCheck = this.risk.checkPreTrade({ estimatedStopLossUsd: estRiskUsd, isReduceOnly });
+    if (!riskCheck.approved && !input.bypassRiskGate) {
+      this.bus.emit("decisionMark", {
+        id: randomUUID(),
+        time: Date.now(),
+        symbol,
+        price: refPrice,
+        action: "blocked",
+        title: `PROP RISK GATE BLOCKED ${input.action.toUpperCase()} ${symbol}`,
+        summary: riskCheck.reasons.join(" | "),
+        source: "agent",
+      });
+      return { riskCheck, signalRecord: null };
+    }
+
+    const signalRecord = await this.execution.submitOrder({ ...input, symbol, price: refPrice });
+    return { riskCheck, signalRecord };
+  }
+
+  getAutonomyMode(): AutonomyMode {
+    return this.autonomyMode;
+  }
+
+  setAutonomyMode(mode: AutonomyMode): AutonomyMode {
+    this.autonomyMode = mode;
+    this.metaDb
+      .prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run("autonomyMode", mode);
+    this.bus.emit("executionUpdated", { reason: `autonomy_${mode}` });
+    return this.autonomyMode;
+  }
+
+  getDecisionMarks(symbol?: string): AgentDecisionMark[] {
+    if (!symbol) return this.decisionMarks.slice(-80);
+    const upper = symbol.toUpperCase();
+    return this.decisionMarks.filter((m) => m.symbol === upper).slice(-80);
+  }
+
+  async start(): Promise<void> {
+    await Promise.all([
+      this.market.start(),
+      this.whale.start(),
+      this.trackers.ensureReady(),
+    ]);
+    // Warm up DuckDB edge-stats in background so server boots in <1s while DuckDB derives sessions!
+    this.edgeStats.warmInBackground();
+
+    const state = this.market.getState();
+    const bars = await this.market.getBars(state.activeSymbol, state.activeTimeframe, 250);
+    const defaultStrat = this.pine.listStrategies().find((s) => s.enabledForLiveScan) ?? this.pine.listStrategies()[0];
+    if (defaultStrat && bars.length >= 20) {
+      try {
+        await this.pine.run({
+          strategyId: defaultStrat.id,
+          symbol: state.activeSymbol,
+          timeframe: state.activeTimeframe,
+          bars,
+        });
+      } catch {
+        // non-fatal warm-up
+      }
+    }
+    await this.syncRiskEquity();
+  }
+
+  async getGlobalState() {
+    const marketState = this.market.getState();
+    const [bars, executionSnapshot] = await Promise.all([
+      this.market.getBars(marketState.activeSymbol, marketState.activeTimeframe, 250),
+      this.execution.getSnapshot(),
+    ]);
+    this.killSwitchCached = executionSnapshot.status.killSwitch.on;
+    const riskHud = this.risk.syncEquity(executionSnapshot.equity.equity);
+    const journalOverview = this.journal.getOverview();
+
+    return {
+      app: {
+        name: "LuxAlgo-AI Terminal",
+        version: "1.0.0",
+        milestone: 4,
+        autonomyMode: this.autonomyMode,
+      },
+      market: {
+        ...marketState,
+        symbols: this.market.listSymbols(),
+        ticks: this.market.getAllTicks(),
+        bars,
+      },
+      pine: {
+        liveScannerEnabled: this.pine.isLiveScannerEnabled(),
+        strategies: this.pine.listStrategies(),
+        lastResult: this.pine.getLastResult(),
+      },
+      execution: {
+        ...executionSnapshot,
+        signals: this.execution.listSignals(30),
+        brokers: this.execution.listBrokerCatalog(),
+        liveAcknowledgementSentence: LIVE_TRADING_ACKNOWLEDGEMENT,
+      },
+      risk: {
+        hud: riskHud,
+        config: this.risk.getConfig(),
+      },
+      journal: journalOverview,
+      intel: {
+        edgeStats: this.edgeStats.getStatus(),
+        whale: this.whale.getStatus(),
+      },
+      agents: {
+        settings: this.agents.getSettings(true),
+        runs: this.agents.listRuns().slice(0, 15),
+        memory: this.agents.listMemory(),
+        chat: this.agents.getChatHistory(),
+        toolCount: this.getTools().length,
+        liveStatus: this.agents.getLiveStatus(),
+        liveInsights: this.agents.listLiveInsights().slice(0, 15),
+      },
+      decisionMarks: this.getDecisionMarks(marketState.activeSymbol),
+    };
+  }
+
+  async stop(): Promise<void> {
+    this.market.stop();
+    this.whale.stop();
+    await this.edgeStats.close();
+    await this.trackers.close();
+    this.execution.close();
+    this.journal.close();
+    this.agents.close();
+    this.metaDb.close();
+  }
+}
+
+export function resolveDefaultKernelConfig(): KernelConfig {
+  const rootDir = resolve(import.meta.dirname, "../../..");
+  const dataDir = process.env.LUXALGO_AI_DATA_DIR
+    ? resolve(rootDir, process.env.LUXALGO_AI_DATA_DIR)
+    : join(rootDir, "data");
+  const defaultFeedMode: FeedMode =
+    process.env.DEFAULT_FEED_MODE === "synthetic-us"
+      ? "synthetic-us"
+      : process.env.DEFAULT_FEED_MODE === "tradingview"
+        ? "tradingview"
+        : "crypto-live";
+  const defaultSymbol =
+    process.env.DEFAULT_SYMBOL ??
+    (defaultFeedMode === "crypto-live" ? "BTCUSDT" : defaultFeedMode === "tradingview" ? "NASDAQ:NVDA" : "NVDA");
+  const defaultTimeframe = (process.env.DEFAULT_TIMEFRAME as Timeframe | undefined) ?? "1m";
+  const startingEquity = Number(process.env.SIM_STARTING_EQUITY ?? 100_000) || 100_000;
+
+  return {
+    rootDir,
+    dataDir,
+    strategiesDir: join(rootDir, "strategies"),
+    defaultFeedMode,
+    defaultSymbol,
+    defaultTimeframe,
+    startingEquity,
+  };
+}

@@ -1,0 +1,8 @@
+packages:
+  - "packages/*"
+  - "packages/engines/*"
+  - "apps/*"
+
+allowBuilds:
+  esbuild: true
+  protobufjs: true

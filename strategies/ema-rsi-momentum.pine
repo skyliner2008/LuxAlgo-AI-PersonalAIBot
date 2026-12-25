@@ -1,0 +1,26 @@
+//@version=6
+strategy("EMA + RSI Momentum Agent", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+fastLen = input.int(9, "Fast EMA", minval=2)
+slowLen = input.int(21, "Slow EMA", minval=5)
+rsiLen  = input.int(14, "RSI Length", minval=2)
+rsiOB   = input.int(70, "RSI Overbought", minval=50, maxval=95)
+rsiOS   = input.int(30, "RSI Oversold", minval=5, maxval=50)
+
+fastEma = ta.ema(close, fastLen)
+slowEma = ta.ema(close, slowLen)
+rsiVal  = ta.rsi(close, rsiLen)
+
+plot(fastEma, "Fast EMA", color=color.new(#22c55e, 0), linewidth=2)
+plot(slowEma, "Slow EMA", color=color.new(#f59e0b, 0), linewidth=2)
+
+longCond  = ta.crossover(fastEma, slowEma) and rsiVal < rsiOB
+shortCond = ta.crossunder(fastEma, slowEma) and rsiVal > rsiOS
+
+if longCond
+    strategy.entry("Long", strategy.long)
+    alert("BUY " + syminfo.ticker + " | EMA(" + str.tostring(fastLen) + "/" + str.tostring(slowLen) + ") cross UP, RSI=" + str.tostring(math.round(rsiVal, 1)), alert.freq_once_per_bar_close)
+
+if shortCond
+    strategy.entry("Short", strategy.short)
+    alert("SELL " + syminfo.ticker + " | EMA(" + str.tostring(fastLen) + "/" + str.tostring(slowLen) + ") cross DOWN, RSI=" + str.tostring(math.round(rsiVal, 1)), alert.freq_once_per_bar_close)

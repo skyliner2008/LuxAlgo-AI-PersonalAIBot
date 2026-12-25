@@ -1,0 +1,1013 @@
+import { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  BookOpen,
+  CheckCircle2,
+  Copy,
+  Download,
+  Eye,
+  FlaskConical,
+  KeyRound,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Shield,
+  ShieldCheck,
+  ShieldOff,
+  Trash2,
+  Upload,
+  Webhook,
+  XCircle,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type { ChaosSuiteReportView, ExecutionVenueId, ExecutionVenueView, GlobalAppState } from "../types";
+import { BrokerConnectPanel } from "./BrokerConnectPanel";
+
+interface ExecutionTabProps {
+  state: GlobalAppState;
+  onRefresh: () => Promise<void>;
+  onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
+}
+
+export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
+  const { t } = useI18n();
+  const g = state.execution.guardrails;
+  const [maxOrdersPerDay, setMaxOrdersPerDay] = useState(String(g.maxOrdersPerDay ?? 100));
+  const [maxDailyLoss, setMaxDailyLoss] = useState(String(g.maxDailyLoss ?? 5000));
+  const [maxPosNotional, setMaxPosNotional] = useState(String(g.maxPositionSize?.notional ?? 50000));
+  const [dedupeWindowSec, setDedupeWindowSec] = useState(String(g.dedupeWindowSec ?? 5));
+  const [cooldownSec, setCooldownSec] = useState(String(g.cooldownSec ?? 0));
+  const [resetEquity, setResetEquity] = useState(String(state.execution.startingEquity));
+
+  // Broker Graduation config drawer state
+  const [configVenue, setConfigVenue] = useState<"alpaca" | "binance-testnet" | "tradier-sandbox" | null>(null);
+  const [venueKey, setVenueKey] = useState("");
+  const [venueSecret, setVenueSecret] = useState("");
+  const [venueAccountId, setVenueAccountId] = useState("");
+  const [liveAck, setLiveAck] = useState("");
+  const [venueBusy, setVenueBusy] = useState(false);
+
+  // Watch-Only 22-Broker Connect Modal
+  const [watchModalOpen, setWatchModalOpen] = useState(false);
+  const [watchPreselect, setWatchPreselect] = useState<string | null>(null);
+  const [watchSyncing, setWatchSyncing] = useState(false);
+
+  // Hardening: Chaos Suite + Backup/Restore + TradingView Webhook test
+  const [chaosRunning, setChaosRunning] = useState(false);
+  const [chaosReport, setChaosReport] = useState<ChaosSuiteReportView | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [tvWebhookBusy, setTvWebhookBusy] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const tvWebhookUrl = `${window.location.origin}/api/webhooks/tradingview`;
+  const tvSamplePayload = JSON.stringify(
+    {
+      action: "{{strategy.order.action}}",
+      symbol: "{{ticker}}",
+      notional: 2500,
+      price: "{{close}}",
+      comment: "TradingView Alert",
+    },
+    null,
+    2,
+  );
+
+  const isPaused = state.execution.status.pausedEndpoints.length > 0;
+  const killOn = state.execution.status.killSwitch.on;
+  const activeVenueId: ExecutionVenueId = state.execution.activeVenueId ?? "simulator";
+  const venues: ExecutionVenueView[] = state.execution.venues ?? [];
+  const watchAccounts = state.execution.watchAccounts ?? [];
+  const liveAckRequired =
+    configVenue === "alpaca" && venueKey.trim().length > 0 && !venueKey.trim().startsWith("PK");
+  const expectedAck =
+    state.execution.liveAcknowledgementSentence ?? "I understand this places real orders with real money";
+
+  const handleSaveGuardrails = async () => {
+    await api.updateGuardrails({
+      maxOrdersPerDay: Number(maxOrdersPerDay),
+      maxDailyLoss: Number(maxDailyLoss),
+      maxPositionNotional: Number(maxPosNotional),
+      dedupeWindowSec: Number(dedupeWindowSec),
+      cooldownSec: Number(cooldownSec),
+    });
+    onToast("ok", "Updated trade-relay 9 Safety Guardrails (persisted in SQLite)");
+    await onRefresh();
+  };
+
+  const openVenueConfig = (id: "alpaca" | "binance-testnet" | "tradier-sandbox") => {
+    setConfigVenue(id);
+    setVenueKey("");
+    setVenueSecret("");
+    setVenueAccountId("");
+    setLiveAck("");
+  };
+
+  const handleSaveVenue = async (activate: boolean) => {
+    if (!configVenue) return;
+    setVenueBusy(true);
+    try {
+      const credentials: Record<string, string> =
+        configVenue === "tradier-sandbox"
+          ? { accessToken: venueKey.trim(), ...(venueAccountId.trim() ? { accountId: venueAccountId.trim() } : {}) }
+          : { apiKey: venueKey.trim(), apiSecret: venueSecret.trim() };
+
+      const res = await api.configureExecutionVenue({
+        venueId: configVenue,
+        credentials,
+        ...(liveAck.trim() ? { acknowledgeLiveTrading: liveAck.trim() } : {}),
+        activate,
+      });
+      if (!res.ok) {
+        onToast("err", res.error ?? "Failed to configure broker venue");
+        return;
+      }
+      onToast(
+        "ok",
+        activate
+          ? `Graduated active execution to ${configVenue} (all 9 guardrails remain active)`
+          : `Saved encrypted credentials for ${configVenue}`,
+      );
+      setConfigVenue(null);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setVenueBusy(false);
+    }
+  };
+
+  const handleSwitchVenue = async (venueId: ExecutionVenueId) => {
+    setVenueBusy(true);
+    try {
+      const res = await api.setActiveExecutionVenue(venueId);
+      if (!res.ok) {
+        onToast("err", res.error ?? "Failed to switch execution venue");
+        return;
+      }
+      onToast("ok", `Active execution venue switched to ${venueId}`);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setVenueBusy(false);
+    }
+  };
+
+  const handleTestVenue = async (venueId: ExecutionVenueId) => {
+    setVenueBusy(true);
+    try {
+      const res = await api.testExecutionVenue(venueId);
+      if (res.ok) {
+        onToast(
+          "ok",
+          `${venueId} (${res.environment}) reachable in ${res.latencyMs}ms${
+            res.equity ? ` • Equity $${res.equity.equity.toLocaleString()} ${res.equity.currency}` : ""
+          }`,
+        );
+      } else {
+        onToast("err", `${venueId} test failed: ${res.error ?? "unknown error"}`);
+      }
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setVenueBusy(false);
+    }
+  };
+
+  const handleRunChaos = async () => {
+    setChaosRunning(true);
+    try {
+      const report = await api.runChaosTests();
+      setChaosReport(report);
+      onToast(
+        report.ok ? "ok" : "err",
+        `Safety & Chaos Suite: ${report.passedCount}/${report.totalCount} passed in ${report.totalDurationMs}ms`,
+      );
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setChaosRunning(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setBackupBusy(true);
+    try {
+      const res = await api.exportWorkspaceBackup();
+      const json = JSON.stringify(res.backup, null, 2);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `luxalgo-ai-backup-${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onToast("ok", "Exported workspace backup JSON (all API keys & secrets redacted)");
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreFile = async (file: File) => {
+    setBackupBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await api.restoreWorkspaceBackup(parsed, false);
+      if (!res.ok) {
+        onToast("err", res.error ?? "Backup restore failed");
+        return;
+      }
+      const s = res.summary;
+      onToast(
+        "ok",
+        `Restored backup: ${s?.restoredStrategies ?? 0} strategies, ${s?.restoredExecutions ?? 0} fills, ${s?.restoredMemory ?? 0} memory notes`,
+      );
+      await onRefresh();
+    } catch (e) {
+      onToast("err", `Invalid backup JSON: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBackupBusy(false);
+      if (restoreInputRef.current) restoreInputRef.current.value = "";
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-5">
+      <div className="mx-auto max-w-7xl space-y-5">
+        {/* Top Summary Row */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Active Execution Venue Card */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                {activeVenueId === "simulator" ? t("exec.simTitle") : `${t("exec.activeBroker")} ${activeVenueId}`}
+              </h3>
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-[10px] uppercase ${
+                  state.execution.activeEnvironment === "live"
+                    ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
+                    : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {state.execution.activeEnvironment ?? "simulated"} • SQLite WAL
+              </span>
+            </div>
+            {state.execution.brokerError && (
+              <div className="mt-2 rounded border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-300">
+                Broker notice: {state.execution.brokerError}
+              </div>
+            )}
+            <div className="mt-3 grid grid-cols-2 gap-3 font-mono text-xs tabular-nums">
+              <div>
+                <div className="text-[10px] text-slate-400">{t("exec.equityLabel")} ({state.execution.equity.currency})</div>
+                <div className="text-lg font-bold text-slate-100">${state.execution.equity.equity.toLocaleString()}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">{t("exec.availableCash")}</div>
+                <div className="text-lg font-bold text-cyan-300">${state.execution.equity.cash.toLocaleString()}</div>
+              </div>
+            </div>
+            {activeVenueId === "simulator" ? (
+              <div className="mt-3 flex items-center gap-2">
+                <input
+                  type="number"
+                  value={resetEquity}
+                  onChange={(e) => setResetEquity(e.target.value)}
+                  className="w-32 rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-slate-100"
+                />
+                <button
+                  onClick={async () => {
+                    await api.resetSimulator(Number(resetEquity) || 100000, false);
+                    onToast("warn", `Simulator reset to $${Number(resetEquity || 100000).toLocaleString()}`);
+                    await onRefresh();
+                  }}
+                  className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  <RotateCcw className="h-3 w-3" /> {t("exec.resetFunds")}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  disabled={venueBusy}
+                  onClick={() => void handleSwitchVenue("simulator")}
+                  className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  <RotateCcw className="h-3 w-3" /> {t("exec.returnSim")}
+                </button>
+                <button
+                  disabled={venueBusy}
+                  onClick={() => void handleTestVenue(activeVenueId)}
+                  className="flex items-center gap-1 rounded bg-cyan-500/20 px-2.5 py-1 text-xs text-cyan-300 hover:bg-cyan-500/30"
+                >
+                  {t("exec.pingBroker")}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Safety Controls Card */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <h3 className="text-sm font-semibold text-slate-100">{t("exec.killCardTitle")}</h3>
+            <p className="mt-1 text-xs text-slate-400">{t("exec.killCardDesc")}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                onClick={async () => {
+                  await api.setKillSwitch(!killOn, killOn ? "Manual resume" : "Manual kill from Execution panel");
+                  onToast(killOn ? "ok" : "err", killOn ? "Kill Switch DISARMED" : "MASTER KILL SWITCH ARMED");
+                  await onRefresh();
+                }}
+                className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold ${
+                  killOn
+                    ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                    : "bg-rose-600 text-white hover:bg-rose-500"
+                }`}
+              >
+                {killOn ? <Shield className="h-3.5 w-3.5" /> : <ShieldOff className="h-3.5 w-3.5" />}
+                {killOn ? t("exec.disarmKill") : t("exec.armKill")}
+              </button>
+              <button
+                onClick={async () => {
+                  await api.setPaused(!isPaused);
+                  onToast("warn", isPaused ? "Endpoint resumed" : "Endpoint paused");
+                  await onRefresh();
+                }}
+                className="flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                {isPaused ? <PlayCircle className="h-3.5 w-3.5 text-emerald-400" /> : <PauseCircle className="h-3.5 w-3.5 text-amber-400" />}
+                {isPaused ? t("exec.resumeEndpoint") : t("exec.pauseEndpoint")}
+              </button>
+            </div>
+          </div>
+
+          {/* Guardrails Editor */}
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">{t("exec.guardrailsTitle")}</h3>
+              <button
+                onClick={() => void handleSaveGuardrails()}
+                className="rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30"
+              >
+                {t("exec.saveRails")}
+              </button>
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px]">
+              <label className="text-slate-400">
+                {t("exec.maxOrdersDay")}
+                <input
+                  type="number"
+                  value={maxOrdersPerDay}
+                  onChange={(e) => setMaxOrdersPerDay(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-slate-100"
+                />
+              </label>
+              <label className="text-slate-400">
+                {t("exec.maxDailyLoss")}
+                <input
+                  type="number"
+                  value={maxDailyLoss}
+                  onChange={(e) => setMaxDailyLoss(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-slate-100"
+                />
+              </label>
+              <label className="text-slate-400">
+                {t("exec.maxPosNotional")}
+                <input
+                  type="number"
+                  value={maxPosNotional}
+                  onChange={(e) => setMaxPosNotional(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-slate-100"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="text-slate-400">
+                  {t("exec.dedupe")}
+                  <input
+                    type="number"
+                    value={dedupeWindowSec}
+                    onChange={(e) => setDedupeWindowSec(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-1.5 py-1 font-mono text-slate-100"
+                  />
+                </label>
+                <label className="text-slate-400">
+                  {t("exec.cooldown")}
+                  <input
+                    type="number"
+                    value={cooldownSec}
+                    onChange={(e) => setCooldownSec(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-1.5 py-1 font-mono text-slate-100"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Milestone 4: Broker Graduation (Execution Venues) */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <ArrowUpRight className="h-4 w-4 text-emerald-400" />
+                {t("exec.graduationTitle")}
+              </h3>
+              <p className="text-xs text-slate-400">{t("exec.graduationDesc")}</p>
+            </div>
+            <span className="rounded bg-slate-800 px-2.5 py-1 font-mono text-[10px] text-slate-300">
+              AES-256-GCM Local Vault
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+            {venues.map((v) => (
+              <div
+                key={v.id}
+                className={`flex flex-col justify-between rounded-lg border p-3 ${
+                  v.active
+                    ? "border-emerald-500/60 bg-emerald-950/20"
+                    : "border-slate-800 bg-[#090c13]"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold text-slate-100">{v.label}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                        v.active
+                          ? "bg-emerald-500/25 text-emerald-300"
+                          : v.configured
+                            ? "bg-cyan-500/20 text-cyan-300"
+                            : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {v.active ? "ACTIVE" : v.configured ? v.environment : "UNCONFIGURED"}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 font-mono text-[10px] text-slate-400">
+                    Orders: {v.capabilities.orderTypes.join(", ")}
+                    {v.capabilities.brackets ? " • OCO" : ""}
+                    {v.capabilities.fractional ? " • Fractional" : ""}
+                  </div>
+                  {Object.keys(v.maskedCredentials).length > 0 && (
+                    <div className="mt-1.5 font-mono text-[10px] text-cyan-300">
+                      Key: {Object.values(v.maskedCredentials)[0]}
+                    </div>
+                  )}
+                  {v.lastError && (
+                    <div className="mt-1.5 truncate text-[10px] text-rose-400" title={v.lastError}>
+                      Err: {v.lastError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {v.id === "simulator" ? (
+                    <button
+                      disabled={v.active || venueBusy}
+                      onClick={() => void handleSwitchVenue("simulator")}
+                      className="rounded bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+                    >
+                      {v.active ? t("exec.runningActive") : t("exec.switchSim")}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        disabled={venueBusy}
+                        onClick={() => openVenueConfig(v.id as "alpaca" | "binance-testnet" | "tradier-sandbox")}
+                        className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                      >
+                        <KeyRound className="h-3 w-3" /> {v.configured ? t("exec.editKeys") : t("exec.configure")}
+                      </button>
+                      {v.configured && !v.active && (
+                        <button
+                          disabled={venueBusy}
+                          onClick={() => void handleSwitchVenue(v.id)}
+                          className="rounded bg-cyan-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-cyan-400"
+                        >
+                          {t("exec.activate")}
+                        </button>
+                      )}
+                      {v.configured && (
+                        <>
+                          <button
+                            disabled={venueBusy}
+                            onClick={() => void handleTestVenue(v.id)}
+                            className="rounded bg-slate-800 px-2 py-1 text-[11px] text-cyan-300 hover:bg-slate-700"
+                          >
+                            {t("exec.test")}
+                          </button>
+                          <button
+                            disabled={venueBusy}
+                            onClick={async () => {
+                              await api.removeExecutionVenue(v.id as "alpaca" | "binance-testnet" | "tradier-sandbox");
+                              onToast("warn", `Removed credentials for ${v.id}`);
+                              await onRefresh();
+                            }}
+                            className="rounded bg-slate-800 px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-950/60"
+                            title="Remove credentials"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Inline Venue Configuration Form */}
+          {configVenue && (
+            <div className="mt-4 rounded-lg border border-cyan-500/40 bg-[#080c14] p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="text-xs font-bold text-cyan-300">
+                  {t("exec.configVenueHeading")} {configVenue}
+                </div>
+                <button
+                  onClick={() => setConfigVenue(null)}
+                  className="text-xs text-slate-400 hover:text-slate-200"
+                >
+                  {t("exec.close")}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {configVenue === "tradier-sandbox" ? (
+                  <>
+                    <label className="text-xs text-slate-300">
+                      Tradier Sandbox Access Token
+                      <input
+                        type="password"
+                        value={venueKey}
+                        onChange={(e) => setVenueKey(e.target.value)}
+                        placeholder="Sandbox token from developer.tradier.com"
+                        className="mt-1 w-full rounded border border-slate-700 bg-[#0d121c] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </label>
+                    <label className="text-xs text-slate-300">
+                      Sandbox Account ID (optional)
+                      <input
+                        value={venueAccountId}
+                        onChange={(e) => setVenueAccountId(e.target.value)}
+                        placeholder="Auto-detected if omitted"
+                        className="mt-1 w-full rounded border border-slate-700 bg-[#0d121c] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="text-xs text-slate-300">
+                      {configVenue === "alpaca" ? "Alpaca API Key ID (PK... = Paper, AK... = Live)" : "Binance Spot Testnet API Key"}
+                      <input
+                        value={venueKey}
+                        onChange={(e) => setVenueKey(e.target.value)}
+                        placeholder={configVenue === "alpaca" ? "PK..." : "From testnet.binance.vision"}
+                        className="mt-1 w-full rounded border border-slate-700 bg-[#0d121c] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </label>
+                    <label className="text-xs text-slate-300">
+                      {configVenue === "alpaca" ? "Alpaca API Secret Key" : "Binance Spot Testnet Secret Key"}
+                      <input
+                        type="password"
+                        value={venueSecret}
+                        onChange={(e) => setVenueSecret(e.target.value)}
+                        placeholder="Secret key (stored encrypted locally)"
+                        className="mt-1 w-full rounded border border-slate-700 bg-[#0d121c] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+
+              {liveAckRequired && (
+                <div className="mt-3 rounded-lg border border-rose-500/50 bg-rose-950/25 p-3">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-300">
+                    <AlertTriangle className="h-4 w-4" /> {t("exec.liveWarningTitle")}
+                  </div>
+                  <p className="mt-1 text-[11px] text-rose-200/80">
+                    {t("exec.liveWarningDesc")}{" "}
+                    <code className="rounded bg-black/50 px-1.5 py-0.5 text-rose-200">{expectedAck}</code>
+                  </p>
+                  <input
+                    value={liveAck}
+                    onChange={(e) => setLiveAck(e.target.value)}
+                    placeholder={expectedAck}
+                    className="mt-2 w-full rounded border border-rose-500/40 bg-[#090c13] px-2.5 py-1.5 font-mono text-xs text-rose-100"
+                  />
+                </div>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  disabled={venueBusy || !venueKey.trim()}
+                  onClick={() => void handleSaveVenue(false)}
+                  className="rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                >
+                  {t("exec.saveOnly")}
+                </button>
+                <button
+                  disabled={venueBusy || !venueKey.trim()}
+                  onClick={() => void handleSaveVenue(true)}
+                  className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                >
+                  {t("exec.saveActivate")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Milestone 4: System Hardening, Workspace Backup/Restore & Chaos Suite */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <ShieldCheck className="h-4 w-4 text-cyan-400" />
+                {t("exec.hardeningTitle")}
+              </h3>
+              <p className="text-xs text-slate-400">{t("exec.hardeningDesc")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                disabled={chaosRunning}
+                onClick={() => void handleRunChaos()}
+                className="inline-flex items-center gap-1.5 rounded bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                {chaosRunning ? t("exec.runningChaos") : t("exec.runChaos")}
+              </button>
+              <button
+                disabled={backupBusy}
+                onClick={() => void handleExportBackup()}
+                className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" /> {t("exec.exportBackup")}
+              </button>
+              <button
+                disabled={backupBusy}
+                onClick={() => restoreInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" /> {t("exec.importRestore")}
+              </button>
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleRestoreFile(file);
+                }}
+              />
+            </div>
+          </div>
+
+          {chaosReport && (
+            <div className="mt-4 space-y-2 rounded-lg border border-slate-800 bg-[#080c14] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+                <span className={chaosReport.ok ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                  {chaosReport.ok ? t("exec.allVerified") : t("exec.regression")} —{" "}
+                  {chaosReport.passedCount}/{chaosReport.totalCount} PASS
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Isolated SQLite Sandbox • {chaosReport.totalDurationMs}ms
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {chaosReport.checks.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`rounded border px-3 py-2 text-xs ${
+                      c.passed
+                        ? "border-emerald-500/25 bg-emerald-950/15"
+                        : "border-rose-500/40 bg-rose-950/25"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
+                        {c.passed ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                        )}
+                        {c.name}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{c.durationMs}ms</span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">{c.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Milestone 4: 22-Broker Watch-Only Portfolio Hub (@luxalgo/broker-sdk) */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <Eye className="h-4 w-4 text-cyan-400" />
+                {t("exec.watchTitle")} — {state.execution.brokers.length})
+              </h3>
+              <p className="text-xs text-slate-400">{t("exec.watchDesc")}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              {watchAccounts.length > 0 && (
+                <button
+                  disabled={watchSyncing}
+                  onClick={async () => {
+                    setWatchSyncing(true);
+                    try {
+                      const r = await api.syncAllWatchAccounts();
+                      onToast("ok", `Synced ${r.synced} watch account(s) (${r.failures.length} failure(s))`);
+                      await onRefresh();
+                    } finally {
+                      setWatchSyncing(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${watchSyncing ? "animate-spin" : ""}`} /> {t("exec.syncAll")}
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setWatchPreselect(null);
+                  setWatchModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/40 hover:bg-cyan-500/30"
+              >
+                <Plus className="h-3.5 w-3.5" /> {t("exec.connectWatch")}
+              </button>
+            </div>
+          </div>
+
+          {watchAccounts.length > 0 && (
+            <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              {watchAccounts.map((wa) => (
+                <div key={wa.id} className="rounded-lg border border-cyan-500/30 bg-[#090c13] p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-100">{wa.label}</span>
+                      <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                        {wa.displayName} • READ-ONLY
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={async () => {
+                          const r = await api.syncWatchAccount(wa.id);
+                          onToast(r.ok ? "ok" : "err", r.ok ? `Synced ${wa.label}` : (r.error ?? "Sync failed"));
+                          await onRefresh();
+                        }}
+                        className="rounded bg-slate-800 px-2 py-1 text-[10px] text-slate-200 hover:bg-slate-700"
+                      >
+                        Sync
+                      </button>
+                      {wa.tradesCount > 0 && (
+                        <button
+                          onClick={async () => {
+                            const r = await api.importWatchFillsToJournal(wa.id);
+                            onToast("ok", `Imported ${r.inserted}/${r.totalFills} watch fills into Journal`);
+                            await onRefresh();
+                          }}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-1 text-[10px] text-emerald-300 hover:bg-emerald-500/30"
+                        >
+                          <BookOpen className="h-3 w-3" /> To Journal
+                        </button>
+                      )}
+                      <button
+                        onClick={async () => {
+                          await api.removeWatchAccount(wa.id);
+                          onToast("warn", `Removed watch account ${wa.label}`);
+                          await onRefresh();
+                        }}
+                        className="rounded bg-slate-800 p-1 text-rose-400 hover:bg-rose-950/60"
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums text-slate-300">
+                    <span>
+                      Equity:{" "}
+                      <strong className="text-slate-100">
+                        {wa.totalEquity !== null ? `$${wa.totalEquity.toLocaleString()} ${wa.currency ?? ""}` : "Not synced"}
+                      </strong>
+                    </span>
+                    <span>Positions: {wa.positionsCount}</span>
+                    <span>Fills: {wa.tradesCount}</span>
+                  </div>
+                  {wa.lastError && <div className="mt-1 text-[10px] text-amber-400">{wa.lastError}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Clickable 22-Broker Catalog */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            {state.execution.brokers.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => {
+                  setWatchPreselect(b.id);
+                  setWatchModalOpen(true);
+                }}
+                className="rounded border border-slate-800/90 bg-[#0a0e16] p-2.5 text-left transition hover:border-cyan-500/50 hover:bg-cyan-950/15"
+              >
+                <div className="truncate text-xs font-medium text-slate-200">{b.displayName || b.id}</div>
+                <div
+                  className={`mt-1 font-mono text-[10px] ${
+                    b.executionSupported ? "text-cyan-400" : "text-slate-500"
+                  }`}
+                >
+                  {b.executionSupported ? "EXEC + WATCH" : "WATCH-ONLY"}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* TradingView Alert Webhook Receiver */}
+        <div className="rounded-lg border border-sky-500/30 bg-[#0d121c] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <Webhook className="h-4 w-4 text-sky-400" />
+                {t("tv.webhookTitle")}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-400">{t("tv.webhookDesc")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(tvWebhookUrl);
+                  onToast("ok", `Copied ${tvWebhookUrl}`);
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Copy className="h-3 w-3" /> {t("tv.copyUrl")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(tvSamplePayload);
+                  onToast("ok", "Copied TradingView Alert JSON template");
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Copy className="h-3 w-3" /> {t("tv.copyJson")}
+              </button>
+              <button
+                type="button"
+                disabled={tvWebhookBusy}
+                onClick={async () => {
+                  setTvWebhookBusy(true);
+                  try {
+                    const testPayload = JSON.stringify({
+                      action: "buy",
+                      symbol: state.market.activeSymbol,
+                      notional: 1000,
+                      price: state.market.bars[state.market.bars.length - 1]?.close ?? 100,
+                      signalId: `tv-test-${Date.now()}`,
+                      comment: "TradingView Webhook Test",
+                    });
+                    const res = await api.sendTradingViewWebhook(testPayload);
+                    onToast(
+                      res.ok ? "ok" : "warn",
+                      `TradingView Webhook -> ${res.signalRecord?.status ?? "processed"} (${res.signalRecord?.signal?.symbol ?? state.market.activeSymbol})`,
+                    );
+                    await onRefresh();
+                  } catch (e) {
+                    onToast("err", e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setTvWebhookBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              >
+                <Send className="h-3 w-3" /> {t("tv.testWebhook")}
+              </button>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="rounded border border-slate-800 bg-[#080b12] px-3 py-2 font-mono text-[11px] text-sky-300">
+              POST {tvWebhookUrl}
+            </div>
+            <div className="truncate rounded border border-slate-800 bg-[#080b12] px-3 py-2 font-mono text-[11px] text-slate-400">
+              {`{"action":"{{strategy.order.action}}","symbol":"{{ticker}}","notional":2500,"price":"{{close}}"}`}
+            </div>
+          </div>
+        </div>
+
+        {/* Flight Recorder Signal Stories */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                {t("exec.flightTitle")} ({state.execution.signals.length})
+              </h3>
+              <p className="text-xs text-slate-400">{t("exec.flightDesc")}</p>
+            </div>
+            <button
+              onClick={() => void onRefresh()}
+              className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+            >
+              <RefreshCw className="h-3 w-3" /> {t("intel.refresh")}
+            </button>
+          </div>
+
+          {state.execution.signals.length === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+              {t("exec.noSignals")}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {state.execution.signals.map((sig) => (
+                <div key={sig.id} className="rounded border border-slate-800/80 bg-[#090c13] p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-mono">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          sig.status === "executed"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : sig.status === "rejected"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {sig.status}
+                      </span>
+                      <span className="font-semibold text-slate-100">
+                        {sig.signal?.action?.toUpperCase()} {sig.signal?.symbol}
+                      </span>
+                      <span className="text-slate-400">{sig.sourceIp ?? "terminal"}</span>
+                      <span className="text-slate-500">{new Date(sig.receivedAt).toLocaleTimeString()}</span>
+                      {sig.latencyMs !== undefined && <span className="text-slate-500">{sig.latencyMs}ms</span>}
+                    </div>
+                    <button
+                      onClick={async () => {
+                        const r = await api.replaySignal(sig.id);
+                        onToast("ok", `Replayed signal -> ${r.record.status}`);
+                        await onRefresh();
+                      }}
+                      className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-700"
+                    >
+                      {t("exec.replay")}
+                    </button>
+                  </div>
+
+                  {sig.decisions && sig.decisions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {sig.decisions.map((d, idx) => (
+                        <span
+                          key={idx}
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                            d.outcome === "reject"
+                              ? "bg-rose-950/70 text-rose-300 ring-1 ring-rose-500/40"
+                              : "bg-emerald-950/60 text-emerald-300 ring-1 ring-emerald-500/20"
+                          }`}
+                        >
+                          {d.outcome === "reject" ? <XCircle className="h-2.5 w-2.5" /> : <CheckCircle2 className="h-2.5 w-2.5" />}
+                          {d.rule}
+                          {d.outcome === "reject" && d.reason ? `: ${d.reason}` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {watchModalOpen && (
+        <BrokerConnectPanel
+          brokers={state.execution.brokers}
+          initialBrokerId={watchPreselect}
+          onClose={() => setWatchModalOpen(false)}
+          onConnected={onRefresh}
+          onToast={onToast}
+        />
+      )}
+    </div>
+  );
+}

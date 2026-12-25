@@ -1,0 +1,590 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Award,
+  BookOpen,
+  Bot,
+  CandlestickChart,
+  Globe,
+  Radar,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
+  Sliders,
+  Sparkles,
+  Zap,
+} from "lucide-react";
+import type { AutonomyMode, FeedMode, PriceTick, TerminalWsEvent, Timeframe } from "@luxalgo-ai/shared";
+import { api } from "./api";
+import { AgentsTab } from "./components/AgentsTab";
+import { AiCommandDrawer } from "./components/AiCommandDrawer";
+import { ExecutionTab } from "./components/ExecutionTab";
+import { IntelligenceTab } from "./components/IntelligenceTab";
+import { JournalTab } from "./components/JournalTab";
+import { RiskTab } from "./components/RiskTab";
+import { TerminalTab } from "./components/TerminalTab";
+import { TradingViewSearchModal } from "./components/TradingViewSearchModal";
+import { useI18n } from "./i18n";
+import type { GlobalAppState, WorkspaceTab } from "./types";
+
+interface ToastItem {
+  id: string;
+  kind: "ok" | "warn" | "err";
+  msg: string;
+}
+
+export function App() {
+  const { lang, setLang, t } = useI18n();
+  const [state, setState] = useState<GlobalAppState | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [tvSearchOpen, setTvSearchOpen] = useState(false);
+  const [latestTick, setLatestTick] = useState<PriceTick | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pushToast = useCallback((kind: "ok" | "warn" | "err", msg: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, kind, msg }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const refreshState = useCallback(async () => {
+    try {
+      const data = await api.getState();
+      setState(data);
+      setBootError(null);
+    } catch (e) {
+      setBootError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimerRef.current) return;
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshState();
+    }, 250);
+  }, [refreshState]);
+
+  useEffect(() => {
+    void refreshState();
+  }, [refreshState]);
+
+  // Unified Real-Time WebSocket (/ws)
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!disposed) reconnectTimer = setTimeout(connect, 2000);
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as TerminalWsEvent;
+          if (msg.type === "tick") {
+            const tick = msg.payload as PriceTick;
+            setLatestTick(tick);
+          } else if (
+            msg.type === "fill" ||
+            msg.type === "execution_update" ||
+            msg.type === "journal_update" ||
+            msg.type === "kill_switch" ||
+            msg.type === "decision_mark" ||
+            msg.type === "mode_changed"
+          ) {
+            scheduleRefresh();
+          } else if (msg.type === "risk_update") {
+            setState((prev) =>
+              prev ? { ...prev, risk: { ...prev.risk, hud: msg.payload as GlobalAppState["risk"]["hud"] } } : prev,
+            );
+          } else if (msg.type === "pine_signal") {
+            const sig = msg.payload as { action: string; symbol: string; message: string };
+            pushToast("ok", `PineTS Signal: ${sig.action.toUpperCase()} ${sig.symbol}`);
+            scheduleRefresh();
+          } else if (msg.type === "live_status") {
+            setState((prev) =>
+              prev && prev.agents
+                ? {
+                    ...prev,
+                    agents: {
+                      ...prev.agents,
+                      liveStatus: msg.payload as import("./types").LiveSessionStatusView,
+                    },
+                  }
+                : prev,
+            );
+          } else if (msg.type === "live_insight") {
+            const insight = msg.payload as import("./types").LiveInsightView;
+            setState((prev) =>
+              prev && prev.agents
+                ? {
+                    ...prev,
+                    agents: {
+                      ...prev.agents,
+                      liveInsights: [insight, ...(prev.agents.liveInsights ?? []).slice(0, 19)],
+                    },
+                  }
+                : prev,
+            );
+          }
+        } catch {
+          // ignore malformed event
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [scheduleRefresh, pushToast]);
+
+  const handleSelectMarket = async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
+    try {
+      const res = await api.selectMarket(next);
+      setLatestTick(null);
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              market: {
+                ...prev.market,
+                feedMode: res.feedMode as FeedMode,
+                activeSymbol: res.activeSymbol,
+                activeTimeframe: res.activeTimeframe as Timeframe,
+                source: res.source,
+                bars: res.bars,
+              },
+              pine: { ...prev.pine, lastResult: res.pineResult },
+              decisionMarks: res.decisionMarks,
+            }
+          : prev,
+      );
+      pushToast("ok", `Switched to ${res.activeSymbol} (${res.source})`);
+    } catch (e) {
+      pushToast("err", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  if (bootError && !state) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[#090b10] p-6 text-slate-200">
+        <div className="max-w-md rounded-lg border border-rose-500/40 bg-rose-950/20 p-5 text-center">
+          <div className="text-sm font-semibold text-rose-300">Failed to connect to LuxAlgo-AI Kernel</div>
+          <div className="mt-1 font-mono text-xs text-slate-400">{bootError}</div>
+          <button
+            onClick={() => void refreshState()}
+            className="mt-4 rounded bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+          >
+            {t("boot.retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!state) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[#090b10] font-mono text-xs text-slate-400">
+        {t("boot.loading")}
+      </div>
+    );
+  }
+
+  const activeSymbol = state.market.activeSymbol;
+  const activePrice =
+    (latestTick?.symbol === activeSymbol ? latestTick.price : undefined) ??
+    state.market.bars[state.market.bars.length - 1]?.close ??
+    0;
+  const changePct =
+    latestTick?.symbol === activeSymbol
+      ? latestTick.change24hPct
+      : (state.market.ticks.find((t) => t.symbol === activeSymbol)?.change24hPct ?? 0);
+  const killOn = state.execution.status.killSwitch.on;
+  const modeSymbols = state.market.symbols.filter((s) => s.feedMode === state.market.feedMode);
+
+  const navItems: Array<{
+    id: WorkspaceTab;
+    label: string;
+    icon: typeof CandlestickChart;
+    badge?: string | number;
+  }> = [
+    { id: "terminal", label: t("nav.terminal"), icon: CandlestickChart },
+    { id: "intelligence", label: t("nav.intelligence"), icon: Radar },
+    { id: "risk", label: t("nav.risk"), icon: Sliders },
+    {
+      id: "execution",
+      label: t("nav.execution"),
+      icon: ShieldCheck,
+      ...(state.execution.positions.length > 0 ? { badge: state.execution.positions.length } : {}),
+    },
+    {
+      id: "journal",
+      label: t("nav.journal"),
+      icon: BookOpen,
+      ...(state.journal.metrics.totalTrades > 0 ? { badge: state.journal.metrics.totalTrades } : {}),
+    },
+    {
+      id: "agents",
+      label: t("nav.agents"),
+      icon: Bot,
+      ...(state.agents?.toolCount ? { badge: state.agents.toolCount } : {}),
+    },
+  ];
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090b10] text-slate-100">
+      {/* Master Kill Switch Emergency Banner */}
+      {killOn && (
+        <div className="flex items-center justify-between bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4" />
+            <span>
+              {t("kill.banner")} ({state.execution.status.killSwitch.reason ?? "manual"})
+            </span>
+          </div>
+          <button
+            onClick={async () => {
+              await api.setKillSwitch(false, "Resumed from banner");
+              pushToast("ok", "Kill Switch DISARMED");
+              await refreshState();
+            }}
+            className="rounded bg-white/15 px-2.5 py-0.5 text-xs hover:bg-white/25"
+          >
+            {t("kill.disarmResume")}
+          </button>
+        </div>
+      )}
+
+      {/* Global Unified Control Strip */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-slate-800/90 bg-[#0b0f17] px-2.5">
+        {/* Left: Brand + 1-Click Feed Mode Switcher + Symbol Selector */}
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-sm shadow-emerald-500/30">
+              <Zap className="h-4 w-4" />
+            </div>
+            <div className="hidden leading-none whitespace-nowrap xl:block">
+              <div className="text-xs font-bold tracking-tight text-white">LuxAlgo-AI</div>
+              <div className="font-mono text-[9px] text-emerald-400">{t("brand.subtitle")}</div>
+            </div>
+          </div>
+
+          <div className="hidden h-5 w-px bg-slate-800 xl:block" />
+
+          {/* 1-Click Crypto Live <-> TradingView Live <-> Synthetic US Toggle */}
+          <div className="flex shrink-0 rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-[10px]">
+            <button
+              onClick={() => void handleSelectMarket({ feedMode: "crypto-live" })}
+              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
+                state.market.feedMode === "crypto-live"
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {t("feed.cryptoLive")}
+            </button>
+            <button
+              onClick={() => void handleSelectMarket({ feedMode: "tradingview" })}
+              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
+                state.market.feedMode === "tradingview"
+                  ? "bg-sky-500/25 text-sky-300"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {t("feed.tradingview")}
+            </button>
+            <button
+              onClick={() => void handleSelectMarket({ feedMode: "synthetic-us" })}
+              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
+                state.market.feedMode === "synthetic-us"
+                  ? "bg-indigo-500/25 text-indigo-300"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {t("feed.syntheticUs")}
+            </button>
+          </div>
+
+          {/* Symbol Picker + TradingView Global Search Trigger */}
+          <div className="flex min-w-0 items-center gap-1">
+            <select
+              value={activeSymbol}
+              onChange={(e) => void handleSelectMarket({ symbol: e.target.value })}
+              className="max-w-[128px] truncate rounded-md border border-slate-700/90 bg-[#0e131f] px-1.5 py-1 font-mono text-[11px] font-semibold text-slate-100 focus:border-emerald-500 focus:outline-none 2xl:max-w-[165px]"
+            >
+              {modeSymbols.map((s) => (
+                <option key={s.symbol} value={s.symbol}>
+                  {s.symbol} — {s.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setTvSearchOpen(true)}
+              title={t("tv.searchTooltip")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700/90 bg-[#0e131f] text-sky-400 transition hover:border-sky-500/60 hover:bg-sky-950/40"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="hidden items-baseline gap-1.5 font-mono tabular-nums sm:flex">
+            <span className="text-sm font-bold text-white">${activePrice.toFixed(2)}</span>
+            <span className={`text-[11px] font-medium ${changePct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+              {changePct >= 0 ? "+" : ""}
+              {changePct}%
+            </span>
+          </div>
+        </div>
+
+        {/* Center: Live Account, Risk Floor & Edge Score HUD */}
+        <div className="hidden min-w-0 shrink items-center gap-2 font-mono text-[10.5px] tabular-nums xl:flex">
+          <button
+            type="button"
+            onClick={() => setActiveTab("execution")}
+            title={t("hud.venueTooltip")}
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+              state.execution.activeEnvironment === "live"
+                ? "bg-rose-500/25 text-rose-300 ring-1 ring-rose-500/50"
+                : state.execution.activeVenueId && state.execution.activeVenueId !== "simulator"
+                  ? "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40"
+                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+            }`}
+          >
+            {state.execution.activeVenueId === "simulator" || !state.execution.activeVenueId
+              ? "SIM"
+              : `${state.execution.activeVenueId} (${state.execution.activeEnvironment ?? "paper"})`}
+          </button>
+          <div className="whitespace-nowrap">
+            <span className="text-[10px] text-slate-500">{t("hud.equity")} </span>
+            <span className="font-bold text-slate-100">${state.execution.equity.equity.toLocaleString()}</span>
+          </div>
+          <div className="hidden whitespace-nowrap 2xl:block">
+            <span className="text-[10px] text-slate-500">{t("hud.unrealized")} </span>
+            <span className={state.execution.unrealizedPnl >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+              {state.execution.unrealizedPnl >= 0 ? "+" : ""}${state.execution.unrealizedPnl.toFixed(2)}
+            </span>
+          </div>
+          <div className="hidden items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0e131f] px-1.5 py-0.5 text-[10.5px] 2xl:flex">
+            <ShieldCheck className="h-3 w-3 text-cyan-400" />
+            <span className="text-slate-400">{t("hud.dd")}</span>
+            <span className="font-semibold text-cyan-300">${state.risk.hud.dailyHeadroom.toLocaleString()}</span>
+          </div>
+          <div className="hidden items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0e131f] px-1.5 py-0.5 text-[10.5px] 2xl:flex">
+            <Award className="h-3 w-3 text-emerald-400" />
+            <span className="text-slate-400">{t("hud.edge")}</span>
+            <span className="font-semibold text-emerald-300">
+              {state.journal.edgeScore.score !== null ? state.journal.edgeScore.score.toFixed(1) : "—"}
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Autonomy Switch + Language Toggle + WS Pulse + AI + Master Kill Switch */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="hidden shrink-0 items-center gap-0.5 rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-[10px] lg:flex">
+            {(["full-auto", "co-pilot", "paused"] as AutonomyMode[]).map((m) => (
+              <button
+                key={m}
+                onClick={async () => {
+                  await api.setAutonomyMode(m);
+                  pushToast("ok", `${t("ag.mode")} ${t(`autonomy.${m}`)}`);
+                  await refreshState();
+                }}
+                className={`whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] uppercase transition ${
+                  state.app.autonomyMode === m
+                    ? m === "full-auto"
+                      ? "bg-emerald-500/25 font-bold text-emerald-300"
+                      : m === "co-pilot"
+                        ? "bg-cyan-500/20 font-bold text-cyan-300"
+                        : "bg-slate-700 font-bold text-slate-200"
+                    : "text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                {t(`autonomy.${m}`)}
+              </button>
+            ))}
+          </div>
+
+          {/* Language Switcher (EN / ไทย) */}
+          <div
+            className="flex items-center rounded-md border border-slate-800 bg-[#080b11] p-0.5 font-mono text-[10px]"
+            title="Switch Language / เปลี่ยนภาษา"
+            aria-label="Language Switcher"
+          >
+            <Globe className="mx-1 h-3 w-3 text-slate-400" />
+            <button
+              type="button"
+              onClick={() => {
+                setLang("en");
+                pushToast("ok", "Language switched to English");
+              }}
+              className={`rounded px-1.5 py-0.5 font-semibold transition ${
+                lang === "en" ? "bg-cyan-500/25 text-cyan-300" : "text-slate-500 hover:text-slate-200"
+              }`}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLang("th");
+                pushToast("ok", "เปลี่ยนภาษาเป็นภาษาไทยแล้ว");
+              }}
+              className={`rounded px-1.5 py-0.5 font-semibold transition ${
+                lang === "th" ? "bg-emerald-500/25 text-emerald-300" : "text-slate-500 hover:text-slate-200"
+              }`}
+            >
+              ไทย
+            </button>
+          </div>
+
+          <span
+            title={wsConnected ? t("hud.wsConnected") : t("hud.wsReconnecting")}
+            className={`flex items-center gap-1 rounded px-1 py-1 font-mono text-[10px] ${
+              wsConnected ? "text-emerald-400" : "text-amber-400"
+            }`}
+          >
+            <Activity className="h-3 w-3" />
+          </span>
+
+          <button
+            onClick={() => setAiDrawerOpen((v) => !v)}
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition ${
+              aiDrawerOpen
+                ? "bg-emerald-500 text-slate-950"
+                : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/25"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {t("topbar.ai")}
+          </button>
+
+          <button
+            onClick={async () => {
+              await api.setKillSwitch(!killOn, killOn ? "TopBar resume" : "TopBar Master Kill Switch");
+              pushToast(killOn ? "ok" : "err", killOn ? "Kill Switch DISARMED" : "MASTER KILL SWITCH ARMED");
+              await refreshState();
+            }}
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold transition ${
+              killOn
+                ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                : "bg-rose-600/90 text-white shadow-sm shadow-rose-600/40 hover:bg-rose-500"
+            }`}
+          >
+            <ShieldOff className="h-3.5 w-3.5" />
+            {killOn ? t("topbar.resume") : t("topbar.kill")}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Body: Left Navigation Rail + Active Workspace View */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <nav className="flex w-16 shrink-0 flex-col items-center gap-1 border-r border-slate-800/80 bg-[#0b0e15] py-2.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex w-14 flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition ${
+                  active
+                    ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{item.label}</span>
+                {item.badge !== undefined && (
+                  <span className="absolute right-1 top-1 rounded bg-slate-800 px-1 font-mono text-[8px] text-slate-300">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <main className="min-w-0 flex-1 overflow-hidden bg-[#090b10]">
+          {activeTab === "terminal" && (
+            <TerminalTab
+              state={state}
+              latestTick={latestTick}
+              onRefresh={refreshState}
+              onToast={pushToast}
+              onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}
+            />
+          )}
+          {activeTab === "intelligence" && (
+            <IntelligenceTab
+              activeSymbol={activeSymbol}
+              onToast={pushToast}
+              onOpenTradingViewSymbol={(sym) => {
+                setActiveTab("terminal");
+                void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
+              }}
+            />
+          )}
+          {activeTab === "risk" && <RiskTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+          {activeTab === "execution" && <ExecutionTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+          {activeTab === "journal" && <JournalTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+          {activeTab === "agents" && <AgentsTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+        </main>
+      </div>
+
+      {/* Global Slide-Over AI Command Drawer (accessible from every tab) */}
+      <AiCommandDrawer
+        open={aiDrawerOpen}
+        activeSymbol={activeSymbol}
+        liveStatus={state.agents?.liveStatus ?? null}
+        onClose={() => setAiDrawerOpen(false)}
+        onAfterAction={refreshState}
+      />
+
+      {/* Global TradingView Symbol Search Modal */}
+      {tvSearchOpen && (
+        <TradingViewSearchModal
+          onClose={() => setTvSearchOpen(false)}
+          onSelectSymbol={(sym) => {
+            setActiveTab("terminal");
+            void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
+          }}
+        />
+      )}
+
+      {/* Live Toast Notifications */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto max-w-sm rounded-md border px-3 py-2 font-mono text-xs shadow-lg backdrop-blur ${
+              t.kind === "ok"
+                ? "border-emerald-500/40 bg-emerald-950/90 text-emerald-200"
+                : t.kind === "warn"
+                  ? "border-amber-500/40 bg-amber-950/90 text-amber-200"
+                  : "border-rose-500/50 bg-rose-950/90 text-rose-200"
+            }`}
+          >
+            {t.msg}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
