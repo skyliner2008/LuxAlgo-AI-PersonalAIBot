@@ -85,6 +85,7 @@ import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.AgentRunItem
 import com.personalaibot.trading.model.LiveInsightItem
 import com.personalaibot.trading.model.QuantSubTab
+import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.theme.VelaColors
@@ -116,6 +117,9 @@ fun QuantAiScreen(
     onToggleAutoBotLoop: (Boolean) -> Unit = {},
     onApproveProposal: () -> Unit = {},
     onRejectProposal: () -> Unit = {},
+    onScanWatchlist: () -> Unit = {},
+    onOpenOpportunity: (SignalOpportunityItem) -> Unit = {},
+    onProposeOpportunity: (SignalOpportunityItem) -> Unit = {},
     onToggleReadMessage: (messageId: String, content: String) -> Unit = { _, _ -> },
     onStartVoiceLive: () -> Unit = {},
     onStopVoiceLive: () -> Unit = {},
@@ -281,6 +285,9 @@ fun QuantAiScreen(
                     onTriggerLivePulse = onTriggerLivePulse,
                     onApproveProposal = onApproveProposal,
                     onRejectProposal = onRejectProposal,
+                    onScanWatchlist = onScanWatchlist,
+                    onOpenOpportunity = onOpenOpportunity,
+                    onProposeOpportunity = onProposeOpportunity,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -958,6 +965,9 @@ private fun QuantAutoBotView(
     onTriggerLivePulse: () -> Unit,
     onApproveProposal: () -> Unit,
     onRejectProposal: () -> Unit,
+    onScanWatchlist: () -> Unit,
+    onOpenOpportunity: (SignalOpportunityItem) -> Unit,
+    onProposeOpportunity: (SignalOpportunityItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val modeDesc = when (state.autonomyMode) {
@@ -1155,6 +1165,17 @@ private fun QuantAutoBotView(
             }
         }
 
+        // 3b. Multi-Symbol Watchlist Opportunity Scanner
+        item(key = "watchlist-scanner-card") {
+            WatchlistScannerCard(
+                state = state,
+                strings = strings,
+                onScan = onScanWatchlist,
+                onOpenChart = onOpenOpportunity,
+                onPropose = onProposeOpportunity,
+            )
+        }
+
         // 4. Inline 4-Agent Pipeline Result Card
         item {
             val latestRun = state.agentRuns.firstOrNull()
@@ -1245,6 +1266,179 @@ private fun QuantAutoBotView(
         } else {
             items(state.liveInsights.take(6), key = { it.id }) { insight ->
                 LivePulseCard(insight = insight)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchlistScannerCard(
+    state: TradingUiState,
+    strings: Strings,
+    onScan: () -> Unit,
+    onOpenChart: (SignalOpportunityItem) -> Unit,
+    onPropose: (SignalOpportunityItem) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = strings.botScannerTitle,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = state.activeTimeframe,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.AccentCyan,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelaColors.AccentCyan.copy(alpha = if (state.scannerRunning) 0.08f else 0.16f))
+                    .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                    .clickable(enabled = !state.scannerRunning, onClick = onScan)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(13.dp))
+                Text(
+                    text = if (state.scannerRunning) strings.botScannerScanning else strings.botScannerBtn,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.AccentCyan,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (state.opportunityFeed.isEmpty()) {
+            Text(
+                text = strings.botScannerEmpty,
+                fontSize = 11.5.sp,
+                color = VelaColors.TextMuted,
+                lineHeight = 16.sp,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                state.opportunityFeed.take(6).forEach { op ->
+                    val isLong = op.bias == "long"
+                    val isShort = op.bias == "short"
+                    val biasColor = when {
+                        isLong -> VelaColors.BullBright
+                        isShort -> VelaColors.BearBright
+                        else -> VelaColors.TextMuted
+                    }
+                    val biasLabel = when {
+                        isLong -> "LONG"
+                        isShort -> "SHORT"
+                        else -> "FLAT"
+                    }
+                    val scorePrefix = if (op.score >= 0) "+" else ""
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(0.6.dp, biasColor.copy(alpha = if (isLong || isShort) 0.35f else 0.18f), RoundedCornerShape(11.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = biasLabel,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = biasColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(biasColor.copy(alpha = 0.16f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                                Text(
+                                    text = "${if (op.pinned) "★ " else ""}${op.displaySymbol}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$scorePrefix${op.score} · ${op.confidence}%",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = biasColor,
+                                )
+                            }
+                            Text(
+                                text = "${formatPrice(op.price, op.decimals)} · RSI ${formatPrice(op.rsi, 0)} · ATR ${formatPrice(op.atrPct, 2)}% · TP +${formatPrice(op.tpPct, 1)}% / SL -${formatPrice(op.slPct, 1)}%",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = strings.botScannerOpenChart,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(VelaColors.SurfaceCard)
+                                    .border(0.6.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                    .clickable { onOpenChart(op) }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                            )
+                            if (isLong || isShort) {
+                                Text(
+                                    text = strings.botScannerPropose,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = biasColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(biasColor.copy(alpha = 0.14f))
+                                        .border(0.6.dp, biasColor.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                                        .clickable { onPropose(op) }
+                                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -224,6 +224,27 @@ data class RiskHudSnapshot(
 )
 
 @Serializable
+data class SignalOpportunityItem(
+    val symbol: String,
+    val displaySymbol: String,
+    val assetClass: String,
+    val timeframe: String,
+    val price: Double,
+    val decimals: Int,
+    val bias: String, // "long", "short", "neutral"
+    val score: Int,
+    val confidence: Int,
+    val rsi: Double,
+    val atrPct: Double,
+    val tpPct: Double,
+    val slPct: Double,
+    val notionalUsd: Double,
+    val pinned: Boolean = false,
+    val tvRating: String = "NEUTRAL",
+    val breakdown: String = "",
+)
+
+@Serializable
 data class ClosedTradeRecord(
     val id: String,
     val symbol: String,
@@ -398,6 +419,9 @@ data class TradingUiState(
     val quantChatOpen: Boolean = false,
     val autoBotRunning: Boolean = false,
     val pendingProposal: TradeProposalItem? = null,
+    val scannerRunning: Boolean = false,
+    val opportunityFeed: List<SignalOpportunityItem> = emptyList(),
+    val lastOpportunityScanMs: Long = 0L,
     val equity: Double = 100_000.0,
     val cash: Double = 100_000.0,
     val unrealizedPnl: Double = 0.0,

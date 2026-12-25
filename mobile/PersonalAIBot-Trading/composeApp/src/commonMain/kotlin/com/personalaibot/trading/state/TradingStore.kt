@@ -30,6 +30,7 @@ import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
+import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.ToolTraceItem
 import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
@@ -37,6 +38,10 @@ import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
+import com.personalaibot.trading.ui.screens.WatchlistScannerHelper
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
@@ -1104,21 +1109,36 @@ class TradingStore {
             equity = cur.equity,
         )
 
-    fun submitOrder(action: String, notionalUsd: Double, tpPct: Double?, slPct: Double?): Boolean {
+    fun submitOrder(
+        action: String,
+        notionalUsd: Double,
+        tpPct: Double?,
+        slPct: Double?,
+        overrideDisplaySymbol: String? = null,
+        overridePrice: Double? = null,
+    ): Boolean {
         val cur = _state.value
+        val targetDisplay = overrideDisplaySymbol?.takeIf { it.isNotBlank() } ?: cur.activeDisplaySymbol
+        val targetPrice = overridePrice?.takeIf { it.isFinite() && it > 0.0 } ?: cur.activePrice
+        val targetSymbol = if (overrideDisplaySymbol != null) {
+            cur.watchlist.find { it.displayTitle.equals(targetDisplay, ignoreCase = true) || it.symbol.equals(targetDisplay, ignoreCase = true) }?.symbol
+                ?: targetDisplay
+        } else {
+            cur.activeSymbol
+        }
         val outcome = QuantPaperEngine.submitPaperOrder(
             portfolio = currentPaperPortfolioState(cur),
             killSwitchOn = cur.killSwitchOn,
-            displaySymbol = cur.activeDisplaySymbol,
+            displaySymbol = targetDisplay,
             action = action,
-            price = cur.activePrice,
+            price = targetPrice,
             notionalUsd = notionalUsd,
             tpPct = tpPct,
             slPct = slPct,
             positionId = "pos-${currentTimeMillis()}",
         )
         if (!outcome.accepted || outcome.createdPosition == null) {
-            AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action ${cur.activeSymbol} — ${outcome.rejectReason}")
+            AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action $targetSymbol — ${outcome.rejectReason}")
             val toast = if (outcome.rejectCode == "KILL_SWITCH" && cur.lang == AppLang.TH) {
                 "ถูกระงับโดยปุ่มหยุดฉุกเฉิน (Kill Switch)"
             } else {
@@ -1131,16 +1151,16 @@ class TradingStore {
         val mark = DecisionMark(
             id = "ord-${currentTimeMillis()}",
             time = cur.bars.lastOrNull()?.time ?: currentTimeMillis(),
-            symbol = cur.activeSymbol,
+            symbol = targetSymbol,
             price = pos.averageEntryPrice,
             action = action,
-            title = "PAPER ${action.uppercase()} ${cur.activeDisplaySymbol}",
+            title = "PAPER ${action.uppercase()} $targetDisplay",
             summary = "Notional $${formatPrice(pos.marketValue, 0)} | TP ${pos.takeProfit?.let { formatPrice(it) } ?: "—"} | SL ${pos.stopLoss?.let { formatPrice(it) } ?: "—"}",
         )
         applyPaperPortfolioState(outcome.state, extraMark = mark)
         persistPaperPortfolio()
-        showToast("EXECUTED ${action.uppercase()} ${cur.activeDisplaySymbol} @ ${formatPrice(pos.averageEntryPrice)} ($${formatPrice(pos.marketValue, 0)})")
-        AppLog.i(LogTags.TRADE, "submitOrder EXECUTED | $action ${cur.activeSymbol} @ ${formatPrice(pos.averageEntryPrice)} notional=${pos.marketValue} fee=${formatPrice(outcome.entryFeeUsd, 2)} tp=${pos.takeProfit} sl=${pos.stopLoss}")
+        showToast("EXECUTED ${action.uppercase()} $targetDisplay @ ${formatPrice(pos.averageEntryPrice)} ($${formatPrice(pos.marketValue, 0)})")
+        AppLog.i(LogTags.TRADE, "submitOrder EXECUTED | $action $targetSymbol @ ${formatPrice(pos.averageEntryPrice)} notional=${pos.marketValue} fee=${formatPrice(outcome.entryFeeUsd, 2)} tp=${pos.takeProfit} sl=${pos.stopLoss}")
         return true
     }
 
@@ -1297,7 +1317,14 @@ class TradingStore {
         val proposal = _state.value.pendingProposal ?: return
         val isTh = _state.value.lang == AppLang.TH
         AppLog.i(LogTags.TRADE, "User APPROVED Co-Pilot proposal | ${proposal.displaySymbol} ${proposal.side.uppercase()} @ ${proposal.entryPrice}")
-        val executed = submitOrder(proposal.side, proposal.notionalUsd, proposal.tpPct, proposal.slPct)
+        val executed = submitOrder(
+            action = proposal.side,
+            notionalUsd = proposal.notionalUsd,
+            tpPct = proposal.tpPct,
+            slPct = proposal.slPct,
+            overrideDisplaySymbol = proposal.displaySymbol,
+            overridePrice = proposal.entryPrice,
+        )
         _state.update { st ->
             val updatedRuns = st.agentRuns.mapIndexed { idx, run ->
                 if (idx == 0 && run.finalAction == "proposed") {
@@ -1347,6 +1374,81 @@ class TradingStore {
             st.copy(pendingProposal = null, agentRuns = updatedRuns)
         }
         showToast(if (isTh) "ข้ามแผนเทรด ${proposal.displaySymbol} แล้ว" else "Skipped ${proposal.displaySymbol} proposal")
+    }
+
+    private var watchlistScanSeq = 0L
+
+    fun scanWatchlistOpportunities() {
+        if (_state.value.scannerRunning) return
+        val seq = ++watchlistScanSeq
+        val snapshot = _state.value
+        val targets = WatchlistScannerHelper.selectTargets(snapshot.watchlist)
+        val tf = snapshot.activeTimeframe
+        val eq = snapshot.equity
+        scope.launch {
+            _state.update { it.copy(scannerRunning = true) }
+            try {
+                val results = coroutineScope {
+                    targets.map { item ->
+                        async {
+                            runCatching {
+                                val fetched = market.fetchLiveBars(item.symbol, tf, limit = 80)
+                                if (fetched == null) null
+                                else WatchlistScannerHelper.scoreItem(item, fetched.first, tf, eq)
+                            }.getOrNull()
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (seq != watchlistScanSeq) return@launch
+                val ranked = WatchlistScannerHelper.rankOpportunities(results)
+                val actionable = ranked.count { it.bias != "neutral" }
+                val scannedAt = currentTimeMillis()
+                _state.update {
+                    it.copy(
+                        scannerRunning = false,
+                        opportunityFeed = ranked,
+                        lastOpportunityScanMs = scannedAt,
+                    )
+                }
+                val toast = when (_state.value.lang) {
+                    AppLang.TH -> "สแกนแล้ว ${ranked.size} สินทรัพย์ • พบโอกาส $actionable รายการ"
+                    AppLang.EN -> "Scanned ${ranked.size} assets • $actionable actionable setup(s)"
+                    AppLang.ZH -> "已扫描 ${ranked.size} 个品种 • 发现 $actionable 个机会"
+                    AppLang.VI -> "Đã quét ${ranked.size} mã • $actionable cơ hội"
+                    AppLang.ID -> "Memindai ${ranked.size} aset • $actionable peluang"
+                }
+                showToast(toast)
+            } catch (e: Exception) {
+                if (seq == watchlistScanSeq) {
+                    _state.update { it.copy(scannerRunning = false) }
+                    AppLog.w(LogTags.QUANT, "scanWatchlistOpportunities failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun openOpportunityOnChart(op: SignalOpportunityItem) {
+        val item = _state.value.watchlist.find { it.symbol.equals(op.symbol, ignoreCase = true) } ?: return
+        openSymbolOnChart(item)
+    }
+
+    fun proposeFromOpportunity(op: SignalOpportunityItem) {
+        val proposal = WatchlistScannerHelper.buildProposalFromOpportunity(op, currentTimeMillis()) ?: return
+        _state.update {
+            it.copy(
+                pendingProposal = proposal,
+                quantSubTab = QuantSubTab.AUTOBOT,
+            )
+        }
+        val sideText = proposal.side.uppercase()
+        val msg = when (_state.value.lang) {
+            AppLang.TH -> "สร้างแผน Co-Pilot: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
+            AppLang.EN -> "Proposal ready: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
+            AppLang.ZH -> "已生成建议：$sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
+            AppLang.VI -> "Đề xuất sẵn sàng: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
+            AppLang.ID -> "Proposal siap: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
+        }
+        showToast(msg)
     }
 
     // ── Real-Time Bidirectional Gemini Live Voice Q&A (16kHz Mic <-> 24kHz Speaker) ──

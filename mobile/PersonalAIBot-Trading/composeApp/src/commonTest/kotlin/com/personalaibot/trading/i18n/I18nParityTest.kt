@@ -37,6 +37,12 @@ class I18nParityTest {
                 s.wlMoveUp,
                 s.wlMoveDown,
                 s.wlQuickAddTitle,
+                s.botScannerTitle,
+                s.botScannerBtn,
+                s.botScannerScanning,
+                s.botScannerEmpty,
+                s.botScannerOpenChart,
+                s.botScannerPropose,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
             )
