@@ -712,18 +712,43 @@ export class MultiAgentOrchestrator {
     const execSnap = execSnapRes.data as {
       equity?: { equity?: number };
       positions?: Array<{ symbol: string; quantity: number }>;
-      status?: { guardrails?: { maxPositionSize?: number } };
+      guardrails?: {
+        maxPositionSize?: number | { notional?: number; quantity?: number };
+        unlimitedPositionSize?: boolean;
+      };
+      status?: { guardrails?: { maxPositionSize?: number | { notional?: number; quantity?: number } } };
     } | null;
     const equity = execSnap?.equity?.equity ?? 100_000;
-    const maxPosNotional = Math.max(1_000, execSnap?.status?.guardrails?.maxPositionSize ?? 20_000);
+    const rawMaxPos = execSnap?.guardrails?.maxPositionSize ?? execSnap?.status?.guardrails?.maxPositionSize;
+    const isUnlimitedPos = Boolean(execSnap?.guardrails?.unlimitedPositionSize);
+    const configuredNotionalCap =
+      typeof rawMaxPos === "number" ? rawMaxPos : typeof rawMaxPos?.notional === "number" ? rawMaxPos.notional : undefined;
+    const configuredQtyCap =
+      typeof rawMaxPos === "object" && rawMaxPos !== null && typeof rawMaxPos.quantity === "number"
+        ? rawMaxPos.quantity
+        : undefined;
+    const maxPosNotional = isUnlimitedPos
+      ? Infinity
+      : configuredNotionalCap !== undefined && configuredNotionalCap > 0
+        ? configuredNotionalCap
+        : 20_000;
+    const maxPosQty = isUnlimitedPos
+      ? Infinity
+      : configuredQtyCap !== undefined && configuredQtyCap > 0
+        ? configuredQtyCap
+        : Infinity;
     const riskBudgetUsd = Number((equity * 0.0075).toFixed(2)); // Conservative 0.75% risk per trade
     const stopDist = Math.max(0.01, Math.abs(currentPrice - stopLoss));
     const qtyByRisk = riskBudgetUsd / stopDist;
-    const qtyByNotionalCap = (maxPosNotional * 0.92) / Math.max(0.01, currentPrice);
-    const rawQty = Math.min(qtyByRisk, qtyByNotionalCap);
-    const proposedQty = Number(
-      Math.max(symbol.endsWith("USDT") ? 0.001 : 0.01, rawQty).toFixed(symbol.endsWith("USDT") ? 4 : 2),
-    );
+    const qtyByNotionalCap = Number.isFinite(maxPosNotional)
+      ? (maxPosNotional * 0.92) / Math.max(0.01, currentPrice)
+      : Infinity;
+    const qtyByQtyCap = Number.isFinite(maxPosQty) ? maxPosQty * 0.92 : Infinity;
+    const rawQty = Math.min(qtyByRisk, qtyByNotionalCap, qtyByQtyCap);
+    const qtyDecimals = symbol.endsWith("USDT") ? 4 : 2;
+    const qtyScale = 10 ** qtyDecimals;
+    const proposedQty =
+      Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty * qtyScale + 1e-12) / qtyScale : 0;
     const proposedNotionalUsd = Number((proposedQty * currentPrice).toFixed(2));
     const estimatedStopLossUsd = Number((proposedQty * stopDist).toFixed(2));
 
@@ -752,6 +777,11 @@ export class MultiAgentOrchestrator {
       riskReasons.unshift(
         `Analyst confidence (${confidence}%) below minimum threshold (${this.settings.minConfidenceToTrade}%).`,
       );
+    } else if (proposedQty <= 0) {
+      riskApproved = false;
+      riskReasons.unshift(
+        `Position size cap (${Number.isFinite(maxPosNotional) ? `$${maxPosNotional.toLocaleString()}` : "qty cap"}) leaves zero allowable quantity for ${symbol} @ $${currentPrice.toFixed(2)}.`,
+      );
     }
     if (this.ctx.isKillSwitchOn()) {
       riskApproved = false;
@@ -767,10 +797,21 @@ export class MultiAgentOrchestrator {
         : `BLOCKED: ${riskReasons.join(" | ")}`,
       thoughts: [
         `Proposed bracket: Entry ~$${currentPrice.toFixed(2)} | SL $${stopLoss} | TP $${takeProfit} (2:1 R:R).`,
-        `Checked deterministic prop-firm-sim-core RuleState floors.`,
+        `Checked deterministic prop-firm-sim-core RuleState floors (cap: ${Number.isFinite(maxPosNotional) ? `$${maxPosNotional.toLocaleString()}` : "unlimited"}).`,
       ],
       toolCalls: riskTools,
-      data: { riskApproved, proposedQty, estimatedStopLossUsd, stopLoss, takeProfit, reasons: riskReasons },
+      data: {
+        riskApproved,
+        proposedQty,
+        proposedNotionalUsd,
+        equity,
+        riskBudgetUsd,
+        maxPosNotional: Number.isFinite(maxPosNotional) ? maxPosNotional : null,
+        estimatedStopLossUsd,
+        stopLoss,
+        takeProfit,
+        reasons: riskReasons,
+      },
     });
 
     // ── STAGE 3: EXECUTION AGENT (trade-relay 9 Guardrails) ─────────────────────

@@ -16,6 +16,12 @@
  * 12. WebSocket Live Stream & Frontend Asset Serving
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApiApp } from "../apps/terminal/server/api.js";
+import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
 
 interface CheckResult {
@@ -291,7 +297,260 @@ async function main() {
     return `price=${d.data?.price ?? "n/a"} (${d.trace?.durationMs ?? 0}ms)`;
   });
 
-  // 10. Workspace Backup Export
+  // 10. Live Guardrail & Zero-Dust Journal Read-Only Audit
+  await check("Agents", "Live Guardrail Schema & Zero-Dust Journal Audit", async () => {
+    const snap = await getJson<{
+      ok?: boolean;
+      guardrails?: { maxPositionSize?: { notional?: number; quantity?: number }; unlimitedPositionSize?: boolean };
+      positions?: Array<{ symbol: string; quantity: number; marketValue?: number }>;
+    }>("/api/execution/snapshot");
+    if (!snap.guardrails || (!snap.guardrails.unlimitedPositionSize && !snap.guardrails.maxPositionSize)) {
+      throw new Error("Missing top-level snapshot.guardrails.maxPositionSize contract");
+    }
+    const ov = await getJson<{
+      ok?: boolean;
+      metrics?: { openTrades?: number; closedTrades?: number };
+      trades?: Array<{ symbol: string; quantity: number; status?: string }>;
+    }>("/api/journal/overview");
+    const dustTrades = (ov.trades ?? []).filter((t) => Math.abs(t.quantity) <= 1e-6);
+    if (dustTrades.length > 0) {
+      throw new Error(`Found ${dustTrades.length} dust trade(s) <= 1e-6 in live Journal`);
+    }
+    const cap = snap.guardrails.maxPositionSize?.notional;
+    const oversizedPositions =
+      cap && !snap.guardrails.unlimitedPositionSize
+        ? (snap.positions ?? []).filter((p) => Math.abs(p.marketValue ?? 0) > cap)
+        : [];
+    return `maxNotionalCap=$${cap ?? "unlimited"} positions=${snap.positions?.length ?? 0} oversizedLegacy=${oversizedPositions.length} zeroDustJournal=true (closed=${ov.metrics?.closedTrades ?? 0})`;
+  });
+
+  // 10b. Isolated 4-Agent & Guardrail E2E Tests (Zero Side Effects on Live DB / Gemini Quota)
+  const tempRoot = mkdtempSync(join(tmpdir(), "luxalgo-ai-qa-agents-"));
+  let tempKernel: LuxAlgoKernel | null = null;
+  try {
+    tempKernel = new LuxAlgoKernel({
+      rootDir: process.cwd(),
+      dataDir: join(tempRoot, "data"),
+      strategiesDir: join(tempRoot, "strategies"),
+      defaultFeedMode: "synthetic-us",
+      defaultSymbol: "BTCUSDT",
+      defaultTimeframe: "15m",
+      startingEquity: 100_000,
+    });
+    tempKernel.agents.updateSettings({
+      provider: "local-quant",
+      autoReflectOnClose: false,
+      realtimePulseEnabled: false,
+      minConfidenceToTrade: 60,
+    });
+
+    // Override read-only signal providers with deterministic BTCUSDT LONG setup so tests never flake on synthetic bars or network
+    const realTools = tempKernel.getTools();
+    const deterministicPrice = 50_000;
+    const wrappedTools = realTools.map((tool) => {
+      if (tool.name === "market_get_snapshot") {
+        return {
+          ...tool,
+          execute: async (args: Record<string, unknown>) => ({
+            symbol: String(args.symbol ?? "BTCUSDT").toUpperCase(),
+            timeframe: "15m",
+            feedMode: "synthetic-us",
+            source: "qa-deterministic",
+            price: deterministicPrice,
+            change24hPct: 1.5,
+            latestBar: { time: Date.now(), open: 49_800, high: 50_100, low: 49_700, close: deterministicPrice, volume: 12 },
+          }),
+        };
+      }
+      if (tool.name === "pine_run_strategy") {
+        return {
+          ...tool,
+          execute: async (args: Record<string, unknown>) => ({
+            strategyId: "qa-deterministic-long",
+            symbol: String(args.symbol ?? "BTCUSDT").toUpperCase(),
+            timeframe: "15m",
+            barsEvaluated: 120,
+            durationMs: 1,
+            strategy: { netProfit: 1200, winRatePct: 62, profitFactor: 1.9 },
+            latestSignal: { action: "buy", price: deterministicPrice, message: "QA Deterministic LONG" },
+            recentAlerts: [],
+          }),
+        };
+      }
+      if (tool.name === "edge_symbol_snapshot") {
+        return { ...tool, execute: async () => ({ edges: [] }) };
+      }
+      if (tool.name === "whale_symbol_summary") {
+        return { ...tool, execute: async () => ({ resolvedUnderlying: "AAPL", gex: null, topEvents: [] }) };
+      }
+      if (tool.name === "trackers_symbol_summary") {
+        return { ...tool, execute: async () => ({ congress: [], insiders: [], contracts: [], fed: [] }) };
+      }
+      if (tool.name === "tradingview_get_ta") {
+        return { ...tool, execute: async () => ({ rating: "BUY", rsi: 54, macd: 12 }) };
+      }
+      return tool;
+    });
+    tempKernel.getTools = () => wrappedTools;
+    const qaApp = createApiApp(tempKernel);
+
+    const appJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
+      const res = await qaApp.request(path, init);
+      const text = await res.text();
+      if (!res.ok) throw new Error(`HTTP ${res.status} on ${path}: ${text.slice(0, 240)}`);
+      return JSON.parse(text) as T;
+    };
+
+    await appJson("/autonomy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "full-auto" }),
+    });
+    await appJson("/execution/guardrails", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        maxPositionNotional: 5_000,
+        unlimitedPositionSize: false,
+        maxDailyLoss: 5_000,
+        dedupeWindowSec: 0,
+        cooldownSec: 0,
+      }),
+    });
+
+    type RunCycleResp = {
+      ok: boolean;
+      run: {
+        finalAction: string;
+        stages: Array<{
+          role: string;
+          status: string;
+          summary: string;
+          data?: {
+            riskApproved?: boolean;
+            proposedQty?: number;
+            proposedNotionalUsd?: number;
+            maxPosNotional?: number | null;
+            estimatedStopLossUsd?: number;
+            reasons?: string[];
+          };
+        }>;
+      };
+    };
+
+    let openedQty = 0;
+
+    await check("AgentsE2E", "POST /api/agents/run-cycle Risk-Sizing Compliance ($5K Cap)", async () => {
+      const resp = await appJson<RunCycleResp>("/agents/run-cycle", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "BTCUSDT", trigger: "qa-e2e-sizing" }),
+      });
+      const riskStage = resp.run.stages.find((s) => s.role === "risk-officer");
+      const qty = riskStage?.data?.proposedQty ?? 0;
+      const notional = riskStage?.data?.proposedNotionalUsd ?? 0;
+      const maxCap = riskStage?.data?.maxPosNotional;
+      const estRisk = riskStage?.data?.estimatedStopLossUsd ?? 0;
+      if (resp.run.finalAction !== "executed") {
+        throw new Error(`Expected executed under $5K cap, got ${resp.run.finalAction}: ${riskStage?.summary}`);
+      }
+      if (maxCap !== 5_000) {
+        throw new Error(`Risk Officer did not read top-level guardrails.maxPositionSize.notional=5000 (got ${String(maxCap)})`);
+      }
+      if (qty <= 0 || notional > 5_000) {
+        throw new Error(`Proposed notional $${notional} (qty=${qty}) breached $5,000 cap`);
+      }
+      if (estRisk > 750.05) {
+        throw new Error(`Estimated stop risk $${estRisk} exceeded 0.75% budget ($750)`);
+      }
+      const snap = await appJson<{ positions: Array<{ symbol: string; quantity: number; marketValue: number }> }>("/execution/snapshot");
+      const btc = snap.positions.find((p) => p.symbol === "BTCUSDT");
+      if (!btc || Math.abs(btc.quantity - qty) > 1e-6 || Math.abs(btc.marketValue) > 5_000) {
+        throw new Error(`Executed position mismatch: ${JSON.stringify(btc)} vs proposed qty=${qty}`);
+      }
+      openedQty = btc.quantity;
+      return `executed qty=${qty} notional=$${notional} (cap=$${maxCap}, risk=$${estRisk.toFixed(2)})`;
+    });
+
+    await check("AgentsE2E", "POST /api/agents/run-cycle Duplicate-Position Stacking Guard", async () => {
+      if (openedQty <= 0) throw new Error("Skipped because opening trade did not execute");
+      const resp = await appJson<RunCycleResp>("/agents/run-cycle", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "BTCUSDT", trigger: "qa-e2e-dedupe-pos" }),
+      });
+      const riskStage = resp.run.stages.find((s) => s.role === "risk-officer");
+      const reasons = (riskStage?.data?.reasons ?? []).join(" | ");
+      if (resp.run.finalAction !== "blocked" || riskStage?.status !== "blocked") {
+        throw new Error(`Expected blocked on duplicate LONG, got ${resp.run.finalAction} (${riskStage?.summary})`);
+      }
+      if (!/duplicate position stacking/i.test(reasons)) {
+        throw new Error(`Block reason did not cite duplicate position stacking: ${reasons}`);
+      }
+      const snap = await appJson<{ positions: Array<{ symbol: string; quantity: number }> }>("/execution/snapshot");
+      const btc = snap.positions.find((p) => p.symbol === "BTCUSDT");
+      if (!btc || Math.abs(btc.quantity - openedQty) > 1e-6) {
+        throw new Error(`Position quantity changed after blocked run: ${btc?.quantity} vs ${openedQty}`);
+      }
+      return `blocked 2nd LONG deterministically; position held steady at ${btc.quantity} BTC`;
+    });
+
+    await check("AgentsE2E", "Open+Close Round-Trip Zero-Dust Journal & Tiny-Cap Block", async () => {
+      if (openedQty <= 0) throw new Error("Skipped because opening trade did not execute");
+      const closeResp = await appJson<{ ok: boolean }>("/execution/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "close", symbol: "BTCUSDT", price: 50_500 }),
+      });
+      if (!closeResp.ok) throw new Error("Close order returned ok=false");
+
+      const snap = await appJson<{
+        positions: Array<{ symbol: string; quantity: number }>;
+        openOrders: Array<{ id: string; clientOrderId?: string }>;
+      }>("/execution/snapshot");
+      if (snap.positions.length !== 0) {
+        throw new Error(`Expected 0 open positions after close, found ${JSON.stringify(snap.positions)}`);
+      }
+
+      const ov = await appJson<{
+        metrics: { closedTrades: number; openTrades: number; wins: number; netPnl: number };
+        trades: Array<{ symbol: string; quantity: number; status?: string; netPnl?: number }>;
+      }>("/journal/overview");
+      const dust = ov.trades.filter((t) => Math.abs(t.quantity) <= 1e-6);
+      if (dust.length > 0 || ov.metrics.openTrades !== 0 || ov.metrics.closedTrades !== 1 || ov.metrics.wins !== 1) {
+        throw new Error(`Unexpected Journal state after round-trip: ${JSON.stringify(ov.metrics)} dust=${dust.length}`);
+      }
+
+      // Tiny $4 notional cap leaves < 0.0001 BTC ($5 min lot at 4dp), so Risk Officer must block cleanly instead of forcing an oversized order
+      await appJson("/execution/guardrails", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ maxPositionNotional: 4, unlimitedPositionSize: false }),
+      });
+      const tinyResp = await appJson<RunCycleResp>("/agents/run-cycle", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "BTCUSDT", trigger: "qa-e2e-tiny-cap" }),
+      });
+      const tinyRisk = tinyResp.run.stages.find((s) => s.role === "risk-officer");
+      if (tinyResp.run.finalAction !== "blocked" || (tinyRisk?.data?.proposedQty ?? -1) !== 0) {
+        throw new Error(`Expected blocked (qty=0) under $4 cap, got ${tinyResp.run.finalAction} (stage=${JSON.stringify(tinyRisk?.data)} summary=${tinyRisk?.summary})`);
+      }
+
+      return `closed=1 open=0 wins=1 netPnl=$${ov.metrics.netPnl.toFixed(2)} dust=0 openBracketLegsLeft=${snap.openOrders.length} tinyCapBlocked=true`;
+    });
+  } finally {
+    if (tempKernel) {
+      await tempKernel.stop();
+    }
+    try {
+      rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // best-effort Windows cleanup
+    }
+  }
+
+  // 11. Workspace Backup Export
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
     const d = await getJson<{ ok?: boolean; backup?: { version?: string } }>("/api/system/backup");
     const raw = JSON.stringify(d);
