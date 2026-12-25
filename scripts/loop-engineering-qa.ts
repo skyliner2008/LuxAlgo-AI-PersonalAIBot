@@ -57,6 +57,15 @@ import {
   computeAtrOrderPreview,
   summarizeMtfConfluence,
 } from "../apps/terminal/web/src/mtfAnalysis.js";
+import {
+  MAX_CUSTOM_PINE_SCRIPTS,
+  MAX_PINE_SCRIPT_BYTES,
+  deleteCustomPineScript,
+  parseStoredPineLibrary,
+  renameCustomPineScript,
+  slugifyPineId,
+  upsertCustomPineScript,
+} from "../apps/terminal/web/src/pineLibrary.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import {
   DEFAULT_RECENT_SYMBOLS,
@@ -1839,6 +1848,75 @@ async function main() {
       throw new Error(`Unexpected RiskUX results: ${JSON.stringify({ ftmoStress, apexStress, fragile })}`);
     }
     return `presets=4 ftmo=${ftmoStress.consecutiveLossesToMax}x(${ftmoStress.survivalTier}) apexBuf=80% fragile=3x validate=ok`;
+  });
+
+  await check("PineLibUX", "Local Custom Script Library Save, Rename, Dedupe & Bounds", async () => {
+    const emptyErr = upsertCustomPineScript([], { name: "   ", source: "plot(close)" });
+    const srcErr = upsertCustomPineScript([], { name: "Valid", source: "   " });
+    const bigErr = upsertCustomPineScript([], {
+      name: "Huge",
+      source: "x".repeat(MAX_PINE_SCRIPT_BYTES + 10),
+    });
+    if (
+      emptyErr.ok || emptyErr.reason !== "empty_name" ||
+      srcErr.ok || srcErr.reason !== "empty_source" ||
+      bigErr.ok || bigErr.reason !== "too_large"
+    ) {
+      throw new Error(`Expected validation errors, got ${JSON.stringify({ emptyErr, srcErr, bigErr })}`);
+    }
+    const created1 = upsertCustomPineScript([], {
+      name: "My SMC Scalp!",
+      source: "//@version=6\nindicator('SMC')\nplot(close)",
+      now: 1000,
+    });
+    if (!created1.ok || created1.saved.id !== slugifyPineId("My SMC Scalp!")) {
+      throw new Error(`Unexpected create1: ${JSON.stringify(created1)}`);
+    }
+    const created2 = upsertCustomPineScript(created1.scripts, {
+      name: "EMA Pullback",
+      source: "plot(ta.ema(close, 21))",
+      now: 2000,
+    });
+    if (!created2.ok || created2.scripts.length !== 2) {
+      throw new Error(`Unexpected create2: ${JSON.stringify(created2)}`);
+    }
+    // Updating existing by case-insensitive name must deduplicate in place
+    const updated1 = upsertCustomPineScript(created2.scripts, {
+      name: "my smc scalp!",
+      source: "plot(hl2)",
+      now: 3000,
+    });
+    if (!updated1.ok || updated1.scripts.length !== 2 || updated1.saved.source !== "plot(hl2)") {
+      throw new Error(`Expected in-place dedupe update, got ${JSON.stringify(updated1)}`);
+    }
+    const dupRename = renameCustomPineScript(updated1.scripts, created2.saved.id, "MY SMC SCALP!");
+    if (dupRename.ok || dupRename.reason !== "duplicate_name") {
+      throw new Error(`Expected duplicate_name rejection, got ${JSON.stringify(dupRename)}`);
+    }
+    const renamed = renameCustomPineScript(updated1.scripts, created2.saved.id, "EMA 21 Scalp", 4000);
+    if (!renamed.ok || renamed.updated.name !== "EMA 21 Scalp") {
+      throw new Error(`Expected rename success, got ${JSON.stringify(renamed)}`);
+    }
+    const parsed = parseStoredPineLibrary(JSON.stringify(renamed.scripts));
+    const corrupt = parseStoredPineLibrary("{bad-json");
+    if (parsed.length !== 2 || parsed[0]?.name !== "EMA 21 Scalp" || corrupt.length !== 0) {
+      throw new Error(`Unexpected parseStoredPineLibrary result: ${JSON.stringify({ parsed, corrupt })}`);
+    }
+    let full = renamed.scripts;
+    for (let i = full.length; i < MAX_CUSTOM_PINE_SCRIPTS; i++) {
+      const add = upsertCustomPineScript(full, { name: `Script ${i}`, source: "plot(close)", now: 5000 + i });
+      if (!add.ok) throw new Error(`Unexpected cap error at ${i}`);
+      full = add.scripts;
+    }
+    const overflow = upsertCustomPineScript(full, { name: "One Too Many", source: "plot(close)" });
+    if (overflow.ok || overflow.reason !== "limit_reached") {
+      throw new Error(`Expected limit_reached at cap=${MAX_CUSTOM_PINE_SCRIPTS}, got ${JSON.stringify(overflow)}`);
+    }
+    const afterDel = deleteCustomPineScript(renamed.scripts, created1.saved.id);
+    if (afterDel.length !== 1 || afterDel[0]?.id !== created2.saved.id) {
+      throw new Error(`Unexpected delete result: ${JSON.stringify(afterDel)}`);
+    }
+    return `cap=${MAX_CUSTOM_PINE_SCRIPTS} slug=${created1.saved.id} dedupe=ok rename=ok bounds=ok corrupt=0`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

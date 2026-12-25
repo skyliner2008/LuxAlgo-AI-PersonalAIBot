@@ -3,12 +3,14 @@ import {
   Activity,
   AlertTriangle,
   Bell,
+  BookMarked,
   Calculator,
   Check,
   CheckCircle2,
   Code2,
   FolderUp,
   Layers,
+  Pencil,
   Play,
   Radio,
   RefreshCw,
@@ -17,6 +19,7 @@ import {
   Send,
   ShieldAlert,
   Star,
+  Trash2,
   TrendingDown,
   TrendingUp,
   X,
@@ -33,6 +36,15 @@ import {
   summarizeMtfConfluence,
   type MtfTrendState,
 } from "../mtfAnalysis";
+import {
+  deleteCustomPineScript,
+  loadCustomPineLibrary,
+  renameCustomPineScript,
+  saveCustomPineLibrary,
+  upsertCustomPineScript,
+  utf8ByteLength,
+  type CustomPineScript,
+} from "../pineLibrary";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import {
   loadRecentSymbols,
@@ -114,6 +126,12 @@ export function TerminalTab({
   const [pineCode, setPineCode] = useState<string>(state.pine.strategies[0]?.source ?? "");
   const [pineRunning, setPineRunning] = useState(false);
   const [pineError, setPineError] = useState<PineDiagnosticError | null>(null);
+  const [customScripts, setCustomScripts] = useState<CustomPineScript[]>(() => loadCustomPineLibrary());
+  const [pineLibOpen, setPineLibOpen] = useState(false);
+  const [pineLibName, setPineLibName] = useState("");
+  const [pineLibError, setPineLibError] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
   const pineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pineRunSeqRef = useRef(0);
@@ -345,8 +363,74 @@ export function TerminalTab({
   const handleSelectStrategy = (id: string) => {
     setSelectedStrategyId(id);
     setPineError(null);
-    const found = state.pine.strategies.find((s) => s.id === id);
-    if (found) setPineCode(found.source);
+    setPineLibError(null);
+    const serverFound = state.pine.strategies.find((s) => s.id === id);
+    if (serverFound) {
+      setPineCode(serverFound.source);
+      return;
+    }
+    const localFound = customScripts.find((s) => s.id === id);
+    if (localFound) {
+      setPineCode(localFound.source);
+      setPineLibName(localFound.name);
+    }
+  };
+
+  const activeLocalScript = customScripts.find((s) => s.id === selectedStrategyId) ?? null;
+
+  const handleSaveLocalScript = () => {
+    setPineLibError(null);
+    const res = upsertCustomPineScript(customScripts, {
+      ...(activeLocalScript && pineLibName.trim().toLowerCase() === activeLocalScript.name.trim().toLowerCase()
+        ? { id: activeLocalScript.id }
+        : {}),
+      name: pineLibName,
+      source: pineCode,
+    });
+    if (!res.ok) {
+      setPineLibError(t(`term.pineLib.err.${res.reason}`));
+      return;
+    }
+    setCustomScripts(res.scripts);
+    saveCustomPineLibrary(res.scripts);
+    setSelectedStrategyId(res.saved.id);
+    setPineLibName(res.saved.name);
+    onToast("ok", `${t("term.pineLib.savedToast")} ${res.saved.name}`);
+  };
+
+  const handleCommitRenameLocal = (id: string) => {
+    setPineLibError(null);
+    const res = renameCustomPineScript(customScripts, id, renameDraft);
+    if (!res.ok) {
+      setPineLibError(t(`term.pineLib.err.${res.reason}`));
+      return;
+    }
+    setCustomScripts(res.scripts);
+    saveCustomPineLibrary(res.scripts);
+    if (selectedStrategyId === id) setPineLibName(res.updated.name);
+    setRenamingId(null);
+    setRenameDraft("");
+    onToast("ok", `${t("term.pineLib.renamedToast")} ${res.updated.name}`);
+  };
+
+  const handleDeleteLocalScript = (script: CustomPineScript) => {
+    const next = deleteCustomPineScript(customScripts, script.id);
+    setCustomScripts(next);
+    saveCustomPineLibrary(next);
+    setPineLibError(null);
+    if (renamingId === script.id) {
+      setRenamingId(null);
+      setRenameDraft("");
+    }
+    if (selectedStrategyId === script.id) {
+      const fallback = state.pine.strategies[0];
+      if (fallback) {
+        setSelectedStrategyId(fallback.id);
+        setPineCode(fallback.source);
+      }
+      setPineLibName("");
+    }
+    onToast("ok", `${t("term.pineLib.deletedToast")} ${script.name}`);
   };
 
   const handleRunPine = async () => {
@@ -1175,11 +1259,22 @@ export function TerminalTab({
                 onChange={(e) => handleSelectStrategy(e.target.value)}
                 className="min-w-0 flex-1 rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-xs text-slate-100"
               >
-                {state.pine.strategies.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.id}.pine)
-                  </option>
-                ))}
+                <optgroup label={t("term.pineLib.serverGroup")}>
+                  {state.pine.strategies.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.id}.pine)
+                    </option>
+                  ))}
+                </optgroup>
+                {customScripts.length > 0 && (
+                  <optgroup label={t("term.pineLib.localGroup")}>
+                    {customScripts.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        ★ {s.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
               <button
                 onClick={() => pineFileInputRef.current?.click()}
@@ -1204,6 +1299,167 @@ export function TerminalTab({
                 <Play className="h-3.5 w-3.5" /> {pineRunning ? t("term.running") : t("term.run")}
               </button>
             </div>
+
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPineLibOpen((prev) => !prev);
+                  setPineLibError(null);
+                  if (!pineLibOpen && activeLocalScript && !pineLibName) {
+                    setPineLibName(activeLocalScript.name);
+                  }
+                }}
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                  pineLibOpen
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
+                    : "border-slate-700/80 bg-[#0b0f17] text-slate-300 hover:border-slate-600 hover:text-slate-100"
+                }`}
+              >
+                <BookMarked className="h-3 w-3" />
+                <span>{t("term.pineLib.toggle")}</span>
+                <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9.5px] text-slate-200">
+                  {customScripts.length}
+                </span>
+              </button>
+              {activeLocalScript && (
+                <span className="min-w-0 truncate font-mono text-[10px] text-amber-300/90">
+                  ★ {activeLocalScript.name}
+                </span>
+              )}
+            </div>
+
+            {pineLibOpen && (
+              <div className="mb-2 rounded border border-slate-700/80 bg-[#090d15] p-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={pineLibName}
+                    onChange={(e) => {
+                      setPineLibName(e.target.value);
+                      if (pineLibError) setPineLibError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSaveLocalScript();
+                      }
+                    }}
+                    placeholder={t("term.pineLib.namePlaceholder")}
+                    className="min-w-0 flex-1 rounded border border-slate-700 bg-[#06090f] px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveLocalScript}
+                    className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/50 bg-amber-500/15 px-2 py-1 text-[10.5px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <Save className="h-3 w-3" />
+                    <span>{t("term.pineLib.saveBtn")}</span>
+                  </button>
+                </div>
+                {pineLibError && (
+                  <div className="mt-1.5 text-[10px] text-rose-300">{pineLibError}</div>
+                )}
+                {customScripts.length === 0 ? (
+                  <div className="mt-2 text-[10px] text-slate-400">{t("term.pineLib.empty")}</div>
+                ) : (
+                  <div className="mt-2 max-h-[132px] space-y-1 overflow-y-auto pr-0.5">
+                    {customScripts.map((script) => {
+                      const isActive = script.id === selectedStrategyId;
+                      const isRenaming = renamingId === script.id;
+                      const kb = (utf8ByteLength(script.source) / 1024).toFixed(1);
+                      return (
+                        <div
+                          key={script.id}
+                          className={`flex items-center gap-1.5 rounded border px-2 py-1 ${
+                            isActive
+                              ? "border-amber-500/50 bg-amber-500/10"
+                              : "border-slate-800 bg-[#0b1019] hover:border-slate-700"
+                          }`}
+                        >
+                          {isRenaming ? (
+                            <>
+                              <input
+                                type="text"
+                                value={renameDraft}
+                                onChange={(e) => {
+                                  setRenameDraft(e.target.value);
+                                  if (pineLibError) setPineLibError(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleCommitRenameLocal(script.id);
+                                  } else if (e.key === "Escape") {
+                                    setRenamingId(null);
+                                    setRenameDraft("");
+                                  }
+                                }}
+                                className="min-w-0 flex-1 rounded border border-cyan-500/50 bg-[#06090f] px-1.5 py-0.5 text-[10.5px] text-slate-100 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleCommitRenameLocal(script.id)}
+                                className="rounded p-1 text-emerald-300 hover:bg-emerald-500/20"
+                                title={t("term.pineLib.saveBtn")}
+                              >
+                                <Check className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingId(null);
+                                  setRenameDraft("");
+                                }}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-700/50"
+                                title={t("term.cancel")}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectStrategy(script.id)}
+                                className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                              >
+                                <span className="truncate text-[10.5px] font-medium text-slate-100">
+                                  {script.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-[9px] text-slate-400">
+                                  {kb} KB
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingId(script.id);
+                                  setRenameDraft(script.name);
+                                  setPineLibError(null);
+                                }}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-700/50 hover:text-cyan-200"
+                                title={t("term.pineLib.renameCd")}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLocalScript(script)}
+                                className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                                title={t("term.pineLib.deleteCd")}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {state.pine.lastResult &&
               ((state.pine.lastResult.boxes?.length ?? 0) +
