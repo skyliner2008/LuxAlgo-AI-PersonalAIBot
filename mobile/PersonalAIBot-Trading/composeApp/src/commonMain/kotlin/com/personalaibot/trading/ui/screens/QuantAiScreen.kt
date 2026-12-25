@@ -1688,8 +1688,97 @@ private fun WatchlistScannerCard(
                 lineHeight = 16.sp,
             )
         } else {
+            fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (state.lang) {
+                AppLang.TH -> th
+                AppLang.EN -> en
+                AppLang.ZH -> zh
+                AppLang.VI -> vi
+                AppLang.ID -> id
+            }
+            var biasFilter by remember { mutableStateOf(OpportunityBiasFilter.ALL) }
+            var sortMode by remember { mutableStateOf(OpportunitySortMode.SCORE) }
+            var highConfOnly by remember { mutableStateOf(false) }
+
+            val counts = remember(state.opportunityFeed) {
+                OpportunityFilterHelper.countByBias(state.opportunityFeed)
+            }
+            val filteredOps = remember(state.opportunityFeed, biasFilter, sortMode, highConfOnly) {
+                OpportunityFilterHelper.filterAndSort(state.opportunityFeed, biasFilter, sortMode, highConfOnly)
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                state.opportunityFeed.take(6).forEach { op ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        Triple(OpportunityBiasFilter.ALL, "${t5("ทั้งหมด", "All", "全部", "Tất cả", "Semua")} ${counts.all}", VelaColors.AccentCyan),
+                        Triple(OpportunityBiasFilter.LONG, "L ${counts.longCount}", VelaColors.BullBright),
+                        Triple(OpportunityBiasFilter.SHORT, "S ${counts.shortCount}", VelaColors.BearBright),
+                    ).forEach { (f, lbl, accent) ->
+                        val active = biasFilter == f
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) accent.copy(alpha = 0.18f) else VelaColors.SurfaceElevated)
+                                .border(0.7.dp, if (active) accent else VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable { biasFilter = f }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(lbl, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (active) accent else VelaColors.TextSecondary, maxLines = 1)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (highConfOnly) VelaColors.WarnAmber.copy(alpha = 0.18f) else VelaColors.SurfaceElevated)
+                            .border(0.7.dp, if (highConfOnly) VelaColors.WarnAmber else VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                            .clickable { highConfOnly = !highConfOnly }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        Text("70%+", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = if (highConfOnly) VelaColors.WarnAmber else VelaColors.TextMuted)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    listOf(
+                        OpportunitySortMode.SCORE to t5("คะแนน", "Score", "评分", "Điểm", "Skor"),
+                        OpportunitySortMode.CONFIDENCE to t5("มั่นใจ", "Conf", "置信", "Tin cậy", "Yakin"),
+                        OpportunitySortMode.RR to "R:R",
+                    ).forEach { (m, lbl) ->
+                        val active = sortMode == m
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(0.6.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable { sortMode = m }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        ) {
+                            Text(lbl, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (active) VelaColors.AccentCyan else VelaColors.TextMuted, maxLines = 1)
+                        }
+                    }
+                }
+                if (filteredOps.isEmpty()) {
+                    Text(
+                        text = t5(
+                            "ไม่พบสัญญาณตามตัวกรองนี้ — แตะเพื่อล้าง",
+                            "No setups match this filter — tap to reset",
+                            "无匹配机会 — 点击重置",
+                            "Không có kèo phù hợp — chạm để đặt lại",
+                            "Tidak ada setup cocok — ketuk untuk reset",
+                        ),
+                        fontSize = 11.sp,
+                        color = VelaColors.TextMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                biasFilter = OpportunityBiasFilter.ALL
+                                highConfOnly = false
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                } else {
+                    filteredOps.take(10).forEach { op ->
                     val isLong = op.bias == "long"
                     val isShort = op.bias == "short"
                     val biasColor = when {
@@ -1778,6 +1867,7 @@ private fun WatchlistScannerCard(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
