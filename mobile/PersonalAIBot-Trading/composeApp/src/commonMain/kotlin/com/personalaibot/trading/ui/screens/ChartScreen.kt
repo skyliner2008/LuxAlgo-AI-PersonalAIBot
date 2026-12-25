@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,6 +75,7 @@ import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.WatchlistItem
+import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPercent
 import com.personalaibot.trading.theme.formatPrice
@@ -1530,6 +1533,7 @@ private fun ChartStylePickerDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickTradeTicketDialog(
     state: TradingUiState,
@@ -1580,6 +1584,35 @@ private fun QuickTradeTicketDialog(
         )
     }
     val pxDecimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
+    val matchedWatchlistItem = remember(state.watchlist, state.activeSymbol, state.activeDisplaySymbol, state.activeExchange, state.activePrice) {
+        state.watchlist.firstOrNull {
+            it.symbol.equals(state.activeSymbol, ignoreCase = true) ||
+                it.displayTitle.equals(state.activeDisplaySymbol, ignoreCase = true)
+        } ?: WatchlistItem(
+            symbol = state.activeSymbol,
+            displayTitle = state.activeDisplaySymbol,
+            subtitle = state.activeExchange,
+            exchange = state.activeExchange,
+            feedMode = if (state.activeSymbol.endsWith("USDT", ignoreCase = true)) "crypto" else "forex",
+            assetClass = if (state.activeSymbol.endsWith("USDT", ignoreCase = true)) "crypto" else "equity",
+            price = state.activePrice,
+            changePct = state.activeChangePct,
+            decimals = pxDecimals,
+        )
+    }
+    val orderChecklist = remember(matchedWatchlistItem, state.bars, state.activePrice, bracketPreview.quality, bracketPreview.rrRatio) {
+        val vol = ChartVolatilityHelper.classify(state.bars, state.activePrice)
+        val sess = WatchlistSessionHelper.resolveSession(matchedWatchlistItem, currentTimeMillis())
+        OrderChecklistHelper.evaluate(
+            session = sess,
+            bid = matchedWatchlistItem.bid,
+            ask = matchedWatchlistItem.ask,
+            assetClass = matchedWatchlistItem.assetClass,
+            volRegime = vol.regime,
+            rrQuality = bracketPreview.quality,
+            rrRatio = bracketPreview.rrRatio,
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1975,6 +2008,44 @@ private fun QuickTradeTicketDialog(
                         fontFamily = FontFamily.Monospace,
                         color = VelaColors.TextSecondary,
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = OrderChecklistHelper.headerLabel(orderChecklist, state.lang),
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (orderChecklist.ready) VelaColors.BullBright else VelaColors.WarnAmber,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        orderChecklist.items.forEach { chk ->
+                            val chkColor = when (chk.status) {
+                                CheckStatus.PASS -> VelaColors.BullBright
+                                CheckStatus.WARN -> VelaColors.WarnAmber
+                                CheckStatus.UNKNOWN -> VelaColors.TextMuted
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(chkColor.copy(alpha = 0.12f))
+                                    .border(0.6.dp, chkColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = OrderChecklistHelper.pillLabel(chk, state.lang),
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = chkColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
                 if (riskGuard.issues.isNotEmpty()) {
                     val guardColor = if (riskGuard.severity == RiskGuardSeverity.BLOCKED) VelaColors.BearBright else VelaColors.WarnAmber
