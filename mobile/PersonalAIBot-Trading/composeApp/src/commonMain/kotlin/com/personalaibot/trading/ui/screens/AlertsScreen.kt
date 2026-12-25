@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
@@ -83,6 +84,8 @@ fun AlertsScreen(
     onRearmAlert: (String) -> Unit = {},
     onEditAlert: (id: String, condition: String, targetPrice: Double, note: String) -> Unit = { _, _, _, _ -> },
     onClearTriggered: () -> Unit = {},
+    onPauseAllActive: () -> Unit = {},
+    onResumeAllPaused: () -> Unit = {},
     onAlertsCopied: () -> Unit = {},
 ) {
     var selectedSegment by remember { mutableIntStateOf(0) }
@@ -320,22 +323,74 @@ fun AlertsScreen(
                             fontSize = 12.sp,
                             color = VelaColors.TextSecondary,
                         )
-                        if (counts.triggered > 0) {
+                        if (counts.triggered > 0 || counts.active > 0 || counts.paused > 0) {
                             Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(VelaColors.BearPillBg)
-                                    .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                    .clickable { showClearConfirm = true }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "${strings.alertsClearTriggered} (${counts.triggered})",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = VelaColors.BearBright,
-                                )
+                                if (counts.active > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(VelaColors.SurfaceElevated)
+                                            .border(0.8.dp, VelaColors.WarnAmber.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                            .clickable { onPauseAllActive() }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = when (state.lang) {
+                                                AppLang.TH -> "พักทั้งหมด (${counts.active})"
+                                                AppLang.EN -> "Pause All (${counts.active})"
+                                                AppLang.ZH -> "全部暂停 (${counts.active})"
+                                                AppLang.VI -> "Tạm dừng (${counts.active})"
+                                                AppLang.ID -> "Jeda (${counts.active})"
+                                            },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.WarnAmber,
+                                        )
+                                    }
+                                } else if (counts.paused > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(VelaColors.BullPillBg)
+                                            .border(0.8.dp, VelaColors.BullBright.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                            .clickable { onResumeAllPaused() }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = when (state.lang) {
+                                                AppLang.TH -> "เปิดทั้งหมด (${counts.paused})"
+                                                AppLang.EN -> "Resume All (${counts.paused})"
+                                                AppLang.ZH -> "全部恢复 (${counts.paused})"
+                                                AppLang.VI -> "Bật lại (${counts.paused})"
+                                                AppLang.ID -> "Lanjutkan (${counts.paused})"
+                                            },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.BullBright,
+                                        )
+                                    }
+                                }
+                                if (counts.triggered > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(VelaColors.BearPillBg)
+                                            .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                            .clickable { showClearConfirm = true }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = "${strings.alertsClearTriggered} (${counts.triggered})",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.BearBright,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

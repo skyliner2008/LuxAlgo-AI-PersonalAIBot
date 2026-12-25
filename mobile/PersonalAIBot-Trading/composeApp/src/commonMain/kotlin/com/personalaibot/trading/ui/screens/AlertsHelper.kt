@@ -90,6 +90,14 @@ object AlertsHelper {
     fun clearTriggered(alerts: List<PriceAlertItem>): List<PriceAlertItem> =
         alerts.filterNot { it.triggered }
 
+    /** Pauses only currently active, untriggered alerts without disturbing triggered history. */
+    fun pauseAllActive(alerts: List<PriceAlertItem>): List<PriceAlertItem> =
+        alerts.map { if (it.active && !it.triggered) it.copy(active = false) else it }
+
+    /** Resumes only paused, untriggered alerts without unexpectedly re-arming triggered history. */
+    fun resumeAllPaused(alerts: List<PriceAlertItem>): List<PriceAlertItem> =
+        alerts.map { if (!it.active && !it.triggered) it.copy(active = true) else it }
+
     private fun statusCode(alert: PriceAlertItem): String = when {
         alert.triggered -> "TRIGGERED"
         alert.active -> "ACTIVE"

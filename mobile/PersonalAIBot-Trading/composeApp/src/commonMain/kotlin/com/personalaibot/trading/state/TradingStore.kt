@@ -2494,6 +2494,40 @@ class TradingStore {
         showToast("✓ ${s.alertsClearTriggered} ($removed)")
     }
 
+    fun pauseAllActiveAlerts() {
+        val before = _state.value.alerts
+        val changed = before.count { it.active && !it.triggered }
+        if (changed <= 0) return
+        val next = AlertsHelper.pauseAllActive(before)
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        val msg = when (_state.value.lang) {
+            AppLang.TH -> "พักการแจ้งเตือนทั้งหมดแล้ว ($changed)"
+            AppLang.EN -> "Paused $changed active alert(s)"
+            AppLang.ZH -> "已暂停 $changed 个启用提醒"
+            AppLang.VI -> "Đã tạm dừng $changed cảnh báo"
+            AppLang.ID -> "Menjeda $changed alert aktif"
+        }
+        showToast(msg)
+    }
+
+    fun resumeAllPausedAlerts() {
+        val before = _state.value.alerts
+        val changed = before.count { !it.active && !it.triggered }
+        if (changed <= 0) return
+        val next = AlertsHelper.resumeAllPaused(before)
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        val msg = when (_state.value.lang) {
+            AppLang.TH -> "เปิดการแจ้งเตือนที่พักไว้แล้ว ($changed)"
+            AppLang.EN -> "Resumed $changed paused alert(s)"
+            AppLang.ZH -> "已恢复 $changed 个已暂停提醒"
+            AppLang.VI -> "Đã bật lại $changed cảnh báo"
+            AppLang.ID -> "Melanjutkan $changed alert terjeda"
+        }
+        showToast(msg)
+    }
+
     fun notifyAlertsExported() {
         val s = stringsFor(_state.value.lang)
         showToast("✓ ${s.alertsExportCopied}")

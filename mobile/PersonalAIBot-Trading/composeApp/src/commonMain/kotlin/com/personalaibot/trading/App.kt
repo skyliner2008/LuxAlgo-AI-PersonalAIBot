@@ -136,6 +136,8 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onEditAlert = store::updatePriceAlert,
                             onDeleteAlert = store::deleteAlert,
                             onClearTriggered = store::clearTriggeredAlerts,
+                            onPauseAllActive = store::pauseAllActiveAlerts,
+                            onResumeAllPaused = store::resumeAllPausedAlerts,
                             onAlertsCopied = store::notifyAlertsExported,
                             onTogglePulseLoop = { enabled -> store.triggerLivePulseNow(toggleLoop = enabled) },
                             onOpenSettings = {

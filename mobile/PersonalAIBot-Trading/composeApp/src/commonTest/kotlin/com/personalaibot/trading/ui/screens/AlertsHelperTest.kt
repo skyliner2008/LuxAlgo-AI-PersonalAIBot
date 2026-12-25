@@ -89,4 +89,19 @@ class AlertsHelperTest {
         assertTrue(text.contains("3: 1 active, 1 triggered, 1 paused"))
         assertTrue(text.contains("- [ACTIVE] FX:EURUSD BELOW 1.07093"))
     }
+
+    @Test
+    fun bulkPauseAndResumePreserveTriggeredAlertsAndBadgeCount() {
+        val list = sampleAlerts()
+        val paused = AlertsHelper.pauseAllActive(list)
+        assertEquals(AlertStatusCounts(total = 4, active = 0, triggered = 1, paused = 3), AlertsHelper.countByStatus(paused))
+        assertEquals(0, AlertsHelper.countBadgeAlerts(paused))
+        assertTrue(paused.first { it.id == "t1" }.triggered)
+
+        val resumed = AlertsHelper.resumeAllPaused(paused)
+        assertEquals(AlertStatusCounts(total = 4, active = 3, triggered = 1, paused = 0), AlertsHelper.countByStatus(resumed))
+        assertEquals(3, AlertsHelper.countBadgeAlerts(resumed))
+        assertTrue(resumed.first { it.id == "t1" }.triggered)
+        assertFalse(resumed.first { it.id == "t1" }.active)
+    }
 }
