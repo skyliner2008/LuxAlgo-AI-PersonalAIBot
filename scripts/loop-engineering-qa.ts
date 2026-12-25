@@ -132,6 +132,11 @@ import {
   summarizeOrderNotional,
 } from "../apps/terminal/web/src/ordersFilter.js";
 import {
+  computePercentile,
+  formatLatencyCompact,
+  summarizeAgentMetrics,
+} from "../apps/terminal/web/src/agentMetrics.js";
+import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
   deleteCustomPineScript,
@@ -2466,6 +2471,45 @@ async function main() {
       throw new Error(`Unexpected OrdersUX result: ${JSON.stringify({ counts, groups: groups.map((g) => g.symbol), btcOnly: btcOnly.length, notional })}`);
     }
     return `total=4(1TP/1SL/1LMT/1STP) top=${groups[0].symbol}(2) notional=$${Math.round(notional)}`;
+  });
+
+  await check("AgentMetricsUX", "Agents Avg/P95 Latency, Tool Success Rate & TPM Sparkbar", async () => {
+    const runs = [
+      {
+        startedAt: "2026-12-26T00:00:00.000Z",
+        finishedAt: "2026-12-26T00:00:01.000Z",
+        stages: [{ toolCalls: [{ durationMs: 120, ok: true }, { durationMs: 80, ok: true }] }],
+      },
+      {
+        startedAt: "2026-12-26T00:01:00.000Z",
+        finishedAt: "2026-12-26T00:01:03.000Z",
+        stages: [{ toolCalls: [{ durationMs: 200, ok: false }] }],
+      },
+    ];
+    const insights = [
+      { tokensUsed: 2000, tpmUtilizationPct: 80, toolCalls: [{ durationMs: 50, ok: true }] },
+      { tokensUsed: 1000, tpmUtilizationPct: 20, toolCalls: [] },
+    ];
+    const m = summarizeAgentMetrics(runs, insights, 78, 12);
+    const empty = summarizeAgentMetrics([], [], 0, 12);
+    if (
+      m.runCount !== 2 ||
+      m.avgRunMs !== 2000 ||
+      m.p95RunMs !== 3000 ||
+      m.totalToolCalls !== 4 ||
+      m.toolSuccessRatePct !== 75 ||
+      m.avgTokensPerPulse !== 1500 ||
+      m.recentTpmSeries[0] !== 20 || m.recentTpmSeries[1] !== 80 ||
+      m.peakTpmPct !== 80 ||
+      m.budgetTier !== "compact" ||
+      empty.avgRunMs !== null ||
+      empty.toolSuccessRatePct !== null ||
+      computePercentile([], 95) !== null ||
+      formatLatencyCompact(2340) !== "2.34s"
+    ) {
+      throw new Error(`Unexpected AgentMetricsUX result: ${JSON.stringify({ m, empty })}`);
+    }
+    return `avg=${formatLatencyCompact(m.avgRunMs)} p95=${formatLatencyCompact(m.p95RunMs)} toolOk=${m.toolSuccessRatePct}% tok=${m.avgTokensPerPulse} tier=${m.budgetTier}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

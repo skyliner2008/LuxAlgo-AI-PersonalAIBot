@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Bot,
@@ -39,6 +39,7 @@ import {
   summarizeRunDurationMs,
   type AgentActionFilter,
 } from "../agentTrace";
+import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -315,6 +316,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
 
   const tpm = liveStatus?.tpm;
   const tpmPct = tpm?.utilizationPct ?? 0;
+  const agentMetrics = useMemo(
+    () => summarizeAgentMetrics(studio?.runs ?? [], liveInsights, tpmPct, 12),
+    [studio?.runs, liveInsights, tpmPct],
+  );
   const tpmBarColor = tpm?.throttled
     ? "bg-rose-500"
     : tpm?.compactMode
@@ -667,6 +672,45 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   <strong className="text-cyan-300">{liveStatus?.realtimePulse.effectiveIntervalSec ?? 15}s</strong> · Pulses:{" "}
                   <strong className="text-emerald-300">{liveStatus?.realtimePulse.pulseCount ?? 0}</strong>
                 </span>
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] tabular-nums">
+                  <span className="text-slate-400">
+                    {t("ag.metrics.avgRun")}: <strong className="text-slate-100">{formatLatencyCompact(agentMetrics.avgRunMs)}</strong>
+                  </span>
+                  <span className="text-slate-400">
+                    {t("ag.metrics.p95Run")}: <strong className="text-cyan-300">{formatLatencyCompact(agentMetrics.p95RunMs)}</strong>
+                  </span>
+                  <span className="text-slate-400">
+                    {t("ag.metrics.toolOk")}:{" "}
+                    <strong className={agentMetrics.toolSuccessRatePct === null ? "text-slate-400" : agentMetrics.toolSuccessRatePct >= 90 ? "text-emerald-400" : "text-amber-300"}>
+                      {agentMetrics.toolSuccessRatePct !== null ? `${agentMetrics.toolSuccessRatePct.toFixed(0)}%` : "—"}
+                    </strong>
+                    {agentMetrics.totalToolCalls > 0 ? ` (${agentMetrics.totalToolCalls})` : ""}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("ag.metrics.tokPulse")}:{" "}
+                    <strong className="text-slate-100">
+                      {agentMetrics.avgTokensPerPulse !== null ? Math.round(agentMetrics.avgTokensPerPulse).toLocaleString() : "—"}
+                    </strong>
+                  </span>
+                </div>
+                {agentMetrics.recentTpmSeries.length > 0 && (
+                  <div className="flex items-center gap-1.5 font-mono text-[9.5px] text-slate-400">
+                    <span>{t("ag.metrics.sparkTitle")}</span>
+                    <div className="flex h-4 items-end gap-[2px]" title={`${t("ag.metrics.peak")}: ${agentMetrics.peakTpmPct.toFixed(0)}%`}>
+                      {agentMetrics.recentTpmSeries.map((pct, i) => (
+                        <div
+                          key={i}
+                          className={`w-1.5 rounded-t-[1px] ${
+                            pct >= 90 ? "bg-rose-400" : pct >= 75 ? "bg-amber-400" : "bg-emerald-400"
+                          }`}
+                          style={{ height: `${Math.max(18, Math.min(100, pct))}%` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
