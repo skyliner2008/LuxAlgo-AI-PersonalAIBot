@@ -41,6 +41,12 @@ import {
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
 import {
+  buildMemoryExportFilename,
+  countMemoryByCategory,
+  filterAgentMemory,
+  formatMemoryBriefMarkdown,
+} from "../apps/terminal/web/src/agentMemoryFilter.js";
+import {
   countAgentRunsByAction,
   extractStageTelemetry,
   filterAgentRuns,
@@ -2104,6 +2110,29 @@ async function main() {
       throw new Error(`Unexpected AlertsUX result: ${JSON.stringify({ counts, activeOnly, symAll })}`);
     }
     return `counts=3(1/1/1) fx5dp=1.07234 validate=ok csvGuard=ok`;
+  });
+
+  await check("MemoryFilterUX", "Agents Memory Category Counts, Search & Markdown Brief", async () => {
+    const sample = [
+      { id: "m1", createdAt: "2026-12-25T01:00:00Z", category: "playbook", symbol: "XAUUSD", content: "Trade London OB sweeps", source: "user" },
+      { id: "m2", createdAt: "2026-12-25T03:00:00Z", category: "mistake", symbol: "BTCUSDT", content: "Chased breakout into FVG", source: "reflection" },
+      { id: "m3", createdAt: "2026-12-25T02:00:00Z", category: "regime", content: "High VIX compression", source: "coach" },
+    ];
+    const counts = countMemoryByCategory(sample);
+    const allSorted = filterAgentMemory(sample, "all", "");
+    const multiTok = filterAgentMemory(sample, "mistake", "btc fvg");
+    const md = formatMemoryBriefMarkdown(multiTok);
+    const fn = buildMemoryExportFilename("2026-12-25T10:00:00Z");
+    if (
+      counts.all !== 3 || counts.playbook !== 1 || counts.mistake !== 1 || counts.regime !== 1 ||
+      allSorted[0]?.id !== "m2" ||
+      multiTok.length !== 1 || multiTok[0]?.id !== "m2" ||
+      !md.includes("**[MISTAKE]**") || !md.includes("BTCUSDT") ||
+      fn !== "luxalgo-agent-memory-2026-12-25.md"
+    ) {
+      throw new Error(`Unexpected MemoryFilterUX result: ${JSON.stringify({ counts, allSorted, multiTok, fn })}`);
+    }
+    return `counts=3(1/1/1) multiToken=ok md=ok file=${fn}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
