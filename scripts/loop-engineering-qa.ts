@@ -29,6 +29,13 @@ import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import { filterAndRankPaletteItems, resolveGlobalHotkey } from "../apps/terminal/web/src/commandPalette.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
+import {
+  countAgentRunsByAction,
+  extractStageTelemetry,
+  filterAgentRuns,
+  listDistinctRunSymbols,
+  summarizeRunDurationMs,
+} from "../apps/terminal/web/src/agentTrace.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1378,6 +1385,96 @@ async function main() {
       throw new Error(`Unexpected multi-token filter result: ${JSON.stringify(multiTok)}`);
     }
     return "ctrlCmdK=ok guardedCases=8/8 hotkeys=1-6/D/A ranking=exactFirst multiToken=ok";
+  });
+
+  await check("AgentsUX", "Run History Filter & Stage 1-4 Telemetry Extractor", async () => {
+    const sampleRuns = [
+      {
+        id: "r1",
+        startedAt: "2026-12-25T10:00:00.000Z",
+        finishedAt: "2026-12-25T10:00:01.250Z",
+        symbol: "BTCUSDT",
+        trigger: "manual",
+        providerUsed: "gemini-live",
+        modelUsed: "gemini-live-1",
+        finalAction: "executed",
+        stages: [
+          {
+            role: "analyst",
+            title: "1. Analyst",
+            status: "ok",
+            summary: "Bullish breakout",
+            thoughts: ["EMA aligned"],
+            toolCalls: [{ id: "t1", name: "market_get_snapshot", durationMs: 42, ok: true, resultPreview: "{}" }],
+            data: { bias: "long", confidence: 78, currentPrice: 50000, stopLoss: 49500, takeProfit: 51000 },
+          },
+          {
+            role: "risk-officer",
+            title: "2. Risk",
+            status: "ok",
+            summary: "Approved",
+            thoughts: [],
+            toolCalls: [],
+            data: { riskApproved: true, proposedQty: 0.09, proposedNotionalUsd: 4500, maxPosNotional: null, estimatedStopLossUsd: 45, riskBudgetUsd: 500 },
+          },
+        ],
+      },
+      {
+        id: "r2",
+        startedAt: "2026-12-25T10:05:00.000Z",
+        symbol: "EURUSD",
+        trigger: "pine:ema",
+        providerUsed: "local-quant",
+        modelUsed: "rule",
+        finalAction: "blocked",
+        stages: [
+          {
+            role: "analyst",
+            title: "1. Analyst",
+            status: "ok",
+            summary: "Bearish setup",
+            thoughts: [],
+            toolCalls: [],
+            data: { bias: "short", confidence: 55, currentPrice: 1.07093, stopLoss: 1.075, takeProfit: 1.062 },
+          },
+          {
+            role: "execution",
+            title: "3. Exec",
+            status: "blocked",
+            summary: "Rejected",
+            thoughts: [],
+            toolCalls: [{ id: "t2", name: "execution_submit", durationMs: 8, ok: false, resultPreview: "duplicate" }],
+            data: { ok: false, signalRecord: { status: "rejected", guardrailFailed: "duplicateSignal", rejectReason: "seen 5s ago" } },
+          },
+        ],
+      },
+    ];
+    const counts = countAgentRunsByAction(sampleRuns);
+    const syms = listDistinctRunSymbols(sampleRuns);
+    if (counts.all !== 2 || counts.executed !== 1 || counts.blocked !== 1 || syms.join(",") !== "BTCUSDT,EURUSD") {
+      throw new Error(`Unexpected agent run counts/symbols: ${JSON.stringify({ counts, syms })}`);
+    }
+    const onlyBlocked = filterAgentRuns(sampleRuns, { action: "blocked", symbol: "ALL" });
+    const onlyBtc = filterAgentRuns(sampleRuns, { action: "all", symbol: "btcusdt" });
+    const byQuery = filterAgentRuns(sampleRuns, { action: "all", symbol: "ALL", query: "pine:ema" });
+    if (onlyBlocked.length !== 1 || onlyBlocked[0]?.id !== "r2" || onlyBtc.length !== 1 || onlyBtc[0]?.id !== "r1" || byQuery[0]?.id !== "r2") {
+      throw new Error("filterAgentRuns mismatch");
+    }
+    const dur = summarizeRunDurationMs(sampleRuns[0]!);
+    const analystTele = extractStageTelemetry(sampleRuns[1]!.stages[0]!);
+    const riskTele = extractStageTelemetry(sampleRuns[0]!.stages[1]!);
+    const execTele = extractStageTelemetry(sampleRuns[1]!.stages[1]!);
+    if (
+      dur !== 1250 ||
+      !analystTele.metrics.some((m) => m.label === "Entry" && m.value === "$1.07093") ||
+      !riskTele.metrics.some((m) => m.label === "Cap" && m.value === "∞") ||
+      !execTele.metrics.some((m) => m.label === "Guard" && m.value === "duplicateSignal") ||
+      execTele.reasons[0] !== "seen 5s ago" ||
+      execTele.toolOkCount !== 0
+    ) {
+      throw new Error(`Stage telemetry mismatch: ${JSON.stringify({ dur, analystTele, riskTele, execTele })}`);
+    }
+    return "counts=ok filters=action+sym+query dur=1250ms fx5dp=ok capInf=ok guard=duplicateSignal";
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

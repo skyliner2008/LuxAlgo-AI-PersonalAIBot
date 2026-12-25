@@ -4,7 +4,10 @@ import {
   Bot,
   Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  Filter,
   Gauge,
   KeyRound,
   Play,
@@ -18,6 +21,14 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
+import {
+  countAgentRunsByAction,
+  extractStageTelemetry,
+  filterAgentRuns,
+  listDistinctRunSymbols,
+  summarizeRunDurationMs,
+  type AgentActionFilter,
+} from "../agentTrace";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -58,6 +69,7 @@ interface AgentStudioData {
   runs: Array<{
     id: string;
     startedAt: string;
+    finishedAt?: string;
     symbol: string;
     trigger: string;
     providerUsed: string;
@@ -71,6 +83,7 @@ interface AgentStudioData {
       summary: string;
       thoughts: string[];
       toolCalls: Array<{ id: string; name: string; durationMs: number; ok: boolean; resultPreview: string }>;
+      data?: unknown;
     }>;
   }>;
   memory: Array<{ id: string; createdAt: string; category: string; symbol?: string; content: string; source: string }>;
@@ -80,6 +93,9 @@ interface AgentStudioData {
 export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const { lang, t } = useI18n();
   const [studio, setStudio] = useState<AgentStudioData | null>(null);
+  const [runActionFilter, setRunActionFilter] = useState<AgentActionFilter>("all");
+  const [runSymbolFilter, setRunSymbolFilter] = useState("ALL");
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [provider, setProvider] = useState<"gemini-live" | "gemini" | "openai-compatible" | "local-quant">("gemini-live");
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [geminiModel, setGeminiModel] = useState("gemini-helium");
@@ -733,76 +749,271 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
           </div>
         </div>
 
-        {/* Multi-Agent Execution Trace */}
-        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-100">
-            {t("ag.tracesTitle")} ({studio.runs.length})
-          </h3>
-          {studio.runs.length === 0 ? (
-            <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
-              {t("ag.noRuns")}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {studio.runs.slice(0, 6).map((run) => (
-                <div key={run.id} className="rounded-lg border border-slate-800/90 bg-[#090c13] p-3.5 text-xs">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 font-mono">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                          run.finalAction === "executed"
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : run.finalAction === "proposed"
-                              ? "bg-cyan-500/20 text-cyan-300"
-                              : run.finalAction === "blocked"
-                                ? "bg-rose-500/20 text-rose-300"
-                                : "bg-slate-700 text-slate-300"
-                        }`}
-                      >
-                        {run.finalAction}
-                      </span>
-                      <span className="font-bold text-slate-100">{run.symbol}</span>
-                      <span className="text-slate-400">{run.providerUsed} / {run.modelUsed}</span>
-                      <span className="text-slate-500">{run.trigger}</span>
-                    </div>
-                    <span className="text-slate-500">{new Date(run.startedAt).toLocaleTimeString()}</span>
-                  </div>
+        {/* Multi-Agent Execution Trace with Filters & Stage Telemetry Inspector */}
+        {(() => {
+          const actionCounts = countAgentRunsByAction(studio.runs);
+          const runSymbols = listDistinctRunSymbols(studio.runs);
+          const filteredRuns = filterAgentRuns(studio.runs, {
+            action: runActionFilter,
+            symbol: runSymbolFilter,
+          });
+          const filterOptions: Array<{ key: AgentActionFilter; label: string; count: number }> = [
+            { key: "all", label: t("ag.filter.all"), count: actionCounts.all },
+            { key: "executed", label: t("ag.filter.executed"), count: actionCounts.executed },
+            { key: "blocked", label: t("ag.filter.blocked"), count: actionCounts.blocked },
+            { key: "hold", label: t("ag.filter.hold"), count: actionCounts.hold },
+            ...(actionCounts.proposed > 0 ? [{ key: "proposed" as const, label: t("ag.filter.proposed"), count: actionCounts.proposed }] : []),
+            ...(actionCounts.reflected > 0 ? [{ key: "reflected" as const, label: t("ag.filter.reflected"), count: actionCounts.reflected }] : []),
+          ];
+          const metricToneClass = (tone: "ok" | "warn" | "err" | "cyan" | "neutral") =>
+            tone === "ok"
+              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+              : tone === "err"
+                ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                : tone === "warn"
+                  ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                  : tone === "cyan"
+                    ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-300"
+                    : "border-slate-700/80 bg-slate-800/70 text-slate-300";
 
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-4">
-                    {run.stages.map((st, idx) => (
-                      <div key={idx} className="rounded border border-slate-800/80 bg-[#0d121c] p-2.5">
-                        <div className="flex items-center justify-between text-[11px] font-semibold">
-                          <span className="text-slate-200">{st.title}</span>
-                          {st.status === "ok" ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : st.status === "blocked" ? (
-                            <XCircle className="h-3.5 w-3.5 text-rose-400" />
-                          ) : (
-                            <span className="font-mono text-[9px] uppercase text-slate-400">{st.status}</span>
-                          )}
-                        </div>
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{st.summary}</p>
-                        {st.toolCalls.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {st.toolCalls.map((tc) => (
-                              <span
-                                key={tc.id}
-                                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] text-cyan-300"
-                              >
-                                <Wrench className="h-2.5 w-2.5" />
-                                {tc.name} ({tc.durationMs}ms)
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+          return (
+            <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+              <div className="mb-3 flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+                <h3 className="shrink-0 text-sm font-semibold text-slate-100">
+                  {t("ag.tracesTitle")} ({filteredRuns.length}/{studio.runs.length})
+                </h3>
+                {studio.runs.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Filter className="mr-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    {filterOptions.map((opt) => {
+                      const active = runActionFilter === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setRunActionFilter(opt.key)}
+                          className={`shrink-0 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                            active
+                              ? "border-cyan-500/60 bg-cyan-500/15 font-bold text-cyan-200"
+                              : "border-slate-800 bg-[#090c13] text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label} ({opt.count})
+                        </button>
+                      );
+                    })}
+                    <select
+                      value={runSymbolFilter}
+                      aria-label={t("ag.filter.symbol")}
+                      onChange={(e) => setRunSymbolFilter(e.target.value)}
+                      className="rounded-md border border-slate-700 bg-[#090c13] px-2 py-0.5 font-mono text-[10.5px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="ALL">{t("ag.filter.allSymbols")}</option>
+                      {runSymbols.map((sym) => (
+                        <option key={sym} value={sym}>
+                          {sym}
+                        </option>
+                      ))}
+                    </select>
                   </div>
+                )}
+              </div>
+
+              {studio.runs.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+                  {t("ag.noRuns")}
                 </div>
-              ))}
+              ) : filteredRuns.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 rounded border border-dashed border-slate-800 py-6 text-xs text-slate-400">
+                  <span>{t("ag.filter.empty")}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRunActionFilter("all");
+                      setRunSymbolFilter("ALL");
+                    }}
+                    className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-[10.5px] text-slate-200 hover:bg-slate-700"
+                  >
+                    {t("ag.filter.reset")}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredRuns.slice(0, 20).map((run) => {
+                    const expanded = Boolean(expandedRunIds[run.id]);
+                    const durationMs = summarizeRunDurationMs(run);
+                    const totalTools = run.stages.reduce((acc, st) => acc + st.toolCalls.length, 0);
+                    return (
+                      <div key={run.id} className="rounded-lg border border-slate-800/90 bg-[#090c13] p-3.5 text-xs">
+                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 font-mono">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                run.finalAction === "executed"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : run.finalAction === "proposed"
+                                    ? "bg-cyan-500/20 text-cyan-300"
+                                    : run.finalAction === "blocked"
+                                      ? "bg-rose-500/20 text-rose-300"
+                                      : "bg-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {run.finalAction}
+                            </span>
+                            <span className="font-bold text-slate-100">{run.symbol}</span>
+                            <span className="text-slate-400">
+                              {run.providerUsed} / {run.modelUsed}
+                            </span>
+                            <span className="text-slate-500">{run.trigger}</span>
+                            {durationMs !== null && (
+                              <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[9.5px] text-slate-300">
+                                {durationMs}ms
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-slate-500">{new Date(run.startedAt).toLocaleTimeString()}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedRunIds((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700/80 bg-[#0d121c] px-2 py-0.5 text-[10px] text-cyan-300 transition hover:border-cyan-500/60"
+                            >
+                              {expanded ? (
+                                <ChevronDown className="h-3 w-3" />
+                              ) : (
+                                <ChevronRight className="h-3 w-3" />
+                              )}
+                              <span>
+                                {expanded ? t("ag.inspect.hide") : t("ag.inspect.show")} ({totalTools})
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-4">
+                          {run.stages.map((st, idx) => {
+                            const tele = extractStageTelemetry(st);
+                            return (
+                              <div key={idx} className="rounded border border-slate-800/80 bg-[#0d121c] p-2.5">
+                                <div className="flex items-center justify-between text-[11px] font-semibold">
+                                  <span className="text-slate-200">{st.title}</span>
+                                  {st.status === "ok" ? (
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                  ) : st.status === "blocked" ? (
+                                    <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                                  ) : (
+                                    <span className="shrink-0 font-mono text-[9px] uppercase text-slate-400">
+                                      {st.status}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{st.summary}</p>
+                                {tele.metrics.length > 0 && (
+                                  <div className="mt-2 flex flex-wrap gap-1">
+                                    {tele.metrics.map((m, mi) => (
+                                      <span
+                                        key={`${m.label}-${mi}`}
+                                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] ${metricToneClass(m.tone)}`}
+                                      >
+                                        <span className="opacity-70">{m.label}:</span>
+                                        <span className="font-semibold">{m.value}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {st.toolCalls.length > 0 && (
+                                  <div className="mt-2 flex flex-wrap gap-1">
+                                    {st.toolCalls.map((tc) => (
+                                      <span
+                                        key={tc.id}
+                                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[9px] ${
+                                          tc.ok
+                                            ? "bg-slate-800/90 text-cyan-300"
+                                            : "bg-rose-950/60 text-rose-300"
+                                        }`}
+                                      >
+                                        <Wrench className="h-2.5 w-2.5" />
+                                        {tc.name} ({tc.durationMs}ms)
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {expanded && (
+                                  <div className="mt-2.5 space-y-2 border-t border-slate-800/90 pt-2">
+                                    {tele.reasons.length > 0 && (
+                                      <div className="rounded border border-rose-500/30 bg-rose-950/20 px-2 py-1 text-[10px] text-rose-200">
+                                        <div className="font-mono text-[9px] font-bold uppercase text-rose-300">
+                                          {t("ag.inspect.reasons")}
+                                        </div>
+                                        {tele.reasons.map((r, ri) => (
+                                          <div key={ri}>• {r}</div>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {st.thoughts.length > 0 && (
+                                      <div className="space-y-0.5 text-[10px] text-slate-400">
+                                        <div className="font-mono text-[9px] font-bold uppercase text-slate-500">
+                                          {t("ag.inspect.thoughts")}
+                                        </div>
+                                        {st.thoughts.map((th, ti) => (
+                                          <div key={ti} className="leading-snug">
+                                            — {th}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {tele.toolCount > 0 && (
+                                      <div className="space-y-1">
+                                        <div className="font-mono text-[9px] font-bold uppercase text-slate-500">
+                                          {t("ag.inspect.tools")} ({tele.toolOkCount}/{tele.toolCount} · {tele.totalToolMs}ms)
+                                        </div>
+                                        {st.toolCalls.map((tc) => (
+                                          <div
+                                            key={`det-${tc.id}`}
+                                            className="rounded border border-slate-800 bg-[#070a10] p-1.5 font-mono text-[9.5px]"
+                                          >
+                                            <div className="flex items-center justify-between gap-1 text-cyan-300">
+                                              <span className="truncate font-semibold">{tc.name}</span>
+                                              <span className={tc.ok ? "text-emerald-400" : "text-rose-400"}>
+                                                {tc.ok ? "OK" : "ERR"} · {tc.durationMs}ms
+                                              </span>
+                                            </div>
+                                            {tc.resultPreview && (
+                                              <div className="mt-0.5 line-clamp-3 break-all text-[9px] text-slate-400">
+                                                {tc.resultPreview}
+                                              </div>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {tele.rawDataPreview && (
+                                      <div>
+                                        <div className="mb-0.5 font-mono text-[9px] font-bold uppercase text-slate-500">
+                                          {t("ag.inspect.payload")}
+                                        </div>
+                                        <pre className="max-h-36 overflow-auto rounded border border-slate-800 bg-[#06090f] p-1.5 font-mono text-[9px] text-slate-300">
+                                          {tele.rawDataPreview}
+                                        </pre>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          );
+        })()}
 
         {/* Bottom Row: Playbook Memory + Unified MCP Gateway */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
