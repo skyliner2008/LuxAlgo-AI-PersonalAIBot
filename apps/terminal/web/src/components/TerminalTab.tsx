@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   Bell,
+  Calculator,
   Check,
   CheckCircle2,
   Code2,
@@ -10,6 +11,7 @@ import {
   Layers,
   Play,
   Radio,
+  RefreshCw,
   Save,
   Search,
   Send,
@@ -23,9 +25,20 @@ import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type { PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import {
+  HTF_TIMEFRAMES,
+  classifyMtfTrend,
+  pricePrecision,
+  summarizeMtfConfluence,
+  type MtfTrendState,
+} from "../mtfAnalysis";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import type { GlobalAppState } from "../types";
 import { VelaChartView } from "./VelaChartView";
+
+const QuickAtrOrderModal = lazy(() =>
+  import("./QuickAtrOrderModal").then((m) => ({ default: m.QuickAtrOrderModal })),
+);
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 
@@ -70,9 +83,18 @@ interface TerminalTabProps {
   onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
   onSelectTimeframe: (tf: Timeframe) => Promise<void>;
   onOpenAlerts: () => void;
+  onQuickOrderOpenChange?: (open: boolean) => void;
 }
 
-export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTimeframe, onOpenAlerts }: TerminalTabProps) {
+export function TerminalTab({
+  state,
+  latestTick,
+  onRefresh,
+  onToast,
+  onSelectTimeframe,
+  onOpenAlerts,
+  onQuickOrderOpenChange,
+}: TerminalTabProps) {
   const { lang, t } = useI18n();
   const [rightPane, setRightPane] = useState<"order" | "pine">("order");
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>(
@@ -224,6 +246,56 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
 
   const activeSymbol = state.market.activeSymbol;
   const activeTimeframe = state.market.activeTimeframe;
+  const [mtfTrends, setMtfTrends] = useState<MtfTrendState[]>([]);
+  const [mtfLoading, setMtfLoading] = useState(false);
+  const [mtfError, setMtfError] = useState(false);
+  const [quickAtrOpen, setQuickAtrOpen] = useState(false);
+  const mtfLoadSeqRef = useRef(0);
+
+  useEffect(() => {
+    onQuickOrderOpenChange?.(quickAtrOpen);
+    return () => onQuickOrderOpenChange?.(false);
+  }, [quickAtrOpen, onQuickOrderOpenChange]);
+
+  const loadMtfTrends = useCallback(async (symbol: string) => {
+    const seq = ++mtfLoadSeqRef.current;
+    setMtfLoading(true);
+    setMtfError(false);
+    try {
+      const results = await Promise.all(
+        HTF_TIMEFRAMES.map(async (tf) => {
+          try {
+            const res = await api.getMarketBars(symbol, tf, 120);
+            if (!res.ok || !Array.isArray(res.bars)) return null;
+            return classifyMtfTrend(tf, res.bars);
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (seq !== mtfLoadSeqRef.current) return;
+      const valid = results.filter((r): r is MtfTrendState => r !== null);
+      if (valid.length === 0) {
+        setMtfError(true);
+        setMtfTrends([]);
+      } else {
+        setMtfTrends(valid);
+      }
+    } finally {
+      if (seq === mtfLoadSeqRef.current) setMtfLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Key strictly on activeSymbol so TF switches (1m -> 5m -> 15m) do not re-fetch all 4 HTFs
+    void loadMtfTrends(activeSymbol);
+    return () => {
+      mtfLoadSeqRef.current++;
+    };
+  }, [activeSymbol, loadMtfTrends]);
+
+  const mtfConfluence = useMemo(() => summarizeMtfConfluence(mtfTrends), [mtfTrends]);
+
   useEffect(() => {
     // Invalidate any in-flight Pine run when the active symbol or timeframe changes
     pineRunSeqRef.current++;
@@ -338,11 +410,12 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
           ? Number((notionalVal / livePrice).toFixed(activeSymbol.endsWith("USDT") ? 4 : 2))
           : qtyVal;
 
+      const dec = pricePrecision(livePrice);
       const sl = useBracket
-        ? Number((side === "buy" ? livePrice * (1 - Number(slPct) / 100) : livePrice * (1 + Number(slPct) / 100)).toFixed(2))
+        ? Number((side === "buy" ? livePrice * (1 - Number(slPct) / 100) : livePrice * (1 + Number(slPct) / 100)).toFixed(dec))
         : undefined;
       const tp = useBracket
-        ? Number((side === "buy" ? livePrice * (1 + Number(tpPct) / 100) : livePrice * (1 - Number(tpPct) / 100)).toFixed(2))
+        ? Number((side === "buy" ? livePrice * (1 + Number(tpPct) / 100) : livePrice * (1 - Number(tpPct) / 100)).toFixed(dec))
         : undefined;
 
       const res = await api.placeOrder({
@@ -466,6 +539,89 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
             >
               <Radio className="h-3 w-3 shrink-0" />
               {state.pine.liveScannerEnabled ? t("term.scannerOn") : t("term.scannerOff")}
+            </button>
+          </div>
+        </div>
+
+        {/* MTF HTF Trend Confluence Strip & Quick ATR Order Trigger */}
+        <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-slate-800/70 bg-[#0a0e15] px-3 py-1">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              {t("term.mtf.label")}
+            </span>
+            {HTF_TIMEFRAMES.map((tf) => {
+              const trend = mtfTrends.find((item) => item.timeframe === tf);
+              const dir = trend?.direction ?? "neutral";
+              const isSelected = activeTimeframe === tf;
+              const pillColor =
+                dir === "bull"
+                  ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/35"
+                  : dir === "bear"
+                    ? "bg-rose-500/15 text-rose-300 ring-rose-500/35"
+                    : "bg-slate-800/80 text-slate-400 ring-slate-700/80";
+              const arrow = dir === "bull" ? "▲" : dir === "bear" ? "▼" : "•";
+              const spreadText =
+                trend && Math.abs(trend.emaSpreadPct) >= 0.01
+                  ? `${trend.emaSpreadPct >= 0 ? "+" : ""}${trend.emaSpreadPct.toFixed(2)}%`
+                  : "";
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => void onSelectTimeframe(tf)}
+                  title={`${tf} EMA 20/50 ${spreadText}`}
+                  className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10.5px] ring-1 transition hover:brightness-110 ${pillColor} ${
+                    isSelected ? "ring-2 ring-cyan-400/80" : ""
+                  }`}
+                >
+                  <span className="font-semibold">{tf}</span>
+                  <span className="text-[9px]">{arrow}</span>
+                  {spreadText && <span className="hidden text-[9.5px] opacity-80 xl:inline">{spreadText}</span>}
+                </button>
+              );
+            })}
+            {mtfError && (
+              <span className="shrink-0 whitespace-nowrap font-mono text-[10px] text-amber-400">
+                {t("term.mtf.unavailable")}
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {mtfTrends.length > 0 && (
+              <span
+                className={`hidden shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ring-1 sm:inline ${
+                  mtfConfluence === "bull"
+                    ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/35"
+                    : mtfConfluence === "bear"
+                      ? "bg-rose-500/15 text-rose-300 ring-rose-500/35"
+                      : "bg-slate-800/80 text-slate-300 ring-slate-700"
+                }`}
+              >
+                {mtfConfluence === "bull"
+                  ? t("term.mtf.bull")
+                  : mtfConfluence === "bear"
+                    ? t("term.mtf.bear")
+                    : t("term.mtf.mixed")}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadMtfTrends(activeSymbol)}
+              disabled={mtfLoading}
+              title={t("term.mtf.refresh")}
+              aria-label={t("term.mtf.refresh")}
+              className="flex shrink-0 items-center justify-center rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3 w-3 ${mtfLoading ? "animate-spin text-cyan-400" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickAtrOpen(true)}
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-300 ring-1 ring-cyan-500/40 transition hover:bg-cyan-500/25"
+            >
+              <Calculator className="h-3 w-3 shrink-0" />
+              <span>{t("term.atr.trigger")}</span>
             </button>
           </div>
         </div>
@@ -1238,6 +1394,36 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
           </div>
         )}
       </div>
+
+      {quickAtrOpen && (
+        <Suspense fallback={null}>
+          <QuickAtrOrderModal
+            symbol={activeSymbol}
+            livePrice={livePrice}
+            bars={state.market.bars}
+            equity={state.execution.equity.equity}
+            guardrailNotionalCap={
+              !state.execution.guardrails.unlimitedPositionSize
+                ? state.execution.guardrails.maxPositionSize?.notional
+                : undefined
+            }
+            killSwitchOn={state.execution.status.killSwitch.on}
+            trends={mtfTrends}
+            onApplyToTicket={({ side: nextSide, notional: nextNotional, slPct: nextSl, tpPct: nextTp }) => {
+              setSide(nextSide);
+              setNotional(nextNotional);
+              setQuantity("");
+              setUseBracket(true);
+              setSlPct(nextSl);
+              setTpPct(nextTp);
+              setRightPane("order");
+            }}
+            onRefresh={onRefresh}
+            onToast={onToast}
+            onClose={() => setQuickAtrOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

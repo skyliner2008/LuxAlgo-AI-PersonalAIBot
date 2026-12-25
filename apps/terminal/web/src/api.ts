@@ -13,6 +13,16 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getState: () => requestJson<import("./types").GlobalAppState & { ok: boolean }>("/api/state"),
 
+  getMarketBars: (symbol: string, timeframe: import("@luxalgo-ai/shared").Timeframe, limit = 120) =>
+    requestJson<{
+      ok: boolean;
+      symbol: string;
+      timeframe: string;
+      bars: import("@luxalgo-ai/shared").MarketBar[];
+    }>(
+      `/api/market/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}`,
+    ),
+
   selectMarket: (payload: { feedMode?: string; symbol?: string; timeframe?: string }) =>
     requestJson<{
       ok: boolean;

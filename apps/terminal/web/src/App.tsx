@@ -64,6 +64,7 @@ export function App() {
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [quickOrderOpen, setQuickOrderOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
@@ -257,7 +258,7 @@ export function App() {
         },
         {
           paletteOpen,
-          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen,
+          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen || quickOrderOpen,
         },
       );
       if (!action) return;
@@ -278,7 +279,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, refreshDiagnostics, tvSearchOpen]);
+  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, quickOrderOpen, refreshDiagnostics, tvSearchOpen]);
 
   const paletteItems = useMemo<PaletteCommandItem[]>(() => {
     const symbols = state?.market.symbols ?? [];
@@ -747,6 +748,7 @@ export function App() {
               onToast={pushToast}
               onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}
               onOpenAlerts={() => setAlertsOpen(true)}
+              onQuickOrderOpenChange={setQuickOrderOpen}
             />
           )}
           <Suspense

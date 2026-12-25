@@ -38,6 +38,11 @@ import {
 } from "../apps/terminal/web/src/agentTrace.js";
 import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
+import {
+  classifyMtfTrend,
+  computeAtrOrderPreview,
+  summarizeMtfConfluence,
+} from "../apps/terminal/web/src/mtfAnalysis.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1556,6 +1561,72 @@ async function main() {
       throw new Error(`Unexpected symbol breakdown: ${JSON.stringify(breakdown)}`);
     }
     return "pts=4 peak=$500 maxDd=$600 nanDropped=ok syms=2 btcPf=3.0 eurPfInf=ok openExcluded=ok";
+  });
+
+  await check("MtfUX", "MTF HTF EMA-20/50 Confluence & ATR(14) Quick Order Ticket", async () => {
+    const mkBars = (start: number, step: number, count: number) =>
+      Array.from({ length: count }, (_, i) => {
+        const c = start + step * i;
+        return { time: 1_700_000_000_000 + i * 900_000, open: c - step * 0.4, high: c + Math.abs(step) * 0.6 + 0.5, low: c - Math.abs(step) * 0.6 - 0.5, close: c, volume: 100 };
+      });
+    const bull15m = classifyMtfTrend("15m", mkBars(100, 1.2, 60));
+    const bull1h = classifyMtfTrend("1h", mkBars(100, 1.0, 60));
+    const bull4h = classifyMtfTrend("4h", mkBars(100, 0.8, 60));
+    const flat1d = classifyMtfTrend("1d", mkBars(100, 0, 15));
+    if (
+      bull15m.direction !== "bull" ||
+      bull1h.direction !== "bull" ||
+      bull4h.direction !== "bull" ||
+      flat1d.direction !== "neutral"
+    ) {
+      throw new Error(`Unexpected MTF directions: ${JSON.stringify([bull15m, bull1h, bull4h, flat1d])}`);
+    }
+    if (summarizeMtfConfluence([bull15m, bull1h, bull4h, flat1d]) !== "bull") {
+      throw new Error("Expected 3-of-4 BULL HTF confluence");
+    }
+    const bearBars = mkBars(200, -1.0, 60);
+    const bear1d = classifyMtfTrend("1d", bearBars);
+    if (bear1d.direction !== "bear" || summarizeMtfConfluence([bull15m, bull1h, bull4h, bear1d]) !== "neutral") {
+      throw new Error(`Expected mixed neutral confluence when 1d bears: ${JSON.stringify(bear1d)}`);
+    }
+
+    // Golden Wilder ATR(14) parity vector matching Mobile Kotlin CrossPlatformMathParityTest
+    let px = 500;
+    const goldenBars = Array.from({ length: 60 }, (_, i) => {
+      const d = Math.sin(i * 0.45) * 3.2 + Math.cos(i * 0.17) * 1.4;
+      const o = px;
+      const c = px + d;
+      px = c;
+      return {
+        time: 1_700_000_000_000 + i * 900_000,
+        open: o,
+        high: Math.max(o, c) + 1.1 + (i % 4) * 0.35,
+        low: Math.min(o, c) - 1.0 - (i % 3) * 0.3,
+        close: c,
+        volume: 100,
+      };
+    });
+    const lastClose = goldenBars[goldenBars.length - 1]!.close;
+    const atrPreview = computeAtrOrderPreview(goldenBars, lastClose, 100_000, 0.75);
+    const cappedPreview = computeAtrOrderPreview(goldenBars, lastClose, 100_000, 1.5, 4_000);
+    const fxBars = mkBars(1.07, 0.0002, 40).map((b) => ({
+      ...b,
+      high: b.close + 0.001,
+      low: b.close - 0.001,
+    }));
+    const fxPreview = computeAtrOrderPreview(fxBars, 1.07093, 100_000, 0.75);
+    if (
+      Math.abs(atrPreview.atr14 - 5.166278707461258) > 1e-4 ||
+      Math.abs(atrPreview.riskReward - 2.0) > 1e-4 ||
+      cappedPreview.notionalUsd !== 4_000 ||
+      !cappedPreview.cappedByLimit ||
+      fxPreview.priceDecimals !== 5 ||
+      fxPreview.longTp <= 1.07093 ||
+      fxPreview.longSl >= 1.07093
+    ) {
+      throw new Error(`Unexpected ATR preview: ${JSON.stringify({ atrPreview, cappedPreview, fxPreview })}`);
+    }
+    return `bull3of4=ok mixed=ok atr=${atrPreview.atr14.toFixed(4)} rr=1:${atrPreview.riskReward.toFixed(1)} cap=$${cappedPreview.notionalUsd} fx5dp=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
