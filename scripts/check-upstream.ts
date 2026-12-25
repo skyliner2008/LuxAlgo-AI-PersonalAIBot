@@ -36,7 +36,7 @@ function main(): void {
         const log = git(dir, [
           "log",
           `HEAD..origin/${branch}`,
-          "--first-parent",
+          "--no-merges",
           "--pretty=format:             - %h (%ad) %s",
           "--date=short",
           "-n",
