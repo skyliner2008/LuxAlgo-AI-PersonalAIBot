@@ -26,6 +26,7 @@ fun WatchlistPreview() {
             onOpenSearchResult = {},
             onAddCustomSymbol = {},
             onDeleteSymbol = {},
+            onRefresh = {},
         )
     }
 }

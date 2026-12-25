@@ -65,6 +65,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onOpenSearchResult = store::addSearchResultAndOpen,
                             onAddCustomSymbol = store::addCustomSymbol,
                             onDeleteSymbol = store::removeWatchlistSymbol,
+                            onRefresh = { store.refreshWatchlistQuotesNow(silent = false) },
                         )
 
                         BottomTab.CHART -> ChartScreen(

@@ -150,6 +150,8 @@ data class WatchlistItem(
     val decimals: Int,
     val categories: List<WatchlistCategory> = listOf(WatchlistCategory.MY_WATCHLIST),
     val rating: String? = null,
+    val bid: Double? = null,
+    val ask: Double? = null,
 )
 
 @Serializable
@@ -360,6 +362,8 @@ data class TradingUiState(
     val activeTab: BottomTab = BottomTab.WATCHLIST,
     val liveFeedOnline: Boolean = false,
     val liveFeedSource: String = "Standalone Direct",
+    val refreshingWatchlist: Boolean = false,
+    val lastWatchlistSyncMs: Long = 0L,
     val activeCategory: WatchlistCategory = WatchlistCategory.MY_WATCHLIST,
     val watchlist: List<WatchlistItem> = SeedMarketData.defaultWatchlist(),
     val activeSymbol: String = "BTCUSDT",

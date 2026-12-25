@@ -343,7 +343,15 @@ class StandaloneMarketClient {
     }
 
     /** Fetch live crypto ticker map from Binance public API in a single lightweight request. */
-    suspend fun fetchBinanceTickers(symbols: List<String>): Map<String, Pair<Double, Double>> {
+    data class LiveQuoteUpdate(
+        val price: Double,
+        val changePct: Double,
+        val bid: Double? = null,
+        val ask: Double? = null,
+        val rating: String? = null,
+    )
+
+    suspend fun fetchBinanceTickers(symbols: List<String>): Map<String, LiveQuoteUpdate> {
         if (symbols.isEmpty()) return emptyMap()
         val clean = symbols.map { it.uppercase().substringAfter(":") }.filter { it.endsWith("USDT") }.distinct()
         if (clean.isEmpty()) return emptyMap()
@@ -352,13 +360,17 @@ class StandaloneMarketClient {
             parameter("symbols", queryJson)
         }.bodyAsText()
         val arr = json.parseToJsonElement(raw).jsonArray
-        val out = mutableMapOf<String, Pair<Double, Double>>()
+        val out = mutableMapOf<String, LiveQuoteUpdate>()
         for (el in arr) {
             val o = el as? JsonObject ?: continue
             val sym = (o["symbol"] as? JsonPrimitive)?.content ?: continue
             val px = (o["lastPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: continue
             val pct = (o["priceChangePercent"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0
-            out[sym] = px to pct
+            val bid = (o["bidPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val ask = (o["askPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val validAsk = if (bid != null && ask != null && ask >= bid) ask else null
+            val validBid = if (validAsk != null) bid else null
+            out[sym] = LiveQuoteUpdate(price = px, changePct = pct, bid = validBid, ask = validAsk)
         }
         return out
     }
@@ -467,9 +479,9 @@ class StandaloneMarketClient {
             val qInfo = quoteMap[item.symbol.uppercase()]
             if (qInfo != null) {
                 item.copy(
-                    close = qInfo.first,
-                    changePct = qInfo.second,
-                    rating = qInfo.third,
+                    close = qInfo.price,
+                    changePct = qInfo.changePct,
+                    rating = qInfo.rating,
                 )
             } else item
         }
@@ -481,7 +493,7 @@ class StandaloneMarketClient {
     }
 
     /** Single-request live quote + rating fetch across ALL global TradingView exchanges/brokers! */
-    suspend fun fetchTradingViewGlobalQuotes(tickers: List<String>): Map<String, Triple<Double, Double, String>> {
+    suspend fun fetchTradingViewGlobalQuotes(tickers: List<String>): Map<String, LiveQuoteUpdate> {
         if (tickers.isEmpty()) return emptyMap()
         val normalized = tickers.map { t ->
             val u = t.uppercase().trim()
@@ -491,14 +503,20 @@ class StandaloneMarketClient {
             put("symbols", buildJsonObject {
                 put("tickers", buildJsonArray { normalized.forEach { add(it) } })
             })
-            put("columns", buildJsonArray { add("close"); add("change"); add("Recommend.All") })
+            put("columns", buildJsonArray {
+                add("close")
+                add("change")
+                add("Recommend.All")
+                add("bid")
+                add("ask")
+            })
         }.toString()
         val raw = client.post("https://scanner.tradingview.com/global/scan") {
             contentType(ContentType.Application.Json)
             setBody(body)
         }.bodyAsText()
         val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyMap()
-        val out = mutableMapOf<String, Triple<Double, Double, String>>()
+        val out = mutableMapOf<String, LiveQuoteUpdate>()
         for (el in data) {
             val row = el as? JsonObject ?: continue
             val sym = (row["s"] as? JsonPrimitive)?.content?.uppercase() ?: continue
@@ -506,6 +524,10 @@ class StandaloneMarketClient {
             val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
             val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
             val rec = (d.getOrNull(2) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val rawBid = (d.getOrNull(3) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val rawAsk = (d.getOrNull(4) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val validAsk = if (rawBid != null && rawAsk != null && rawAsk >= rawBid) rawAsk else null
+            val validBid = if (validAsk != null) rawBid else null
             val rating = when {
                 rec >= 0.5 -> "STRONG_BUY"
                 rec >= 0.1 -> "BUY"
@@ -513,8 +535,9 @@ class StandaloneMarketClient {
                 rec <= -0.1 -> "SELL"
                 else -> "NEUTRAL"
             }
-            out[sym] = Triple(close, chg, rating)
-            out[sym.substringAfter(":")] = Triple(close, chg, rating)
+            val q = LiveQuoteUpdate(price = close, changePct = chg, bid = validBid, ask = validAsk, rating = rating)
+            out[sym] = q
+            out[sym.substringAfter(":")] = q
         }
         return out
     }

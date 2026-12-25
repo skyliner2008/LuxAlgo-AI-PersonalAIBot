@@ -526,56 +526,91 @@ class TradingStore {
     }
 
     fun refreshWatchlistQuotesNow(silent: Boolean = false) {
+        if (!silent && _state.value.refreshingWatchlist) return
         scope.launch {
-            val list = _state.value.watchlist
-            val cryptoSyms = list.filter { it.assetClass == "crypto" || it.symbol.endsWith("USDT") }.map { it.symbol }
-            val tvSyms = list.map { it.symbol }
-
-            val updates = mutableMapOf<String, Pair<Double, Double>>()
-            runCatching {
-                val globalQuotes = market.fetchTradingViewGlobalQuotes(tvSyms)
-                globalQuotes.forEach { (k, v) -> updates[k] = v.first to v.second }
+            if (!silent) {
+                _state.update { it.copy(refreshingWatchlist = true) }
             }
-            runCatching { updates.putAll(market.fetchBinanceTickers(cryptoSyms)) }
+            try {
+                val list = _state.value.watchlist
+                val cryptoSyms = list.filter { it.assetClass == "crypto" || it.symbol.endsWith("USDT") }.map { it.symbol }
+                val tvSyms = list.map { it.symbol }
 
-            if (updates.isNotEmpty()) {
-                _state.update { cur ->
-                    val nextList = cur.watchlist.map { item ->
-                        val q = updates[item.symbol.uppercase()] ?: updates[item.symbol.uppercase().substringAfter(":")]
-                        if (q != null && q.first.isFinite() && q.first > 0.0) {
-                            item.copy(
-                                price = q.first,
-                                changePct = if (q.second.isFinite()) q.second else item.changePct,
-                            )
-                        } else item
-                    }
-                    val activeQ = (updates[cur.activeSymbol.uppercase()] ?: updates[cur.activeSymbol.uppercase().substringAfter(":")])
-                        ?.takeIf { it.first.isFinite() && it.first > 0.0 }
-                    val nextActivePrice = activeQ?.first ?: cur.activePrice
-                    val nextActiveChg = activeQ?.second?.takeIf { it.isFinite() } ?: cur.activeChangePct
-                    val nextBars = if (activeQ != null && !cur.loadingBars && cur.bars.isNotEmpty()) {
-                        val last = cur.bars.last()
-                        cur.bars.dropLast(1) + last.copy(
-                            close = nextActivePrice,
-                            high = maxOf(last.high, nextActivePrice),
-                            low = minOf(last.low, nextActivePrice),
-                        )
-                    } else cur.bars
-                    cur.copy(
-                        liveFeedOnline = true,
-                        liveFeedSource = "Binance + TradingView Direct",
-                        watchlist = nextList,
-                        activePrice = nextActivePrice,
-                        activeChangePct = nextActiveChg,
-                        activeChangeAbs = nextActivePrice * (nextActiveChg / 100.0),
-                        bars = nextBars,
-                    )
+                val updates = mutableMapOf<String, StandaloneMarketClient.LiveQuoteUpdate>()
+                runCatching {
+                    updates.putAll(market.fetchTradingViewGlobalQuotes(tvSyms))
                 }
-                updatePositionsMarkToMarket()
-                evaluatePriceAlerts()
-                if (!silent) showToast(if (_state.value.lang == AppLang.TH) "อัปเดตราคาสดเรียบร้อย (${updates.size} สินทรัพย์)" else "Refreshed ${updates.size} live quotes")
-            } else if (!silent) {
-                showToast(if (_state.value.lang == AppLang.TH) "ไม่สามารถเชื่อมต่อเน็ต ใช้ข้อมูลในเครื่อง" else "Network offline — using local data")
+                runCatching {
+                    market.fetchBinanceTickers(cryptoSyms).forEach { (sym, bq) ->
+                        val existing = updates[sym]
+                        updates[sym] = bq.copy(rating = existing?.rating)
+                    }
+                }
+
+                if (updates.isNotEmpty()) {
+                    val syncMs = currentTimeMillis()
+                    _state.update { cur ->
+                        val nextList = cur.watchlist.map { item ->
+                            val q = updates[item.symbol.uppercase()] ?: updates[item.symbol.uppercase().substringAfter(":")]
+                            if (q != null && q.price.isFinite() && q.price > 0.0) {
+                                item.copy(
+                                    price = q.price,
+                                    changePct = if (q.changePct.isFinite()) q.changePct else item.changePct,
+                                    rating = q.rating ?: item.rating,
+                                    bid = q.bid,
+                                    ask = q.ask,
+                                )
+                            } else item
+                        }
+                        val activeQ = (updates[cur.activeSymbol.uppercase()] ?: updates[cur.activeSymbol.uppercase().substringAfter(":")])
+                            ?.takeIf { it.price.isFinite() && it.price > 0.0 }
+                        val nextActivePrice = activeQ?.price ?: cur.activePrice
+                        val nextActiveChg = activeQ?.changePct?.takeIf { it.isFinite() } ?: cur.activeChangePct
+                        val nextBars = if (activeQ != null && !cur.loadingBars && cur.bars.isNotEmpty()) {
+                            val last = cur.bars.last()
+                            cur.bars.dropLast(1) + last.copy(
+                                close = nextActivePrice,
+                                high = maxOf(last.high, nextActivePrice),
+                                low = minOf(last.low, nextActivePrice),
+                            )
+                        } else cur.bars
+                        cur.copy(
+                            liveFeedOnline = true,
+                            liveFeedSource = "Binance + TradingView Direct",
+                            lastWatchlistSyncMs = syncMs,
+                            watchlist = nextList,
+                            activePrice = nextActivePrice,
+                            activeChangePct = nextActiveChg,
+                            activeChangeAbs = nextActivePrice * (nextActiveChg / 100.0),
+                            bars = nextBars,
+                        )
+                    }
+                    updatePositionsMarkToMarket()
+                    evaluatePriceAlerts()
+                    if (!silent) {
+                        val msg = when (_state.value.lang) {
+                            AppLang.TH -> "อัปเดตราคาสดเรียบร้อย (${updates.size} สินทรัพย์)"
+                            AppLang.EN -> "Refreshed ${updates.size} live quotes"
+                            AppLang.ZH -> "已刷新 ${updates.size} 个实时报价"
+                            AppLang.VI -> "Đã cập nhật ${updates.size} báo giá trực tiếp"
+                            AppLang.ID -> "Memperbarui ${updates.size} kuotasi langsung"
+                        }
+                        showToast(msg)
+                    }
+                } else if (!silent) {
+                    val msg = when (_state.value.lang) {
+                        AppLang.TH -> "ไม่สามารถเชื่อมต่อเน็ต ใช้ข้อมูลในเครื่อง"
+                        AppLang.EN -> "Network offline — using local data"
+                        AppLang.ZH -> "网络离线 — 使用本地数据"
+                        AppLang.VI -> "Ngoại tuyến — đang dùng dữ liệu cục bộ"
+                        AppLang.ID -> "Offline — menggunakan data lokal"
+                    }
+                    showToast(msg)
+                }
+            } finally {
+                if (!silent) {
+                    _state.update { it.copy(refreshingWatchlist = false) }
+                }
             }
         }
     }
