@@ -70,7 +70,7 @@ import com.personalaibot.trading.theme.VelaColors
  * Full-Screen Expandable Indicator Library & Pine Script Importer ("The LuxAlgo Library"):
  *  - Accessible from Menu ("The LuxAlgo Library" card + its 4 category chips) AND Chart's Indicator icon
  *  - Search bar + Category filter pills (All, Trend, Momentum, Volume, SMC & ICT, Pine Script)
- *  - 26 Verified Open-Source Native Indicators (including SMC & MTF OB Sweeps V15.6) + Unlimited Custom `.pine` Imports
+ *  - 27 Verified Open-Source Native Indicators (including SMC & MTF OB Sweeps V15.6) + Unlimited Custom `.pine` Imports
  *  - Import `.pine` / `.txt` straight from phone storage OR paste Pine Script code directly
  *  - 1-Tap toggle ON/OFF onto the live chart + bottom "View on Chart" CTA
  */

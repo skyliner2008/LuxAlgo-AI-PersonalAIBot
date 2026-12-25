@@ -70,6 +70,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private val PA_PATTERN_LABELS = setOf("SW↑", "SW↓", "EG↑", "EG↓", "PN↑", "PN↓")
+
 private object ChartDrawCache {
     val GRID_COLOR = Color(0xFF151922)
     val VPVR_BULL_COLOR = Color(0x4500D69F)
@@ -689,14 +691,41 @@ fun VelaCandlestickChart(
                         }
                     }
 
-                    // 7. Indicator Signal Markers & Decision Marks
+    // 7. Indicator Signal Markers & Decision Marks
                     if (showOverlays) {
                         for (mk in indicatorBundle.markers) {
                             val local = mk.barIndex - startIdx
                             if (local !in visibleBars.indices) continue
                             val cx = local * stepX + stepX * 0.5f
                             val y = priceToY(mk.price)
-                            drawCircle(Color(mk.colorHex), radius = 4.2f, center = Offset(cx, if (mk.isAbove) y - 7f else y + 7f))
+                            val color = Color(mk.colorHex)
+                            when {
+                                mk.text == "SW↑" || mk.text == "SW↓" -> {
+                                    val cy = if (mk.isAbove) y - 10f else y + 10f
+                                    scratchPath.reset()
+                                    scratchPath.moveTo(cx, cy - 6f)
+                                    scratchPath.lineTo(cx + 5.5f, cy)
+                                    scratchPath.lineTo(cx, cy + 6f)
+                                    scratchPath.lineTo(cx - 5.5f, cy)
+                                    scratchPath.close()
+                                    drawPath(scratchPath, color = color)
+                                }
+                                mk.text in PA_PATTERN_LABELS -> {
+                                    scratchPath.reset()
+                                    if (mk.isAbove) {
+                                        scratchPath.moveTo(cx, y - 6f)
+                                        scratchPath.lineTo(cx - 5.2f, y - 15f)
+                                        scratchPath.lineTo(cx + 5.2f, y - 15f)
+                                    } else {
+                                        scratchPath.moveTo(cx, y + 6f)
+                                        scratchPath.lineTo(cx - 5.2f, y + 15f)
+                                        scratchPath.lineTo(cx + 5.2f, y + 15f)
+                                    }
+                                    scratchPath.close()
+                                    drawPath(scratchPath, color = color)
+                                }
+                                else -> drawCircle(color, radius = 4.2f, center = Offset(cx, if (mk.isAbove) y - 7f else y + 7f))
+                            }
                         }
                     }
 
@@ -813,6 +842,49 @@ fun VelaCandlestickChart(
                                 text = txt,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                color = Color(colHex),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    // Compact 2D-deconflicted Price-Action / Liquidity Sweep micro-badges (newest-first, max 10)
+                    val paMarkerTags = remember(indicatorBundle.markers, startIdx, visibleBars.size, priceHigh, priceLow, plotPxHeight, plotPxWidth) {
+                        val placed = mutableListOf<Pair<Float, Float>>()
+                        val out = mutableListOf<Triple<String, Long, Pair<Int, Int>>>()
+                        val stepXPx = (plotPxWidth * 0.92f) / max(1, visibleBars.size)
+                        val maxX = max(4f, plotPxWidth - 62f)
+                        val maxY = max(28f, plotPxHeight - 24f)
+                        for (mk in indicatorBundle.markers.asReversed()) {
+                            if (out.size >= 10) break
+                            if (mk.text !in PA_PATTERN_LABELS) continue
+                            val local = mk.barIndex - startIdx
+                            if (local !in visibleBars.indices) continue
+                            val frac = ((priceHigh - mk.price) / priceRange).toFloat()
+                            if (frac !in 0.03f..0.95f) continue
+                            val xPx = (local * stepXPx + stepXPx * 0.5f - 18f).coerceIn(4f, maxX)
+                            val yPx = (frac * plotPxHeight + if (mk.isAbove) -36f else 18f).coerceIn(28f, maxY)
+                            if (placed.any { abs(it.first - xPx) < 42f && abs(it.second - yPx) < 22f }) continue
+                            placed += xPx to yPx
+                            out += Triple(mk.text, mk.colorHex, xPx.roundToInt() to yPx.roundToInt())
+                        }
+                        out
+                    }
+                    paMarkerTags.forEach { (txt, colHex, pos) ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(pos.first, pos.second) }
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xDC0E131B))
+                                .border(0.7.dp, Color(colHex).copy(alpha = 0.78f), RoundedCornerShape(3.dp))
+                                .padding(horizontal = 3.5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = txt,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
                                 color = Color(colHex),
                                 maxLines = 1,
                             )

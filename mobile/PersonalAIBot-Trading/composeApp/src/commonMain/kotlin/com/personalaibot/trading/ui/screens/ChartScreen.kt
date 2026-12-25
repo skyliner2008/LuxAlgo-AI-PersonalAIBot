@@ -235,7 +235,7 @@ object ActiveIndicatorChipHelper {
  *  - Draggable Right Price Axis (vertical candle scaling) + Draggable Bottom Time Axis (horizontal candle scaling)
  *  - Clean Modal Timeframe Picker (1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, 1w)
  *  - Clean Modal Chart / Candle Type Picker (Candles, Hollow Candles, Heikin Ashi, OHLC Bars, Line, Area)
- *  - Full Indicator Library (26 Verified Native Studies + Custom `.pine` Import), Overlays + Sub-Panes
+ *  - Full Indicator Library (27 Verified Native Studies + Custom `.pine` Import), Overlays + Sub-Panes
  */
 @Composable
 fun ChartScreen(

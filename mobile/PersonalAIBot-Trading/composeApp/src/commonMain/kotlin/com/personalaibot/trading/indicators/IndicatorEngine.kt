@@ -722,7 +722,7 @@ object IndicatorEngine {
             accentHex = 0xFFFBBF24,
         ),
 
-        // ── SMC & ICT (6 — including User's V15.6!) ──
+        // ── SMC & ICT (7 — including User's V15.6!) ──
         IndicatorDefinition(
             id = "smc-mtf-ob-v156",
             name = "SMC & MTF OB Sweeps V15.6",
@@ -800,6 +800,19 @@ object IndicatorEngine {
             descriptionVi = "Phân vùng Đắt (Premium), Cân bằng 50% (EQ) và Rẻ (Discount) của nhịp giá",
             descriptionId = "Rentang area Premium, Equilibrium (50%), dan Discount dari swing terbaru",
             accentHex = 0xFFEC4899,
+        ),
+        IndicatorDefinition(
+            id = "pa-patterns",
+            name = "Price Action & Sweeps",
+            shortName = "PA/Sweep",
+            category = IndicatorCategory.SMC,
+            placement = IndicatorPlacement.OVERLAY,
+            descriptionTh = "ตรวจจับแท่งเทียนกลับตัว Engulfing, Pin-Bar และ Liquidity Sweep แบบปฏิเสธไส้",
+            descriptionEn = "Engulfing, Pin-Bar rejection & swing Liquidity Sweep wick-reversal signals",
+            descriptionZh = "识别吞没形态（Engulfing）、Pin-Bar 长影线拒绝与流动性扫损（Sweep）信号",
+            descriptionVi = "Phát hiện nến nhấn chìm Engulfing, Pin-Bar từ chối giá & quét thanh khoản Sweep",
+            descriptionId = "Deteksi sinyal reversal Engulfing, Pin-Bar rejection & sapuan Liquidity Sweep",
+            accentHex = 0xFFF59E0B,
         ),
 
         // ── MOMENTUM / OSCILLATORS SUB-PANES (5) ──
@@ -1069,6 +1082,10 @@ object IndicatorEngine {
         if ("smc-mtf-ob-v156" in activeIds) {
             computeSmcMtfV156(bars, boxes, hLines, markers)
             legend += "SMC V15.6" to 0xFF00E5FF
+        }
+        if ("pa-patterns" in activeIds) {
+            computePriceActionPatterns(bars, markers)
+            legend += "PA/Sweep" to 0xFFF59E0B
         }
 
         // ── SUB-PANES (OSCILLATORS & VOLUME) ──
@@ -1669,6 +1686,90 @@ object IndicatorEngine {
                 strokeWidthDp = if (lq.weight >= 6.0) 1.6f else 1.1f,
             )
         }
+    }
+
+    internal fun computePriceActionPatterns(
+        bars: List<MarketBar>,
+        markers: MutableList<OverlayMarker>,
+        lookbackSwing: Int = 10,
+        maxMarkers: Int = 24,
+    ) {
+        val n = bars.size
+        if (n < 2 || maxMarkers <= 0) return
+
+        fun isValidBar(b: MarketBar): Boolean =
+            b.open.isFinite() && b.high.isFinite() && b.low.isFinite() && b.close.isFinite() && b.high > b.low
+
+        val found = mutableListOf<OverlayMarker>()
+        for (i in 1 until n) {
+            val cur = bars[i]
+            if (!isValidBar(cur)) continue
+            val range = cur.high - cur.low
+            if (range <= 1e-8) continue
+
+            val bodyTop = max(cur.open, cur.close)
+            val bodyBot = min(cur.open, cur.close)
+            val body = bodyTop - bodyBot
+            val upperWick = cur.high - bodyTop
+            val lowerWick = bodyBot - cur.low
+
+            // Priority 1: Liquidity Sweep (wick pierces prior lookbackSwing extreme, closes back inside)
+            if (lookbackSwing > 0 && i >= lookbackSwing) {
+                var priorHigh = Double.NEGATIVE_INFINITY
+                var priorLow = Double.POSITIVE_INFINITY
+                var validPrior = 0
+                for (k in (i - lookbackSwing) until i) {
+                    val pk = bars[k]
+                    if (!pk.high.isFinite() || !pk.low.isFinite()) continue
+                    if (pk.high > priorHigh) priorHigh = pk.high
+                    if (pk.low < priorLow) priorLow = pk.low
+                    validPrior++
+                }
+                if (validPrior >= min(lookbackSwing, 3)) {
+                    val bullSweep = cur.low < priorLow && cur.close > priorLow && lowerWick >= range * 0.30
+                    val bearSweep = cur.high > priorHigh && cur.close < priorHigh && upperWick >= range * 0.30
+                    if (bullSweep && (!bearSweep || lowerWick >= upperWick)) {
+                        found += OverlayMarker(i, cur.low, isAbove = false, text = "SW↑", colorHex = 0xFF22D3EE)
+                        continue
+                    }
+                    if (bearSweep) {
+                        found += OverlayMarker(i, cur.high, isAbove = true, text = "SW↓", colorHex = 0xFFF59E0B)
+                        continue
+                    }
+                }
+            }
+
+            // Priority 2: Bullish / Bearish Engulfing
+            val prev = bars[i - 1]
+            if (isValidBar(prev)) {
+                val prevTop = max(prev.open, prev.close)
+                val prevBot = min(prev.open, prev.close)
+                val prevBody = prevTop - prevBot
+                if (prevBody > 1e-8 && body >= range * 0.50 && body >= prevBody * 1.05) {
+                    val bullEngulf = prev.close < prev.open && cur.close > cur.open && bodyBot <= prevBot && bodyTop >= prevTop
+                    val bearEngulf = prev.close > prev.open && cur.close < cur.open && bodyBot <= prevBot && bodyTop >= prevTop
+                    if (bullEngulf) {
+                        found += OverlayMarker(i, cur.low, isAbove = false, text = "EG↑", colorHex = 0xFF00D69F)
+                        continue
+                    }
+                    if (bearEngulf) {
+                        found += OverlayMarker(i, cur.high, isAbove = true, text = "EG↓", colorHex = 0xFFFF5252)
+                        continue
+                    }
+                }
+            }
+
+            // Priority 3: Pin-Bar (Hammer / Shooting Star)
+            val effBody = max(body, range * 0.05)
+            val bullPin = lowerWick >= effBody * 2.0 && upperWick <= range * 0.25 && bodyBot >= cur.low + range * 0.60
+            val bearPin = upperWick >= effBody * 2.0 && lowerWick <= range * 0.25 && bodyTop <= cur.high - range * 0.60
+            if (bullPin) {
+                found += OverlayMarker(i, cur.low, isAbove = false, text = "PN↑", colorHex = 0xFF4ADE80)
+            } else if (bearPin) {
+                found += OverlayMarker(i, cur.high, isAbove = true, text = "PN↓", colorHex = 0xFFFB7185)
+            }
+        }
+        markers += found.takeLast(maxMarkers)
     }
 
     private fun aggregateBars(bars: List<MarketBar>, factor: Int): List<MarketBar> {
