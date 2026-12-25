@@ -56,6 +56,12 @@ class I18nParityTest {
                 s.botRiskPerTrade,
                 s.botRiskKillSwitch,
                 s.botRiskInvalid,
+                s.chatSearchHint,
+                s.chatPinnedOnly,
+                s.chatPinMsg,
+                s.chatUnpinMsg,
+                s.chatNoMatches,
+                s.chatTranscriptCopied,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
             )

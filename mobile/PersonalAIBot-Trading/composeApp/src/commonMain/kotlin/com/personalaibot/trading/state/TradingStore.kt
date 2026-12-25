@@ -40,6 +40,7 @@ import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.ui.screens.AlertsHelper
+import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
 import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
 import com.personalaibot.trading.ui.screens.WatchlistScannerHelper
 import kotlinx.coroutines.async
@@ -99,6 +100,7 @@ class TradingStore {
     private val savedActiveIndicators: Set<String> = loadActiveIndicators()
     private val savedCustomPines: List<CustomPineScript> = loadCustomPineScripts()
     private val savedGuardrails: RiskGuardrailsConfig = loadRiskGuardrails()
+    private val savedPinnedChatIds: Set<String> = ChatTranscriptHelper.decodePinnedIds(LocalPrefs.getString("pinned_chat_ids_v1", ""))
 
     private val initialSymbolItem = savedWatchlist.find { it.symbol == "BTCUSDT" } ?: savedWatchlist.firstOrNull()
     private val initialBars = SeedMarketData.generateSampleBars(
@@ -128,6 +130,7 @@ class TradingStore {
             riskGuardrails = savedGuardrails,
             aiPersona = savedPersona,
             alerts = savedAlerts,
+            pinnedChatMessageIds = savedPinnedChatIds,
             liveSession = LiveSessionSnapshot(
                 connected = geminiApiKey.isNotBlank(),
                 provider = if (geminiApiKey.isNotBlank()) "gemini-auto" else "local-quant",
@@ -1824,9 +1827,22 @@ class TradingStore {
         )
     }
 
+    fun togglePinChatMessage(messageId: String) {
+        val next = ChatTranscriptHelper.togglePinnedId(_state.value.pinnedChatMessageIds, messageId)
+        LocalPrefs.putString("pinned_chat_ids_v1", ChatTranscriptHelper.encodePinnedIds(next))
+        _state.update { it.copy(pinnedChatMessageIds = next) }
+        val s = stringsFor(_state.value.lang)
+        showToast(if (messageId in next) s.chatPinMsg else s.chatUnpinMsg)
+    }
+
+    fun notifyTranscriptCopied() {
+        showToast(stringsFor(_state.value.lang).chatTranscriptCopied)
+    }
+
     fun clearQuantChat() {
         speechReader.stop()
-        _state.update { it.copy(chatMessages = emptyList(), quantChatOpen = false) }
+        LocalPrefs.putString("pinned_chat_ids_v1", "")
+        _state.update { it.copy(chatMessages = emptyList(), pinnedChatMessageIds = emptySet(), quantChatOpen = false) }
         scope.launch {
             memoryEngine.clearWorkingChat()
             refreshMemoryStats()

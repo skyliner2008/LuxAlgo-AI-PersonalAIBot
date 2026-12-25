@@ -38,14 +38,19 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +75,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -94,6 +100,7 @@ import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.state.QuantPaperEngine
+import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.components.AssetEmblem
@@ -128,6 +135,8 @@ fun QuantAiScreen(
     onProposeOpportunity: (SignalOpportunityItem) -> Unit = {},
     onSaveRiskGuardrails: (RiskGuardrailsConfig) -> Unit = {},
     onToggleKillSwitch: () -> Unit = {},
+    onTogglePinMessage: (String) -> Unit = {},
+    onTranscriptCopied: () -> Unit = {},
     onToggleReadMessage: (messageId: String, content: String) -> Unit = { _, _ -> },
     onStartVoiceLive: () -> Unit = {},
     onStopVoiceLive: () -> Unit = {},
@@ -277,6 +286,8 @@ fun QuantAiScreen(
                             input = ""
                         },
                         onToggleReadMessage = onToggleReadMessage,
+                        onTogglePinMessage = onTogglePinMessage,
+                        onTranscriptCopied = onTranscriptCopied,
                         onStartVoiceLive = onStartVoiceLive,
                         modifier = Modifier.weight(1f),
                     )
@@ -702,10 +713,122 @@ private fun QuantActiveChatView(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onSend: (String) -> Unit,
     onToggleReadMessage: (String, String) -> Unit,
+    onTogglePinMessage: (String) -> Unit,
+    onTranscriptCopied: () -> Unit,
     onStartVoiceLive: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    var pinnedOnly by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val filteredMessages = remember(state.chatMessages, searchQuery, state.pinnedChatMessageIds, pinnedOnly) {
+        ChatTranscriptHelper.filterMessages(state.chatMessages, searchQuery, state.pinnedChatMessageIds, pinnedOnly)
+    }
+    val pinnedCount = remember(state.chatMessages, state.pinnedChatMessageIds) {
+        state.chatMessages.count { it.id in state.pinnedChatMessageIds }
+    }
     Column(modifier = modifier.fillMaxWidth()) {
+        if (state.chatMessages.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = VelaColors.TextMuted, modifier = Modifier.size(14.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(strings.chatSearchHint, fontSize = 11.5.sp, color = VelaColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = VelaColors.TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(VelaColors.AccentCyan),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.size(14.dp).clickable { searchQuery = "" })
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (pinnedOnly) Color(0x33F59E0B) else VelaColors.SurfaceCard)
+                        .border(1.dp, if (pinnedOnly) VelaColors.WarnAmber else VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                        .clickable { pinnedOnly = !pinnedOnly }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = if (pinnedOnly) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = strings.chatPinnedOnly,
+                        tint = if (pinnedOnly || pinnedCount > 0) VelaColors.WarnAmber else VelaColors.TextSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    if (pinnedCount > 0) {
+                        Text("$pinnedCount", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = VelaColors.WarnAmber)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable {
+                            val export = ChatTranscriptHelper.formatTranscriptExport(
+                                messages = filteredMessages,
+                                agentName = state.aiPersona.agentName,
+                                pinnedIds = state.pinnedChatMessageIds,
+                                symbol = state.activeDisplaySymbol,
+                            )
+                            clipboard.setText(AnnotatedString(export))
+                            onTranscriptCopied()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = strings.journalCopyLedger, tint = VelaColors.TextSecondary, modifier = Modifier.size(14.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable {
+                            val export = ChatTranscriptHelper.formatTranscriptExport(
+                                messages = filteredMessages,
+                                agentName = state.aiPersona.agentName,
+                                pinnedIds = state.pinnedChatMessageIds,
+                                symbol = state.activeDisplaySymbol,
+                            )
+                            val shared = PlatformShare.shareText("Quant Chat (${state.activeDisplaySymbol})", export)
+                            if (!shared) {
+                                clipboard.setText(AnnotatedString(export))
+                                onTranscriptCopied()
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = strings.journalShareLedger, tint = VelaColors.AccentCyan, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -728,9 +851,24 @@ private fun QuantActiveChatView(
                         )
                     }
                 }
+            } else if (filteredMessages.isEmpty() && !state.chatSending) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = strings.chatNoMatches,
+                            fontSize = 12.5.sp,
+                            color = VelaColors.TextMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
-            items(state.chatMessages, key = { it.id }) { msg ->
+            items(filteredMessages, key = { it.id }) { msg ->
                 val isUser = msg.role == "user"
+                val isPinned = msg.id in state.pinnedChatMessageIds
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
@@ -742,7 +880,11 @@ private fun QuantActiveChatView(
                             .background(if (isUser) Color(0xFF142A2E) else VelaColors.SurfaceCard)
                             .border(
                                 1.dp,
-                                if (isUser) VelaColors.AccentCyan.copy(alpha = 0.35f) else VelaColors.BorderSubtle,
+                                when {
+                                    isPinned -> VelaColors.WarnAmber.copy(alpha = 0.7f)
+                                    isUser -> VelaColors.AccentCyan.copy(alpha = 0.35f)
+                                    else -> VelaColors.BorderSubtle
+                                },
                                 RoundedCornerShape(16.dp),
                             )
                             .padding(12.dp),
@@ -773,7 +915,14 @@ private fun QuantActiveChatView(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = if (isPinned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                    contentDescription = if (isPinned) strings.chatUnpinMsg else strings.chatPinMsg,
+                                    tint = if (isPinned) VelaColors.WarnAmber else VelaColors.TextMuted,
+                                    modifier = Modifier.size(16.dp).clickable { onTogglePinMessage(msg.id) },
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 // Speaker / Stop Live AI Summary Read-Aloud Button
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -814,12 +963,26 @@ private fun QuantActiveChatView(
                             Spacer(Modifier.height(6.dp))
                         }
                         if (isUser) {
-                            Text(
-                                text = msg.content,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                color = VelaColors.TextPrimary,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = msg.content,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = VelaColors.TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = if (isPinned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                    contentDescription = if (isPinned) strings.chatUnpinMsg else strings.chatPinMsg,
+                                    tint = if (isPinned) VelaColors.WarnAmber else VelaColors.TextMuted,
+                                    modifier = Modifier.size(15.dp).clickable { onTogglePinMessage(msg.id) },
+                                )
+                            }
                         } else {
                             val formatted = remember(msg.content) { buildMarkdownAnnotatedString(msg.content) }
                             Text(

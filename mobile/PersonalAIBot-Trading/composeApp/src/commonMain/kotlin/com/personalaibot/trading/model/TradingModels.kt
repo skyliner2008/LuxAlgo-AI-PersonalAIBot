@@ -441,6 +441,7 @@ data class TradingUiState(
     val liveInsights: List<LiveInsightItem> = emptyList(),
     val agentRuns: List<AgentRunItem> = emptyList(),
     val chatMessages: List<ChatMessageItem> = emptyList(),
+    val pinnedChatMessageIds: Set<String> = emptySet(),
     val chatSending: Boolean = false,
     val cycleRunning: Boolean = false,
     val pulseRunning: Boolean = false,
