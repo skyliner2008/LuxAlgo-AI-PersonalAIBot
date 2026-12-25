@@ -55,6 +55,12 @@ import {
 } from "../apps/terminal/web/src/agentTrace.js";
 import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
 import {
+  countPositionsBySide,
+  filterAndSortPositions,
+  getPositionNotional,
+  summarizeFilteredPositions,
+} from "../apps/terminal/web/src/executionFilter.js";
+import {
   NOTIONAL_PRESETS,
   formatPresetLabel,
   isGuardrailDraftDirty,
@@ -2133,6 +2139,33 @@ async function main() {
       throw new Error(`Unexpected MemoryFilterUX result: ${JSON.stringify({ counts, allSorted, multiTok, fn })}`);
     }
     return `counts=3(1/1/1) multiToken=ok md=ok file=${fn}`;
+  });
+
+  await check("ExecutionFilterUX", "Open Positions Side Filter, Search, Exposure & Sort", async () => {
+    const sample = [
+      { symbol: "XAUUSD", quantity: -5, marketValue: 0, averageEntryPrice: 2650, currentPrice: 2640, unrealizedPnl: 50, unrealizedPnlPct: 0.38 },
+      { symbol: "BTCUSDT", quantity: 0.3, marketValue: 27000, averageEntryPrice: 88000, currentPrice: 90000, unrealizedPnl: 600, unrealizedPnlPct: 2.27 },
+      { symbol: "AAPL", quantity: 10, marketValue: 2200, averageEntryPrice: 225, currentPrice: 220, unrealizedPnl: -50, unrealizedPnlPct: -2.22 },
+    ];
+    const counts = countPositionsBySide(sample);
+    const longs = filterAndSortPositions(sample, "long", "", "pnl");
+    const bySize = filterAndSortPositions(sample, "all", "", "size");
+    const bySym = filterAndSortPositions(sample, "all", "", "symbol");
+    const searched = filterAndSortPositions(sample, "all", "xau", "pnl");
+    const sum = summarizeFilteredPositions(longs);
+    if (
+      counts.all !== 3 || counts.long !== 2 || counts.short !== 1 ||
+      longs[0]?.symbol !== "BTCUSDT" ||
+      bySize[0]?.symbol !== "BTCUSDT" ||
+      bySym[0]?.symbol !== "AAPL" ||
+      searched.length !== 1 || searched[0]?.symbol !== "XAUUSD" ||
+      Math.abs(getPositionNotional(sample[0]!) - 13200) > 1e-4 ||
+      Math.abs(sum.totalUnrealizedPnl - 550) > 1e-4 ||
+      sum.winners !== 1 || sum.losers !== 1
+    ) {
+      throw new Error(`Unexpected ExecutionFilterUX result: ${JSON.stringify({ counts, longs, bySize, bySym, sum })}`);
+    }
+    return `counts=3(2L/1S) pnlTop=BTCUSDT sizeTop=BTCUSDT exposure=$${sum.totalNotional.toFixed(0)}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

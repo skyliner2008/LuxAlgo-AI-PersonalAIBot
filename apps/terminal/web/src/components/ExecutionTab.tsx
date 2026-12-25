@@ -15,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Send,
   Shield,
   ShieldCheck,
@@ -25,6 +26,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  countPositionsBySide,
+  filterAndSortPositions,
+  summarizeFilteredPositions,
+  type PositionSideFilter,
+  type PositionSortMode,
+} from "../executionFilter";
 import {
   NOTIONAL_PRESETS,
   draftFromGuardrails,
@@ -60,6 +68,9 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const [cooldownSec, setCooldownSec] = useState(baselineGuardrails.cooldownSec);
   const [savingRails, setSavingRails] = useState(false);
   const [resetEquity, setResetEquity] = useState(String(state.execution.startingEquity));
+  const [posSideFilter, setPosSideFilter] = useState<PositionSideFilter>("all");
+  const [posQuery, setPosQuery] = useState("");
+  const [posSortMode, setPosSortMode] = useState<PositionSortMode>("pnl");
 
   const guardrailDraft = useMemo(
     () => ({ maxOrdersPerDay, maxDailyLoss, maxPosNotional, dedupeWindowSec, cooldownSec }),
@@ -577,9 +588,114 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
             <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
               {t("exec.ocoEmpty")}
             </div>
-          ) : (
-            <div className="space-y-2.5">
-              {state.execution.positions.map((pos) => {
+          ) : (() => {
+            const sideCounts = countPositionsBySide(state.execution.positions);
+            const filteredPositions = filterAndSortPositions(
+              state.execution.positions,
+              posSideFilter,
+              posQuery,
+              posSortMode,
+            );
+            const posSummary = summarizeFilteredPositions(filteredPositions);
+            return (
+              <div className="space-y-2.5">
+                {state.execution.positions.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 text-[10.5px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ["all", t("exec.pos.all")],
+                          ["long", t("exec.pos.long")],
+                          ["short", t("exec.pos.short")],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const active = posSideFilter === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setPosSideFilter(key)}
+                            className={`rounded-full border px-2 py-0.5 font-medium transition ${
+                              active
+                                ? key === "long"
+                                  ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
+                                  : key === "short"
+                                    ? "border-rose-500/60 bg-rose-500/20 text-rose-200"
+                                    : "border-cyan-500/60 bg-cyan-500/20 text-cyan-200"
+                                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {label} <span className="font-mono text-[9.5px] opacity-80">{sideCounts[key]}</span>
+                          </button>
+                        );
+                      })}
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
+                        <input
+                          value={posQuery}
+                          onChange={(e) => setPosQuery(e.target.value)}
+                          placeholder={t("exec.pos.searchPlaceholder")}
+                          className="w-32 rounded border border-slate-800 bg-[#06090f] py-0.5 pl-6 pr-5 font-mono text-[10.5px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/50 focus:outline-none"
+                        />
+                        {posQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setPosQuery("")}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums">
+                      <span className="text-slate-400">
+                        {t("exec.pos.exposure")}: <span className="text-slate-200">${posSummary.totalNotional.toFixed(0)}</span> ·{" "}
+                        <span className={posSummary.totalUnrealizedPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {posSummary.totalUnrealizedPnl >= 0 ? "+" : ""}${posSummary.totalUnrealizedPnl.toFixed(2)}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            ["pnl", t("exec.pos.sortPnl")],
+                            ["size", t("exec.pos.sortSize")],
+                            ["symbol", t("exec.pos.sortSymbol")],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setPosSortMode(mode)}
+                            className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                              posSortMode === mode
+                                ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-200"
+                                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {state.execution.positions.length > 0 && filteredPositions.length === 0 ? (
+                  <div className="rounded border border-dashed border-slate-800 py-4 text-center text-xs text-slate-400">
+                    <div>{t("exec.pos.emptyFiltered")}</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPosSideFilter("all");
+                        setPosQuery("");
+                      }}
+                      className="mt-1.5 rounded border border-slate-700 px-2.5 py-0.5 text-[10.5px] text-slate-300 hover:text-white"
+                    >
+                      {t("exec.pos.reset")}
+                    </button>
+                  </div>
+                ) : (
+                  filteredPositions.map((pos) => {
                 const posSym = pos.symbol.toUpperCase();
                 const legs = state.execution.openOrders.filter((o) => o.symbol.toUpperCase() === posSym);
                 const estEntryFee = Math.abs(pos.quantity * pos.averageEntryPrice) * 0.0004;
@@ -721,7 +837,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                     )}
                   </div>
                 );
-              })}
+              }))}
 
               {(() => {
                 const posSyms = new Set(state.execution.positions.map((p) => p.symbol.toUpperCase()));
@@ -759,7 +875,8 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                 );
               })()}
             </div>
-          )}
+          );
+          })()}
         </div>
 
         {/* Milestone 4: Broker Graduation (Execution Venues) */}
