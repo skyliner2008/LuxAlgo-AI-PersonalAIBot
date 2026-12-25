@@ -370,12 +370,16 @@ object QuantPaperEngine {
         var nextLosses = portfolio.realizedLosses
         var nextGrossWin = portfolio.grossWinUsd
         var nextGrossLoss = portfolio.grossLossUsd
-        if (roundTripNetPnl >= 0.0) {
-            nextWins += 1
-            nextGrossWin += roundTripNetPnl
-        } else {
-            nextLosses += 1
-            nextGrossLoss += abs(roundTripNetPnl)
+        // Match Web @luxalgo/journal-core metrics.ts: exact breakeven (within sub-nanodollar float noise) is NOT a win.
+        when {
+            roundTripNetPnl > 1e-9 -> {
+                nextWins += 1
+                nextGrossWin += roundTripNetPnl
+            }
+            roundTripNetPnl < -1e-9 -> {
+                nextLosses += 1
+                nextGrossLoss += abs(roundTripNetPnl)
+            }
         }
 
         val closedTotal = portfolio.journal.closedTrades + 1

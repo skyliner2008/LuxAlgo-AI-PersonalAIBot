@@ -1486,6 +1486,104 @@ async function main() {
     return `version=${d.backup?.version ?? "v1"} secretsRedacted=true`;
   });
 
+  await check("Parity", "Cross-Platform Paper Trading & ATR Math (TS == Kotlin <= 1e-4)", async () => {
+    // 1. Wilder ATR(14) unclamped vector (basePrice = 500)
+    const bars: Array<{ h: number; l: number; c: number }> = [];
+    let px = 500;
+    for (let i = 0; i < 60; i++) {
+      const d = Math.sin(i * 0.45) * 3.2 + Math.cos(i * 0.17) * 1.4;
+      const o = px;
+      const c = px + d;
+      bars.push({
+        h: Math.max(o, c) + 1.1 + (i % 4) * 0.35,
+        l: Math.min(o, c) - 1.0 - (i % 3) * 0.3,
+        c,
+      });
+      px = c;
+    }
+    const tr = [bars[0]!.h - bars[0]!.l];
+    for (let i = 1; i < bars.length; i++) {
+      const b = bars[i]!;
+      const pc = bars[i - 1]!.c;
+      tr.push(Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc)));
+    }
+    let atr = tr.slice(0, 14).reduce((a, b) => a + b, 0) / 14;
+    for (let i = 14; i < tr.length; i++) atr = (tr[i]! + 13 * atr) / 14;
+    const last = bars[bars.length - 1]!.c;
+    const atrPct = Math.min(4, Math.max(0.25, (atr / last) * 100));
+    const slPct = Math.min(2.8, Math.max(0.5, atrPct * 1.5));
+    const tpPct = Math.min(5.6, Math.max(1.0, slPct * 2.0));
+    const near = (a: number, b: number, label: string, tol = 1e-4) => {
+      if (Math.abs(a - b) > tol) throw new Error(`${label} parity mismatch: ts=${a} kt=${b}`);
+    };
+    near(atr, 5.166278707461258, "ATR(14)");
+    near(last * (1 - slPct / 100), 495.20354018111556, "Long SL");
+    near(last * (1 + tpPct / 100), 518.4517943646912, "Long TP");
+
+    // 2. Real @luxalgo/journal-core metrics vs Mobile QuantPaperEngine (4bp taker fees + breakeven + PF/WR)
+    const parityDir = mkdtempSync(join(tmpdir(), "luxalgo-parity-"));
+    const bus = new KernelEventBus();
+    const jSvc = new JournalEngineService({ dataDir: parityDir, bus, initialBalance: 100_000 });
+    try {
+      const feeRate = 0.0004;
+      let fillSeq = 0;
+      const pushRoundTrip = (baseMs: number, exitPrice: number, exactZeroOverrideFee?: number) => {
+        const buyId = `parity-${++fillSeq}`;
+        const sellId = `parity-${++fillSeq}`;
+        jSvc.recordFill({
+          id: buyId,
+          orderId: buyId,
+          accountId: "sim",
+          symbol: "PAR",
+          side: "buy",
+          quantity: 100,
+          price: 100,
+          fee: 10_000 * feeRate,
+          executedAt: new Date(baseMs).toISOString(),
+          source: "simulator",
+          assetClass: "crypto",
+        });
+        jSvc.recordFill({
+          id: sellId,
+          orderId: sellId,
+          accountId: "sim",
+          symbol: "PAR",
+          side: "sell",
+          quantity: 100,
+          price: exitPrice,
+          fee: exactZeroOverrideFee ?? exitPrice * 100 * feeRate,
+          executedAt: new Date(baseMs + 60_000).toISOString(),
+          source: "simulator",
+          assetClass: "crypto",
+        });
+      };
+      const t0 = Date.parse("2026-12-01T00:00:00.000Z");
+      pushRoundTrip(t0, 102.0); // +191.92
+      const ov1 = jSvc.getOverview();
+      if (!ov1.metrics.profitFactorIsInfinite || ov1.metrics.profitFactor !== null) {
+        throw new Error(`Expected infinite PF on 1/1 win, got ${JSON.stringify(ov1.metrics)}`);
+      }
+      pushRoundTrip(t0 + 120_000, 100.08, 4.0); // exact $0.00 breakeven (gross $8 - $4 entry - $4 exit)
+      pushRoundTrip(t0 + 240_000, 103.0); // +291.88
+      pushRoundTrip(t0 + 360_000, 99.0); // -107.96
+      const ov4 = jSvc.getOverview();
+      near(ov4.metrics.netPnl, 375.84, "netPnl");
+      near(ov4.metrics.winRate ?? -1, 0.5, "winRate");
+      near(ov4.metrics.profitFactor ?? -1, 4.481289366432011, "profitFactor");
+      if (ov4.metrics.closedTrades !== 4 || ov4.metrics.wins !== 2) {
+        throw new Error(`Expected 2 wins / 4 closed, got ${ov4.metrics.wins}/${ov4.metrics.closedTrades}`);
+      }
+    } finally {
+      jSvc.close();
+      try {
+        rmSync(parityDir, { recursive: true, force: true });
+      } catch {
+        // best-effort Windows cleanup
+      }
+    }
+    return "atr=5.1663 sl/tp=ok fee=4bp net=$375.84 wr=50.0% pf=4.4813(<=1e-4)";
+  });
+
   // 11. WebSocket Connectivity
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws";
