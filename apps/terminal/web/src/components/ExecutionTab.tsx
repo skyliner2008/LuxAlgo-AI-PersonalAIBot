@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { evaluateBrokerGraduation } from "../brokerGraduation";
+import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
   classifyWorkingOrderKind,
@@ -218,6 +219,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const activeVenueId: ExecutionVenueId = state.execution.activeVenueId ?? "simulator";
   const venues: ExecutionVenueView[] = state.execution.venues ?? [];
   const watchAccounts = state.execution.watchAccounts ?? [];
+  const venueMatrix = useMemo(() => buildVenueCapabilityMatrix(venues), [venues]);
   const graduation = useMemo(
     () =>
       evaluateBrokerGraduation({
@@ -1295,6 +1297,76 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               ))}
             </div>
           </div>
+
+          {venueMatrix.totalVenues > 0 && (
+            <div className="mb-3 rounded-lg border border-slate-800/90 bg-[#090c13] p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">{t("exec.matrix.title")}</span>
+                <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-slate-400">
+                  {t("exec.matrix.configured")}: <strong className="text-cyan-300">{venueMatrix.configuredCount}/{venueMatrix.totalVenues}</strong>
+                  {venueMatrix.errorCount > 0 && (
+                    <span className="ml-2 text-rose-400">Err {venueMatrix.errorCount}</span>
+                  )}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full font-mono text-[10.5px] tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[9.5px] text-slate-500">
+                      <th className="py-1 pr-2 text-left font-medium">{t("exec.matrix.colVenue")}</th>
+                      <th className="px-1.5 py-1 text-left font-medium">{t("exec.matrix.colEnv")}</th>
+                      <th className="px-1.5 py-1 text-center font-medium">{t("exec.matrix.colBrackets")}</th>
+                      <th className="px-1.5 py-1 text-center font-medium">{t("exec.matrix.colTrailing")}</th>
+                      <th className="px-1.5 py-1 text-center font-medium">{t("exec.matrix.colNotional")}</th>
+                      <th className="px-1.5 py-1 text-center font-medium">{t("exec.matrix.colFrac")}</th>
+                      <th className="px-1.5 py-1 text-right font-medium">{t("exec.matrix.colTypes")}</th>
+                      <th className="px-1.5 py-1 text-right font-medium">{t("exec.matrix.colScore")}</th>
+                      <th className="py-1 pl-1.5 text-right font-medium">{t("exec.matrix.colSafety")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {venueMatrix.rows.map((row) => {
+                      const mark = (ok: boolean) => (
+                        <span className={ok ? "font-bold text-emerald-400" : "text-slate-600"}>
+                          {ok ? "✓" : "—"}
+                        </span>
+                      );
+                      return (
+                        <tr key={row.id} className={row.active ? "bg-emerald-950/20" : undefined}>
+                          <td className="py-1.5 pr-2 font-sans text-slate-200">
+                            <span className="font-semibold">{row.label}</span>
+                            {row.active && (
+                              <span className="ml-1.5 rounded bg-emerald-500/20 px-1 py-0.5 font-mono text-[8.5px] font-bold text-emerald-300">
+                                ACTIVE
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-slate-400">{row.environment}</td>
+                          <td className="px-1.5 py-1.5 text-center">{mark(row.brackets)}</td>
+                          <td className="px-1.5 py-1.5 text-center">{mark(row.trailing)}</td>
+                          <td className="px-1.5 py-1.5 text-center">{mark(row.notionalMarket)}</td>
+                          <td className="px-1.5 py-1.5 text-center">{mark(row.fractional)}</td>
+                          <td className="px-1.5 py-1.5 text-right text-slate-300">{row.orderTypeCount}</td>
+                          <td className="px-1.5 py-1.5 text-right font-bold text-cyan-300">{row.capabilityScore}/4</td>
+                          <td className="py-1.5 pl-1.5 text-right">
+                            <span
+                              className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                row.liveAckRequired
+                                  ? "bg-amber-500/20 text-amber-300"
+                                  : "bg-emerald-500/15 text-emerald-300"
+                              }`}
+                            >
+                              {row.liveAckRequired ? t("exec.matrix.liveAck") : t("exec.matrix.paperSafe")}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
             {venues.map((v) => (

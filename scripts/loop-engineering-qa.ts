@@ -55,6 +55,7 @@ import {
 import { computeJournalStreaks } from "../apps/terminal/web/src/journalStreaks.js";
 import { summarizeAgentConfidence } from "../apps/terminal/web/src/agentConfidence.js";
 import { filterTrackers } from "../apps/terminal/web/src/trackersFilter.js";
+import { buildVenueCapabilityMatrix } from "../apps/terminal/web/src/venueMatrix.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2840,6 +2841,29 @@ async function main() {
       throw new Error(`Unexpected TrackersUX result: ${JSON.stringify({ all: all.counts, nvda: nvda.counts, pelosi: pelosi.counts, onlyContracts: onlyContracts.totalVisible })}`);
     }
     return `all=5 nvda=3(1C/1I/1K/0F) multiToken=1 scoped=1`;
+  });
+
+  await check("VenueMatrixUX", "Execution Venue Capability Matrix & Safety Parity", async () => {
+    const sample = [
+      { id: "simulator", label: "Sim", environment: "simulated", active: true, configured: true, capabilities: { orderTypes: ["market", "limit", "stop"], brackets: true, trailing: true, notionalMarket: true, fractional: true }, requiresLiveAcknowledgement: false, lastError: null },
+      { id: "alpaca", label: "Alpaca", environment: "paper", active: false, configured: true, capabilities: { orderTypes: ["market", "limit"], brackets: true, trailing: false, notionalMarket: true, fractional: true }, requiresLiveAcknowledgement: false, lastError: "timeout" },
+      { id: "live-x", label: "LiveX", environment: "live", active: false, configured: false, capabilities: { orderTypes: ["market"], brackets: false, trailing: false, notionalMarket: false, fractional: false }, requiresLiveAcknowledgement: true },
+    ];
+    const m = buildVenueCapabilityMatrix(sample);
+    if (
+      m.totalVenues !== 3 ||
+      m.configuredCount !== 2 ||
+      m.liveVenuesCount !== 1 ||
+      m.errorCount !== 1 ||
+      m.activeVenueId !== "simulator" ||
+      m.topCapabilityVenueId !== "simulator" ||
+      m.rows[0]?.capabilityPct !== 100 ||
+      m.rows[1]?.capabilityScore !== 3 ||
+      !m.rows[2]?.liveAckRequired
+    ) {
+      throw new Error(`Unexpected VenueMatrixUX result: ${JSON.stringify(m)}`);
+    }
+    return `venues=3 cfg=2/3 live=1 err=1 top=simulator(4/4)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
