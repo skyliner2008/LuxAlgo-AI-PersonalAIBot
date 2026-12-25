@@ -71,6 +71,7 @@ import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.network.currentTimeMillis
+import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPercent
 import com.personalaibot.trading.theme.formatPrice
@@ -266,6 +267,12 @@ fun WatchlistScreen(
 ) {
     var showSearchDialog by remember { mutableStateOf(false) }
     var editMode by remember { mutableStateOf(false) }
+    var symbolNotes by remember {
+        mutableStateOf(
+            WatchlistNotesHelper.decodeNotes(LocalPrefs.getString(WatchlistNotesHelper.PREF_KEY_NOTES, "")),
+        )
+    }
+    var editingNoteItem by remember { mutableStateOf<WatchlistItem?>(null) }
     var assetFilter by remember { mutableStateOf(WatchlistAssetFilter.ALL) }
     val nowUtcMs = remember(state.lastWatchlistSyncMs, state.watchlist.size) { currentTimeMillis() }
 
@@ -726,6 +733,8 @@ fun WatchlistScreen(
                         WatchlistAssetRow(
                             item = item,
                             strings = strings,
+                            lang = state.lang,
+                            note = symbolNotes[WatchlistNotesHelper.normalizeSymbolKey(item.symbol)],
                             nowUtcMs = nowUtcMs,
                             maxAbsMove = maxAbsMove,
                             rangeMetrics = peerRangeMetrics[item.symbol],
@@ -735,6 +744,7 @@ fun WatchlistScreen(
                             removeLabel = strings.removeSymbol,
                             onClick = { if (!editMode) onOpenSymbol(item) },
                             onLongClick = { editMode = !editMode },
+                            onEditNote = { editingNoteItem = item },
                             onTogglePin = { onTogglePin(item.symbol) },
                             onMoveUp = { onMoveSymbol(item.symbol, -1) },
                             onMoveDown = { onMoveSymbol(item.symbol, 1) },
@@ -764,6 +774,233 @@ fun WatchlistScreen(
             onDismiss = { showSearchDialog = false },
         )
     }
+
+    editingNoteItem?.let { targetItem ->
+        val noteKey = WatchlistNotesHelper.normalizeSymbolKey(targetItem.symbol)
+        WatchlistNoteEditorDialog(
+            item = targetItem,
+            lang = state.lang,
+            initial = symbolNotes[noteKey] ?: WatchlistSymbolNote(),
+            onSave = { tags, noteText ->
+                val updated = WatchlistNotesHelper.upsertNote(
+                    existing = symbolNotes,
+                    symbol = targetItem.symbol,
+                    tags = tags,
+                    note = noteText,
+                    nowMs = currentTimeMillis(),
+                )
+                symbolNotes = updated
+                LocalPrefs.putString(WatchlistNotesHelper.PREF_KEY_NOTES, WatchlistNotesHelper.encodeNotes(updated))
+                editingNoteItem = null
+            },
+            onDismiss = { editingNoteItem = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WatchlistNoteEditorDialog(
+    item: WatchlistItem,
+    lang: AppLang,
+    initial: WatchlistSymbolNote,
+    onSave: (tags: List<String>, note: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
+    var tags by remember(initial) { mutableStateOf(initial.tags) }
+    var noteText by remember(initial) { mutableStateOf(initial.note) }
+    var customTag by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(18.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${item.displayTitle} · ${WatchlistNotesHelper.editNoteCd(lang)}",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = VelaColors.TextSecondary,
+                        modifier = Modifier.clickable(onClick = onDismiss),
+                    )
+                }
+                Text(
+                    text = t5(
+                        "แท็กแผนเทรด (สูงสุด 4)",
+                        "Setup tags (max 4)",
+                        "策略标签（最多 4 个）",
+                        "Thẻ chiến lược (tối đa 4)",
+                        "Tag setup (maks 4)",
+                    ),
+                    fontSize = 11.sp,
+                    color = VelaColors.TextMuted,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WatchlistNotesHelper.PRESET_TAGS.forEach { preset ->
+                        val active = tags.any { it.equals(preset, ignoreCase = true) }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.22f) else VelaColors.SurfaceElevated)
+                                .border(
+                                    0.8.dp,
+                                    if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { tags = WatchlistNotesHelper.toggleTag(tags, preset) }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "#$preset",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = customTag,
+                        onValueChange = { if (it.length <= WatchlistNotesHelper.MAX_TAG_LEN) customTag = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                t5("เพิ่มแท็กเอง...", "Custom tag...", "自定义标签...", "Thẻ tùy chỉnh...", "Tag kustom..."),
+                                fontSize = 12.sp,
+                                color = VelaColors.TextMuted,
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VelaColors.AccentCyan,
+                            unfocusedBorderColor = VelaColors.BorderSubtle,
+                            focusedTextColor = VelaColors.TextPrimary,
+                            unfocusedTextColor = VelaColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.AccentCyan.copy(alpha = 0.18f))
+                            .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                val next = WatchlistNotesHelper.toggleTag(tags, customTag)
+                                tags = next
+                                customTag = ""
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                    ) {
+                        Text(
+                            text = t5("เพิ่ม", "Add", "添加", "Thêm", "Tambah"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.AccentCyan,
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { if (it.length <= WatchlistNotesHelper.MAX_NOTE_LEN) noteText = it },
+                    label = {
+                        Text(
+                            t5("โน้ตสั้น (${noteText.length}/120)", "Quick note (${noteText.length}/120)", "备注 (${noteText.length}/120)", "Ghi chú (${noteText.length}/120)", "Catatan (${noteText.length}/120)"),
+                            fontSize = 11.5.sp,
+                        )
+                    },
+                    maxLines = 3,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.WarnAmber,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = t5("ล้าง", "Clear", "清空", "Xóa", "Hapus"),
+                        fontSize = 12.sp,
+                        color = VelaColors.BearBright,
+                        modifier = Modifier
+                            .clickable {
+                                tags = emptyList()
+                                noteText = ""
+                            }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable(onClick = onDismiss)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = t5("ยกเลิก", "Cancel", "取消", "Hủy", "Batal"),
+                                fontSize = 12.sp,
+                                color = VelaColors.TextSecondary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VelaColors.BullBright)
+                                .clickable { onSave(tags, noteText) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = t5("บันทึก", "Save", "保存", "Lưu", "Simpan"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF04130B),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -784,11 +1021,13 @@ private fun CircleHeaderButton(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun WatchlistAssetRow(
     item: WatchlistItem,
     strings: Strings,
+    lang: AppLang,
+    note: WatchlistSymbolNote? = null,
     nowUtcMs: Long,
     maxAbsMove: Double,
     rangeMetrics: WatchlistRangeMetrics? = null,
@@ -798,6 +1037,7 @@ private fun WatchlistAssetRow(
     removeLabel: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onEditNote: () -> Unit = {},
     onTogglePin: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -885,6 +1125,51 @@ private fun WatchlistAssetRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (note != null && (note.tags.isNotEmpty() || note.note.isNotBlank())) {
+                    Spacer(Modifier.height(3.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        note.tags.take(2).forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                                    .border(0.6.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
+                                    .clickable(onClick = onEditNote)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.AccentCyan,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        WatchlistNotesHelper.noteSnippet(note, 18)?.let { snippet ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(VelaColors.WarnAmber.copy(alpha = 0.12f))
+                                    .border(0.6.dp, VelaColors.WarnAmber.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                                    .clickable(onClick = onEditNote)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = snippet,
+                                    fontSize = 8.5.sp,
+                                    color = VelaColors.WarnAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -966,11 +1251,27 @@ private fun WatchlistAssetRow(
         if (editMode) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.AccentCyan.copy(alpha = 0.15f))
+                        .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onEditNote),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = WatchlistNotesHelper.editNoteCd(lang),
+                        tint = VelaColors.AccentCyan,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (item.pinned) VelaColors.WarnAmber.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
                         .border(
