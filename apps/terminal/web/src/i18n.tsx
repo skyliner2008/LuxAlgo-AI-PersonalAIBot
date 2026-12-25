@@ -182,6 +182,14 @@ export const TRANSLATIONS = {
     "risk.expectedValue": "Expected Value (EV)",
     "risk.blownProb": "Funded Blown Prob",
     "risk.avgDaysPass": "Avg Days to Pass",
+    "risk.journalSynced": "Synced live Journal Win Rate & R:R into Monte Carlo inputs",
+    "risk.fundedHorizon": "Funded Horizon",
+    "risk.payoutProb": "Payout Prob",
+    "risk.avgPayouts": "Avg Payouts",
+    "risk.meanPayout": "Mean Payout",
+    "risk.withdrawalModelNote": "Model: biweekly max payout (buffer=$0)",
+    "risk.trailingBufferWarn":
+      "Note: Under Trailing DD, the loss floor stays anchored to peak equity while full biweekly payouts (buffer=$0) pull balance back toward that floor — driving high blown rates over 90d even on profitable edges. Switch DD Mode to Static Initial to compare without trailing-floor compression.",
 
     // Execution Tab & BrokerConnect
     "exec.simTitle": "Persistent Built-in Simulator",
@@ -599,6 +607,14 @@ export const TRANSLATIONS = {
     "risk.expectedValue": "ค่าคาดหวัง (EV)",
     "risk.blownProb": "โอกาสพอร์ตแตกหลังผ่าน",
     "risk.avgDaysPass": "จำนวนวันเฉลี่ยที่สอบผ่าน",
+    "risk.journalSynced": "ดึงอัตราชนะและ R:R สดจากบันทึกเทรดเข้าสู่ Monte Carlo แล้ว",
+    "risk.fundedHorizon": "ระยะเวลา Funded",
+    "risk.payoutProb": "โอกาสรับเงินจ่าย",
+    "risk.avgPayouts": "จำนวนรอบเบิกเฉลี่ย",
+    "risk.meanPayout": "ยอดเบิกเฉลี่ย",
+    "risk.withdrawalModelNote": "สมมติฐาน: ถอนกำไรสูงสุดทุก 2 สัปดาห์ (buffer=$0)",
+    "risk.trailingBufferWarn":
+      "หมายเหตุ: ภายใต้โหมด Trailing DD พื้นขาดทุนจะขยับตามจุดสูงสุดของพอร์ต ขณะที่การถอนกำไรเต็มจำนวนทุก 2 สัปดาห์ (buffer=$0) ดึงยอดเงินกลับลงใกล้พื้นขาดทุน ทำให้โอกาสแตกช่วง 90 วันสูงแม้กลยุทธ์มีกำไร ลองสลับโหมดเป็น Static Initial เพื่อเปรียบเทียบกรณีพื้นขาดทุนไม่เลื่อนตาม",
 
     // Execution Tab & BrokerConnect
     "exec.simTitle": "เครื่องจำลองเทรดแบบถาวร (Persistent Simulator)",

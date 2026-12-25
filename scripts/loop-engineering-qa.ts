@@ -423,7 +423,12 @@ async function main() {
       ok?: boolean;
       result?: {
         perAttempt?: { passProbability?: number };
-        funded?: { blownProbability?: number };
+        funded?: {
+          blownProbability?: number;
+          horizonTradingDays?: number;
+          payoutProbability?: number;
+          avgPayoutEvents?: number;
+        };
         ev?: { evTotal?: number };
       };
     }>("/api/risk/simulate", {
@@ -435,6 +440,9 @@ async function main() {
     if (!mc.ok || !mc.result) throw new Error("Monte Carlo returned ok=false");
     const passProb = mc.result.perAttempt?.passProbability;
     const blownProb = mc.result.funded?.blownProbability;
+    const payoutProb = mc.result.funded?.payoutProbability;
+    const avgPayouts = mc.result.funded?.avgPayoutEvents;
+    const horizonDays = mc.result.funded?.horizonTradingDays;
     const evTotal = mc.result.ev?.evTotal;
     if (typeof passProb !== "number" || !Number.isFinite(passProb) || passProb < 0 || passProb > 1) {
       throw new Error(`Expected finite perAttempt.passProbability in [0,1], got ${String(passProb)}`);
@@ -442,7 +450,19 @@ async function main() {
     if (typeof blownProb !== "number" || !Number.isFinite(blownProb) || blownProb < 0 || blownProb > 1) {
       throw new Error(`Expected finite funded.blownProbability in [0,1], got ${String(blownProb)}`);
     }
-    return `passProb=${(passProb * 100).toFixed(1)}% blownProb=${(blownProb * 100).toFixed(1)}% ev=$${Math.round(evTotal ?? 0)}`;
+    if (
+      typeof horizonDays !== "number" ||
+      horizonDays <= 0 ||
+      typeof payoutProb !== "number" ||
+      !Number.isFinite(payoutProb) ||
+      payoutProb < 0 ||
+      payoutProb > 1 ||
+      typeof avgPayouts !== "number" ||
+      !Number.isFinite(avgPayouts)
+    ) {
+      throw new Error(`Invalid funded stats: ${JSON.stringify(mc.result.funded)}`);
+    }
+    return `passProb=${(passProb * 100).toFixed(1)}% blownProb=${(blownProb * 100).toFixed(1)}% payoutProb=${(payoutProb * 100).toFixed(1)}% avgPayouts=${avgPayouts.toFixed(1)}x horizon=${horizonDays}d ev=$${Math.round(evTotal ?? 0)}`;
   });
 
   // 7b. Unified MCP JSON-RPC Endpoint

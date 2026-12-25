@@ -63,7 +63,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
     | { passProbability?: number; failureBreakdown?: Record<string, number>; avgDaysWhenPassed?: number }
     | undefined;
   const ev = simResult?.ev as { evTotal?: number; pPositive?: number } | undefined;
-  const funded = simResult?.funded as { blownProbability?: number; payoutProbability?: number } | undefined;
+  const funded = simResult?.funded as
+    | {
+        blownProbability?: number;
+        payoutProbability?: number;
+        horizonTradingDays?: number;
+        avgPayoutEvents?: number;
+        payoutTotal?: { mean?: number };
+      }
+    | undefined;
+  const isTrailingMode = maxLossMode !== "static-initial";
+  const showTrailingCompressionNote = isTrailingMode && (funded?.blownProbability ?? 0) >= 0.9;
 
   return (
     <div className="h-full overflow-y-auto p-5">
@@ -192,7 +202,7 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                     if (state.journal.metrics.avgWinLossRatio !== null) {
                       setAvgWinR(state.journal.metrics.avgWinLossRatio.toFixed(2));
                     }
-                    onToast("ok", "Synced live Journal Win Rate & R:R into Monte Carlo inputs");
+                    onToast("ok", t("risk.journalSynced"));
                   }}
                   className="rounded bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
                 >
@@ -253,31 +263,65 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
           </div>
 
           {perAttempt && (
-            <div className="mt-4 grid grid-cols-2 gap-3 rounded border border-cyan-500/30 bg-cyan-950/20 p-3 font-mono text-xs tabular-nums sm:grid-cols-4">
-              <div>
-                <div className="text-[10px] text-slate-400">{t("risk.passProb")}</div>
-                <div className="mt-1 text-xl font-bold text-emerald-400">
-                  {((perAttempt.passProbability ?? 0) * 100).toFixed(1)}%
+            <div className="mt-4 space-y-2.5 rounded border border-cyan-500/30 bg-cyan-950/20 p-3 font-mono text-xs tabular-nums">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("risk.passProb")}</div>
+                  <div className="mt-1 text-xl font-bold text-emerald-400">
+                    {((perAttempt.passProbability ?? 0) * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("risk.expectedValue")}</div>
+                  <div className={`mt-1 text-xl font-bold ${(ev?.evTotal ?? 0) >= 0 ? "text-cyan-300" : "text-rose-400"}`}>
+                    ${Math.round(ev?.evTotal ?? 0).toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("risk.blownProb")}</div>
+                  <div className="mt-1 text-xl font-bold text-amber-300">
+                    {((funded?.blownProbability ?? 0) * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">{t("risk.avgDaysPass")}</div>
+                  <div className="mt-1 text-xl font-bold text-slate-100">
+                    {(perAttempt.avgDaysWhenPassed ?? 0).toFixed(1)}d
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[10px] text-slate-400">{t("risk.expectedValue")}</div>
-                <div className={`mt-1 text-xl font-bold ${(ev?.evTotal ?? 0) >= 0 ? "text-cyan-300" : "text-rose-400"}`}>
-                  ${Math.round(ev?.evTotal ?? 0).toLocaleString()}
+
+              {funded && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-cyan-500/20 pt-2 text-[10.5px] text-slate-300">
+                  <span>
+                    {t("risk.fundedHorizon")}:{" "}
+                    <strong className="text-slate-100">{funded.horizonTradingDays ?? 90}d</strong>
+                  </span>
+                  <span>
+                    {t("risk.payoutProb")}:{" "}
+                    <strong className="text-emerald-300">
+                      {((funded.payoutProbability ?? 0) * 100).toFixed(1)}%
+                    </strong>
+                  </span>
+                  <span>
+                    {t("risk.avgPayouts")}:{" "}
+                    <strong className="text-cyan-300">{(funded.avgPayoutEvents ?? 0).toFixed(1)}x</strong>
+                  </span>
+                  <span>
+                    {t("risk.meanPayout")}:{" "}
+                    <strong className="text-slate-100">
+                      ${Math.round(funded.payoutTotal?.mean ?? 0).toLocaleString()}
+                    </strong>
+                  </span>
+                  <span className="text-slate-400">{t("risk.withdrawalModelNote")}</span>
                 </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-400">{t("risk.blownProb")}</div>
-                <div className="mt-1 text-xl font-bold text-amber-300">
-                  {((funded?.blownProbability ?? 0) * 100).toFixed(1)}%
+              )}
+
+              {showTrailingCompressionNote && (
+                <div className="rounded border border-amber-500/35 bg-amber-950/25 px-2.5 py-2 font-sans text-[11px] leading-snug text-amber-200/95">
+                  {t("risk.trailingBufferWarn")}
                 </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-400">{t("risk.avgDaysPass")}</div>
-                <div className="mt-1 text-xl font-bold text-slate-100">
-                  {(perAttempt.avgDaysWhenPassed ?? 0).toFixed(1)}d
-                </div>
-              </div>
+              )}
             </div>
           )}
         </div>
