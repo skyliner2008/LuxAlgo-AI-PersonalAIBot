@@ -39,6 +39,7 @@ import {
   summarizeRunDurationMs,
   type AgentActionFilter,
 } from "../agentTrace";
+import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -938,6 +939,7 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
         {/* Multi-Agent Execution Trace with Filters & Stage Telemetry Inspector */}
         {(() => {
           const actionCounts = countAgentRunsByAction(studio.runs);
+          const confSummary = summarizeAgentConfidence(studio.runs);
           const runSymbols = listDistinctRunSymbols(studio.runs);
           const filteredRuns = filterAgentRuns(studio.runs, {
             action: runActionFilter,
@@ -1004,6 +1006,69 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   </div>
                 )}
               </div>
+
+              {confSummary.totalRuns > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.conf.title")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                      <span>
+                        {t("ag.conf.avg")}:{" "}
+                        <strong className="text-cyan-300">
+                          {confSummary.avgConfidencePct !== null ? `${confSummary.avgConfidencePct.toFixed(0)}%` : "—"}
+                        </strong>
+                      </span>
+                      <span>
+                        {t("ag.conf.high")}:{" "}
+                        <strong className="text-emerald-300">{confSummary.highConvictionCount}</strong>
+                      </span>
+                      <span>
+                        {t("ag.conf.bias")}:{" "}
+                        <strong className="text-slate-200">
+                          <span className="text-emerald-400">{confSummary.biasCounts.long}</span>/
+                          <span className="text-rose-400">{confSummary.biasCounts.short}</span>/
+                          <span className="text-slate-400">{confSummary.biasCounts.neutral}</span>
+                        </strong>
+                      </span>
+                      <span>
+                        {t("ag.conf.approval")}:{" "}
+                        <strong className="text-amber-300">
+                          {confSummary.approvalRatePct !== null ? `${confSummary.approvalRatePct.toFixed(0)}%` : "—"}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    {confSummary.executedCount > 0 && (
+                      <div className="h-full bg-emerald-400" style={{ width: `${(confSummary.executedCount / confSummary.totalRuns) * 100}%` }} />
+                    )}
+                    {confSummary.proposedCount > 0 && (
+                      <div className="h-full bg-cyan-400" style={{ width: `${(confSummary.proposedCount / confSummary.totalRuns) * 100}%` }} />
+                    )}
+                    {confSummary.blockedCount > 0 && (
+                      <div className="h-full bg-rose-400" style={{ width: `${(confSummary.blockedCount / confSummary.totalRuns) * 100}%` }} />
+                    )}
+                    {confSummary.holdCount > 0 && (
+                      <div className="h-full bg-amber-400/80" style={{ width: `${(confSummary.holdCount / confSummary.totalRuns) * 100}%` }} />
+                    )}
+                  </div>
+                  {confSummary.topBlockReasons.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[9.5px]">
+                      <span className="text-slate-500">{t("ag.conf.topBlocks")}:</span>
+                      {confSummary.topBlockReasons.map((b) => (
+                        <span
+                          key={b.reason}
+                          className="rounded border border-rose-500/30 bg-rose-950/30 px-1.5 py-0.5 text-rose-200"
+                        >
+                          {b.reason} <strong className="text-rose-300">×{b.count}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {studio.runs.length === 0 ? (
                 <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">

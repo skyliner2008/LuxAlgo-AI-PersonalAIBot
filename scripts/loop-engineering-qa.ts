@@ -53,6 +53,7 @@ import {
   type PineRunSnapshot,
 } from "../apps/terminal/web/src/pineCompare.js";
 import { computeJournalStreaks } from "../apps/terminal/web/src/journalStreaks.js";
+import { summarizeAgentConfidence } from "../apps/terminal/web/src/agentConfidence.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2760,6 +2761,48 @@ async function main() {
       throw new Error(`Unexpected JournalStreakUX result: ${JSON.stringify({ s, allWins, empty })}`);
     }
     return `closed=5 W/Lmax=2/2 cur=1W rf=${s.recoveryFactor.toFixed(2)} exp=$${s.expectancy} infOk=true`;
+  });
+
+  await check("AgentConfUX", "4-Agent Action Mix, Conviction Normalization & Block Reasons", async () => {
+    const runs = [
+      {
+        id: "r1", startedAt: "t1", symbol: "BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "executed",
+        stages: [{ role: "analyst", title: "A", status: "ok", summary: "", thoughts: [], toolCalls: [], data: { bias: "long", confidence: 0.82 } }],
+      },
+      {
+        id: "r2", startedAt: "t2", symbol: "BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold",
+        stages: [
+          { role: "analyst", title: "A", status: "ok", summary: "", thoughts: [], toolCalls: [], data: { bias: "neutral", confidence: 45 } },
+          { role: "risk-officer", title: "R", status: "blocked", summary: "", thoughts: [], toolCalls: [], data: { reasons: ["Analyst bias is NEUTRAL"] } },
+        ],
+      },
+      {
+        id: "r3", startedAt: "t3", symbol: "ETHUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "blocked",
+        stages: [
+          { role: "analyst", title: "A", status: "ok", summary: "", thoughts: [], toolCalls: [], data: { bias: "short", confidence: 75 } },
+          { role: "execution", title: "E", status: "blocked", summary: "", thoughts: [], toolCalls: [], data: { rejectReason: "duplicateSignal" } },
+        ],
+      },
+    ];
+    const sum = summarizeAgentConfidence(runs);
+    const empty = summarizeAgentConfidence([]);
+    if (
+      sum.totalRuns !== 3 ||
+      sum.executedCount !== 1 ||
+      sum.holdCount !== 1 ||
+      sum.blockedCount !== 1 ||
+      sum.highConvictionCount !== 2 ||
+      sum.biasCounts.long !== 1 ||
+      sum.biasCounts.short !== 1 ||
+      sum.biasCounts.neutral !== 1 ||
+      sum.avgConfidencePct === null ||
+      Math.abs(sum.avgConfidencePct - (82 + 45 + 75) / 3) > 0.1 ||
+      sum.topBlockReasons.length !== 2 ||
+      empty.avgConfidencePct !== null
+    ) {
+      throw new Error(`Unexpected AgentConfUX result: ${JSON.stringify(sum)}`);
+    }
+    return `runs=3(1E/1H/1B) avg=${sum.avgConfidencePct.toFixed(1)}% hi=${sum.highConvictionCount} bias=1/1/1 blocks=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
