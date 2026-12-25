@@ -57,11 +57,13 @@ import com.personalaibot.trading.indicators.SubPaneModel
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.DecisionMark
 import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
+import com.personalaibot.trading.theme.formatSignedMoney
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
@@ -89,6 +91,102 @@ object ChartAlertOverlayHelper {
 }
 
 /**
+ * Pure descriptor for an open paper position's Entry / Take-Profit / Stop-Loss price line.
+ */
+data class PositionChartLine(
+    val id: String,
+    val kind: String, // "ENTRY", "TP", "SL"
+    val price: Double,
+    val colorHex: Long,
+    val dashed: Boolean,
+    val label: String,
+    val shortTag: String,
+)
+
+/**
+ * Pure matching & line-builder helpers for live paper position overlays on the chart.
+ */
+object ChartPositionOverlayHelper {
+    private const val DUST_QTY = 1e-6
+    const val COLOR_LONG_ENTRY = 0xFF06B6D4L
+    const val COLOR_SHORT_ENTRY = 0xFFF97316L
+    const val COLOR_TP = 0xFF10B981L
+    const val COLOR_SL = 0xFFF43F5EL
+
+    fun filterActiveForSymbol(
+        positions: List<PositionItem>,
+        activeSymbol: String,
+        displaySymbol: String = activeSymbol,
+    ): List<PositionItem> {
+        val normActive = activeSymbol.trim().uppercase()
+        val bareActive = normActive.substringAfter(":")
+        val normDisplay = displaySymbol.trim().uppercase()
+        return positions.filter { pos ->
+            if (!pos.quantity.isFinite() || abs(pos.quantity) <= DUST_QTY) return@filter false
+            if (!pos.averageEntryPrice.isFinite() || pos.averageEntryPrice <= 0.0) return@filter false
+            val normPos = pos.symbol.trim().uppercase()
+            val barePos = normPos.substringAfter(":")
+            normPos == normActive ||
+                normPos == normDisplay ||
+                (bareActive.isNotEmpty() && barePos == bareActive)
+        }
+    }
+
+    fun formatPnlSummary(pos: PositionItem): String {
+        val isLong = !pos.side.equals("short", ignoreCase = true)
+        val sideLabel = if (isLong) "LONG" else "SHORT"
+        return "$sideLabel ${formatSignedMoney(pos.unrealizedPnl)}"
+    }
+
+    fun buildLines(positions: List<PositionItem>, decimals: Int = 2): List<PositionChartLine> {
+        val out = mutableListOf<PositionChartLine>()
+        for (pos in positions) {
+            if (!pos.quantity.isFinite() || abs(pos.quantity) <= DUST_QTY) continue
+            if (!pos.averageEntryPrice.isFinite() || pos.averageEntryPrice <= 0.0) continue
+            val isLong = !pos.side.equals("short", ignoreCase = true)
+            val entryCol = if (isLong) COLOR_LONG_ENTRY else COLOR_SHORT_ENTRY
+            val keyPrefix = pos.id.ifBlank { "${pos.symbol}-${pos.side}" }
+            val sideLabel = if (isLong) "LONG" else "SHORT"
+            val entryPx = formatPrice(pos.averageEntryPrice, decimals)
+            out += PositionChartLine(
+                id = "$keyPrefix:entry",
+                kind = "ENTRY",
+                price = pos.averageEntryPrice,
+                colorHex = entryCol,
+                dashed = false,
+                label = "$sideLabel @ $entryPx (${formatSignedMoney(pos.unrealizedPnl)})",
+                shortTag = entryPx,
+            )
+            pos.takeProfit?.takeIf { it.isFinite() && it > 0.0 }?.let { tp ->
+                val tpPx = formatPrice(tp, decimals)
+                out += PositionChartLine(
+                    id = "$keyPrefix:tp",
+                    kind = "TP",
+                    price = tp,
+                    colorHex = COLOR_TP,
+                    dashed = true,
+                    label = "TP @ $tpPx",
+                    shortTag = tpPx,
+                )
+            }
+            pos.stopLoss?.takeIf { it.isFinite() && it > 0.0 }?.let { sl ->
+                val slPx = formatPrice(sl, decimals)
+                out += PositionChartLine(
+                    id = "$keyPrefix:sl",
+                    kind = "SL",
+                    price = sl,
+                    colorHex = COLOR_SL,
+                    dashed = true,
+                    label = "SL @ $slPx",
+                    shortTag = slPx,
+                )
+            }
+        }
+        return out
+    }
+}
+
+/**
  * Native Compose Multiplatform Vela-style Interactive Financial Chart:
  *  - 2-Finger Pinch-to-Zoom & 1-Finger Pan on main plot
  *  - Vertical Drag on Right Price Axis -> stretches/compresses candle height (Y-axis scale)
@@ -110,6 +208,7 @@ fun VelaCandlestickChart(
     showOverlays: Boolean,
     autoLabel: String,
     activeAlerts: List<PriceAlertItem> = emptyList(),
+    activePositions: List<PositionItem> = emptyList(),
     onQuickAlertAtPrice: ((Double) -> Unit)? = null,
     onOpenIndicators: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -174,6 +273,9 @@ fun VelaCandlestickChart(
     val timeAxisHeight = 30.dp
     val isManualY = abs(priceZoomScale - 1f) > 0.03f || abs(pricePanRatio) > 0.02f
     val visibleSubPanes = if (showOverlays) indicatorBundle.subPanes.take(3) else emptyList()
+    val positionLines = remember(activePositions, decimals) {
+        ChartPositionOverlayHelper.buildLines(activePositions, decimals)
+    }
 
     Column(
         modifier = modifier.background(VelaColors.ChartBg),
@@ -604,6 +706,19 @@ fun VelaCandlestickChart(
                         )
                     }
 
+                    // Live Paper Position Entry (solid), TP (emerald dashed), SL (rose dashed)
+                    for (pLine in positionLines) {
+                        val py = priceToY(pLine.price)
+                        if (py < 0f || py > h) continue
+                        drawLine(
+                            color = Color(pLine.colorHex).copy(alpha = if (pLine.dashed) 0.92f else 0.98f),
+                            start = Offset(0f, py),
+                            end = Offset(w, py),
+                            strokeWidth = if (pLine.dashed) 1.7f else 2.2f,
+                            pathEffect = if (pLine.dashed) PathEffect.dashPathEffect(floatArrayOf(9f, 5f)) else null,
+                        )
+                    }
+
                     // Crosshair lines
                     crosshairIndex?.let { gIdx ->
                         val localIdx = gIdx - startIdx
@@ -663,18 +778,45 @@ fun VelaCandlestickChart(
                     }
                 }
 
-                // Active Price-Alert Target Pills on left side of main plot
+                // Active Price-Alert & Live Paper Position Pills on left side of main plot
                 val visibleAlerts = activeAlerts.filter {
                     it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
                 }
-                if (visibleAlerts.isNotEmpty()) {
-                    val placedAlertYs = mutableListOf<Float>()
+                if (visibleAlerts.isNotEmpty() || positionLines.isNotEmpty()) {
+                    val placedLeftYs = mutableListOf<Float>()
+                    positionLines.take(6).forEach { pLine ->
+                        val frac = ((priceHigh - pLine.price) / priceRange).toFloat()
+                        if (frac !in 0.03f..0.93f) return@forEach
+                        val yPx = frac * plotPxHeight
+                        if (placedLeftYs.any { abs(it - yPx) < 28f }) return@forEach
+                        placedLeftYs += yPx
+                        val col = Color(pLine.colorHex)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(8, (yPx - 20f).roundToInt().coerceAtLeast(4)) }
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xEB0D131D))
+                                .border(1.dp, col.copy(alpha = 0.9f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(
+                                text = pLine.label,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = col,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     visibleAlerts.take(6).forEach { alert ->
                         val frac = ((priceHigh - alert.targetPrice) / priceRange).toFloat()
                         if (frac !in 0.03f..0.93f) return@forEach
                         val yPx = frac * plotPxHeight
-                        if (placedAlertYs.any { abs(it - yPx) < 28f }) return@forEach
-                        placedAlertYs += yPx
+                        if (placedLeftYs.any { abs(it - yPx) < 28f }) return@forEach
+                        placedLeftYs += yPx
                         val isAbove = alert.condition.equals("ABOVE", ignoreCase = true)
                         val col = if (isAbove) VelaColors.WarnAmber else VelaColors.AccentCyan
                         val arrow = if (isAbove) "▲" else "▼"
@@ -905,13 +1047,39 @@ fun VelaCandlestickChart(
 
                 // Live Price Tag + Real Bar-Close Countdown Timer
                 val frac = ((priceHigh - livePrice) / priceRange).toFloat().coerceIn(0.03f, 0.86f)
-                // Active Price-Alert Right-Axis Pill Tags (avoiding collision with live price tag)
+                val placedAxisFracs = mutableListOf(frac)
+                // Live Paper Position Entry / TP / SL Right-Axis Price Tags (non-colliding)
+                positionLines.take(6).forEach { pLine ->
+                    val pFrac = ((priceHigh - pLine.price) / priceRange).toFloat()
+                    if (pFrac !in 0.02f..0.90f || placedAxisFracs.any { abs(pFrac - it) <= 0.065f }) return@forEach
+                    placedAxisFracs += pFrac
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = axisHeight * pFrac)
+                            .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                            .background(Color(pLine.colorHex))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = pLine.shortTag,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF0A0D14),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                // Active Price-Alert Right-Axis Pill Tags (avoiding collision with live price & position tags)
                 activeAlerts
                     .filter { it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0 }
                     .take(4)
                     .forEach { alert ->
                         val aFrac = ((priceHigh - alert.targetPrice) / priceRange).toFloat()
-                        if (aFrac !in 0.02f..0.90f || abs(aFrac - frac) <= 0.08f) return@forEach
+                        if (aFrac !in 0.02f..0.90f || placedAxisFracs.any { abs(aFrac - it) <= 0.065f }) return@forEach
+                        placedAxisFracs += aFrac
                         val isAbove = alert.condition.equals("ABOVE", ignoreCase = true)
                         val aColor = if (isAbove) VelaColors.WarnAmber else VelaColors.AccentCyan
                         Box(

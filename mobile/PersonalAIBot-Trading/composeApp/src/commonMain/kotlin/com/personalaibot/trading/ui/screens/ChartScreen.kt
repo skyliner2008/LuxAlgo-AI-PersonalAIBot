@@ -62,6 +62,7 @@ import com.personalaibot.trading.theme.formatPercent
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.components.AssetEmblem
 import com.personalaibot.trading.ui.components.ChartAlertOverlayHelper
+import com.personalaibot.trading.ui.components.ChartPositionOverlayHelper
 import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
 import com.personalaibot.trading.ui.components.VelaCandlestickChart
 
@@ -100,6 +101,9 @@ fun ChartScreen(
 
     val activeSymbolAlerts = remember(state.alerts, state.activeSymbol) {
         ChartAlertOverlayHelper.filterActiveForSymbol(state.alerts, state.activeSymbol)
+    }
+    val activeSymbolPositions = remember(state.positions, state.activeSymbol, state.activeDisplaySymbol) {
+        ChartPositionOverlayHelper.filterActiveForSymbol(state.positions, state.activeSymbol, state.activeDisplaySymbol)
     }
 
     val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
@@ -176,21 +180,43 @@ fun ChartScreen(
                 }
             }
 
-            // Compact active Candle Type chip (quick tap to switch candle style!)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(VelaColors.SurfaceCard)
-                    .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
-                    .clickable { showStyleDialog = true }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = shortStyleLabel(state.chartStyle),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = VelaColors.AccentCyan,
-                )
+            // Compact active Candle Type chip + optional live paper position P&L badge
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.SurfaceCard)
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { showStyleDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = shortStyleLabel(state.chartStyle),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.AccentCyan,
+                    )
+                }
+                activeSymbolPositions.firstOrNull()?.let { pos ->
+                    val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(pnlColor.copy(alpha = 0.14f))
+                            .border(0.8.dp, pnlColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .clickable { showTradeDialog = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = ChartPositionOverlayHelper.formatPnlSummary(pos),
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = pnlColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
 
@@ -205,6 +231,7 @@ fun ChartScreen(
             showOverlays = showOverlays,
             autoLabel = strings.chartAutoScale,
             activeAlerts = activeSymbolAlerts,
+            activePositions = activeSymbolPositions,
             onQuickAlertAtPrice = { px ->
                 alertSeedPrice = px
                 showQuickAlertDialog = true
@@ -339,20 +366,43 @@ fun ChartScreen(
                     }
                 }
 
-                // 5. Paper Order & OCO Bracket Ticket (⇄)
+                // 5. Paper Order & OCO Bracket Ticket (⇄) with open-position badge
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(RoundedCornerShape(9.dp))
+                        .background(if (activeSymbolPositions.isNotEmpty()) Color(0xFF0E262E) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (activeSymbolPositions.isNotEmpty()) Color(0xFF06B6D4).copy(alpha = 0.5f) else Color.Transparent,
+                            RoundedCornerShape(9.dp),
+                        )
                         .clickable { showTradeDialog = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SwapHoriz,
                         contentDescription = strings.chartTrade,
-                        tint = VelaColors.TextPrimary,
+                        tint = if (activeSymbolPositions.isNotEmpty()) Color(0xFF06B6D4) else VelaColors.TextPrimary,
                         modifier = Modifier.size(23.dp),
                     )
+                    if (activeSymbolPositions.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 2.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF06B6D4))
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = activeSymbolPositions.size.toString(),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF061016),
+                            )
+                        }
+                    }
                 }
 
                 // 6. Quick Price Alert from Chart (interactive dialog + active count badge)
