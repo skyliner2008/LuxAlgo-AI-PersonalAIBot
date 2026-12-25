@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +93,7 @@ fun AlertsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var editingAlert by remember { mutableStateOf<PriceAlertItem?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
 
     val counts = remember(state.alerts) { AlertsHelper.countByStatus(state.alerts) }
@@ -103,14 +105,15 @@ fun AlertsScreen(
         "${strings.alertsTabAiPine} (${state.liveInsights.size})",
     )
 
-    val filteredAlerts = remember(state.alerts, selectedSegment) {
-        when (selectedSegment) {
+    val filteredAlerts = remember(state.alerts, selectedSegment, searchQuery) {
+        val byStatus = when (selectedSegment) {
             0 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.ALL)
             1 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.ACTIVE)
             2 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.TRIGGERED)
             3 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.PAUSED)
             else -> emptyList()
         }
+        AlertSearchHelper.filterByQuery(byStatus, searchQuery)
     }
 
     Column(
@@ -412,8 +415,103 @@ fun AlertsScreen(
             }
 
             if (selectedSegment in 0..3) {
+                item(key = "alerts-search-bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = VelaColors.TextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = strings.alertsCancel,
+                                    tint = VelaColors.TextMuted,
+                                    modifier = Modifier.size(17.dp).clickable { searchQuery = "" },
+                                )
+                            }
+                        },
+                        placeholder = {
+                            Text(
+                                text = when (state.lang) {
+                                    AppLang.TH -> "ค้นหาสัญลักษณ์, โน้ต หรือ ABOVE/BELOW..."
+                                    AppLang.EN -> "Search symbol, note, or ABOVE/BELOW..."
+                                    AppLang.ZH -> "搜索品种、备注或 ABOVE/BELOW..."
+                                    AppLang.VI -> "Tìm mã, ghi chú hoặc ABOVE/BELOW..."
+                                    AppLang.ID -> "Cari simbol, catatan, atau ABOVE/BELOW..."
+                                },
+                                fontSize = 12.sp,
+                                color = VelaColors.TextMuted,
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VelaColors.AccentCyan,
+                            unfocusedBorderColor = VelaColors.BorderSubtle,
+                            focusedTextColor = VelaColors.TextPrimary,
+                            unfocusedTextColor = VelaColors.TextPrimary,
+                            focusedContainerColor = VelaColors.SurfaceCard,
+                            unfocusedContainerColor = VelaColors.SurfaceCard,
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (filteredAlerts.isEmpty()) {
-                    item { EmptyAlertsCard(strings = strings) }
+                    if (searchQuery.isNotBlank()) {
+                        item(key = "alerts-search-empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(VelaColors.SurfaceCard)
+                                    .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = when (state.lang) {
+                                        AppLang.TH -> "ไม่พบแจ้งเตือนที่ตรงกับคำค้นหา"
+                                        AppLang.EN -> "No alerts match this search."
+                                        AppLang.ZH -> "未找到匹配的提醒。"
+                                        AppLang.VI -> "Không tìm thấy cảnh báo phù hợp."
+                                        AppLang.ID -> "Tidak ada alert yang cocok."
+                                    },
+                                    fontSize = 12.5.sp,
+                                    color = VelaColors.TextSecondary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(VelaColors.AccentCyan.copy(alpha = 0.16f))
+                                        .clickable { searchQuery = "" }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = when (state.lang) {
+                                            AppLang.TH -> "ล้างคำค้น"
+                                            AppLang.EN -> "Clear Search"
+                                            AppLang.ZH -> "清除搜索"
+                                            AppLang.VI -> "Xóa tìm kiếm"
+                                            AppLang.ID -> "Hapus Pencarian"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VelaColors.AccentCyan,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        item { EmptyAlertsCard(strings = strings) }
+                    }
                 } else {
                     items(filteredAlerts, key = { it.id }) { alert ->
                         val dec = if (alert.targetPrice < 10.0) 5 else 2
@@ -513,6 +611,7 @@ fun AlertsScreen(
             defaultPrice = state.activePrice * 1.005,
             defaultNote = "",
             symbolEditable = true,
+            referencePrice = AlertSearchHelper.resolveReferencePrice(state.activeSymbol, state),
             strings = strings,
             onSubmit = { sym, cond, target, note ->
                 showCreateDialog = false
@@ -531,6 +630,7 @@ fun AlertsScreen(
             defaultPrice = targetAlert.targetPrice,
             defaultNote = targetAlert.note,
             symbolEditable = false,
+            referencePrice = AlertSearchHelper.resolveReferencePrice(targetAlert.symbol, state),
             strings = strings,
             onSubmit = { _, cond, target, note ->
                 editingAlert = null
@@ -726,6 +826,7 @@ private fun AlertEditorDialog(
     defaultPrice: Double,
     defaultNote: String,
     symbolEditable: Boolean,
+    referencePrice: Double = defaultPrice,
     strings: Strings,
     onSubmit: (String, String, Double, String) -> Unit,
     onDismiss: () -> Unit,
@@ -780,6 +881,41 @@ private fun AlertEditorDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) VelaColors.AccentCyan else VelaColors.TextSecondary)
+                        }
+                    }
+                }
+                if (referencePrice.isFinite() && referencePrice > 0.0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        AlertSearchHelper.OFFSET_PRESETS_PCT.forEach { pct ->
+                            val chipColor = if (pct >= 0.0) VelaColors.WarnAmber else VelaColors.AccentCyan
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(0.7.dp, chipColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val px = AlertSearchHelper.computeOffsetPrice(referencePrice, pct)
+                                        if (px > 0.0) {
+                                            target = AlertsHelper.formatEditablePrice(px)
+                                            condition = AlertSearchHelper.suggestedConditionForOffset(pct)
+                                            errorMsg = null
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = AlertSearchHelper.formatOffsetLabel(pct),
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = chipColor,
+                                )
+                            }
                         }
                     }
                 }
