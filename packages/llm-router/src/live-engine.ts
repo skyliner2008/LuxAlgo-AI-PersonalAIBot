@@ -1071,16 +1071,20 @@ export class GeminiLiveSessionManager {
     const { model: sanitized, notice } = sanitizeGeminiLiveModel(params.modelOverride || params.settings.liveModel);
     // WebRTC Live Interactions supports gemini-live-1 and gemini-live-duplex-1
     // (if user picked gemini-4-live, use gemini-live-1 for browser WebRTC since gemini-4-live is Bidi WS only)
-    const webrtcModel: "gemini-live-1" | "gemini-live-duplex-1" =
+    let activeWebrtcModel: "gemini-live-1" | "gemini-live-duplex-1" =
       sanitized === "gemini-live-duplex-1" ? "gemini-live-duplex-1" : "gemini-live-1";
-    const thinkingLevel = normalizeLiveThinkingLevel(webrtcModel, params.settings.liveThinkingLevel);
+    let thinkingLevel = normalizeLiveThinkingLevel(activeWebrtcModel, params.settings.liveThinkingLevel);
     const voice = params.settings.liveVoice || "Fola";
     const language = params.lang === "th" ? "th-TH" : "en-US";
 
     const serverAi = new GoogleGenAI({
       apiKey,
       apiVersion: "v1beta",
-      httpOptions: { apiVersion: "v1beta", timeout: 15_000 },
+      httpOptions: {
+        apiVersion: "v1beta",
+        timeout: 12_000,
+        retryOptions: { attempts: 1 },
+      },
     });
 
     const liveTools = this.getToolsFn().map((t) => ({
@@ -1097,45 +1101,54 @@ export class GeminiLiveSessionManager {
         : "Live Voice Mode: Deliver a complete, clear, natural spoken analysis covering structure, key SMC zones, and trade plan without cutting off mid-sentence or reading markdown symbols aloud.",
     ].join("\n");
 
-    const baseCreatePayload: Record<string, unknown> = {
-      model: webrtcModel,
+    const buildCreatePayload = (
+      targetModel: "gemini-live-1" | "gemini-live-duplex-1",
+      targetThinking: GeminiLiveThinkingLevel,
+      withLowVad: boolean,
+    ): Record<string, unknown> => ({
+      model: targetModel,
       store: false,
       system_instruction: voiceSystemInstruction,
       tools: liveTools,
       generation_config: {
-        thinking_level: thinkingLevel,
+        thinking_level: targetThinking,
         speech_config: [{ voice, language }],
+        ...(withLowVad && targetModel === "gemini-live-1"
+          ? { audio_config: { start_of_speech_sensitivity: "low" } }
+          : {}),
       },
       api_version: "v1beta",
-    };
-
-    // Reduce phantom speaker-echo self-interruptions on gemini-live-1 WebRTC calls!
-    // `audio_config` belongs inside `generation_config` on Live Interactions v1beta.
-    const payloadWithLowVad: Record<string, unknown> =
-      webrtcModel === "gemini-live-1"
-        ? {
-            ...baseCreatePayload,
-            generation_config: {
-              ...(baseCreatePayload.generation_config as Record<string, unknown>),
-              audio_config: {
-                start_of_speech_sensitivity: "low",
-              },
-            },
-          }
-        : baseCreatePayload;
+    });
 
     let interaction: { id?: string } | undefined;
+    let fallbackNotice: string | null = null;
     try {
       interaction = (await serverAi.interactions.create(
-        payloadWithLowVad as Parameters<typeof serverAi.interactions.create>[0],
+        buildCreatePayload(activeWebrtcModel, thinkingLevel, true) as Parameters<typeof serverAi.interactions.create>[0],
+        { maxRetries: 0 },
       )) as unknown as { id?: string };
     } catch (vadErr) {
-      if (webrtcModel === "gemini-live-1") {
+      const errMsg = vadErr instanceof Error ? vadErr.message : String(vadErr);
+      const isRateLimited = /(429|RESOURCE_EXHAUSTED|Rate limit|quota)/i.test(errMsg);
+      const isAuthErr = /(401|403|UNAUTHENTICATED|PERMISSION_DENIED|API key)/i.test(errMsg);
+
+      if (isRateLimited && activeWebrtcModel === "gemini-live-1") {
+        // Auto-fallback to separate gemini-live-duplex-1 Free-Tier bucket when gemini-live-1 hits daily RPD cap
+        console.warn(`[GeminiLive] gemini-live-1 rate-limited; falling back once to gemini-live-duplex-1`);
+        activeWebrtcModel = "gemini-live-duplex-1";
+        thinkingLevel = normalizeLiveThinkingLevel("gemini-live-duplex-1", params.settings.liveThinkingLevel);
+        fallbackNotice = "gemini-live-1 reached its daily Free-Tier RPD cap — automatically switched WebRTC to gemini-live-duplex-1.";
+        interaction = (await serverAi.interactions.create(
+          buildCreatePayload(activeWebrtcModel, thinkingLevel, false) as Parameters<typeof serverAi.interactions.create>[0],
+          { maxRetries: 0 },
+        )) as unknown as { id?: string };
+      } else if (!isRateLimited && !isAuthErr && activeWebrtcModel === "gemini-live-1") {
         console.warn(
-          `[GeminiLive] WebRTC create with audio_config.start_of_speech_sensitivity=low failed (${vadErr instanceof Error ? vadErr.message : String(vadErr)}), retrying with default audio_config`,
+          `[GeminiLive] WebRTC create with audio_config.start_of_speech_sensitivity=low failed (${errMsg}), retrying with default audio_config`,
         );
         interaction = (await serverAi.interactions.create(
-          baseCreatePayload as Parameters<typeof serverAi.interactions.create>[0],
+          buildCreatePayload(activeWebrtcModel, thinkingLevel, false) as Parameters<typeof serverAi.interactions.create>[0],
+          { maxRetries: 0 },
         )) as unknown as { id?: string };
       } else {
         throw vadErr;
@@ -1146,9 +1159,11 @@ export class GeminiLiveSessionManager {
       throw new Error("Failed to create Live Interaction for browser WebRTC.");
     }
 
-    const tokenRes = (await serverAi.interactions.authTokens.create(interaction.id, {
-      api_version: "v1beta",
-    })) as unknown as { auth_token?: string };
+    const tokenRes = (await serverAi.interactions.authTokens.create(
+      interaction.id,
+      { api_version: "v1beta" },
+      { maxRetries: 0 },
+    )) as unknown as { auth_token?: string };
 
     if (!tokenRes?.auth_token) {
       throw new Error("Failed to mint interaction-scoped auth_token.");
@@ -1160,15 +1175,16 @@ export class GeminiLiveSessionManager {
     return {
       interactionId: interaction.id,
       authToken: tokenRes.auth_token,
-      model: webrtcModel,
+      model: activeWebrtcModel,
       voice,
       language,
       thinkingLevel,
       webrtcUrl: `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interaction.id)}:webrtc`,
       notice:
-        sanitized === "gemini-4-live"
+        fallbackNotice ??
+        (sanitized === "gemini-4-live"
           ? "Browser WebRTC uses gemini-live-1 (Live Interactions v1beta); server Bidi WS continues using gemini-4-live."
-          : notice,
+          : notice),
     };
   }
 

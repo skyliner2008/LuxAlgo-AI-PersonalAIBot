@@ -646,12 +646,18 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
   });
 
   api.post("/agents/live/token", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { lang?: "en" | "th"; model?: string };
-    const session = await kernel.agents.createBrowserWebRtcSession({
-      lang: body.lang ?? "en",
-      ...(body.model ? { modelOverride: body.model } : {}),
-    });
-    return c.json({ ok: true, ...session });
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { lang?: "en" | "th"; model?: string };
+      const session = await kernel.agents.createBrowserWebRtcSession({
+        lang: body.lang ?? "en",
+        ...(body.model ? { modelOverride: body.model } : {}),
+      });
+      return c.json({ ok: true, ...session });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isRateLimited = /(429|RESOURCE_EXHAUSTED|Rate limit|quota)/i.test(message);
+      return c.json({ ok: false, error: message, rateLimited: isRateLimited }, isRateLimited ? 429 : 400);
+    }
   });
 
   api.post("/agents/live/tool-exec", async (c) => {

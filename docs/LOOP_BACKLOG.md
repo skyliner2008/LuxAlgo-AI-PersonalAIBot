@@ -17,7 +17,7 @@
 ## Priority Queue
 
 ### P0 — Stability, Correctness & Automated Test Coverage
-- [ ] **Mobile Paper Trading & Quant Confluence Unit Tests:** Add `commonTest` unit tests (`AutoBotConfluenceAndSimulatorTest.kt`) covering 5-factor `computeQuantConfluence` scoring (Long/Short/Neutral chop), ATR(14) dynamic SL/TP 2:1 R:R math, risk-based position sizing cap, pre-trade Risk Gate rejection, single-fee accounting (no double-count), and TP/SL trigger accuracy.
+- [x] **Mobile Paper Trading & Quant Confluence Unit Tests (Cycle 9):** Extracted pure `QuantPaperEngine.kt` (using canonical Vela `IndicatorMath.atr`/`macd`, exact single-fee round-trip accounting reconciling `journal.netPnl == equity - initialCapital`, immediate `riskHud` sync, and `approvePendingProposal()` rejection guard) + added 5 comprehensive `commonTest` cases in `AutoBotConfluenceAndSimulatorTest.kt`. Also fixed WebRTC `/api/agents/live/token` 65s 429 hang (`maxRetries: 0` + auto-fallback to `gemini-live-duplex-1` + HTTP 429 status + quota-safe `qa:loop`).
 - [ ] **Web App 4-Agent & Guardrail E2E Tests in `loop-engineering-qa.ts`:** Add automated verification for Web App `POST /api/agents/run-cycle` risk-sizing compliance, duplicate-position prevention, and zero-dust Journal verification after open+close round-trip.
 - [ ] **Multi-Timeframe & Symbol Switch Stress Audit (Web + Mobile):** Verify switching across `BTCUSDT`, `OANDA:XAUUSD`, `EURUSD`, `AAPL`, `SET:PTT` on `1m / 5m / 15m / 1h / 4h / 1d` causes zero stale bars, zero NaN indicator outputs, and zero console/logcat warnings.
 

@@ -151,20 +151,41 @@ class TradingStore {
         val journal: JournalSnapshot = JournalSnapshot(),
     )
 
-    private data class QuantConfluenceResult(
-        val bias: String,
-        val confidence: Int,
-        val score: Int,
-        val rsi: Double,
-        val macdHist: Double,
-        val atrPct: Double,
-        val slPct: Double,
-        val tpPct: Double,
-        val notionalUsd: Double,
-        val support: Double,
-        val resistance: Double,
-        val breakdown: String,
-    )
+    private fun currentPaperPortfolioState(cur: TradingUiState = _state.value): PaperPortfolioState =
+        PaperPortfolioState(
+            cash = cur.cash,
+            equity = cur.equity,
+            unrealizedPnl = cur.unrealizedPnl,
+            highWaterMark = highWaterMarkUsd,
+            dailyStartEquity = dailyStartEquityUsd,
+            realizedWins = realizedWins,
+            realizedLosses = realizedLosses,
+            grossWinUsd = grossWinUsd,
+            grossLossUsd = grossLossUsd,
+            positions = cur.positions,
+            journal = cur.journal,
+            riskHud = cur.riskHud,
+        )
+
+    private fun applyPaperPortfolioState(next: PaperPortfolioState, extraMark: DecisionMark? = null) {
+        realizedWins = next.realizedWins
+        realizedLosses = next.realizedLosses
+        grossWinUsd = next.grossWinUsd
+        grossLossUsd = next.grossLossUsd
+        highWaterMarkUsd = next.highWaterMark
+        dailyStartEquityUsd = next.dailyStartEquity
+        _state.update {
+            it.copy(
+                cash = next.cash,
+                equity = next.equity,
+                unrealizedPnl = next.unrealizedPnl,
+                positions = next.positions,
+                journal = next.journal,
+                riskHud = next.riskHud,
+                decisionMarks = if (extraMark != null) (it.decisionMarks + extraMark).takeLast(30) else it.decisionMarks,
+            )
+        }
+    }
 
     private val voiceSession = GeminiLiveVoiceSession(
         scope = scope,
@@ -916,204 +937,64 @@ class TradingStore {
         }
     }
 
-    /** Multi-factor quantitative confluence engine (EMA + RSI + MACD + TV TA + SMC S/R + ATR14 sizing). */
-    private fun computeQuantConfluence(cur: TradingUiState): QuantConfluenceResult {
-        val bars = cur.bars
-        val price = cur.activePrice.coerceAtLeast(0.0001)
-        val rsi = cur.intelSummary.tvRsi ?: SeedMarketData.computeRsi14(bars) ?: 50.0
-        val ema20 = cur.ema20.lastOrNull() ?: price
-        val ema50 = cur.ema50.lastOrNull() ?: price
-        val (sup, res) = SeedMarketData.computeSupportResistance(bars, 40)
-
-        // MACD(12,26,9) histogram
-        val ema12 = SeedMarketData.computeEma(bars, 12)
-        val ema26 = SeedMarketData.computeEma(bars, 26)
-        val macdLine = bars.indices.map { i ->
-            val a = ema12.getOrNull(i)
-            val b = ema26.getOrNull(i)
-            if (a != null && b != null) a - b else 0.0
-        }
-        val macdHist = if (macdLine.size >= 9) {
-            val sig = macdLine.takeLast(9).average()
-            macdLine.last() - sig
-        } else 0.0
-
-        // Real ATR(14) for dynamic volatility-adjusted SL & TP
-        val trs = mutableListOf<Double>()
-        for (i in 1 until bars.size) {
-            val h = bars[i].high
-            val l = bars[i].low
-            val pc = bars[i - 1].close
-            trs += maxOf(h - l, abs(h - pc), abs(l - pc))
-        }
-        val atr14 = if (trs.isNotEmpty()) trs.takeLast(14).average() else price * 0.01
-        val atrPct = ((atr14 / price) * 100.0).coerceIn(0.25, 4.0)
-        val slPct = (atrPct * 1.5).coerceIn(0.5, 2.8)
-        val tpPct = (slPct * 2.0).coerceIn(1.0, 5.6) // Disciplined 2:1 R:R
-
-        // Risk-based position sizing: 0.75% equity risk / SL%, capped at 25% equity & $20,000 notional
-        val riskBudget = cur.equity * 0.0075
-        val rawNotional = riskBudget / (slPct / 100.0)
-        val notionalUsd = (rawNotional.coerceIn(500.0, minOf(cur.equity * 0.25, 20_000.0)) / 50.0).toInt() * 50.0
-
-        // Multi-factor score in [-100, +100]
-        var score = 0
-        // 1. Trend Structure (±28)
-        if (price > ema20 && ema20 > ema50) score += 28
-        else if (price < ema20 && ema20 < ema50) score -= 28
-        else if (price > ema20) score += 12
-        else if (price < ema20) score -= 12
-
-        // 2. RSI(14) Momentum (±20)
-        when {
-            rsi in 52.0..70.0 -> score += 20
-            rsi in 30.0..48.0 -> score -= 20
-            rsi > 74.0 -> score -= 8 // Overbought pullback risk
-            rsi < 26.0 -> score += 8 // Oversold bounce risk
-        }
-
-        // 3. MACD Histogram (±16)
-        if (macdHist > 0.0) score += 16 else if (macdHist < 0.0) score -= 16
-
-        // 4. TradingView Live TA (±20)
-        when (cur.intelSummary.tvRating.uppercase()) {
-            "STRONG_BUY" -> score += 20
-            "BUY" -> score += 12
-            "SELL" -> score -= 12
-            "STRONG_SELL" -> score -= 20
-        }
-
-        // 5. SMC Key Level / BOS Proximity (±16)
-        val range = (res - sup).coerceAtLeast(price * 0.002)
-        val posInRange = ((price - sup) / range).coerceIn(0.0, 1.0)
-        if (posInRange >= 0.85 && price > ema20) score += 10
-        else if (posInRange <= 0.15 && price < ema20) score -= 10
-
-        val clampedScore = score.coerceIn(-100, 100)
-        val bias = when {
-            clampedScore >= 22 -> "long"
-            clampedScore <= -22 -> "short"
-            else -> "neutral"
-        }
-        val confidence = when (bias) {
-            "neutral" -> (42 + abs(clampedScore) / 2).coerceIn(42, 54)
-            else -> (55 + (abs(clampedScore) * 0.38).toInt()).coerceIn(60, 92)
-        }
-        val breakdown = "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV ${cur.intelSummary.tvRating}"
-        return QuantConfluenceResult(
-            bias = bias,
-            confidence = confidence,
-            score = clampedScore,
-            rsi = rsi,
-            macdHist = macdHist,
-            atrPct = atrPct,
-            slPct = slPct,
-            tpPct = tpPct,
-            notionalUsd = notionalUsd.coerceAtLeast(500.0),
-            support = sup,
-            resistance = res,
-            breakdown = breakdown,
+    /** Multi-factor quantitative confluence engine (EMA + RSI + MACD + TV TA + SMC S/R + Wilder ATR14 sizing). */
+    private fun computeQuantConfluence(cur: TradingUiState): QuantConfluenceResult =
+        QuantPaperEngine.computeConfluence(
+            bars = cur.bars,
+            activePrice = cur.activePrice,
+            ema20Series = cur.ema20,
+            ema50Series = cur.ema50,
+            tvRating = cur.intelSummary.tvRating,
+            tvRsi = cur.intelSummary.tvRsi,
+            equity = cur.equity,
         )
-    }
 
     fun submitOrder(action: String, notionalUsd: Double, tpPct: Double?, slPct: Double?): Boolean {
         val cur = _state.value
-        if (cur.killSwitchOn) {
-            AppLog.w(LogTags.TRADE, "submitOrder BLOCKED by Master Kill Switch | $action ${cur.activeSymbol}")
-            showToast(if (cur.lang == AppLang.TH) "ถูกระงับโดยปุ่มหยุดฉุกเฉิน (Kill Switch)" else "Blocked by Master Kill Switch")
-            return false
-        }
-        val cleanNotional = notionalUsd.coerceIn(50.0, 25_000.0)
-        val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
-        val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
-        if (cur.riskHud.dailyHeadroom <= 0.0 || cur.riskHud.maxHeadroom <= 0.0 || estRiskUsd > cur.riskHud.dailyHeadroom || estRiskUsd > cur.riskHud.maxHeadroom) {
-            AppLog.w(LogTags.TRADE, "submitOrder BLOCKED by Prop Risk Gate | estRisk=$estRiskUsd dailyHeadroom=${cur.riskHud.dailyHeadroom}")
-            showToast("BLOCKED by Prop Risk Gate: Est. risk $${formatPrice(estRiskUsd, 0)} exceeds remaining headroom")
-            return false
-        }
-        val totalExposure = cur.positions.sumOf { it.marketValue }
-        if (totalExposure + cleanNotional > cur.equity * 2.0) {
-            AppLog.w(LogTags.TRADE, "submitOrder BLOCKED by Max Exposure Cap | current=$totalExposure + $cleanNotional")
-            showToast("BLOCKED: Total open exposure exceeds 2x equity cap")
-            return false
-        }
-
-        val price = cur.activePrice.coerceAtLeast(0.0001)
-        val qty = cleanNotional / price
-        // Realistic 0.04% taker fee on entry
-        val entryFee = cleanNotional * 0.0004
-        val tp = tpPct?.let { if (action == "buy") price * (1.0 + it / 100.0) else price * (1.0 - it / 100.0) }
-        val sl = slPct?.let { if (action == "buy") price * (1.0 - it / 100.0) else price * (1.0 + it / 100.0) }
-
-        val pos = PositionItem(
-            id = "pos-${currentTimeMillis()}",
-            symbol = cur.activeDisplaySymbol,
-            side = if (action == "buy") "long" else "short",
-            quantity = qty,
-            marketValue = cleanNotional,
-            averageEntryPrice = price,
-            currentPrice = price,
-            takeProfit = tp,
-            stopLoss = sl,
-            unrealizedPnl = 0.0,
-            unrealizedPnlPct = 0.0,
+        val outcome = QuantPaperEngine.submitPaperOrder(
+            portfolio = currentPaperPortfolioState(cur),
+            killSwitchOn = cur.killSwitchOn,
+            displaySymbol = cur.activeDisplaySymbol,
+            action = action,
+            price = cur.activePrice,
+            notionalUsd = notionalUsd,
+            tpPct = tpPct,
+            slPct = slPct,
+            positionId = "pos-${currentTimeMillis()}",
         )
+        if (!outcome.accepted || outcome.createdPosition == null) {
+            AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action ${cur.activeSymbol} — ${outcome.rejectReason}")
+            val toast = if (outcome.rejectCode == "KILL_SWITCH" && cur.lang == AppLang.TH) {
+                "ถูกระงับโดยปุ่มหยุดฉุกเฉิน (Kill Switch)"
+            } else {
+                outcome.rejectReason ?: "Order rejected"
+            }
+            showToast(toast)
+            return false
+        }
+        val pos = outcome.createdPosition
         val mark = DecisionMark(
             id = "ord-${currentTimeMillis()}",
             time = cur.bars.lastOrNull()?.time ?: currentTimeMillis(),
             symbol = cur.activeSymbol,
-            price = price,
+            price = pos.averageEntryPrice,
             action = action,
             title = "PAPER ${action.uppercase()} ${cur.activeDisplaySymbol}",
-            summary = "Notional $${formatPrice(cleanNotional, 0)} | TP ${tp?.let { formatPrice(it) } ?: "—"} | SL ${sl?.let { formatPrice(it) } ?: "—"}",
+            summary = "Notional $${formatPrice(pos.marketValue, 0)} | TP ${pos.takeProfit?.let { formatPrice(it) } ?: "—"} | SL ${pos.stopLoss?.let { formatPrice(it) } ?: "—"}",
         )
-        val nextCash = cur.cash - entryFee
-        val nextPositions = listOf(pos) + cur.positions
-        val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
-        val nextEq = nextCash + nextUnreal
-        _state.update {
-            it.copy(
-                cash = nextCash,
-                equity = nextEq,
-                unrealizedPnl = nextUnreal,
-                positions = nextPositions,
-                journal = it.journal.copy(totalTrades = it.journal.totalTrades + 1),
-                decisionMarks = (it.decisionMarks + mark).takeLast(30),
-            )
-        }
+        applyPaperPortfolioState(outcome.state, extraMark = mark)
         persistPaperPortfolio()
-        showToast("EXECUTED ${action.uppercase()} ${cur.activeDisplaySymbol} @ ${formatPrice(price)} ($${formatPrice(cleanNotional, 0)})")
-        AppLog.i(LogTags.TRADE, "submitOrder EXECUTED | $action ${cur.activeSymbol} @ ${formatPrice(price)} notional=$cleanNotional fee=${formatPrice(entryFee, 2)} tp=$tp sl=$sl")
+        showToast("EXECUTED ${action.uppercase()} ${cur.activeDisplaySymbol} @ ${formatPrice(pos.averageEntryPrice)} ($${formatPrice(pos.marketValue, 0)})")
+        AppLog.i(LogTags.TRADE, "submitOrder EXECUTED | $action ${cur.activeSymbol} @ ${formatPrice(pos.averageEntryPrice)} notional=${pos.marketValue} fee=${formatPrice(outcome.entryFeeUsd, 2)} tp=${pos.takeProfit} sl=${pos.stopLoss}")
         return true
     }
 
     fun closePosition(posId: String, closeReason: String = "MANUAL") {
         val cur = _state.value
-        val pos = cur.positions.find { it.id == posId } ?: return
-        val exitFee = (pos.quantity * pos.currentPrice) * 0.0004
-        val pnl = pos.unrealizedPnl - exitFee
-        if (pnl >= 0) {
-            realizedWins += 1
-            grossWinUsd += pnl
-        } else {
-            realizedLosses += 1
-            grossLossUsd += abs(pnl)
-        }
-        val closedTotal = cur.journal.closedTrades + 1
-        val nextNetPnl = cur.journal.netPnl + pnl
-        val winRate = if (closedTotal > 0) realizedWins.toDouble() / closedTotal.toDouble() else null
-        val pf = if (grossLossUsd > 0.0) grossWinUsd / grossLossUsd else if (grossWinUsd > 0.0) 3.0 else null
-        val edge = if (closedTotal >= 3 && winRate != null) {
-            ((winRate * 60.0) + ((pf ?: 1.0).coerceAtMost(3.0) / 3.0 * 40.0)).coerceIn(0.0, 100.0)
-        } else null
-
-        val nextCash = cur.cash + pnl
-        val nextPositions = cur.positions.filterNot { it.id == posId }
-        val nextUnrealized = nextPositions.sumOf { it.unrealizedPnl }
-        val nextEquity = nextCash + nextUnrealized
-        if (nextEquity > highWaterMarkUsd) highWaterMarkUsd = nextEquity
-        val dailyLoss = (dailyStartEquityUsd - nextEquity).coerceAtLeast(0.0)
-        val maxDd = (highWaterMarkUsd - nextEquity).coerceAtLeast(0.0)
+        val outcome = QuantPaperEngine.closePaperPosition(currentPaperPortfolioState(cur), posId)
+        if (!outcome.closed || outcome.closedPosition == null) return
+        val pos = outcome.closedPosition
+        val pnl = outcome.realizedNetPnlUsd
         val closeMark = DecisionMark(
             id = "cls-${currentTimeMillis()}",
             time = cur.bars.lastOrNull()?.time ?: currentTimeMillis(),
@@ -1123,51 +1004,14 @@ class TradingStore {
             title = "$closeReason CLOSE ${pos.symbol}",
             summary = "P&L ${formatSignedMoney(pnl)} @ ${formatPrice(pos.currentPrice)}",
         )
-
-        _state.update {
-            it.copy(
-                cash = nextCash,
-                equity = nextEquity,
-                unrealizedPnl = nextUnrealized,
-                positions = nextPositions,
-                riskHud = it.riskHud.copy(
-                    currentEquity = nextEquity,
-                    dailyHeadroom = (5_000.0 - dailyLoss).coerceAtLeast(0.0),
-                    maxHeadroom = (10_000.0 - maxDd).coerceAtLeast(0.0),
-                ),
-                journal = it.journal.copy(
-                    closedTrades = closedTotal,
-                    wins = realizedWins,
-                    netPnl = nextNetPnl,
-                    winRate = winRate,
-                    profitFactor = pf,
-                    edgeScore = edge,
-                ),
-                decisionMarks = (it.decisionMarks + closeMark).takeLast(30),
-            )
-        }
+        applyPaperPortfolioState(outcome.state, extraMark = closeMark)
         persistPaperPortfolio()
         AppLog.i(LogTags.TRADE, "closePosition [$closeReason] | ${pos.symbol} @ ${formatPrice(pos.currentPrice)} netPnl=${formatSignedMoney(pnl)}")
         showToast("$closeReason ${pos.symbol}: ${formatSignedMoney(pnl)}")
     }
 
     fun resetPaperPortfolio() {
-        realizedWins = 0
-        realizedLosses = 0
-        grossWinUsd = 0.0
-        grossLossUsd = 0.0
-        highWaterMarkUsd = 100_000.0
-        dailyStartEquityUsd = 100_000.0
-        _state.update {
-            it.copy(
-                equity = 100_000.0,
-                cash = 100_000.0,
-                unrealizedPnl = 0.0,
-                positions = emptyList(),
-                riskHud = RiskHudSnapshot(),
-                journal = JournalSnapshot(),
-            )
-        }
+        applyPaperPortfolioState(PaperPortfolioState())
         persistPaperPortfolio()
         showToast(if (_state.value.lang == AppLang.TH) "รีเซ็ตพอร์ตจำลองเป็น $100,000 แล้ว" else "Paper portfolio reset to $100,000")
     }
@@ -1183,37 +1027,9 @@ class TradingStore {
             put(cur.activeDisplaySymbol.uppercase(), cur.activePrice)
             put(cur.activeSymbol.uppercase(), cur.activePrice)
         }
-
-        val toAutoClose = mutableListOf<Pair<String, String>>()
-        val updated = cur.positions.map { p ->
-            val px = priceBySym[p.symbol.uppercase()] ?: p.currentPrice
-            val diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
-            val pnl = diff * p.quantity
-            val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
-            val hitTp = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
-            val hitSl = p.stopLoss?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
-            if (hitTp) toAutoClose.add(p.id to "TP HIT")
-            else if (hitSl) toAutoClose.add(p.id to "SL HIT")
-            p.copy(currentPrice = px, marketValue = p.quantity * px, unrealizedPnl = pnl, unrealizedPnlPct = pnlPct)
-        }
-        val unreal = updated.sumOf { it.unrealizedPnl }
-        val eq = cur.cash + unreal
-        if (eq > highWaterMarkUsd) highWaterMarkUsd = eq
-        val dailyLoss = (dailyStartEquityUsd - eq).coerceAtLeast(0.0)
-        val maxDd = (highWaterMarkUsd - eq).coerceAtLeast(0.0)
-        _state.update {
-            it.copy(
-                positions = updated,
-                unrealizedPnl = unreal,
-                equity = eq,
-                riskHud = it.riskHud.copy(
-                    currentEquity = eq,
-                    dailyHeadroom = (5_000.0 - dailyLoss).coerceAtLeast(0.0),
-                    maxHeadroom = (10_000.0 - maxDd).coerceAtLeast(0.0),
-                ),
-            )
-        }
-        toAutoClose.forEach { (id, reason) -> closePosition(id, closeReason = reason) }
+        val mtm = QuantPaperEngine.markToMarket(currentPaperPortfolioState(cur), priceBySym)
+        applyPaperPortfolioState(mtm.state)
+        mtm.triggeredCloses.forEach { (id, reason) -> closePosition(id, closeReason = reason) }
     }
 
     fun toggleKillSwitch() {
@@ -1321,16 +1137,28 @@ class TradingStore {
         val proposal = _state.value.pendingProposal ?: return
         val isTh = _state.value.lang == AppLang.TH
         AppLog.i(LogTags.TRADE, "User APPROVED Co-Pilot proposal | ${proposal.displaySymbol} ${proposal.side.uppercase()} @ ${proposal.entryPrice}")
-        submitOrder(proposal.side, proposal.notionalUsd, proposal.tpPct, proposal.slPct)
+        val executed = submitOrder(proposal.side, proposal.notionalUsd, proposal.tpPct, proposal.slPct)
         _state.update { st ->
             val updatedRuns = st.agentRuns.mapIndexed { idx, run ->
                 if (idx == 0 && run.finalAction == "proposed") {
                     run.copy(
-                        finalAction = "executed",
-                        orderSummary = "APPROVED & EXECUTED ${proposal.side.uppercase()} (${proposal.confidence}%) @ ${formatPrice(proposal.entryPrice)}",
+                        finalAction = if (executed) "executed" else "blocked",
+                        orderSummary = if (executed) {
+                            "APPROVED & EXECUTED ${proposal.side.uppercase()} (${proposal.confidence}%) @ ${formatPrice(proposal.entryPrice)}"
+                        } else {
+                            "BLOCKED BY RISK GATE ${proposal.side.uppercase()} @ ${formatPrice(proposal.entryPrice)}"
+                        },
                         stages = run.stages.map { stage ->
-                            if (stage.role == "execution") stage.copy(status = "ok", summary = if (isTh) "ผู้ใช้ยืนยัน — เปิดออเดอร์จำลองแล้ว" else "User approved — paper order executed")
-                            else stage
+                            if (stage.role == "execution") {
+                                stage.copy(
+                                    status = if (executed) "ok" else "blocked",
+                                    summary = if (executed) {
+                                        if (isTh) "ผู้ใช้ยืนยัน — เปิดออเดอร์จำลองแล้ว" else "User approved — paper order executed"
+                                    } else {
+                                        if (isTh) "ผู้ใช้ยืนยันแต่ถูกบล็อกโดยด่านความเสี่ยง / Kill Switch" else "Approved by user but blocked by Risk Gate / Kill Switch"
+                                    },
+                                )
+                            } else stage
                         },
                     )
                 } else run

@@ -255,12 +255,31 @@ async function main() {
     return `tools=${toolCount} provider=${d.settings?.provider} liveModel=${d.settings?.liveModel} tpmCap=${d.liveStatus?.tpm?.limitTpm}`;
   });
 
-  await check("Agents", "WebRTC Ephemeral Token Minting (v1beta)", async () => {
-    const d = await postJson<{ ok?: boolean; model?: string; authToken?: string }>("/api/agents/live/token", { lang: "th" });
-    if (!d.ok || !d.authToken?.startsWith("auth_tokens/")) {
-      throw new Error(`Invalid token response: ${JSON.stringify(d).slice(0, 180)}`);
+  await check("Agents", "Gemini Live Status & WebRTC Readiness (Quota-Safe)", async () => {
+    if (process.env.QA_MINT_LIVE_TOKEN === "1") {
+      const res = await fetch(`${BASE}/api/agents/live/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ lang: "th" }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const d = (await res.json()) as { ok?: boolean; model?: string; authToken?: string; rateLimited?: boolean; error?: string };
+      if (d.ok && d.authToken?.startsWith("auth_tokens/")) {
+        return `minted model=${d.model} token=auth_tokens/...`;
+      }
+      if (res.status === 429 || d.rateLimited) {
+        return `fast-fail graceful 429 (Free-Tier RPD reached)`;
+      }
+      throw new Error(`Invalid token response (HTTP ${res.status}): ${JSON.stringify(d).slice(0, 180)}`);
     }
-    return `model=${d.model} token=auth_tokens/...`;
+    const st = await getJson<{
+      ok?: boolean;
+      liveStatus?: { model?: string; transport?: string; voice?: string; tpm?: { limitTpm?: number } };
+    }>("/api/agents/live/status");
+    if (!st.ok || !st.liveStatus?.model) {
+      throw new Error(`Invalid live/status payload: ${JSON.stringify(st).slice(0, 180)}`);
+    }
+    return `model=${st.liveStatus.model} transport=${st.liveStatus.transport} voice=${st.liveStatus.voice} tpmCap=${st.liveStatus.tpm?.limitTpm}`;
   });
 
   await check("Agents", "Direct Live Tool Execution (market_get_snapshot)", async () => {

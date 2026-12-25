@@ -1,0 +1,411 @@
+package com.personalaibot.trading.state
+
+import com.personalaibot.trading.indicators.IndicatorMath
+import com.personalaibot.trading.model.JournalSnapshot
+import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.PositionItem
+import com.personalaibot.trading.model.RiskHudSnapshot
+import com.personalaibot.trading.model.SeedMarketData
+import com.personalaibot.trading.theme.formatPrice
+import kotlin.math.abs
+
+data class QuantConfluenceResult(
+    val bias: String,
+    val confidence: Int,
+    val score: Int,
+    val rsi: Double,
+    val macdHist: Double,
+    val atrPct: Double,
+    val slPct: Double,
+    val tpPct: Double,
+    val notionalUsd: Double,
+    val support: Double,
+    val resistance: Double,
+    val breakdown: String,
+)
+
+data class PaperPortfolioState(
+    val cash: Double = 100_000.0,
+    val equity: Double = 100_000.0,
+    val unrealizedPnl: Double = 0.0,
+    val highWaterMark: Double = 100_000.0,
+    val dailyStartEquity: Double = 100_000.0,
+    val realizedWins: Int = 0,
+    val realizedLosses: Int = 0,
+    val grossWinUsd: Double = 0.0,
+    val grossLossUsd: Double = 0.0,
+    val positions: List<PositionItem> = emptyList(),
+    val journal: JournalSnapshot = JournalSnapshot(),
+    val riskHud: RiskHudSnapshot = RiskHudSnapshot(),
+)
+
+data class OrderSubmitOutcome(
+    val accepted: Boolean,
+    val state: PaperPortfolioState,
+    val createdPosition: PositionItem? = null,
+    val entryFeeUsd: Double = 0.0,
+    val rejectCode: String? = null,
+    val rejectReason: String? = null,
+)
+
+data class MarkToMarketOutcome(
+    val state: PaperPortfolioState,
+    val triggeredCloses: List<Pair<String, String>>,
+)
+
+data class ClosePositionOutcome(
+    val closed: Boolean,
+    val state: PaperPortfolioState,
+    val closedPosition: PositionItem? = null,
+    val realizedNetPnlUsd: Double = 0.0,
+    val exitFeeUsd: Double = 0.0,
+)
+
+/**
+ * Pure, deterministic On-Device Quant Confluence & Paper Trading Engine.
+ * Zero Android/UI/network dependencies so every quant rule, Wilder ATR(14) SL/TP bracket,
+ * Prop Risk Gate check, and single-fee round-trip accounting invariant is unit-tested in `commonTest`.
+ */
+object QuantPaperEngine {
+    const val TAKER_FEE_RATE = 0.0004
+    const val DAILY_LOSS_LIMIT_USD = 5_000.0
+    const val MAX_DRAWDOWN_LIMIT_USD = 10_000.0
+    const val MAX_EXPOSURE_MULTIPLIER = 2.0
+    const val MIN_NOTIONAL_USD = 50.0
+    const val MAX_NOTIONAL_USD = 25_000.0
+
+    fun computeRiskHud(
+        equity: Double,
+        highWaterMark: Double,
+        dailyStartEquity: Double,
+        existingRuleName: String = "Prop 100K (5% Daily / 10% Max)",
+    ): RiskHudSnapshot {
+        val dailyLoss = (dailyStartEquity - equity).coerceAtLeast(0.0)
+        val maxDd = (highWaterMark - equity).coerceAtLeast(0.0)
+        val dailyHeadroom = (DAILY_LOSS_LIMIT_USD - dailyLoss).coerceAtLeast(0.0)
+        val maxHeadroom = (MAX_DRAWDOWN_LIMIT_USD - maxDd).coerceAtLeast(0.0)
+        val breached = when {
+            dailyLoss >= DAILY_LOSS_LIMIT_USD -> "DAILY_LOSS_LIMIT"
+            maxDd >= MAX_DRAWDOWN_LIMIT_USD -> "MAX_DRAWDOWN_LIMIT"
+            else -> null
+        }
+        return RiskHudSnapshot(
+            ruleName = existingRuleName,
+            currentEquity = equity,
+            dailyHeadroom = dailyHeadroom,
+            maxHeadroom = maxHeadroom,
+            dailyLossPctUsed = ((dailyLoss / DAILY_LOSS_LIMIT_USD) * 100.0).coerceIn(0.0, 100.0),
+            maxLossPctUsed = ((maxDd / MAX_DRAWDOWN_LIMIT_USD) * 100.0).coerceIn(0.0, 100.0),
+            breached = breached,
+        )
+    }
+
+    /**
+     * 5-Factor Quantitative Confluence Engine:
+     * 1) EMA(20/50) Trend Structure (±28)
+     * 2) RSI(14) Momentum & Extremes (±20 / mean-reversion dampener)
+     * 3) Canonical Vela MACD(12,26,9) Histogram (±16)
+     * 4) TradingView Scanner Technical Rating (±20)
+     * 5) SMC 40-Bar Key Level / BOS Proximity (±10)
+     * Plus Wilder ATR(14) volatility-adjusted 2:1 R:R SL/TP and 0.75% risk-based position sizing.
+     */
+    fun computeConfluence(
+        bars: List<MarketBar>,
+        activePrice: Double,
+        ema20Series: List<Double?>,
+        ema50Series: List<Double?>,
+        tvRating: String,
+        tvRsi: Double?,
+        equity: Double,
+    ): QuantConfluenceResult {
+        val price = activePrice.coerceAtLeast(0.0001)
+        val closes = bars.map { it.close }
+        val rsi = tvRsi ?: IndicatorMath.rsi(closes, 14).lastOrNull() ?: SeedMarketData.computeRsi14(bars) ?: 50.0
+        val ema20 = ema20Series.lastOrNull() ?: IndicatorMath.ema(closes, 20).lastOrNull() ?: price
+        val ema50 = ema50Series.lastOrNull() ?: IndicatorMath.ema(closes, 50).lastOrNull() ?: price
+        val (sup, res) = SeedMarketData.computeSupportResistance(bars, 40)
+
+        // Canonical Vela MACD(12,26,9) histogram
+        val (_, _, macdHistSeries) = IndicatorMath.macd(closes, 12, 26, 9)
+        val macdHist = macdHistSeries.lastOrNull() ?: 0.0
+
+        // Canonical Wilder ATR(14) for dynamic volatility-adjusted SL & TP (disciplined 2:1 R:R)
+        val wilderAtr = IndicatorMath.atr(bars, 14).lastOrNull()
+        val atr14 = wilderAtr ?: run {
+            val trs = mutableListOf<Double>()
+            for (i in 1 until bars.size) {
+                val h = bars[i].high
+                val l = bars[i].low
+                val pc = bars[i - 1].close
+                trs += maxOf(h - l, abs(h - pc), abs(l - pc))
+            }
+            if (trs.isNotEmpty()) trs.takeLast(14).average() else price * 0.01
+        }
+        val atrPct = ((atr14 / price) * 100.0).coerceIn(0.25, 4.0)
+        val slPct = (atrPct * 1.5).coerceIn(0.5, 2.8)
+        val tpPct = (slPct * 2.0).coerceIn(1.0, 5.6)
+
+        // Risk-based position sizing: 0.75% equity risk / SL%, capped at min(25% equity, $20,000), $50 increments
+        val safeEquity = equity.coerceAtLeast(1_000.0)
+        val riskBudget = safeEquity * 0.0075
+        val rawNotional = riskBudget / (slPct / 100.0)
+        val maxCap = minOf(safeEquity * 0.25, 20_000.0).coerceAtLeast(500.0)
+        val steppedNotional = (rawNotional.coerceIn(500.0, maxCap) / 50.0).toInt() * 50.0
+
+        var score = 0
+        // 1. Trend Structure (±28)
+        if (price > ema20 && ema20 > ema50) score += 28
+        else if (price < ema20 && ema20 < ema50) score -= 28
+        else if (price > ema20) score += 12
+        else if (price < ema20) score -= 12
+
+        // 2. RSI(14) Momentum (±20)
+        when {
+            rsi in 52.0..70.0 -> score += 20
+            rsi in 30.0..48.0 -> score -= 20
+            rsi > 74.0 -> score -= 8
+            rsi < 26.0 -> score += 8
+        }
+
+        // 3. MACD Histogram (±16)
+        if (macdHist > 0.0) score += 16 else if (macdHist < 0.0) score -= 16
+
+        // 4. TradingView Live TA (±20)
+        when (tvRating.uppercase()) {
+            "STRONG_BUY" -> score += 20
+            "BUY" -> score += 12
+            "SELL" -> score -= 12
+            "STRONG_SELL" -> score -= 20
+        }
+
+        // 5. SMC Key Level / BOS Proximity (±10)
+        val range = (res - sup).coerceAtLeast(price * 0.002)
+        val posInRange = ((price - sup) / range).coerceIn(0.0, 1.0)
+        if (posInRange >= 0.85 && price > ema20) score += 10
+        else if (posInRange <= 0.15 && price < ema20) score -= 10
+
+        val clampedScore = score.coerceIn(-100, 100)
+        val bias = when {
+            clampedScore >= 22 -> "long"
+            clampedScore <= -22 -> "short"
+            else -> "neutral"
+        }
+        val confidence = when (bias) {
+            "neutral" -> (42 + abs(clampedScore) / 2).coerceIn(42, 54)
+            else -> (55 + (abs(clampedScore) * 0.38).toInt()).coerceIn(60, 92)
+        }
+        val breakdown =
+            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating"
+        return QuantConfluenceResult(
+            bias = bias,
+            confidence = confidence,
+            score = clampedScore,
+            rsi = rsi,
+            macdHist = macdHist,
+            atrPct = atrPct,
+            slPct = slPct,
+            tpPct = tpPct,
+            notionalUsd = steppedNotional.coerceAtLeast(500.0),
+            support = sup,
+            resistance = res,
+            breakdown = breakdown,
+        )
+    }
+
+    fun submitPaperOrder(
+        portfolio: PaperPortfolioState,
+        killSwitchOn: Boolean,
+        displaySymbol: String,
+        action: String,
+        price: Double,
+        notionalUsd: Double,
+        tpPct: Double?,
+        slPct: Double?,
+        positionId: String,
+    ): OrderSubmitOutcome {
+        if (killSwitchOn) {
+            return OrderSubmitOutcome(
+                accepted = false,
+                state = portfolio,
+                rejectCode = "KILL_SWITCH",
+                rejectReason = "Blocked by Master Kill Switch",
+            )
+        }
+        val cleanNotional = notionalUsd.coerceIn(MIN_NOTIONAL_USD, MAX_NOTIONAL_USD)
+        val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
+        val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
+        if (
+            portfolio.riskHud.dailyHeadroom <= 0.0 ||
+            portfolio.riskHud.maxHeadroom <= 0.0 ||
+            estRiskUsd > portfolio.riskHud.dailyHeadroom ||
+            estRiskUsd > portfolio.riskHud.maxHeadroom
+        ) {
+            return OrderSubmitOutcome(
+                accepted = false,
+                state = portfolio,
+                rejectCode = "PROP_RISK_GATE",
+                rejectReason = "BLOCKED by Prop Risk Gate: Est. risk $${formatPrice(estRiskUsd, 0)} exceeds remaining headroom",
+            )
+        }
+        val totalExposure = portfolio.positions.sumOf { it.marketValue }
+        if (totalExposure + cleanNotional > portfolio.equity * MAX_EXPOSURE_MULTIPLIER) {
+            return OrderSubmitOutcome(
+                accepted = false,
+                state = portfolio,
+                rejectCode = "MAX_EXPOSURE",
+                rejectReason = "BLOCKED: Total open exposure exceeds 2x equity cap",
+            )
+        }
+
+        val safePrice = price.coerceAtLeast(0.0001)
+        val qty = cleanNotional / safePrice
+        val entryFee = cleanNotional * TAKER_FEE_RATE
+        val isBuy = action.equals("buy", ignoreCase = true)
+        val tp = tpPct?.let { if (isBuy) safePrice * (1.0 + it / 100.0) else safePrice * (1.0 - it / 100.0) }
+        val sl = slPct?.let { if (isBuy) safePrice * (1.0 - it / 100.0) else safePrice * (1.0 + it / 100.0) }
+
+        val pos = PositionItem(
+            id = positionId,
+            symbol = displaySymbol,
+            side = if (isBuy) "long" else "short",
+            quantity = qty,
+            marketValue = cleanNotional,
+            averageEntryPrice = safePrice,
+            currentPrice = safePrice,
+            takeProfit = tp,
+            stopLoss = sl,
+            unrealizedPnl = 0.0,
+            unrealizedPnlPct = 0.0,
+        )
+        val nextCash = portfolio.cash - entryFee
+        val nextPositions = listOf(pos) + portfolio.positions
+        val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
+        val nextEquity = nextCash + nextUnreal
+        val nextHwm = maxOf(portfolio.highWaterMark, nextEquity)
+        val nextState = portfolio.copy(
+            cash = nextCash,
+            equity = nextEquity,
+            unrealizedPnl = nextUnreal,
+            highWaterMark = nextHwm,
+            positions = nextPositions,
+            journal = portfolio.journal.copy(totalTrades = portfolio.journal.totalTrades + 1),
+            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+        )
+        return OrderSubmitOutcome(
+            accepted = true,
+            state = nextState,
+            createdPosition = pos,
+            entryFeeUsd = entryFee,
+        )
+    }
+
+    fun markToMarket(
+        portfolio: PaperPortfolioState,
+        priceBySymbolUpper: Map<String, Double>,
+    ): MarkToMarketOutcome {
+        if (portfolio.positions.isEmpty()) {
+            return MarkToMarketOutcome(portfolio, emptyList())
+        }
+        val triggered = mutableListOf<Pair<String, String>>()
+        val updated = portfolio.positions.map { p ->
+            val px = priceBySymbolUpper[p.symbol.uppercase()] ?: p.currentPrice
+            val diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
+            val pnl = diff * p.quantity
+            val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
+            val hitTp = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
+            val hitSl = p.stopLoss?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
+            if (hitTp) triggered.add(p.id to "TP HIT")
+            else if (hitSl) triggered.add(p.id to "SL HIT")
+            p.copy(
+                currentPrice = px,
+                marketValue = p.quantity * px,
+                unrealizedPnl = pnl,
+                unrealizedPnlPct = pnlPct,
+            )
+        }
+        val unreal = updated.sumOf { it.unrealizedPnl }
+        val eq = portfolio.cash + unreal
+        val hwm = maxOf(portfolio.highWaterMark, eq)
+        val nextState = portfolio.copy(
+            positions = updated,
+            unrealizedPnl = unreal,
+            equity = eq,
+            highWaterMark = hwm,
+            riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+        )
+        return MarkToMarketOutcome(nextState, triggered)
+    }
+
+    /**
+     * Closes an open position with exact single-fee accounting:
+     * - Cash receives `unrealizedPnl - exitFee` (entry fee was already deducted from cash on open — zero double-count).
+     * - Journal & Win/Loss statistics record the full round-trip net P&L (`unrealizedPnl - entryFee - exitFee`)
+     *   so `journal.netPnl` reconciles identically with `equity - startingCapital` when flat.
+     */
+    fun closePaperPosition(
+        portfolio: PaperPortfolioState,
+        posId: String,
+    ): ClosePositionOutcome {
+        val pos = portfolio.positions.find { it.id == posId }
+            ?: return ClosePositionOutcome(closed = false, state = portfolio)
+
+        val entryFee = (pos.quantity * pos.averageEntryPrice) * TAKER_FEE_RATE
+        val exitFee = (pos.quantity * pos.currentPrice) * TAKER_FEE_RATE
+        val cashDelta = pos.unrealizedPnl - exitFee
+        val roundTripNetPnl = pos.unrealizedPnl - entryFee - exitFee
+
+        var nextWins = portfolio.realizedWins
+        var nextLosses = portfolio.realizedLosses
+        var nextGrossWin = portfolio.grossWinUsd
+        var nextGrossLoss = portfolio.grossLossUsd
+        if (roundTripNetPnl >= 0.0) {
+            nextWins += 1
+            nextGrossWin += roundTripNetPnl
+        } else {
+            nextLosses += 1
+            nextGrossLoss += abs(roundTripNetPnl)
+        }
+
+        val closedTotal = portfolio.journal.closedTrades + 1
+        val nextNetPnl = portfolio.journal.netPnl + roundTripNetPnl
+        val winRate = if (closedTotal > 0) nextWins.toDouble() / closedTotal.toDouble() else null
+        val pf = if (nextGrossLoss > 0.0) nextGrossWin / nextGrossLoss else if (nextGrossWin > 0.0) 3.0 else null
+        val edge = if (closedTotal >= 3 && winRate != null) {
+            ((winRate * 60.0) + ((pf ?: 1.0).coerceAtMost(3.0) / 3.0 * 40.0)).coerceIn(0.0, 100.0)
+        } else null
+
+        val nextCash = portfolio.cash + cashDelta
+        val nextPositions = portfolio.positions.filterNot { it.id == posId }
+        val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
+        val nextEquity = nextCash + nextUnreal
+        val nextHwm = maxOf(portfolio.highWaterMark, nextEquity)
+
+        val nextState = portfolio.copy(
+            cash = nextCash,
+            equity = nextEquity,
+            unrealizedPnl = nextUnreal,
+            highWaterMark = nextHwm,
+            realizedWins = nextWins,
+            realizedLosses = nextLosses,
+            grossWinUsd = nextGrossWin,
+            grossLossUsd = nextGrossLoss,
+            positions = nextPositions,
+            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+            journal = portfolio.journal.copy(
+                closedTrades = closedTotal,
+                wins = nextWins,
+                netPnl = nextNetPnl,
+                winRate = winRate,
+                profitFactor = pf,
+                edgeScore = edge,
+            ),
+        )
+        return ClosePositionOutcome(
+            closed = true,
+            state = nextState,
+            closedPosition = pos,
+            realizedNetPnlUsd = roundTripNetPnl,
+            exitFeeUsd = exitFee,
+        )
+    }
+}
