@@ -118,6 +118,13 @@ import {
   computeOrderTicketPreview,
 } from "../apps/terminal/web/src/orderPreview.js";
 import {
+  MAX_RISK_HISTORY,
+  computeRiskDelta,
+  parseStoredRiskHistory,
+  removeRiskHistory,
+  upsertRiskHistory,
+} from "../apps/terminal/web/src/riskHistory.js";
+import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
   deleteCustomPineScript,
@@ -2394,6 +2401,40 @@ async function main() {
       throw new Error(`Unexpected RiskSizeUX result: ${JSON.stringify({ base, cappedRail, cappedEq, badSl, badEq })}`);
     }
     return `1%@2%SL=$${base.notionalUsd} railCap=$${cappedRail.notionalUsd} eqCap=$${cappedEq.notionalUsd} guards=ok`;
+  });
+
+  await check("RiskHistUX", "Monte Carlo History Cap (5), Dedupe, Delta & Corrupt Fallback", async () => {
+    let list = upsertRiskHistory([], {
+      id: "r1", at: "2026-12-26T00:00:00Z", mode: "static-initial",
+      winRate: 0.55, avgWinR: 1.8, tradesPerDay: 3, riskPct: 1,
+      passProb: 0.9, blownProb: 0.05, payoutProb: 0.95, evTotal: 10000,
+    });
+    for (let i = 2; i <= 7; i += 1) {
+      list = upsertRiskHistory(list, {
+        id: `r${i}`, at: "2026-12-26T00:00:00Z", mode: "trailing-realized-eod",
+        winRate: 0.5 + i * 0.01, avgWinR: 1.8, tradesPerDay: 3, riskPct: 1,
+        passProb: 0.8 + i * 0.01, blownProb: 0.5, payoutProb: 0.6, evTotal: 5000 + i * 1000,
+      });
+    }
+    const deduped = upsertRiskHistory(list, {
+      id: "r7b", at: "2026-12-26T00:05:00Z", mode: "trailing-realized-eod",
+      winRate: 0.57, avgWinR: 1.8, tradesPerDay: 3, riskPct: 1,
+      passProb: 0.92, blownProb: 0.4, payoutProb: 0.7, evTotal: 15000,
+    });
+    const delta = computeRiskDelta(deduped[0], deduped[1]);
+    const afterDel = removeRiskHistory(deduped, "r7b");
+    const corrupt = parseStoredRiskHistory("{bad json");
+    if (
+      list.length !== MAX_RISK_HISTORY ||
+      deduped.length !== MAX_RISK_HISTORY ||
+      deduped[0].id !== "r7b" ||
+      Math.abs(delta.evTotalUsd - 4000) > 1e-6 ||
+      afterDel.length !== MAX_RISK_HISTORY - 1 ||
+      corrupt.length !== 0
+    ) {
+      throw new Error(`Unexpected RiskHistUX result: ${JSON.stringify({ len: list.length, dLen: deduped.length, delta, afterDel: afterDel.length, corrupt })}`);
+    }
+    return `cap=${MAX_RISK_HISTORY} dedupe=ok dEV=+$${delta.evTotalUsd} corrupt=0`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
