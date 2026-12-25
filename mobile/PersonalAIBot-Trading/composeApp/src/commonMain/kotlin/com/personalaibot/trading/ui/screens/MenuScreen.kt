@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
@@ -144,6 +145,7 @@ fun MenuScreen(
     var showMemoryDialog by remember { mutableStateOf(false) }
     var showPortfolioDialog by remember { mutableStateOf(false) }
     var showJournalDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showLibraryDialog by remember { mutableStateOf(false) }
     var libraryInitialCategory by remember { mutableStateOf<IndicatorCategory?>(null) }
 
@@ -434,6 +436,30 @@ fun MenuScreen(
                             subtitle = if (state.killSwitchOn) "KILL SWITCH ACTIVE" else "On-Device Risk Gate Armed",
                             onClick = onOpenAlerts,
                         )
+                        HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        val diagPreview = remember(
+                            state.killSwitchOn,
+                            state.liveSession.hasApiKey,
+                            state.liveSession.tpm.usedTpm,
+                            state.liveSession.tpm.limitTpm,
+                            state.onnxLoaded,
+                            state.memoryStats,
+                            state.watchlist.size,
+                            state.alerts.size,
+                            state.positions.size,
+                        ) { MobileDiagnosticsHelper.summarize(state) }
+                        MenuNavRow(
+                            icon = Icons.Outlined.Info,
+                            title = when (state.lang) {
+                                AppLang.TH -> "ตรวจสุขภาพระบบและพื้นที่จัดเก็บ"
+                                AppLang.EN -> "System Health & Storage"
+                                AppLang.ZH -> "系统健康与存储诊断"
+                                AppLang.VI -> "Sức khỏe hệ thống & Lưu trữ"
+                                AppLang.ID -> "Kesehatan Sistem & Penyimpanan"
+                            },
+                            subtitle = "${diagPreview.okChecks}/${diagPreview.totalChecks} OK · ${diagPreview.onnxLabel} · ${diagPreview.apiKeyMasked}",
+                            onClick = { showDiagnosticsDialog = true },
+                        )
                     }
                 }
             }
@@ -533,6 +559,231 @@ fun MenuScreen(
 
     if (showJournalDialog) {
         JournalRiskDialog(state = state, strings = strings, onDismiss = { showJournalDialog = false })
+    }
+
+    if (showDiagnosticsDialog) {
+        LocalDiagnosticsDialog(
+            state = state,
+            onDismiss = { showDiagnosticsDialog = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocalDiagnosticsDialog(
+    state: TradingUiState,
+    onDismiss: () -> Unit,
+) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (state.lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
+
+    val diag = remember(state) { MobileDiagnosticsHelper.summarize(state) }
+    val overallColor = when (diag.overallSeverity) {
+        DiagSeverity.OK -> VelaColors.BullBright
+        DiagSeverity.WARN -> VelaColors.WarnAmber
+        DiagSeverity.ALERT -> VelaColors.BearBright
+    }
+    val overallBadge = when (diag.overallSeverity) {
+        DiagSeverity.OK -> t5("ปกติ", "HEALTHY", "健康", "ỔN ĐỊNH", "SEHAT")
+        DiagSeverity.WARN -> t5("ตรวจสอบ", "CHECK", "留意", "KIỂM TRA", "CEK")
+        DiagSeverity.ALERT -> t5("แจ้งเตือน", "ALERT", "警报", "CẢNH BÁO", "WASPADA")
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = VelaColors.SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, overallColor.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = t5("สุขภาพระบบและพื้นที่จัดเก็บ", "System Health & Storage", "系统健康与存储", "Sức khỏe hệ thống", "Kesehatan Sistem"),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(overallColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = overallBadge,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = overallColor,
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = VelaColors.TextSecondary,
+                        modifier = Modifier.clickable(onClick = onDismiss),
+                    )
+                }
+
+                // KPI Summary Pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MemoryStatPill(
+                        label = t5("เกณฑ์ผ่าน", "Checks", "通过项", "Đạt", "Lolos"),
+                        value = "${diag.okChecks}/${diag.totalChecks}",
+                        color = overallColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MemoryStatPill(
+                        label = "TPM",
+                        value = "${diag.tpmUtilizationPct}%",
+                        color = if (diag.tpmUtilizationPct >= 90) VelaColors.BearBright else if (diag.tpmUtilizationPct >= 75) VelaColors.WarnAmber else VelaColors.AccentCyan,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MemoryStatPill(
+                        label = t5("ความจำ 5 ชั้น", "Memory", "记忆项", "Bộ nhớ", "Memori"),
+                        value = "${diag.totalMemoryItems}",
+                        color = VelaColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // TPM Progress Gauge
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = t5("โควตาโทเคนต่อนาที (TPM)", "TPM Sliding-Window Budget", "每分钟令牌预算 (TPM)", "Ngân sách TPM", "Anggaran TPM"),
+                            fontSize = 11.sp,
+                            color = VelaColors.TextSecondary,
+                        )
+                        Text(
+                            text = "${diag.tpmUsed} / ${diag.tpmLimit}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (diag.tpmUtilizationPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        color = if (diag.tpmUtilizationPct >= 90) VelaColors.BearBright else if (diag.tpmUtilizationPct >= 75) VelaColors.WarnAmber else VelaColors.AccentCyan,
+                        trackColor = VelaColors.SurfaceElevated,
+                    )
+                }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.7.dp)
+
+                // 6 Diagnostic Check Rows
+                diag.items.forEach { row ->
+                    val rowColor = when (row.severity) {
+                        DiagSeverity.OK -> VelaColors.BullBright
+                        DiagSeverity.WARN -> VelaColors.WarnAmber
+                        DiagSeverity.ALERT -> VelaColors.BearBright
+                    }
+                    val rowTitle = when (row.id) {
+                        "safety" -> t5("ด่านความปลอดภัย Kill Switch", "Safety Kill Switch", "安全急停开关", "Khóa an toàn", "Kill Switch")
+                        "api" -> t5("คีย์ Gemini API (ซ่อนค่า)", "Gemini API Key (Masked)", "Gemini API 密钥 (脱敏)", "Khóa Gemini API (Ẩn)", "Kunci Gemini (Tersamar)")
+                        "tpm" -> t5("การใช้งาน TPM Governor", "TPM Governor Load", "TPM 限流负载", "Tải TPM Governor", "Beban TPM Governor")
+                        "onnx" -> t5("ตัวฝังเวกเตอร์ ONNX", "ONNX Vector Embedder", "ONNX 向量模型", "ONNX Nhúng vector", "Embedder ONNX")
+                        "memory" -> t5("ฐานความจำ SQLite 5 ชั้น", "5-Layer Memory SQLite", "5层 SQLite 记忆库", "Bộ nhớ SQLite 5 lớp", "Memori SQLite 5 Lapis")
+                        else -> t5("ข้อมูลบนเครื่อง", "On-Device Storage", "本地存储计数", "Lưu trữ trên máy", "Penyimpanan Lokal")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(0.6.dp, rowColor.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = rowTitle,
+                            fontSize = 11.5.sp,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        Text(
+                            text = row.valueText,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = rowColor,
+                        )
+                    }
+                }
+
+                // Detailed Breakdown Chips
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val chips = listOf(
+                        "${t5("ปักหมุด", "Pinned", "置顶", "Ghim", "Semat")}: ${diag.pinnedWatchlistCount}/${diag.watchlistCount}",
+                        "${t5("แจ้งเตือนยิงแล้ว", "Triggered", "已触发", "Đã khớp", "Terpicu")}: ${diag.triggeredAlertsCount}",
+                        "${t5("สคริปต์ Pine", "Pine", "Pine 脚本", "Pine", "Pine")}: ${diag.customPineCount}",
+                        "Embed: ${diag.embeddedCoveragePct}%",
+                    )
+                    chips.forEach { text ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.6.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(text, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextSecondary)
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = t5("ปิด", "Close", "关闭", "Đóng", "Tutup"),
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0A0D14),
+                    )
+                }
+            }
+        }
     }
 }
 
