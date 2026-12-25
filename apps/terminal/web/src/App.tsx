@@ -41,6 +41,9 @@ const RiskTab = lazy(() => import("./components/RiskTab").then((m) => ({ default
 const SystemDiagnosticsModal = lazy(() =>
   import("./components/SystemDiagnosticsModal").then((m) => ({ default: m.SystemDiagnosticsModal })),
 );
+const ShortcutsHelpModal = lazy(() =>
+  import("./components/ShortcutsHelpModal").then((m) => ({ default: m.ShortcutsHelpModal })),
+);
 const TradingViewSearchModal = lazy(() =>
   import("./components/TradingViewSearchModal").then((m) => ({ default: m.TradingViewSearchModal })),
 );
@@ -64,6 +67,7 @@ export function App() {
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [quickOrderOpen, setQuickOrderOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
@@ -258,7 +262,7 @@ export function App() {
         },
         {
           paletteOpen,
-          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen || quickOrderOpen,
+          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen || shortcutsOpen || quickOrderOpen,
         },
       );
       if (!action) return;
@@ -275,11 +279,14 @@ export function App() {
       } else if (action.kind === "open_alerts") {
         ev.preventDefault();
         setAlertsOpen(true);
+      } else if (action.kind === "open_shortcuts") {
+        ev.preventDefault();
+        setShortcutsOpen(true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, quickOrderOpen, refreshDiagnostics, tvSearchOpen]);
+  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, quickOrderOpen, refreshDiagnostics, shortcutsOpen, tvSearchOpen]);
 
   const paletteItems = useMemo<PaletteCommandItem[]>(() => {
     const symbols = state?.market.symbols ?? [];
@@ -295,6 +302,7 @@ export function App() {
     return [
       { id: "act:alerts", kind: "action", title: t("cmd.actAlerts"), subtitle: t("alert.subtitle"), shortcut: "A", ...(activeAlerts > 0 ? { badge: String(activeAlerts) } : {}), keywords: "alert price bell notification" },
       { id: "act:diag", kind: "action", title: t("cmd.actDiagnostics"), subtitle: t("diag.subtitle"), shortcut: "D", keywords: "health diagnostics status 9 engines" },
+      { id: "act:shortcuts", kind: "action", title: t("cmd.actShortcuts"), subtitle: t("shortcuts.subtitle"), shortcut: "?", keywords: "keyboard shortcuts hotkeys help guide" },
       { id: "act:backup", kind: "action", title: t("cmd.actBackup"), subtitle: t("backup.subtitle"), keywords: "backup restore export import json secret alerts strategies" },
       { id: "act:tv-search", kind: "action", title: t("cmd.actTvSearch"), subtitle: t("tv.modalSub"), keywords: "tradingview search symbol stock forex gold set" },
       { id: "act:ai", kind: "action", title: t("cmd.actAiDrawer"), subtitle: t("ai.subtitle"), keywords: "gemini live ai chat copilot" },
@@ -331,6 +339,8 @@ export function App() {
       } else if (id === "act:diag") {
         setDiagnosticsOpen(true);
         void refreshDiagnostics();
+      } else if (id === "act:shortcuts") {
+        setShortcutsOpen(true);
       } else if (id === "act:backup") {
         setBackupOpen(true);
       } else if (id === "act:tv-search") {
@@ -860,6 +870,13 @@ export function App() {
             onToast={pushToast}
             onClose={() => setBackupOpen(false)}
           />
+        </Suspense>
+      )}
+
+      {/* Global Keyboard Shortcuts Guide Modal (?) */}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsHelpModal onClose={() => setShortcutsOpen(false)} />
         </Suspense>
       )}
 

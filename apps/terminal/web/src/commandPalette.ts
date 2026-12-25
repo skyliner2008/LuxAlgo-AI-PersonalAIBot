@@ -26,7 +26,63 @@ export type GlobalHotkeyAction =
   | { kind: "timeframe"; timeframe: Timeframe }
   | { kind: "open_diagnostics" }
   | { kind: "open_alerts" }
+  | { kind: "open_shortcuts" }
   | null;
+
+export interface ShortcutEntrySpec {
+  id: string;
+  keys: string[];
+  labelKey:
+    | "shortcuts.item.palette"
+    | "shortcuts.item.help"
+    | "shortcuts.item.close"
+    | "shortcuts.item.tf1m"
+    | "shortcuts.item.tf5m"
+    | "shortcuts.item.tf15m"
+    | "shortcuts.item.tf1h"
+    | "shortcuts.item.tf4h"
+    | "shortcuts.item.tf1d"
+    | "shortcuts.item.alerts"
+    | "shortcuts.item.diag";
+}
+
+export interface ShortcutGroupSpec {
+  id: "general" | "timeframes" | "panels";
+  titleKey: "shortcuts.group.general" | "shortcuts.group.timeframes" | "shortcuts.group.panels";
+  items: readonly ShortcutEntrySpec[];
+}
+
+export const KEYBOARD_SHORTCUT_GROUPS: readonly ShortcutGroupSpec[] = [
+  {
+    id: "general",
+    titleKey: "shortcuts.group.general",
+    items: [
+      { id: "palette", keys: ["Ctrl/Cmd", "K"], labelKey: "shortcuts.item.palette" },
+      { id: "help", keys: ["?"], labelKey: "shortcuts.item.help" },
+      { id: "close", keys: ["Esc"], labelKey: "shortcuts.item.close" },
+    ],
+  },
+  {
+    id: "timeframes",
+    titleKey: "shortcuts.group.timeframes",
+    items: [
+      { id: "tf1m", keys: ["1"], labelKey: "shortcuts.item.tf1m" },
+      { id: "tf5m", keys: ["2"], labelKey: "shortcuts.item.tf5m" },
+      { id: "tf15m", keys: ["3"], labelKey: "shortcuts.item.tf15m" },
+      { id: "tf1h", keys: ["4"], labelKey: "shortcuts.item.tf1h" },
+      { id: "tf4h", keys: ["5"], labelKey: "shortcuts.item.tf4h" },
+      { id: "tf1d", keys: ["6"], labelKey: "shortcuts.item.tf1d" },
+    ],
+  },
+  {
+    id: "panels",
+    titleKey: "shortcuts.group.panels",
+    items: [
+      { id: "alerts", keys: ["A"], labelKey: "shortcuts.item.alerts" },
+      { id: "diag", keys: ["D"], labelKey: "shortcuts.item.diag" },
+    ],
+  },
+];
 
 export interface HotkeyEventLike {
   key: string;
@@ -74,6 +130,10 @@ export function resolveGlobalHotkey(
 
   if (!ev.shiftKey && key === "a") {
     return { kind: "open_alerts" };
+  }
+
+  if (ev.key === "?") {
+    return { kind: "open_shortcuts" };
   }
 
   return null;

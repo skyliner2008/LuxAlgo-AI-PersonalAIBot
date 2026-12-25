@@ -26,7 +26,11 @@ import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
-import { filterAndRankPaletteItems, resolveGlobalHotkey } from "../apps/terminal/web/src/commandPalette.js";
+import {
+  KEYBOARD_SHORTCUT_GROUPS,
+  filterAndRankPaletteItems,
+  resolveGlobalHotkey,
+} from "../apps/terminal/web/src/commandPalette.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
 import {
@@ -2039,6 +2043,36 @@ async function main() {
       throw new Error(`Unexpected CSV/JSON export output`);
     }
     return `cap=${MAX_EDGE_COMPARISONS} drift=12.0pp csvGuard=ok jsonSchema=v1`;
+  });
+
+  await check("ShortcutsUX", "Cheat-Sheet Catalog, ? Hotkey & Focus Guards", async () => {
+    const openHelp = resolveGlobalHotkey({ key: "?", shiftKey: true });
+    if (openHelp?.kind !== "open_shortcuts") {
+      throw new Error(`Expected ? to open shortcuts guide, got ${JSON.stringify(openHelp)}`);
+    }
+    const blocked = [
+      resolveGlobalHotkey({ key: "?", shiftKey: true, target: { tagName: "INPUT" } }),
+      resolveGlobalHotkey({ key: "?", shiftKey: true, target: { tagName: "TEXTAREA" } }),
+      resolveGlobalHotkey({ key: "?", shiftKey: true, target: { tagName: "SELECT" } }),
+      resolveGlobalHotkey({ key: "?", shiftKey: true, target: { isContentEditable: true } }),
+      resolveGlobalHotkey({ key: "?", shiftKey: true }, { paletteOpen: true }),
+      resolveGlobalHotkey({ key: "?", shiftKey: true }, { modalBlocking: true }),
+      resolveGlobalHotkey({ key: "?", ctrlKey: true, shiftKey: true }),
+      resolveGlobalHotkey({ key: "?", altKey: true, shiftKey: true }),
+    ];
+    if (blocked.some((x) => x !== null)) {
+      throw new Error(`Expected ? to be blocked in all guarded contexts, got ${JSON.stringify(blocked)}`);
+    }
+    const allItems = KEYBOARD_SHORTCUT_GROUPS.flatMap((g) => g.items);
+    const uniqueIds = new Set(allItems.map((i) => i.id));
+    if (
+      KEYBOARD_SHORTCUT_GROUPS.length !== 3 ||
+      allItems.length < 11 ||
+      uniqueIds.size !== allItems.length
+    ) {
+      throw new Error(`Unexpected shortcut catalog: groups=${KEYBOARD_SHORTCUT_GROUPS.length} items=${allItems.length}`);
+    }
+    return `groups=3 items=${allItems.length} questionKey=ok guards=8/8`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
