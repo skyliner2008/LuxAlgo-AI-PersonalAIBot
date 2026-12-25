@@ -36,6 +36,7 @@ import {
   summarizeMtfConfluence,
   type MtfTrendState,
 } from "../mtfAnalysis";
+import { computeOrderTicketPreview } from "../orderPreview";
 import {
   deleteCustomPineScript,
   loadCustomPineLibrary,
@@ -1150,30 +1151,109 @@ export function TerminalTab({
                 />
               </label>
               {useBracket && (
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <div>
-                    <span className="text-[10px] text-emerald-400">{t("term.takeProfit")}</span>
-                    <input
-                      type="number"
-                      step="0.25"
-                      value={tpPct}
-                      onChange={(e) => setTpPct(e.target.value)}
-                      className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-emerald-300"
-                    />
+                <>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div>
+                      <span className="text-[10px] text-emerald-400">{t("term.takeProfit")}</span>
+                      <input
+                        type="number"
+                        step="0.25"
+                        value={tpPct}
+                        onChange={(e) => setTpPct(e.target.value)}
+                        className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-emerald-300"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-rose-400">{t("term.stopLoss")}</span>
+                      <input
+                        type="number"
+                        step="0.25"
+                        value={slPct}
+                        onChange={(e) => setSlPct(e.target.value)}
+                        className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-rose-300"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-[10px] text-rose-400">{t("term.stopLoss")}</span>
-                    <input
-                      type="number"
-                      step="0.25"
-                      value={slPct}
-                      onChange={(e) => setSlPct(e.target.value)}
-                      className="mt-0.5 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-rose-300"
-                    />
+                  <div className="mt-1.5 flex items-center justify-end gap-1">
+                    {([1.5, 2, 3] as const).map((rr) => (
+                      <button
+                        key={rr}
+                        type="button"
+                        onClick={() => {
+                          const slNum = Number(slPct.replace(/,/g, ""));
+                          if (Number.isFinite(slNum) && slNum > 0) {
+                            setTpPct((slNum * rr).toFixed(2));
+                          }
+                        }}
+                        className="rounded border border-slate-700/80 bg-[#090c13] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
+                      >
+                        1:{rr}
+                      </button>
+                    ))}
                   </div>
-                </div>
+                </>
               )}
             </div>
+
+            {/* Live Risk-Reward & Round-Trip Taker Fee Preview Bar */}
+            {(() => {
+              const cap = state.execution.guardrails.maxPositionSize?.notional;
+              const preview = computeOrderTicketPreview({
+                side,
+                entryPrice: livePrice,
+                notional,
+                quantity,
+                useBracket,
+                tpPct,
+                slPct,
+                dailyHeadroom: state.risk.hud.dailyHeadroom,
+                ...(typeof cap === "number" ? { notionalCap: cap } : {}),
+              });
+              const tierCls =
+                preview.rrTier === "strong"
+                  ? "border-emerald-500/35 bg-emerald-950/20 text-emerald-300"
+                  : preview.rrTier === "balanced"
+                    ? "border-cyan-500/35 bg-cyan-950/20 text-cyan-300"
+                    : preview.rrTier === "poor"
+                      ? "border-amber-500/35 bg-amber-950/20 text-amber-300"
+                      : "border-slate-800 bg-[#090c12] text-slate-400";
+              return (
+                <div className={`space-y-1 rounded-md border p-2 font-mono text-[10px] tabular-nums ${tierCls}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold">
+                      {useBracket && preview.rrRatio !== null
+                        ? `R:R 1:${preview.rrRatio.toFixed(1)} · ${t(`term.preview.${preview.rrTier}`)}`
+                        : t("term.preview.estFee")}
+                    </span>
+                    <span className="text-slate-300">
+                      {t("term.preview.estFee")}: ${preview.estRoundTripFeeUsd.toFixed(2)}
+                    </span>
+                  </div>
+                  {useBracket && preview.tpPrice !== null && preview.slPrice !== null && (
+                    <>
+                      <div className="flex items-center justify-between gap-2 text-[9.5px]">
+                        <span className="text-emerald-300">
+                          {t("term.preview.netReward")}: +${preview.netRewardUsd.toFixed(2)}
+                        </span>
+                        <span className="text-rose-300">
+                          {t("term.preview.netRisk")}: -${preview.netRiskUsd.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[9.5px] text-slate-400">
+                        <span>TP {preview.tpPrice.toFixed(preview.priceDecimals)}</span>
+                        <span>SL {preview.slPrice.toFixed(preview.priceDecimals)}</span>
+                      </div>
+                    </>
+                  )}
+                  {preview.exceedsHeadroom && (
+                    <div className="text-[9.5px] font-semibold text-rose-300">{t("term.preview.warnHeadroom")}</div>
+                  )}
+                  {preview.exceedsNotionalCap && (
+                    <div className="text-[9.5px] font-semibold text-amber-300">{t("term.preview.warnCap")}</div>
+                  )}
+                </div>
+              );
+            })()}
 
             <button
               disabled={submitting || state.execution.status.killSwitch.on}

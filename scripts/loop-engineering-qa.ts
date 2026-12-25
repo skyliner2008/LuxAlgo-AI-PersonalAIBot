@@ -100,6 +100,7 @@ import {
   computeAtrOrderPreview,
   summarizeMtfConfluence,
 } from "../apps/terminal/web/src/mtfAnalysis.js";
+import { computeOrderTicketPreview } from "../apps/terminal/web/src/orderPreview.js";
 import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
@@ -2166,6 +2167,67 @@ async function main() {
       throw new Error(`Unexpected ExecutionFilterUX result: ${JSON.stringify({ counts, longs, bySize, bySym, sum })}`);
     }
     return `counts=3(2L/1S) pnlTop=BTCUSDT sizeTop=BTCUSDT exposure=$${sum.totalNotional.toFixed(0)}`;
+  });
+
+  await check("OrderPreviewUX", "Terminal Order Ticket R:R, 5dp FX & 4bp Round-Trip Fee", async () => {
+    const fxBuy = computeOrderTicketPreview({
+      side: "buy",
+      entryPrice: 1.1,
+      notional: "10000",
+      quantity: "",
+      useBracket: true,
+      tpPct: "3.0",
+      slPct: "1.5",
+      dailyHeadroom: 500,
+      notionalCap: 20000,
+    });
+    const sellOver = computeOrderTicketPreview({
+      side: "sell",
+      entryPrice: 100,
+      notional: "1000",
+      quantity: "300",
+      useBracket: true,
+      tpPct: "1.0",
+      slPct: "1.0",
+      dailyHeadroom: 200,
+      notionalCap: 25000,
+    });
+    const noBracket = computeOrderTicketPreview({
+      side: "buy",
+      entryPrice: 50000,
+      notional: "5,000",
+      quantity: "",
+      useBracket: false,
+      tpPct: "2",
+      slPct: "1",
+      dailyHeadroom: 500,
+    });
+    if (
+      fxBuy.priceDecimals !== 5 ||
+      fxBuy.tpPrice !== 1.133 ||
+      fxBuy.slPrice !== 1.0835 ||
+      Math.abs(fxBuy.estRoundTripFeeUsd - 8) > 1e-6 ||
+      Math.abs(fxBuy.netRewardUsd - 292) > 1e-6 ||
+      Math.abs(fxBuy.netRiskUsd - 158) > 1e-6 ||
+      fxBuy.rrTier !== "strong" ||
+      fxBuy.exceedsHeadroom ||
+      fxBuy.exceedsNotionalCap ||
+      sellOver.effectiveNotional !== 30000 ||
+      sellOver.tpPrice !== 99 ||
+      sellOver.slPrice !== 101 ||
+      sellOver.rrTier !== "poor" ||
+      !sellOver.exceedsHeadroom ||
+      !sellOver.exceedsNotionalCap ||
+      noBracket.effectiveNotional !== 5000 ||
+      Math.abs(noBracket.estRoundTripFeeUsd - 4) > 1e-6 ||
+      noBracket.tpPrice !== null ||
+      noBracket.slPrice !== null ||
+      noBracket.rrTier !== "invalid" ||
+      noBracket.exceedsHeadroom
+    ) {
+      throw new Error(`Unexpected OrderPreviewUX result: ${JSON.stringify({ fxBuy, sellOver, noBracket })}`);
+    }
+    return `fx5dp=${fxBuy.tpPrice}/${fxBuy.slPrice} rtFee=$${fxBuy.estRoundTripFeeUsd.toFixed(2)} netTP=$${fxBuy.netRewardUsd.toFixed(0)} netSL=$${fxBuy.netRiskUsd.toFixed(0)} tier=${fxBuy.rrTier} warns=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
