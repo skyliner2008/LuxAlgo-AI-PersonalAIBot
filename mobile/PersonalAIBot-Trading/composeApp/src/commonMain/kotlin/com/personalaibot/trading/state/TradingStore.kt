@@ -7,6 +7,8 @@ import com.personalaibot.trading.indicators.OnDevicePineEngine
 import com.personalaibot.trading.logging.AppLog
 import com.personalaibot.trading.logging.LogTags
 import com.personalaibot.trading.logging.maskSecret
+import com.personalaibot.trading.ui.screens.AlertLadderHelper
+import com.personalaibot.trading.ui.screens.AlertLadderLevel
 import com.personalaibot.trading.memory.FiveLayerMemoryEngine
 import com.personalaibot.trading.memory.GeminiCloudEmbeddingProvider
 import com.personalaibot.trading.memory.PlatformOnnxRuntime
@@ -156,6 +158,7 @@ class TradingStore {
     private var barLoadSeq: Long = 0L
     private var mtfLoadSeq: Long = 0L
     private var memorySearchSeq: Long = 0L
+    private var alertIdSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
     private var grossWinUsd = 0.0
@@ -2375,7 +2378,7 @@ class TradingStore {
         val normCond = condition.trim().uppercase().let { if (it == "BELOW") "BELOW" else "ABOVE" }
         val dec = if (targetPrice < 10.0) 5 else 2
         val alert = PriceAlertItem(
-            id = "al-${currentTimeMillis()}",
+            id = "al-${currentTimeMillis()}-${++alertIdSeq}",
             symbol = normSym,
             condition = normCond,
             targetPrice = targetPrice,
@@ -2387,6 +2390,50 @@ class TradingStore {
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
         showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(targetPrice, dec)}")
+    }
+
+    fun addPriceAlertLadder(symbol: String, levels: List<AlertLadderLevel>, skippedCount: Int = 0) {
+        val normSym = symbol.trim().uppercase().ifBlank { _state.value.activeSymbol }
+        val validLevels = levels.filter { it.targetPrice.isFinite() && it.targetPrice > 0.0 }
+        val lang = _state.value.lang
+        if (validLevels.isEmpty()) {
+            val msg = when (lang) {
+                AppLang.TH -> "มีแจ้งเตือน S/R ครบทุกระดับแล้ว"
+                AppLang.EN -> "All S/R ladder alerts already exist"
+                AppLang.ZH -> "S/R 阶梯提醒已全部存在"
+                AppLang.VI -> "Tất cả cảnh báo bậc thang S/R đã tồn tại"
+                AppLang.ID -> "Semua alert tangga S/R sudah ada"
+            }
+            showToast(msg)
+            return
+        }
+        val nowMs = currentTimeMillis()
+        val created = validLevels.map { lv ->
+            val normCond = if (lv.condition.equals("BELOW", ignoreCase = true)) "BELOW" else "ABOVE"
+            val dec = if (lv.targetPrice < 10.0) 5 else 2
+            val fmtPx = formatPrice(lv.targetPrice, dec)
+            PriceAlertItem(
+                id = "al-$nowMs-${++alertIdSeq}",
+                symbol = normSym,
+                condition = normCond,
+                targetPrice = lv.targetPrice,
+                note = AlertLadderHelper.buildLadderNote(normSym, lv, fmtPx),
+                active = true,
+                triggered = false,
+            )
+        }
+        val next = created.reversed() + _state.value.alerts
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        val added = created.size
+        val toast = when (lang) {
+            AppLang.TH -> if (skippedCount > 0) "เพิ่มแจ้งเตือน S/R $added ระดับ (ข้ามซ้ำ $skippedCount)" else "เพิ่มแจ้งเตือน S/R $added ระดับแล้ว"
+            AppLang.EN -> if (skippedCount > 0) "Added $added S/R alerts (skipped $skippedCount dup)" else "Added $added S/R ladder alerts"
+            AppLang.ZH -> if (skippedCount > 0) "已添加 $added 个 S/R 提醒 (跳过 $skippedCount 个重复)" else "已添加 $added 个 S/R 阶梯提醒"
+            AppLang.VI -> if (skippedCount > 0) "Đã thêm $added cảnh báo S/R (bỏ qua $skippedCount trùng)" else "Đã thêm $added cảnh báo bậc thang S/R"
+            AppLang.ID -> if (skippedCount > 0) "Menambah $added alert S/R (lewati $skippedCount duplikat)" else "Menambah $added alert tangga S/R"
+        }
+        showToast(toast)
     }
 
     fun toggleAlert(id: String) {

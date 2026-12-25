@@ -260,6 +260,7 @@ fun ChartScreen(
     onRunPine: (String) -> Unit,
     onSubmitOrder: (action: String, notionalUsd: Double, tpPct: Double?, slPct: Double?) -> Unit,
     onQuickAddAlert: (symbol: String, cond: String, target: Double, note: String) -> Unit,
+    onQuickAddAlertLadder: (symbol: String, levels: List<AlertLadderLevel>, skippedCount: Int) -> Unit = { _, _, _ -> },
     onOpenWatchlist: () -> Unit,
     onSelectSymbol: (WatchlistItem) -> Unit = {},
     onClosePosition: (posId: String) -> Unit = {},
@@ -962,6 +963,7 @@ fun ChartScreen(
             currentPrice = state.activePrice,
             initialTargetPrice = seedPx,
             decimals = decimals,
+            lang = state.lang,
             strings = strings,
             existingAlerts = chartSymbolAllAlerts,
             onRearmAlert = onRearmAlert,
@@ -969,6 +971,10 @@ fun ChartScreen(
             onCreate = { condition, target, note ->
                 showQuickAlertDialog = false
                 onQuickAddAlert(state.activeSymbol, condition, target, note)
+            },
+            onCreateLadder = { levels, skipped ->
+                showQuickAlertDialog = false
+                onQuickAddAlertLadder(state.activeSymbol, levels, skipped)
             },
             onDismiss = { showQuickAlertDialog = false },
         )
@@ -981,11 +987,13 @@ private fun QuickAlertFromChartDialog(
     currentPrice: Double,
     initialTargetPrice: Double,
     decimals: Int,
+    lang: AppLang = AppLang.EN,
     strings: Strings,
     existingAlerts: List<PriceAlertItem> = emptyList(),
     onRearmAlert: (String) -> Unit = {},
     onDeleteAlert: (String) -> Unit = {},
     onCreate: (condition: String, targetPrice: Double, note: String) -> Unit,
+    onCreateLadder: (levels: List<AlertLadderLevel>, skippedCount: Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     var condition by remember(initialTargetPrice, currentPrice) {
@@ -997,6 +1005,14 @@ private fun QuickAlertFromChartDialog(
     var noteText by remember { mutableStateOf("") }
     val parsedTarget = targetText.trim().replace(",", "").toDoubleOrNull()
     val validTarget = parsedTarget != null && parsedTarget.isFinite() && parsedTarget > 0.0
+    val ladderPlan = remember(displaySymbol, currentPrice, existingAlerts, decimals) {
+        AlertLadderHelper.buildLadderPlan(
+            symbol = displaySymbol,
+            currentPrice = currentPrice,
+            existingAlerts = existingAlerts,
+            decimals = decimals,
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1006,7 +1022,11 @@ private fun QuickAlertFromChartDialog(
                 .fillMaxWidth()
                 .border(1.dp, VelaColors.WarnAmber.copy(alpha = 0.55f), RoundedCornerShape(20.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1132,6 +1152,107 @@ private fun QuickAlertFromChartDialog(
                     ) {
                         Text(strings.alertsCreate, color = Color(0xFF0A0D14), fontWeight = FontWeight.Bold)
                     }
+                }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.7.dp)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = when (lang) {
+                            AppLang.TH -> "บันไดแนวรับ-ต้าน (-2% / -1% / +1% / +2%)"
+                            AppLang.EN -> "S/R Alert Ladder (-2% / -1% / +1% / +2%)"
+                            AppLang.ZH -> "支撑/阻力阶梯 (-2% / -1% / +1% / +2%)"
+                            AppLang.VI -> "Bậc thang S/R (-2% / -1% / +1% / +2%)"
+                            AppLang.ID -> "Tangga Alert S/R (-2% / -1% / +1% / +2%)"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (ladderPlan.skippedCount > 0) {
+                        Text(
+                            text = when (lang) {
+                                AppLang.TH -> "ซ้ำ ${ladderPlan.skippedCount}"
+                                AppLang.EN -> "${ladderPlan.skippedCount} dup"
+                                AppLang.ZH -> "重复 ${ladderPlan.skippedCount}"
+                                AppLang.VI -> "trùng ${ladderPlan.skippedCount}"
+                                AppLang.ID -> "dup ${ladderPlan.skippedCount}"
+                            },
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.WarnAmber,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                if (ladderPlan.levelsToAdd.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ladderPlan.levelsToAdd.forEach { lv ->
+                            val chipColor = if (lv.condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(chipColor.copy(alpha = 0.12f))
+                                    .border(0.7.dp, chipColor.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "${lv.label} ${formatPrice(lv.targetPrice, decimals)}",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = chipColor,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(7.dp))
+                }
+                Button(
+                    onClick = { onCreateLadder(ladderPlan.levelsToAdd, ladderPlan.skippedCount) },
+                    enabled = ladderPlan.levelsToAdd.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaColors.BullPillBg,
+                        disabledContainerColor = VelaColors.SurfaceElevated,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (ladderPlan.levelsToAdd.isNotEmpty()) {
+                            val n = ladderPlan.levelsToAdd.size
+                            when (lang) {
+                                AppLang.TH -> "+ เพิ่มบันได S/R ($n ระดับ)"
+                                AppLang.EN -> "+ Add S/R Ladder ($n)"
+                                AppLang.ZH -> "+ 添加 S/R 阶梯 ($n)"
+                                AppLang.VI -> "+ Thêm bậc thang S/R ($n)"
+                                AppLang.ID -> "+ Tambah Tangga S/R ($n)"
+                            }
+                        } else {
+                            when (lang) {
+                                AppLang.TH -> "มีระดับ S/R ครบแล้ว"
+                                AppLang.EN -> "All S/R Levels Active"
+                                AppLang.ZH -> "S/R 档位已全部启用"
+                                AppLang.VI -> "Đã bật đủ mức S/R"
+                                AppLang.ID -> "Semua Level S/R Aktif"
+                            }
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (ladderPlan.levelsToAdd.isNotEmpty()) VelaColors.BullBright else VelaColors.TextMuted,
+                    )
                 }
                 if (existingAlerts.isNotEmpty()) {
                     Spacer(Modifier.height(14.dp))

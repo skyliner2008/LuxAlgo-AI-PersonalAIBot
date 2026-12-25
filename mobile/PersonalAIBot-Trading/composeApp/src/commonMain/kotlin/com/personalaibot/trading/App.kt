@@ -85,6 +85,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onRunPine = store::runPineStrategy,
                             onSubmitOrder = store::submitOrder,
                             onQuickAddAlert = store::addPriceAlert,
+                            onQuickAddAlertLadder = store::addPriceAlertLadder,
                             onOpenWatchlist = { store.selectTab(BottomTab.WATCHLIST) },
                             onSelectSymbol = store::openSymbolOnChart,
                             onClosePosition = { posId -> store.closePosition(posId, "MANUAL") },
