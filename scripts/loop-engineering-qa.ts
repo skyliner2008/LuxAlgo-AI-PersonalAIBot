@@ -59,6 +59,12 @@ import { buildVenueCapabilityMatrix } from "../apps/terminal/web/src/venueMatrix
 import { evaluateCombinedExposure } from "../apps/terminal/web/src/exposureGuard.js";
 import { computePayoutTracker } from "../apps/terminal/web/src/payoutTracker.js";
 import {
+  classifyUtcSession,
+  classifyUtcWeekday,
+  computeJournalSessions,
+  filterTradesBySessionAndWeekday,
+} from "../apps/terminal/web/src/journalSessions.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -2934,6 +2940,47 @@ async function main() {
       throw new Error(`Unexpected PayoutTrackUX result: ${JSON.stringify({ close, passed, under, nanSafe })}`);
     }
     return `close=75%(rem=$2500 est=$6000) passed=ok underwater=ok nanSafe=ok`;
+  });
+
+  await check("JournalSessionUX", "UTC Session (Asia/London/NY) & Weekday Breakdown + Filter", async () => {
+    const sample = [
+      { status: "win", openedAt: "2026-12-07T02:30:00Z", netPnl: 200 }, // Mon Asia
+      { status: "win", openedAt: "2026-12-07T05:00:00Z", netPnl: 100 }, // Mon Asia
+      { status: "loss", openedAt: "2026-12-08T10:15:00Z", netPnl: -80 }, // Tue London
+      { status: "breakeven", openedAt: "2026-12-09T14:00:00Z", netPnl: 0 }, // Wed NY (exact BE)
+      { status: "win", closedAt: "2026-12-09T16:30:00Z", netPnl: 50 }, // Wed NY (closedAt fallback)
+      { status: "open", openedAt: "2026-12-10T15:00:00Z", netPnl: 999 }, // excluded open
+      { status: "win", openedAt: "not-a-date", netPnl: 500 }, // excluded invalid ts
+      { status: "win", openedAt: "2026-12-11T09:00:00Z", netPnl: Number.NaN }, // excluded NaN
+    ];
+    const stats = computeJournalSessions(sample);
+    const asia = stats.sessions.find((s) => s.session === "asia")!;
+    const london = stats.sessions.find((s) => s.session === "london")!;
+    const ny = stats.sessions.find((s) => s.session === "ny")!;
+    const mon = stats.weekdays[0]!;
+    const sun = stats.weekdays[6]!;
+    const filtered = filterTradesBySessionAndWeekday(sample, "asia", 1);
+    if (
+      classifyUtcSession("2026-12-07T07:59:59Z") !== "asia" ||
+      classifyUtcSession("2026-12-07T08:00:00Z") !== "london" ||
+      classifyUtcSession("2026-12-07T13:00:00Z") !== "ny" ||
+      classifyUtcWeekday("2026-12-07T02:00:00Z") !== 1 ||
+      stats.closedTrades !== 5 ||
+      asia.trades !== 2 ||
+      !asia.profitFactorInfinite ||
+      london.netPnl !== -80 ||
+      ny.breakevens !== 1 ||
+      ny.wins !== 1 ||
+      mon.key !== "mon" ||
+      sun.key !== "sun" ||
+      stats.bestSession?.session !== "asia" ||
+      stats.worstSession?.session !== "london" ||
+      stats.bestWeekday?.key !== "mon" ||
+      filtered.length !== 2
+    ) {
+      throw new Error(`Unexpected JournalSessionUX result: ${JSON.stringify({ stats, filteredCount: filtered.length })}`);
+    }
+    return `closed=5 asia=+$300(infPF) lon=-$80 ny=1W/1BE best=asia/mon filter=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

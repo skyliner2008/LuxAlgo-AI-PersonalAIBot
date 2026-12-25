@@ -1,9 +1,15 @@
 import { useMemo, useState } from "react";
-import { Award, BarChart3, BookOpen, CalendarDays, Download, FileSpreadsheet, Plus, Tag, Upload, X } from "lucide-react";
+import { Award, BarChart3, BookOpen, CalendarDays, Clock, Download, FileSpreadsheet, Plus, Tag, Upload, X } from "lucide-react";
 import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../journalAnalytics";
 import { buildDailyPnlCalendar, filterTradesByUtcDay, formatShortUtcDay } from "../journalCalendar";
+import {
+  computeJournalSessions,
+  filterTradesBySessionAndWeekday,
+  type TradingSessionId,
+  type WeekdayIndex,
+} from "../journalSessions";
 import { computeJournalStreaks } from "../journalStreaks";
 import {
   PRESET_SETUP_TAGS,
@@ -50,6 +56,8 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const [symbolFilter, setSymbolFilter] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [dayFilter, setDayFilter] = useState<string | null>(null);
+  const [sessionFilter, setSessionFilter] = useState<TradingSessionId | null>(null);
+  const [weekdayFilter, setWeekdayFilter] = useState<WeekdayIndex | null>(null);
 
   const fmtTradePrice = (price: number): string =>
     `$${Math.abs(price) > 0 && Math.abs(price) < 10 ? price.toFixed(5) : price.toFixed(2)}`;
@@ -102,6 +110,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
 
   const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
   const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
+  const sessionStats = useMemo(() => computeJournalSessions(j.trades), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -115,14 +124,20 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
     hoverIdx !== null && equityModel ? (equityModel.points[hoverIdx] ?? null) : null;
   const tagCounts = useMemo(() => countTradesByTag(j.trades), [j.trades]);
   const tagPerfRows = useMemo(() => computeTagPerformance(j.trades), [j.trades]);
-  const hasActiveFilter = symbolFilter !== null || tagFilter !== null || dayFilter !== null;
+  const hasActiveFilter =
+    symbolFilter !== null ||
+    tagFilter !== null ||
+    dayFilter !== null ||
+    sessionFilter !== null ||
+    weekdayFilter !== null;
   const visibleTrades = useMemo(() => {
     const bySym = symbolFilter
       ? j.trades.filter((tr) => tr.symbol.trim().toUpperCase() === symbolFilter)
       : j.trades;
     const byDay = filterTradesByUtcDay(bySym, dayFilter);
-    return filterTradesByTag(byDay, tagFilter);
-  }, [j.trades, symbolFilter, dayFilter, tagFilter]);
+    const bySess = filterTradesBySessionAndWeekday(byDay, sessionFilter, weekdayFilter);
+    return filterTradesByTag(bySess, tagFilter);
+  }, [j.trades, symbolFilter, dayFilter, sessionFilter, weekdayFilter, tagFilter]);
 
   const handleAddCustomTag = () => {
     const res = addCustomTag(tagDraft, customTagInput);
@@ -511,6 +526,155 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
           )}
         </div>
 
+        {/* Session & Day-of-Week Performance Breakdown */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Clock className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.sess.title")}</h3>
+              <span className="rounded bg-slate-800/90 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                {t("jrn.sess.subtitle")}
+              </span>
+              {sessionStats.bestSession && (
+                <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                  {t("jrn.sess.best")}: {t(`jrn.sess.${sessionStats.bestSession.session}`)}{" "}
+                  {sessionStats.bestSession.netPnl >= 0 ? "+" : ""}${sessionStats.bestSession.netPnl.toFixed(0)}
+                </span>
+              )}
+            </div>
+            {(sessionFilter !== null || weekdayFilter !== null) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSessionFilter(null);
+                  setWeekdayFilter(null);
+                }}
+                className="shrink-0 whitespace-nowrap rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] text-cyan-200 hover:bg-cyan-500/25"
+              >
+                {t("jrn.sess.filterLabel")}:{" "}
+                {[
+                  sessionFilter ? t(`jrn.sess.${sessionFilter}`) : null,
+                  weekdayFilter !== null
+                    ? t(`jrn.sess.day.${sessionStats.weekdays.find((w) => w.weekday === weekdayFilter)?.key ?? "mon"}`)
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}{" "}
+                · {t("jrn.sess.clear")}
+              </button>
+            )}
+          </div>
+
+          {sessionStats.closedTrades === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-4 text-center text-xs text-slate-500">
+              {t("jrn.sess.empty")}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {sessionStats.sessions.map((row) => {
+                  const active = sessionFilter === row.session;
+                  const maxRef = Math.max(1, sessionStats.maxAbsSessionPnl);
+                  const barPct = row.trades === 0 ? 0 : Math.min(100, Math.max(4, (Math.abs(row.netPnl) / maxRef) * 100));
+                  return (
+                    <button
+                      key={row.session}
+                      type="button"
+                      disabled={row.trades === 0}
+                      onClick={() => setSessionFilter(active ? null : row.session)}
+                      className={`rounded-lg border p-2.5 text-left font-mono text-xs tabular-nums transition disabled:cursor-default disabled:opacity-50 ${
+                        active
+                          ? "border-cyan-400 bg-cyan-950/25 ring-1 ring-cyan-400/50"
+                          : "border-slate-800/90 bg-[#090c13] hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-sans text-xs font-semibold text-slate-100">
+                          {t(`jrn.sess.${row.session}`)}{" "}
+                          <span className="font-mono text-[9.5px] font-normal text-slate-500">{row.hoursLabel}</span>
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            row.trades === 0
+                              ? "text-slate-500"
+                              : row.netPnl >= 0
+                                ? "text-emerald-400"
+                                : "text-rose-400"
+                          }`}
+                        >
+                          {row.trades === 0 ? "—" : `${row.netPnl >= 0 ? "+" : ""}$${row.netPnl.toFixed(0)}`}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                        <span>
+                          {row.trades}
+                          {t("jrn.sess.trades")} ({row.wins}/{row.losses}/{row.breakevens})
+                        </span>
+                        <span>
+                          {t("jrn.sess.wr")} {row.winRatePct !== null ? `${row.winRatePct.toFixed(0)}%` : "—"} · PF{" "}
+                          {row.profitFactorInfinite ? "∞" : row.profitFactor !== null ? row.profitFactor.toFixed(2) : "—"}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        {barPct > 0 && (
+                          <div
+                            className={`h-full rounded-full ${row.netPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"}`}
+                            style={{ width: `${barPct}%` }}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                {sessionStats.weekdays.map((row) => {
+                  const active = weekdayFilter === row.weekday;
+                  const ratio = sessionStats.maxAbsWeekdayPnl > 0 ? Math.min(1, Math.abs(row.netPnl) / sessionStats.maxAbsWeekdayPnl) : 0;
+                  const isGreen = row.trades > 0 && row.netPnl > 1e-9;
+                  const isRed = row.trades > 0 && row.netPnl < -1e-9;
+                  const bgStyle = isGreen
+                    ? { backgroundColor: `rgba(16, 185, 129, ${(0.10 + ratio * 0.28).toFixed(2)})` }
+                    : isRed
+                      ? { backgroundColor: `rgba(244, 63, 94, ${(0.10 + ratio * 0.28).toFixed(2)})` }
+                      : undefined;
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      disabled={row.trades === 0}
+                      style={bgStyle}
+                      onClick={() => setWeekdayFilter(active ? null : row.weekday)}
+                      className={`rounded-md border px-2 py-1.5 text-left font-mono text-[10px] tabular-nums transition disabled:cursor-default disabled:opacity-45 ${
+                        active
+                          ? "border-cyan-400 ring-1 ring-cyan-400/60"
+                          : isGreen
+                            ? "border-emerald-500/35 hover:border-emerald-400"
+                            : isRed
+                              ? "border-rose-500/35 hover:border-rose-400"
+                              : "border-slate-800 bg-[#090c13]"
+                      }`}
+                    >
+                      <div className="font-sans text-[10px] font-semibold text-slate-300">
+                        {t(`jrn.sess.day.${row.key}`)}
+                      </div>
+                      <div className={`font-bold ${isGreen ? "text-emerald-200" : isRed ? "text-rose-200" : "text-slate-400"}`}>
+                        {row.trades === 0 ? "—" : `${row.netPnl >= 0 ? "+" : ""}$${row.netPnl.toFixed(0)}`}
+                      </div>
+                      <div className="text-[9px] text-slate-400">
+                        {row.trades}
+                        {t("jrn.sess.trades")}
+                        {row.winRatePct !== null ? ` · ${row.winRatePct.toFixed(0)}%` : ""}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Per-Symbol Performance Breakdown */}
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -698,13 +862,15 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                     </button>
                   );
                 })}
-                {(tagFilter !== null || symbolFilter !== null || dayFilter !== null) && (
+                {hasActiveFilter && (
                   <button
                     type="button"
                     onClick={() => {
                       setTagFilter(null);
                       setSymbolFilter(null);
                       setDayFilter(null);
+                      setSessionFilter(null);
+                      setWeekdayFilter(null);
                     }}
                     className="ml-auto flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:border-rose-500/50 hover:text-rose-200"
                   >
