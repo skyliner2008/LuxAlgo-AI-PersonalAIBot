@@ -28,6 +28,8 @@ class I18nParityTest {
                 s.journalWinRate,
                 s.journalProfitFactor,
                 s.journalMaxDd,
+                s.chartClearIndicators,
+                s.chartRemoveIndicatorCd,
             )
             assertTrue(fields.all { it.isNotBlank() }, "Blank localized string detected for ${lang.code}")
         }

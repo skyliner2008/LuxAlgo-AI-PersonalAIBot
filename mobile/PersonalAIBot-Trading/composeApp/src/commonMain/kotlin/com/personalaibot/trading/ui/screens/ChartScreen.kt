@@ -3,6 +3,7 @@ package com.personalaibot.trading.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,8 +55,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.personalaibot.trading.i18n.Strings
+import com.personalaibot.trading.indicators.CustomPineScript
+import com.personalaibot.trading.indicators.IndicatorDefinition
 import com.personalaibot.trading.indicators.IndicatorEngine
 import com.personalaibot.trading.indicators.IndicatorMath
+import com.personalaibot.trading.indicators.IndicatorPlacement
 import com.personalaibot.trading.model.AVAILABLE_TIMEFRAMES
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.MarketBar
@@ -179,6 +184,49 @@ object ChartMtfHelper {
             notionalUsd = notionalUsd,
             riskReward = tpPct / slPct,
         )
+    }
+}
+
+data class ActiveIndicatorChip(
+    val id: String,
+    val label: String,
+    val accentHex: Long,
+    val isSubPane: Boolean,
+)
+
+/**
+ * Pure KMP helper resolving active chart indicator IDs into ordered chip models
+ * (overlays first, sub-panes second) while silently dropping stale/deleted IDs.
+ */
+object ActiveIndicatorChipHelper {
+    fun resolveChips(
+        activeIds: Set<String>,
+        catalog: List<IndicatorDefinition>,
+        customScripts: List<CustomPineScript>,
+    ): List<ActiveIndicatorChip> {
+        if (activeIds.isEmpty()) return emptyList()
+        val chips = mutableListOf<ActiveIndicatorChip>()
+        for (s in customScripts) {
+            if (s.id in activeIds) {
+                chips += ActiveIndicatorChip(
+                    id = s.id,
+                    label = s.name.take(14).trimEnd(),
+                    accentHex = 0xFF00E5FF,
+                    isSubPane = !s.overlay,
+                )
+            }
+        }
+        for (ind in catalog) {
+            if (ind.id in activeIds) {
+                chips += ActiveIndicatorChip(
+                    id = ind.id,
+                    label = ind.shortName,
+                    accentHex = ind.accentHex,
+                    isSubPane = ind.placement == IndicatorPlacement.SUBPANE,
+                )
+            }
+        }
+        return chips.sortedBy { if (it.isSubPane) 1 else 0 }
     }
 }
 
@@ -430,6 +478,78 @@ fun ChartScreen(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = if (isCurrent) VelaColors.AccentCyan else col,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick Active-Indicator Chips & 1-Tap Remove Bar (hidden when empty to maximize chart height)
+        val activeChips = remember(state.activeIndicatorIds, state.customPineScripts) {
+            ActiveIndicatorChipHelper.resolveChips(
+                activeIds = state.activeIndicatorIds,
+                catalog = IndicatorEngine.catalog,
+                customScripts = state.customPineScripts,
+            )
+        }
+        if (activeChips.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                activeChips.forEach { chip ->
+                    val accent = Color(chip.accentHex)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(VelaColors.SurfaceCard)
+                            .border(0.7.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .clickable { onToggleIndicator(chip.id) }
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                        )
+                        Text(
+                            text = chip.label,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "${strings.chartRemoveIndicatorCd}: ${chip.label}",
+                            tint = VelaColors.TextMuted,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+                if (activeChips.size >= 2) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(VelaColors.BearBright.copy(alpha = 0.12f))
+                            .border(0.7.dp, VelaColors.BearBright.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            .clickable { onClearIndicators() }
+                            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                    ) {
+                        Text(
+                            text = strings.chartClearIndicators,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.BearBright,
                             maxLines = 1,
                         )
                     }
