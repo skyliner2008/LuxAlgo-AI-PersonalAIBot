@@ -40,6 +40,64 @@ import kotlinx.serialization.json.put
 import kotlin.math.ceil
 
 /**
+ * Pure bar sanitization & timeframe aggregation helpers shared by Binance/Yahoo feeds
+ * and unit-tested directly in `commonTest`.
+ */
+object MarketBarNormalizer {
+    fun sanitize(bars: List<MarketBar>): List<MarketBar> {
+        if (bars.isEmpty()) return emptyList()
+        val byTime = linkedMapOf<Long, MarketBar>()
+        for (b in bars) {
+            if (
+                b.time <= 0L ||
+                !b.open.isFinite() ||
+                !b.high.isFinite() ||
+                !b.low.isFinite() ||
+                !b.close.isFinite() ||
+                b.open <= 0.0 ||
+                b.high <= 0.0 ||
+                b.low <= 0.0 ||
+                b.close <= 0.0 ||
+                b.high < b.low
+            ) {
+                continue
+            }
+            byTime[b.time] = MarketBar(
+                time = b.time,
+                open = b.open,
+                high = maxOf(b.high, b.open, b.close),
+                low = minOf(b.low, b.open, b.close),
+                close = b.close,
+                volume = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0,
+            )
+        }
+        return byTime.values.sortedBy { it.time }
+    }
+
+    fun aggregateToTimeframe(bars: List<MarketBar>, bucketMs: Long): List<MarketBar> {
+        val clean = sanitize(bars)
+        if (clean.isEmpty() || bucketMs <= 0L) return clean
+        val grouped = linkedMapOf<Long, MutableList<MarketBar>>()
+        for (b in clean) {
+            val bucketTime = (b.time / bucketMs) * bucketMs
+            grouped.getOrPut(bucketTime) { mutableListOf() }.add(b)
+        }
+        return grouped.entries
+            .sortedBy { it.key }
+            .map { (bucketTime, group) ->
+                MarketBar(
+                    time = bucketTime,
+                    open = group.first().open,
+                    high = group.maxOf { it.high },
+                    low = group.minOf { it.low },
+                    close = group.last().close,
+                    volume = group.sumOf { it.volume },
+                )
+            }
+    }
+}
+
+/**
  * 100% Standalone On-Device Network Client (ZERO PC / LuxAlgo-AI server required!).
  * Connects directly from the phone to:
  *  1. Binance Public REST API (Crypto live OHLCV candles across all timeframes + 24h prices)
@@ -222,7 +280,7 @@ class StandaloneMarketClient {
             parameter("limit", limit.coerceIn(30, 200))
         }.bodyAsText()
         val arr = json.parseToJsonElement(raw).jsonArray
-        return arr.mapNotNull { rowEl ->
+        val parsed = arr.mapNotNull { rowEl ->
             val r = rowEl as? JsonArray ?: return@mapNotNull null
             if (r.size < 6) return@mapNotNull null
             MarketBar(
@@ -234,6 +292,7 @@ class StandaloneMarketClient {
                 volume = r[5].jsonPrimitive.content.toDoubleOrNull() ?: 0.0,
             )
         }
+        return MarketBarNormalizer.sanitize(parsed)
     }
 
     private suspend fun fetchYahooBars(yahooSym: String, timeframe: String): List<MarketBar> {
@@ -275,7 +334,12 @@ class StandaloneMarketClient {
             val v = (vols?.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: 0.0
             out.add(MarketBar(time = t * 1000L, open = o, high = h, low = l, close = c, volume = v))
         }
-        return out
+        val clean = MarketBarNormalizer.sanitize(out)
+        return when (timeframe) {
+            "2h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 2L * 3_600_000L)
+            "4h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 4L * 3_600_000L)
+            else -> clean
+        }
     }
 
     /** Fetch live crypto ticker map from Binance public API in a single lightweight request. */

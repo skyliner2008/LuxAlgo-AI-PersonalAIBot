@@ -45,6 +45,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectionSeqRef = useRef(0);
 
   const pushToast = useCallback((kind: "ok" | "warn" | "err", msg: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -155,8 +156,11 @@ export function App() {
   }, [scheduleRefresh, pushToast]);
 
   const handleSelectMarket = async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
+    const seq = ++selectionSeqRef.current;
     try {
       const res = await api.selectMarket(next);
+      // Drop stale responses from slower earlier symbol/timeframe switches
+      if (seq !== selectionSeqRef.current) return;
       setLatestTick(null);
       setState((prev) =>
         prev
@@ -177,6 +181,7 @@ export function App() {
       );
       pushToast("ok", `Switched to ${res.activeSymbol} (${res.source})`);
     } catch (e) {
+      if (seq !== selectionSeqRef.current) return;
       pushToast("err", e instanceof Error ? e.message : String(e));
     }
   };

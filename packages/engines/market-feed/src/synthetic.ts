@@ -94,9 +94,9 @@ export function generateSyntheticBars(
   const startBucket = currentBucket - (count - 1) * tfMs;
   const rand = mulberry32(hashSeed(`${spec.symbol}:${timeframe}:luxalgo-ai-v1`));
 
-  // Volatility scales with sqrt(timeframe in minutes)
+  // Volatility scales with sqrt(timeframe in minutes), capped at 2.2%/bar so 1d synthetic equities stay realistic
   const tfMinutes = tfMs / 60_000;
-  const volPerBar = 0.0014 * Math.sqrt(tfMinutes);
+  const volPerBar = Math.min(0.022, 0.0014 * Math.sqrt(tfMinutes));
 
   const bars: MarketBar[] = [];
   let price = spec.basePrice * (0.97 + rand() * 0.06);

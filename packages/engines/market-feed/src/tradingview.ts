@@ -93,6 +93,11 @@ const KNOWN_SHORTHANDS: Record<string, string> = {
   CPALL: "SET:CPALL",
 };
 
+export function resolveKnownTradingViewShorthand(raw: string): string | null {
+  const upper = raw.trim().toUpperCase();
+  return KNOWN_SHORTHANDS[upper] ?? null;
+}
+
 export function inferTradingViewSymbol(raw: string): string {
   const upper = raw.trim().toUpperCase();
   if (upper.includes(":")) return upper;
@@ -283,18 +288,33 @@ export async function fetchTradingViewBars(
                 const low = Number(v[3]);
                 const close = Number(v[4]);
                 const volume = Number(v[5] ?? 0);
-                if (!Number.isFinite(tsSec) || !Number.isFinite(close)) continue;
+                if (
+                  !Number.isFinite(tsSec) ||
+                  !Number.isFinite(open) ||
+                  !Number.isFinite(high) ||
+                  !Number.isFinite(low) ||
+                  !Number.isFinite(close) ||
+                  open <= 0 ||
+                  high <= 0 ||
+                  low <= 0 ||
+                  close <= 0 ||
+                  high < low
+                ) {
+                  continue;
+                }
                 bars.push({
                   time: Math.round(tsSec * 1000),
                   open,
-                  high,
-                  low,
+                  high: Math.max(high, open, close),
+                  low: Math.min(low, open, close),
                   close,
-                  volume: Number.isFinite(volume) ? volume : 0,
+                  volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
                 });
               }
-              bars.sort((a, b) => a.time - b.time);
-              finish(bars.length > 0 ? bars : null);
+              const byTime = new Map<number, MarketBar>();
+              for (const b of bars) byTime.set(b.time, b);
+              const clean = [...byTime.values()].sort((a, b) => a.time - b.time);
+              finish(clean.length > 0 ? clean : null);
               return;
             }
           }

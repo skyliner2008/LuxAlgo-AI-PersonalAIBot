@@ -21,6 +21,7 @@ import type { OrderView, PositionView } from "../types";
 
 interface OverlayState {
   symbol: string;
+  timeframe: Timeframe;
   pineResult: PineRunResult | null;
   positions: PositionView[];
   openOrders: OrderView[];
@@ -69,7 +70,11 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
   const labels: DrawingLabel[] = [];
   const tables: DrawingTable[] = [];
 
-  if (state.pineResult && state.pineResult.symbol.toUpperCase() === state.symbol.toUpperCase()) {
+  if (
+    state.pineResult &&
+    state.pineResult.symbol.toUpperCase() === state.symbol.toUpperCase() &&
+    state.pineResult.timeframe === state.timeframe
+  ) {
     state.pineResult.plots.forEach((plot, idx) => {
       if (!plot.overlay) return;
       const color = plot.color || DEFAULT_PLOT_COLORS[idx % DEFAULT_PLOT_COLORS.length]!;
@@ -316,6 +321,7 @@ export function VelaChartView(props: VelaChartViewProps) {
   const barsRef = useRef<MarketBar[]>(props.bars);
   const overlayStateRef = useRef<OverlayState>({
     symbol: props.symbol,
+    timeframe: props.timeframe,
     pineResult: props.pineResult,
     positions: props.positions,
     openOrders: props.openOrders,
@@ -325,6 +331,7 @@ export function VelaChartView(props: VelaChartViewProps) {
   barsRef.current = props.bars;
   overlayStateRef.current = {
     symbol: props.symbol,
+    timeframe: props.timeframe,
     pineResult: props.pineResult,
     positions: props.positions,
     openOrders: props.openOrders,
@@ -462,7 +469,12 @@ export function VelaChartView(props: VelaChartViewProps) {
   }, [props.decisionMarks, props.symbol]);
 
   const activePos = props.positions.find((p) => p.symbol.toUpperCase() === props.symbol.toUpperCase());
-  const activeBar = props.latestTick?.symbol === props.symbol ? props.latestTick.bar : props.bars[props.bars.length - 1];
+  const activeBar =
+    props.latestTick?.symbol.toUpperCase() === props.symbol.toUpperCase() &&
+    props.latestTick.timeframe === props.timeframe
+      ? props.latestTick.bar
+      : props.bars[props.bars.length - 1];
+  const ohlcDecimals = activeBar && activeBar.close < 10 ? 5 : 2;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0a0d14]">
@@ -485,16 +497,16 @@ export function VelaChartView(props: VelaChartViewProps) {
         {activeBar && (
           <div className="hidden items-center gap-2.5 rounded-md border border-slate-800/80 bg-[#0d111a]/85 px-2.5 py-1 font-mono text-[11px] tabular-nums backdrop-blur md:flex">
             <span className="text-slate-400">
-              O <span className="text-slate-200">{activeBar.open.toFixed(2)}</span>
+              O <span className="text-slate-200">{activeBar.open.toFixed(ohlcDecimals)}</span>
             </span>
             <span className="text-slate-400">
-              H <span className="text-emerald-400">{activeBar.high.toFixed(2)}</span>
+              H <span className="text-emerald-400">{activeBar.high.toFixed(ohlcDecimals)}</span>
             </span>
             <span className="text-slate-400">
-              L <span className="text-rose-400">{activeBar.low.toFixed(2)}</span>
+              L <span className="text-rose-400">{activeBar.low.toFixed(ohlcDecimals)}</span>
             </span>
             <span className="text-slate-400">
-              C <span className="text-slate-100">{activeBar.close.toFixed(2)}</span>
+              C <span className="text-slate-100">{activeBar.close.toFixed(ohlcDecimals)}</span>
             </span>
           </div>
         )}

@@ -131,6 +131,7 @@ class TradingStore {
     private var autoBotJob: Job? = null
     private var liveFeedJob: Job? = null
     private var searchJob: Job? = null
+    private var barLoadSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
     private var grossWinUsd = 0.0
@@ -541,12 +542,18 @@ class TradingStore {
                 _state.update { cur ->
                     val nextList = cur.watchlist.map { item ->
                         val q = updates[item.symbol.uppercase()] ?: updates[item.symbol.uppercase().substringAfter(":")]
-                        if (q != null && q.first > 0.0) item.copy(price = q.first, changePct = q.second) else item
+                        if (q != null && q.first.isFinite() && q.first > 0.0) {
+                            item.copy(
+                                price = q.first,
+                                changePct = if (q.second.isFinite()) q.second else item.changePct,
+                            )
+                        } else item
                     }
-                    val activeQ = updates[cur.activeSymbol.uppercase()] ?: updates[cur.activeSymbol.uppercase().substringAfter(":")]
+                    val activeQ = (updates[cur.activeSymbol.uppercase()] ?: updates[cur.activeSymbol.uppercase().substringAfter(":")])
+                        ?.takeIf { it.first.isFinite() && it.first > 0.0 }
                     val nextActivePrice = activeQ?.first ?: cur.activePrice
-                    val nextActiveChg = activeQ?.second ?: cur.activeChangePct
-                    val nextBars = if (activeQ != null && cur.bars.isNotEmpty()) {
+                    val nextActiveChg = activeQ?.second?.takeIf { it.isFinite() } ?: cur.activeChangePct
+                    val nextBars = if (activeQ != null && !cur.loadingBars && cur.bars.isNotEmpty()) {
                         val last = cur.bars.last()
                         cur.bars.dropLast(1) + last.copy(
                             close = nextActivePrice,
@@ -574,9 +581,12 @@ class TradingStore {
     }
 
     private fun loadActiveSymbolLiveBars(symbol: String, timeframe: String) {
+        val requestSeq = ++barLoadSeq
         _state.update { it.copy(loadingBars = true) }
         scope.launch {
             val fetched = runCatching { market.fetchLiveBars(symbol, timeframe, 120) }.getOrNull()
+            // Ignore stale in-flight bar responses when user rapidly switches symbol/timeframe (incl. A->B->A)
+            if (requestSeq != barLoadSeq) return@launch
             if (fetched != null && fetched.first.size >= 8) {
                 val (bars, exchange) = fetched
                 val last = bars.last().close
@@ -584,7 +594,7 @@ class TradingStore {
                 val chgAbs = last - prev
                 val chgPct = if (prev > 0.0) (chgAbs / prev) * 100.0 else 0.0
                 _state.update { cur ->
-                    if (cur.activeSymbol != symbol || cur.activeTimeframe != timeframe) cur
+                    if (requestSeq != barLoadSeq || cur.activeSymbol != symbol || cur.activeTimeframe != timeframe) cur
                     else cur.copy(
                         liveFeedOnline = true,
                         loadingBars = false,
@@ -599,7 +609,10 @@ class TradingStore {
                 }
                 refreshIntelForActiveSymbol()
             } else {
-                _state.update { it.copy(loadingBars = false) }
+                _state.update { cur ->
+                    if (requestSeq != barLoadSeq || cur.activeSymbol != symbol || cur.activeTimeframe != timeframe) cur
+                    else cur.copy(loadingBars = false)
+                }
                 refreshIntelForActiveSymbol()
             }
         }

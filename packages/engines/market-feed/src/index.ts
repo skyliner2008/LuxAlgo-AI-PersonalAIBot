@@ -12,10 +12,45 @@ import {
   fetchTradingViewQuotes,
   fetchTradingViewScreener,
   inferTradingViewSymbol,
+  resolveKnownTradingViewShorthand,
   searchTradingViewSymbols,
   type TradingViewMarket,
   type TradingViewQuote,
 } from "./tradingview.js";
+
+interface CachedBarSeries {
+  at: number;
+  bars: MarketBar[];
+}
+
+export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
+  const byTime = new Map<number, MarketBar>();
+  for (const b of bars) {
+    if (
+      !Number.isFinite(b.time) ||
+      !Number.isFinite(b.open) ||
+      !Number.isFinite(b.high) ||
+      !Number.isFinite(b.low) ||
+      !Number.isFinite(b.close) ||
+      b.open <= 0 ||
+      b.high <= 0 ||
+      b.low <= 0 ||
+      b.close <= 0 ||
+      b.high < b.low
+    ) {
+      continue;
+    }
+    byTime.set(b.time, {
+      time: b.time,
+      open: b.open,
+      high: Math.max(b.high, b.open, b.close),
+      low: Math.min(b.low, b.open, b.close),
+      close: b.close,
+      volume: Number.isFinite(b.volume) && b.volume >= 0 ? b.volume : 0,
+    });
+  }
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
+}
 
 const BINANCE_REST_HOSTS = [
   "https://data-api.binance.vision",
@@ -47,7 +82,7 @@ export class MarketFeedHub {
   private mode: FeedMode;
   private activeSymbol: string;
   private activeTimeframe: Timeframe;
-  private readonly barCache = new Map<string, MarketBar[]>();
+  private readonly barCache = new Map<string, CachedBarSeries>();
   private readonly lastPrices = new Map<string, PriceTick>();
   private readonly dataSourceByKey = new Map<string, string>();
   private readonly customSymbols = new Map<string, SymbolSpec>();
@@ -128,11 +163,19 @@ export class MarketFeedHub {
     }
     if (next.symbol) {
       const requested = next.symbol.trim().toUpperCase();
+      const shorthandTv =
+        !this.customSymbols.has(requested) &&
+        !SYMBOL_CATALOG.some((s) => s.symbol === requested) &&
+        !requested.includes(":")
+          ? resolveKnownTradingViewShorthand(requested)
+          : null;
       const spec =
         this.customSymbols.get(requested) ??
-        (next.feedMode === "tradingview" && !requested.includes(":")
-          ? findSymbolSpec(inferTradingViewSymbol(requested))
-          : findSymbolSpec(requested));
+        (shorthandTv
+          ? findSymbolSpec(shorthandTv)
+          : next.feedMode === "tradingview" && !requested.includes(":")
+            ? findSymbolSpec(inferTradingViewSymbol(requested))
+            : findSymbolSpec(requested));
       this.activeSymbol = spec.symbol;
       this.mode = next.feedMode ?? spec.feedMode;
       if (!SYMBOL_CATALOG.some((s) => s.symbol === spec.symbol)) {
@@ -167,49 +210,65 @@ export class MarketFeedHub {
   }
 
   async getBars(symbol: string, timeframe: Timeframe = this.activeTimeframe, limit = 300): Promise<MarketBar[]> {
-    const upper = symbol.toUpperCase();
-    const spec = this.customSymbols.get(upper) ?? findSymbolSpec(upper);
+    const upper = symbol.trim().toUpperCase();
+    const shorthandTv =
+      !this.customSymbols.has(upper) &&
+      !SYMBOL_CATALOG.some((s) => s.symbol === upper) &&
+      !upper.includes(":")
+        ? resolveKnownTradingViewShorthand(upper)
+        : null;
+    const spec = this.customSymbols.get(shorthandTv ?? upper) ?? findSymbolSpec(shorthandTv ?? upper);
     const key = this.cacheKey(spec.symbol, timeframe);
+    const clampedLimit = Math.min(Math.max(10, limit), MAX_BARS_CACHE);
     const cached = this.barCache.get(key);
-    if (cached && cached.length >= Math.min(limit, 50)) {
-      return cached.slice(-limit);
+    const ttlMs = this.cacheTtlMs(timeframe);
+    if (
+      cached &&
+      Date.now() - cached.at <= ttlMs &&
+      cached.bars.length >= clampedLimit
+    ) {
+      return cached.bars.slice(-clampedLimit);
     }
 
     let bars: MarketBar[] | null = null;
     let source = "synthetic-us";
 
     if (spec.feedMode === "tradingview") {
-      bars = await fetchTradingViewBars(spec.symbol, timeframe, Math.min(limit, MAX_BARS_CACHE));
+      bars = await fetchTradingViewBars(spec.symbol, timeframe, MAX_BARS_CACHE);
       if (bars && bars.length > 0) {
+        bars = sanitizeMarketBars(bars);
         source = "tradingview-live";
-      } else {
+      }
+      if (!bars || bars.length === 0) {
         // Fallback if TradingView WS is unreachable or symbol has no intraday data
         const quotes = await fetchTradingViewQuotes([spec.symbol]);
         const seededSpec = quotes[0] ? { ...spec, basePrice: quotes[0].close } : spec;
-        bars = generateSyntheticBars(seededSpec, timeframe, Math.min(limit, MAX_BARS_CACHE));
+        bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
         source = quotes[0] ? "tradingview-quote-fallback" : "tradingview-offline-sim";
       }
     } else if (spec.feedMode === "crypto-live") {
-      bars = await this.fetchBinanceKlines(spec.symbol, timeframe, Math.min(limit, MAX_BARS_CACHE));
+      bars = await this.fetchBinanceKlines(spec.symbol, timeframe, MAX_BARS_CACHE);
       if (bars && bars.length > 0) {
+        bars = sanitizeMarketBars(bars);
         source = "binance-live";
-      } else {
+      }
+      if (!bars || bars.length === 0) {
         // Offline / geo-blocked fallback keeps the terminal 100% operational
-        bars = generateSyntheticBars(spec, timeframe, Math.min(limit, MAX_BARS_CACHE));
+        bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
         source = "crypto-fallback-sim";
       }
     } else {
-      bars = generateSyntheticBars(spec, timeframe, Math.min(limit, MAX_BARS_CACHE));
+      bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
       source = "synthetic-us";
     }
 
-    this.barCache.set(key, bars);
+    this.barCache.set(key, { at: Date.now(), bars });
     this.dataSourceByKey.set(key, source);
     const last = bars[bars.length - 1];
     if (last) {
       this.recordTickOnly(spec.symbol, timeframe, last, bars, source);
     }
-    return bars.slice(-limit);
+    return bars.slice(-clampedLimit);
   }
 
   // ── TradingView Technical Analysis, Screener & Live Symbol Search ───────────
@@ -263,10 +322,15 @@ export class MarketFeedHub {
     const spec = this.customSymbols.get(symbol) ?? findSymbolSpec(symbol);
     const key = this.cacheKey(symbol, timeframe);
 
-    let bars = this.barCache.get(key);
+    let cachedEntry = this.barCache.get(key);
+    let bars = cachedEntry?.bars;
     if (!bars || bars.length === 0) {
       bars = await this.getBars(symbol, timeframe, 300);
       if (bars.length === 0) return;
+      cachedEntry = this.barCache.get(key);
+    }
+    if (cachedEntry) {
+      cachedEntry.at = Date.now();
     }
 
     const currentSource =
@@ -385,14 +449,18 @@ export class MarketFeedHub {
         if (!res.ok) continue;
         const rows = (await res.json()) as BinanceKline[];
         if (!Array.isArray(rows) || rows.length === 0) continue;
-        return rows.map((row) => ({
-          time: Number(row[0]),
-          open: Number(row[1]),
-          high: Number(row[2]),
-          low: Number(row[3]),
-          close: Number(row[4]),
-          volume: Number(row[5]),
-        }));
+        const parsed = sanitizeMarketBars(
+          rows.map((row) => ({
+            time: Number(row[0]),
+            open: Number(row[1]),
+            high: Number(row[2]),
+            low: Number(row[3]),
+            close: Number(row[4]),
+            volume: Number(row[5]),
+          })),
+        );
+        if (parsed.length > 0) return parsed;
+        continue;
       } catch {
         clearTimeout(timeout);
       }
@@ -431,6 +499,19 @@ export class MarketFeedHub {
     this.bus.emit("tick", tick);
   }
 
+  private cacheTtlMs(timeframe: Timeframe): number {
+    switch (timeframe) {
+      case "1m":
+        return 15_000;
+      case "5m":
+        return 30_000;
+      case "15m":
+        return 60_000;
+      default:
+        return 120_000;
+    }
+  }
+
   private cacheKey(symbol: string, timeframe: Timeframe): string {
     return `${symbol.toUpperCase()}:${timeframe}`;
   }
@@ -443,6 +524,7 @@ export {
   fetchTradingViewScreener,
   inferTradingViewMarket,
   inferTradingViewSymbol,
+  resolveKnownTradingViewShorthand,
   searchTradingViewSymbols,
   type TradingViewMarket,
   type TradingViewQuote,

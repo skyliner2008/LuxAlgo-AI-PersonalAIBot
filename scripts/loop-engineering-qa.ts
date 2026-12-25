@@ -21,6 +21,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
+import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
 
@@ -137,6 +139,69 @@ async function main() {
     const d = await getJson<{ ok?: boolean; results?: unknown[] }>("/api/market/tradingview/screener?market=crypto");
     if (!d.ok || !d.results?.length) throw new Error("Empty crypto screener");
     return `rows=${d.results.length}`;
+  });
+
+  await check("MarketStress", "5x6 Multi-TF & Symbol Switch Matrix (Sanitizer, Shorthand, No NaN/Stale)", async () => {
+    const bus = new KernelEventBus();
+    const hub = new MarketFeedHub({ bus, initialMode: "crypto-live", initialSymbol: "BTCUSDT", initialTimeframe: "15m" });
+    const symbols = ["BTCUSDT", "OANDA:XAUUSD", "EURUSD", "AAPL", "SET:PTT"] as const;
+    const timeframes: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+    let checked = 0;
+    for (const sym of symbols) {
+      for (const tf of timeframes) {
+        const bars = await hub.getBars(sym, tf, 120);
+        if (bars.length < 20) throw new Error(`${sym} ${tf}: too few bars (${bars.length})`);
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i]!;
+          if (
+            !Number.isFinite(b.time) ||
+            !Number.isFinite(b.open) ||
+            !Number.isFinite(b.high) ||
+            !Number.isFinite(b.low) ||
+            !Number.isFinite(b.close) ||
+            b.close <= 0 ||
+            b.high < b.low
+          ) {
+            throw new Error(`${sym} ${tf}: invalid OHLC bar at idx=${i}: ${JSON.stringify(b)}`);
+          }
+          if (i > 0 && b.time <= bars[i - 1]!.time) {
+            throw new Error(`${sym} ${tf}: non-monotonic timestamp at idx=${i}`);
+          }
+        }
+        const last = bars[bars.length - 1]!.close;
+        if (sym === "EURUSD" && (last < 0.5 || last > 2.0)) {
+          throw new Error(`EURUSD ${tf} shorthand leaked into synthetic equity range ($${last})`);
+        }
+        if (sym === "AAPL" && tf === "1d" && (last < 80 || last > 600)) {
+          throw new Error(`AAPL 1d synthetic price out of realistic bounds ($${last})`);
+        }
+        if (sym === "BTCUSDT" && tf === "15m") {
+          const expanded = await hub.getBars(sym, tf, 220);
+          if (expanded.length < 200) {
+            throw new Error(`Bar cache did not expand from 120 -> 220 (got ${expanded.length})`);
+          }
+        }
+        // Check last two timestamps match expected step for continuous 24/7 crypto
+        if (sym === "BTCUSDT") {
+          const dt = bars[bars.length - 1]!.time - bars[bars.length - 2]!.time;
+          if (dt !== timeframeToMs(tf)) {
+            throw new Error(`BTCUSDT ${tf}: unexpected bar step ${dt}ms vs ${timeframeToMs(tf)}ms`);
+          }
+        }
+        checked++;
+      }
+    }
+    // Verify sanitizer strips NaN/negative/duplicate/inverted bars
+    const cleaned = sanitizeMarketBars([
+      { time: 2000, open: 10, high: 11, low: 9, close: 10.5, volume: 1 },
+      { time: 1000, open: Number.NaN, high: 10, low: 9, close: 9.5, volume: 1 },
+      { time: 1000, open: 10, high: 9, low: 11, close: 9.5, volume: 1 },
+      { time: 2000, open: 10, high: 12, low: 8, close: 11, volume: -5 },
+    ]);
+    if (cleaned.length !== 1 || cleaned[0]!.volume !== 0 || cleaned[0]!.close !== 11) {
+      throw new Error(`sanitizeMarketBars failed: ${JSON.stringify(cleaned)}`);
+    }
+    return `matrix=${checked}/30 clean, EURUSD->FX ok, AAPL 1d ok, cacheExpand ok, sanitizer ok`;
   });
 
   // 3. PineTS Engine
