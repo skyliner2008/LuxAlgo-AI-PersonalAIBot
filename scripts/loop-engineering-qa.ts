@@ -35,6 +35,11 @@ import {
   summarizeWhaleCallPut,
 } from "../apps/terminal/web/src/whaleFilter.js";
 import {
+  formatCompactSignedUsd,
+  sortWhaleNetFlow,
+  summarizeWhaleNetFlow,
+} from "../apps/terminal/web/src/whaleNetFlow.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -2569,6 +2574,43 @@ async function main() {
       throw new Error(`Unexpected ChartAlertsUX result: ${JSON.stringify(sum)}`);
     }
     return `eur=${sum.total}(${sum.active}A/${sum.triggered}T/${sum.paused}P) nearest=${sum.nearestCondition}(${formatDistancePct(sum.nearestDistancePct)})`;
+  });
+
+  await check("NetFlowUX", "Cross-Market Whale Net Flow Schema, Fallback, Sort & Totals", async () => {
+    const sample = [
+      { underlying: "tsla", events: 145, callBuyPremium: 9057377, callSellPremium: 14942298, putBuyPremium: 26333970, putSellPremium: 9313303, netPremium: -22905588, callNet: -5884921, putNet: 17020667 },
+      { underlying: "NVDA", events: 210, callBuyPremium: 8000000, callSellPremium: 2000000, putBuyPremium: 1500000, putSellPremium: 500000 }, // omit derived fields -> verify fallback
+      { underlying: "QQQ", events: 40, callBuyPremium: 1000000, callSellPremium: 1000000, putBuyPremium: 500000, putSellPremium: 500000, netPremium: 0, callNet: 0, putNet: 0 },
+      { underlying: "   ", events: 99, callBuyPremium: Number.NaN },
+    ];
+    const byAbs = sortWhaleNetFlow(sample, "absNet");
+    const byBull = sortWhaleNetFlow(sample, "netDesc");
+    const byBear = sortWhaleNetFlow(sample, "netAsc");
+    const byEv = sortWhaleNetFlow(sample, "events");
+    const totals = summarizeWhaleNetFlow(sample);
+    if (
+      byAbs.length !== 3 ||
+      byAbs[0]?.underlying !== "TSLA" ||
+      byBull[0]?.underlying !== "NVDA" ||
+      byBull[0]?.callNet !== 6000000 ||
+      byBull[0]?.putNet !== 1000000 ||
+      byBull[0]?.netPremium !== 5000000 ||
+      byBear[0]?.underlying !== "TSLA" ||
+      byEv[0]?.underlying !== "NVDA" ||
+      totals.underlyings !== 3 ||
+      totals.events !== 395 ||
+      totals.bullishCount !== 1 ||
+      totals.bearishCount !== 1 ||
+      totals.neutralCount !== 1 ||
+      totals.netPremium !== -17905588 ||
+      formatCompactSignedUsd(totals.netPremium) !== "-$17.91M" ||
+      formatCompactSignedUsd(5000000) !== "+$5.00M" ||
+      formatCompactSignedUsd(0) !== "$0" ||
+      formatCompactSignedUsd(Number.NaN) !== "—"
+    ) {
+      throw new Error(`Unexpected NetFlowUX result: ${JSON.stringify({ byAbs: byAbs.map((r) => [r.underlying, r.netPremium]), totals })}`);
+    }
+    return `rows=3(1B/1R/1F) top=TSLA(${formatCompactSignedUsd(-22905588)}) agg=${formatCompactSignedUsd(totals.netPremium)} fallback=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

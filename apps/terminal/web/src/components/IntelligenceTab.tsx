@@ -38,6 +38,13 @@ import {
   type WhaleRightFilter,
   type WhaleSortMode,
 } from "../whaleFilter";
+import {
+  formatCompactSignedUsd,
+  sortWhaleNetFlow,
+  summarizeWhaleNetFlow,
+  type NetFlowSortMode,
+  type WhaleNetFlowRow,
+} from "../whaleNetFlow";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
 interface IntelligenceTabProps {
@@ -112,7 +119,7 @@ interface IntelSummaryData {
       spotRowIndex: number | null;
     } | null;
     maxPain: { expiries?: Array<{ maxPainStrike: number; expiry: string }> } | null;
-    netFlow: Array<{ underlying: string; netPremium: number; callPremium: number; putPremium: number; events: number }>;
+    netFlow: WhaleNetFlowRow[];
     status: { underlyings: string[]; ticksStored?: number; eventsStored?: number };
   };
   trackers: {
@@ -193,6 +200,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const [whaleRightFilter, setWhaleRightFilter] = useState<WhaleRightFilter>("all");
   const [whaleMinPremium, setWhaleMinPremium] = useState<number>(0);
   const [whaleSortMode, setWhaleSortMode] = useState<WhaleSortMode>("premium");
+  const [netFlowSort, setNetFlowSort] = useState<NetFlowSortMode>("absNet");
 
   // Trackers controls
   const [searchQ, setSearchQ] = useState("");
@@ -262,6 +270,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
       }),
     [whaleEvents, whaleRightFilter, whaleMinPremium, whaleSortMode],
   );
+  const whaleNetFlowRows = data?.whale.netFlow ?? [];
+  const sortedNetFlow = useMemo(() => sortWhaleNetFlow(whaleNetFlowRows, netFlowSort), [whaleNetFlowRows, netFlowSort]);
+  const netFlowTotals = useMemo(() => summarizeWhaleNetFlow(whaleNetFlowRows), [whaleNetFlowRows]);
 
   const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
     const r = raw as {
@@ -1063,6 +1074,152 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   <div className="text-xs text-slate-500">{t("intel.noChain")}</div>
                 )}
               </div>
+            </div>
+
+            {/* Cross-Market Options Net Flow Table */}
+            <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">{t("intel.netFlow.title")}</h3>
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-500">
+                    {t("intel.netFlow.formula")}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {netFlowTotals.underlyings > 0 && (
+                    <span className="shrink-0 whitespace-nowrap rounded border border-slate-800 bg-[#090c13] px-2 py-0.5 font-mono text-[10px] tabular-nums text-slate-300">
+                      {t("intel.netFlow.aggNet")}:{" "}
+                      <span className={netFlowTotals.netPremium > 0 ? "font-bold text-emerald-400" : netFlowTotals.netPremium < 0 ? "font-bold text-rose-400" : "text-slate-300"}>
+                        {formatCompactSignedUsd(netFlowTotals.netPremium)}
+                      </span>
+                      <span className="ml-1.5 text-slate-500">
+                        ({t("intel.netFlow.bull")} {netFlowTotals.bullishCount} · {t("intel.netFlow.bear")} {netFlowTotals.bearishCount})
+                      </span>
+                    </span>
+                  )}
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: "absNet", label: t("intel.netFlow.sortAbs") },
+                        { id: "netDesc", label: t("intel.netFlow.sortBull") },
+                        { id: "netAsc", label: t("intel.netFlow.sortBear") },
+                        { id: "events", label: t("intel.netFlow.sortEvents") },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setNetFlowSort(s.id)}
+                        className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] transition ${
+                          netFlowSort === s.id
+                            ? "bg-cyan-500/20 font-semibold text-cyan-300 ring-1 ring-cyan-500/40"
+                            : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {sortedNetFlow.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+                  {t("intel.netFlow.empty")}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full font-mono text-[11px] tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                        <th className="py-1.5 pr-3 text-left">{t("intel.netFlow.colSymbol")}</th>
+                        <th className="py-1.5 pr-3 text-right">{t("intel.netFlow.colEvents")}</th>
+                        <th className="py-1.5 pr-3 text-right">{t("intel.netFlow.colCallNet")}</th>
+                        <th className="py-1.5 pr-3 text-right">{t("intel.netFlow.colPutNet")}</th>
+                        <th className="py-1.5 pr-3 text-right">{t("intel.netFlow.colNet")}</th>
+                        <th className="py-1.5 text-right">{t("intel.netFlow.colBias")}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/50">
+                      {sortedNetFlow.map((row) => {
+                        const isSelected = data.whale.resolvedUnderlying === row.underlying;
+                        const barPct = netFlowTotals.maxAbsNet > 0
+                          ? Math.min(100, (Math.abs(row.netPremium) / netFlowTotals.maxAbsNet) * 100)
+                          : 0;
+                        const biasLabel = row.bias === "bullish"
+                          ? t("intel.netFlow.bull")
+                          : row.bias === "bearish"
+                            ? t("intel.netFlow.bear")
+                            : t("intel.netFlow.flat");
+                        const biasCls = row.bias === "bullish"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : row.bias === "bearish"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-slate-800 text-slate-400";
+                        return (
+                          <tr
+                            key={row.underlying}
+                            className={`transition hover:bg-slate-800/35 ${isSelected ? "bg-cyan-950/25" : ""}`}
+                          >
+                            <td className="py-1.5 pr-3">
+                              <button
+                                type="button"
+                                onClick={() => setWhaleSym(row.underlying)}
+                                className={`shrink-0 whitespace-nowrap font-bold transition hover:underline ${
+                                  isSelected ? "text-cyan-300" : "text-slate-100"
+                                }`}
+                              >
+                                {row.underlying}
+                              </button>
+                            </td>
+                            <td className="py-1.5 pr-3 text-right text-slate-300">{row.events}</td>
+                            <td className={`py-1.5 pr-3 text-right ${row.callNet > 0 ? "text-emerald-400" : row.callNet < 0 ? "text-rose-400" : "text-slate-400"}`}>
+                              {formatCompactSignedUsd(row.callNet)}
+                            </td>
+                            <td className={`py-1.5 pr-3 text-right ${row.putNet > 0 ? "text-rose-400" : row.putNet < 0 ? "text-emerald-400" : "text-slate-400"}`}>
+                              {formatCompactSignedUsd(row.putNet)}
+                            </td>
+                            <td className="min-w-[140px] py-1.5 pr-3">
+                              <div className="flex items-center justify-end gap-2">
+                                <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-slate-800 sm:block">
+                                  <div
+                                    className={`h-full ${row.netPremium >= 0 ? "bg-emerald-400" : "bg-rose-400"}`}
+                                    style={{ width: `${barPct}%` }}
+                                  />
+                                </div>
+                                <span className={`font-bold ${row.netPremium > 0 ? "text-emerald-400" : row.netPremium < 0 ? "text-rose-400" : "text-slate-300"}`}>
+                                  {formatCompactSignedUsd(row.netPremium)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-1.5 text-right">
+                              <span className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9.5px] font-bold ${biasCls}`}>
+                                {biasLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-slate-700 bg-[#090c13]/70 text-[10.5px] font-bold text-slate-200">
+                        <td className="py-1.5 pr-3">{t("intel.netFlow.total")} ({netFlowTotals.underlyings})</td>
+                        <td className="py-1.5 pr-3 text-right">{netFlowTotals.events}</td>
+                        <td className={`py-1.5 pr-3 text-right ${netFlowTotals.callNet >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                          {formatCompactSignedUsd(netFlowTotals.callNet)}
+                        </td>
+                        <td className={`py-1.5 pr-3 text-right ${netFlowTotals.putNet > 0 ? "text-rose-300" : "text-emerald-300"}`}>
+                          {formatCompactSignedUsd(netFlowTotals.putNet)}
+                        </td>
+                        <td className={`py-1.5 pr-3 text-right ${netFlowTotals.netPremium > 0 ? "text-emerald-300" : netFlowTotals.netPremium < 0 ? "text-rose-300" : "text-slate-300"}`}>
+                          {formatCompactSignedUsd(netFlowTotals.netPremium)}
+                        </td>
+                        <td className="py-1.5 text-right text-slate-400">—</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         ) : subTab === "tv" ? (
