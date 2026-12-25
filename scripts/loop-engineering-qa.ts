@@ -1098,6 +1098,60 @@ async function main() {
       }
       return "badCreate=HTTP400 missing=HTTP404 tickTriggered=51250 sqliteReload=ok rearm=ok deleted=2";
     });
+
+    await check("IntelE2E", "Partial-Failure Resilience & /intel/edge Validation", async () => {
+      const origTrackers = tempKernel!.trackers.getSummaryForSymbol.bind(tempKernel!.trackers);
+      const origWhale = tempKernel!.whale.getSummaryForSymbol.bind(tempKernel!.whale);
+      tempKernel!.trackers.getSummaryForSymbol = async () => {
+        throw new Error("simulated tracker outage");
+      };
+      tempKernel!.whale.getSummaryForSymbol = () => {
+        throw new Error("simulated whale outage");
+      };
+      try {
+        const res = await qaApp.request("/intel/summary?symbol=OANDA:XAUUSD");
+        if (res.status !== 200) {
+          throw new Error(`Expected graceful HTTP 200 on partial intel failure, got ${res.status}`);
+        }
+        const body = (await res.json()) as {
+          ok?: boolean;
+          fetchedAt?: string;
+          health?: { trackers?: { ok?: boolean }; whale?: { ok?: boolean }; edgeStats?: { ok?: boolean } };
+          whale?: { topEvents?: unknown[] };
+          trackers?: { congress?: unknown[]; insiders?: unknown[]; contracts?: unknown[]; fed?: unknown[] };
+        };
+        if (
+          !body.ok ||
+          !body.fetchedAt ||
+          Number.isNaN(Date.parse(body.fetchedAt)) ||
+          body.health?.trackers?.ok !== false ||
+          body.health?.whale?.ok !== false ||
+          !Array.isArray(body.whale?.topEvents) ||
+          !Array.isArray(body.trackers?.congress) ||
+          !Array.isArray(body.trackers?.fed)
+        ) {
+          throw new Error(`Unexpected degraded /intel/summary schema: ${JSON.stringify(body)}`);
+        }
+      } finally {
+        tempKernel!.trackers.getSummaryForSymbol = origTrackers;
+        tempKernel!.whale.getSummaryForSymbol = origWhale;
+      }
+
+      const badDsl = await qaApp.request("/intel/edge/query", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "SPY", dsl: "   " }),
+      });
+      const badPreset = await qaApp.request("/intel/edge/preset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "SPY", presetId: "" }),
+      });
+      if (badDsl.status !== 400 || badPreset.status !== 400) {
+        throw new Error(`Expected HTTP 400 on empty DSL/presetId, got dsl=${badDsl.status} preset=${badPreset.status}`);
+      }
+      return "partialOutage=HTTP200 healthFlags=ok safeArrays=ok emptyDsl=HTTP400 emptyPreset=HTTP400";
+    });
   } finally {
     if (tempKernel) {
       await tempKernel.stop();

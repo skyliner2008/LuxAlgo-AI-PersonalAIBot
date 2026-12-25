@@ -231,21 +231,83 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
   api.get("/intel/summary", async (c) => {
     const symbol = (c.req.query("symbol") ?? kernel.market.getState().activeSymbol).toUpperCase();
     const bareSymbol = symbol.includes(":") ? symbol.slice(symbol.lastIndexOf(":") + 1) : symbol;
+    const fetchedAt = new Date().toISOString();
+
+    const health: {
+      edgeStats: { ok: boolean; error?: string };
+      whale: { ok: boolean; error?: string };
+      trackers: { ok: boolean; error?: string };
+      tradingviewTa: { ok: boolean; error?: string };
+    } = {
+      edgeStats: { ok: true },
+      whale: { ok: true },
+      trackers: { ok: true },
+      tradingviewTa: { ok: true },
+    };
+
     const [edgeSnapshot, trackersSummary, tradingviewTa] = await Promise.all([
-      kernel.edgeStats.getSymbolEdgeSnapshot(bareSymbol).catch((e) => ({
-        requestedSymbol: bareSymbol,
-        resolvedSymbol: bareSymbol,
-        edges: [],
-        error: e instanceof Error ? e.message : String(e),
-      })),
-      kernel.trackers.getSummaryForSymbol(bareSymbol),
-      kernel.market.getTradingViewTa(symbol).catch(() => null),
+      kernel.edgeStats.getSymbolEdgeSnapshot(bareSymbol).catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        health.edgeStats = { ok: false, error: msg };
+        return {
+          requestedSymbol: bareSymbol,
+          resolvedSymbol: bareSymbol,
+          edges: [],
+          error: msg,
+        };
+      }),
+      kernel.trackers.getSummaryForSymbol(bareSymbol).catch((e) => {
+        health.trackers = { ok: false, error: e instanceof Error ? e.message : String(e) };
+        return {
+          requestedSymbol: bareSymbol,
+          congress: [],
+          insiders: [],
+          contracts: [],
+          fed: [],
+        };
+      }),
+      kernel.market.getTradingViewTa(symbol).catch((e) => {
+        health.tradingviewTa = { ok: false, error: e instanceof Error ? e.message : String(e) };
+        return null;
+      }),
     ]);
-    const whaleSummary = kernel.whale.getSummaryForSymbol(bareSymbol);
-    const presets = kernel.edgeStats.listPresets();
+
+    if ("error" in edgeSnapshot && edgeSnapshot.error) {
+      health.edgeStats = { ok: false, error: String(edgeSnapshot.error) };
+    }
+    if (!tradingviewTa && health.tradingviewTa.ok) {
+      health.tradingviewTa = { ok: false, error: "No TradingView TA snapshot returned" };
+    }
+
+    let whaleSummary: ReturnType<typeof kernel.whale.getSummaryForSymbol>;
+    try {
+      whaleSummary = kernel.whale.getSummaryForSymbol(bareSymbol);
+    } catch (e) {
+      health.whale = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      whaleSummary = {
+        requestedSymbol: bareSymbol,
+        resolvedUnderlying: bareSymbol,
+        topEvents: [],
+        gex: null,
+        heatmap: null,
+        maxPain: null,
+        netFlow: [],
+        status: { underlyings: [], ticksStored: 0, eventsStored: 0 },
+      } as unknown as ReturnType<typeof kernel.whale.getSummaryForSymbol>;
+    }
+
+    let presets: ReturnType<typeof kernel.edgeStats.listPresets> = [];
+    try {
+      presets = kernel.edgeStats.listPresets();
+    } catch (e) {
+      health.edgeStats = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+
     return c.json({
       ok: true,
       symbol,
+      fetchedAt,
+      health,
       tradingviewTa,
       edgeStats: {
         status: kernel.edgeStats.getStatus(),
@@ -265,27 +327,43 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
   });
 
   api.post("/intel/edge/query", async (c) => {
-    const body = (await c.req.json()) as { symbol?: string; dsl: string; groupBy?: string; force?: boolean };
-    const symbol = (body.symbol ?? kernel.market.getState().activeSymbol).toUpperCase();
-    const result = await kernel.edgeStats.runQueryDsl({
-      symbol,
-      dsl: body.dsl,
-      ...(body.groupBy ? { groupBy: body.groupBy } : {}),
-      force: body.force ?? true,
-    });
-    return c.json({ ok: true, result });
+    try {
+      const body = (await c.req.json()) as { symbol?: string; dsl?: string; groupBy?: string; force?: boolean };
+      const dsl = typeof body?.dsl === "string" ? body.dsl.trim() : "";
+      if (!dsl) {
+        return c.json({ ok: false, error: "dsl must be a non-empty string" }, 400);
+      }
+      const symbol = (body.symbol ?? kernel.market.getState().activeSymbol).toUpperCase();
+      const result = await kernel.edgeStats.runQueryDsl({
+        symbol,
+        dsl,
+        ...(body.groupBy ? { groupBy: body.groupBy } : {}),
+        force: body.force ?? true,
+      });
+      return c.json({ ok: true, result });
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+    }
   });
 
   api.post("/intel/edge/preset", async (c) => {
-    const body = (await c.req.json()) as { presetId: string; symbol?: string; params?: Record<string, number | string> };
-    const symbol = (body.symbol ?? kernel.market.getState().activeSymbol).toUpperCase();
-    const result = await kernel.edgeStats.runPresetById({
-      presetId: body.presetId,
-      symbol,
-      params: body.params ?? {},
-      force: true,
-    });
-    return c.json({ ok: true, result });
+    try {
+      const body = (await c.req.json()) as { presetId?: string; symbol?: string; params?: Record<string, number | string> };
+      const presetId = typeof body?.presetId === "string" ? body.presetId.trim() : "";
+      if (!presetId) {
+        return c.json({ ok: false, error: "presetId must be a non-empty string" }, 400);
+      }
+      const symbol = (body.symbol ?? kernel.market.getState().activeSymbol).toUpperCase();
+      const result = await kernel.edgeStats.runPresetById({
+        presetId,
+        symbol,
+        params: body.params ?? {},
+        force: true,
+      });
+      return c.json({ ok: true, result });
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+    }
   });
 
   api.get("/intel/whale/summary", (c) => {

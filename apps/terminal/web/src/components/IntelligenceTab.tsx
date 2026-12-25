@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
   Building2,
   CandlestickChart,
@@ -23,8 +24,20 @@ interface IntelligenceTabProps {
   onOpenTradingViewSymbol?: (symbol: string) => void;
 }
 
+interface SourceHealth {
+  ok: boolean;
+  error?: string;
+}
+
 interface IntelSummaryData {
   symbol: string;
+  fetchedAt?: string;
+  health?: {
+    edgeStats?: SourceHealth;
+    whale?: SourceHealth;
+    trackers?: SourceHealth;
+    tradingviewTa?: SourceHealth;
+  };
   tradingviewTa?: TradingViewQuoteView | null;
   edgeStats: {
     status: { ready: boolean; error: string | null; presetCount: number; symbols: string[] };
@@ -122,11 +135,20 @@ interface IntelSummaryData {
   };
 }
 
+function formatQuotePrice(price: number): string {
+  if (!Number.isFinite(price)) return "—";
+  const dec = price > 0 && price < 10 ? 5 : 2;
+  return price.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
+
 export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol }: IntelligenceTabProps) {
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<"edge" | "whale" | "trackers" | "tv">("edge");
   const [data, setData] = useState<IntelSummaryData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const tvSeqRef = useRef(0);
 
   // TradingView Screener state
   const [tvMarket, setTvMarket] = useState<"america" | "thailand" | "crypto" | "forex" | "cfd">("america");
@@ -150,17 +172,23 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
 
   const loadSummary = useCallback(
     async (sym: string) => {
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       try {
         const res = (await api.getIntelSummary(sym)) as unknown as IntelSummaryData & { ok: boolean };
+        if (seq !== loadSeqRef.current) return;
         setData(res);
-        if (!selectedPreset && res.edgeStats.presets[0]) {
+        setLoadError(null);
+        if (!selectedPreset && res.edgeStats?.presets?.[0]) {
           setSelectedPreset(res.edgeStats.presets[0].id);
         }
       } catch (e) {
-        onToast("err", e instanceof Error ? e.message : String(e));
+        if (seq !== loadSeqRef.current) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLoadError(msg);
+        onToast("err", msg);
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) setLoading(false);
       }
     },
     [onToast, selectedPreset],
@@ -172,16 +200,19 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   }, [activeSymbol, whaleSym, subTab, loadSummary]);
 
   const loadTvScreener = useCallback(async (mkt: typeof tvMarket, q: string) => {
+    const seq = ++tvSeqRef.current;
     setTvLoading(true);
     try {
       const res = q.trim()
         ? await api.searchTradingView(q.trim(), mkt, 16)
         : await api.getTradingViewScreener(mkt);
+      if (seq !== tvSeqRef.current) return;
       setTvRows(res.results ?? []);
     } catch (e) {
+      if (seq !== tvSeqRef.current) return;
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
-      setTvLoading(false);
+      if (seq === tvSeqRef.current) setTvLoading(false);
     }
   }, [onToast]);
 
@@ -195,10 +226,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     try {
       const res = (await api.runEdgeQuery({ symbol: activeSymbol, dsl })) as { ok: boolean; result?: Record<string, unknown>; error?: string };
       if (!res.ok) {
-        onToast("err", res.error ?? "Invalid edge-stats DSL");
+        onToast("err", res.error ?? t("intel.invalidDsl"));
       } else if (res.result) {
         setEdgeResult(res.result);
-        onToast("ok", `edge-stats DuckDB query completed`);
+        onToast("ok", t("intel.dslDone"));
       }
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -213,7 +244,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     try {
       const res = await api.runEdgePreset({ symbol: activeSymbol, presetId: selectedPreset });
       setEdgeResult(res.result as Record<string, unknown>);
-      onToast("ok", `Ran preset "${selectedPreset}"`);
+      onToast("ok", `${t("intel.presetDone")}: ${selectedPreset}`);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -238,7 +269,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     setSyncingGov(true);
     try {
       const res = await api.syncTrackers(["federalreserve"]);
-      onToast(res.ok ? "ok" : "warn", res.ok ? "Synced live Federal Reserve JSON feed into SQLite!" : "Sync completed with partial errors");
+      onToast(res.ok ? "ok" : "warn", res.ok ? t("intel.syncOk") : t("intel.syncPartial"));
       await loadSummary(activeSymbol);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -306,22 +337,69 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
           </div>
         </div>
 
-        <button
-          onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
-          className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
-        >
-          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> {t("intel.refresh")}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {data?.health && (() => {
+            const entries = [data.health.edgeStats, data.health.whale, data.health.trackers, data.health.tradingviewTa].filter(
+              (x): x is SourceHealth => Boolean(x),
+            );
+            const degraded = entries.filter((x) => !x.ok).length;
+            const timeLabel = data.fetchedAt
+              ? new Date(data.fetchedAt).toLocaleTimeString([], { hour12: false })
+              : "";
+            return (
+              <span
+                className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[10px] sm:inline-flex ${
+                  degraded > 0
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                }`}
+              >
+                {degraded > 0 && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                {degraded > 0
+                  ? `${entries.length - degraded}/${entries.length} ${t("intel.partialBadge")}`
+                  : `${entries.length}/${entries.length} ${t("intel.freshBadge")}`}
+                {timeLabel && <span className="text-slate-400">· {timeLabel}</span>}
+              </span>
+            );
+          })()}
+          <button
+            onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> {t("intel.refresh")}
+          </button>
+        </div>
       </div>
 
       {/* Main Content */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
-        {!data ? (
+        {!data && loadError ? (
+          <div className="mx-auto mt-10 max-w-md rounded-lg border border-rose-500/40 bg-rose-950/20 p-5 text-center text-xs">
+            <AlertTriangle className="mx-auto mb-2 h-5 w-5 text-rose-400" />
+            <div className="font-semibold text-rose-200">{t("intel.loadErrTitle")}</div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">{loadError}</div>
+            <button
+              type="button"
+              onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
+              className="mt-3 rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
+            >
+              {t("intel.retry")}
+            </button>
+          </div>
+        ) : !data ? (
           <div className="flex h-48 items-center justify-center font-mono text-xs text-slate-400">
             {t("intel.loading")}
           </div>
         ) : subTab === "edge" ? (
           <div className="mx-auto max-w-7xl space-y-5">
+            {(data.health?.edgeStats && !data.health.edgeStats.ok) || data.edgeStats?.snapshot?.error ? (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3.5 py-2 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>
+                  {t("intel.sourceDegraded")}: {data.edgeStats?.snapshot?.error ?? data.health?.edgeStats?.error ?? "edge-stats"}
+                </span>
+              </div>
+            ) : null}
             {/* Instant Conditional Edge Cards */}
             <div>
               <div className="mb-2 flex items-center justify-between text-xs">
@@ -333,8 +411,13 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {data.edgeStats.snapshot.edges.map((e) => (
+              {(data.edgeStats.snapshot.edges ?? []).length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
+                  {t("intel.emptyEdge")}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {(data.edgeStats.snapshot.edges ?? []).map((e) => (
                   <div key={e.id} className="rounded-lg border border-slate-800 bg-[#0d121c] p-3.5">
                     <div className="text-xs font-medium text-slate-300">{e.title}</div>
                     <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
@@ -351,7 +434,8 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     <div className="mt-1.5 truncate font-mono text-[10px] text-slate-500">{e.dsl}</div>
                   </div>
                 ))}
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Interactive DSL Query + 42 Presets Runner */}
@@ -520,8 +604,17 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 <h3 className="mb-3 text-sm font-semibold text-slate-100">
                   {t("intel.topWhaleFlow")} ({data.whale.resolvedUnderlying})
                 </h3>
+                {data.health?.whale && !data.health.whale.ok && (
+                  <div className="mb-2 rounded border border-amber-500/35 bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                    {t("intel.sourceDegraded")}: {data.health.whale.error ?? "whale-options"}
+                  </div>
+                )}
                 <div className="space-y-2">
-                  {(data.whale.topEvents ?? []).map((ev) => {
+                  {(data.whale.topEvents ?? []).length === 0 ? (
+                    <div className="rounded border border-dashed border-slate-800 py-6 text-center text-xs text-slate-500">
+                      {t("intel.emptyWhale")}
+                    </div>
+                  ) : (data.whale.topEvents ?? []).map((ev) => {
                     const reasonTrail = (ev.reasons ?? ev.score?.reasons ?? []).slice(0, 2);
                     return (
                       <div
@@ -617,6 +710,12 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
         ) : subTab === "tv" ? (
           /* Sub-tab D: TradingView Live Technical Analysis & Multi-Market Screener */
           <div className="mx-auto max-w-7xl space-y-5">
+            {!data.tradingviewTa && (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3.5 py-2 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>{t("intel.emptyTvTa")}</span>
+              </div>
+            )}
             {data.tradingviewTa && (
               <div className="rounded-lg border border-sky-500/30 bg-[#0d121c] p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -628,7 +727,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     <span className="text-xs text-slate-400">{data.tradingviewTa.description}</span>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-xs">
-                    <span className="font-bold text-slate-100">{data.tradingviewTa.close.toLocaleString()}</span>
+                    <span className="font-bold text-slate-100">{formatQuotePrice(data.tradingviewTa.close)}</span>
                     {data.tradingviewTa.changePct !== null && (
                       <span className={data.tradingviewTa.changePct >= 0 ? "text-emerald-400" : "text-rose-400"}>
                         {data.tradingviewTa.changePct >= 0 ? "+" : ""}
@@ -723,7 +822,11 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
 
               {tvLoading ? (
                 <div className="py-8 text-center font-mono text-xs text-slate-400">
-                  Fetching live TradingView Scanner data...
+                  {t("intel.tvLoading")}
+                </div>
+              ) : tvRows.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+                  {t("intel.emptyTvRows")}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -748,7 +851,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                               {row.description}
                             </div>
                           </td>
-                          <td className="py-2 pr-3 font-semibold text-slate-100">{row.close.toLocaleString()}</td>
+                          <td className="py-2 pr-3 font-semibold text-slate-100">{formatQuotePrice(row.close)}</td>
                           <td
                             className={`py-2 pr-3 font-semibold ${
                               (row.changePct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
@@ -840,12 +943,22 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               </div>
             )}
 
+            {data.health?.trackers && !data.health.trackers.ok && (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3.5 py-2 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>
+                  {t("intel.sourceDegraded")}: {data.health.trackers.error ?? "market-trackers"}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Congressional PTR Disclosures */}
               <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
                 <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.congressTitle")}</h3>
                 <div className="space-y-2 text-xs">
-                  {data.trackers.congress.map((c) => (
+                  {(data.trackers.congress ?? []).length === 0 ? (
+                    <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
+                  ) : data.trackers.congress.map((c) => (
                     <div key={c.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -883,7 +996,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
                 <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.insidersTitle")}</h3>
                 <div className="space-y-2 text-xs">
-                  {data.trackers.insiders.map((ins) => (
+                  {(data.trackers.insiders ?? []).length === 0 ? (
+                    <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
+                  ) : data.trackers.insiders.map((ins) => (
                     <div key={ins.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -914,7 +1029,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
                 <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.contractsTitle")}</h3>
                 <div className="space-y-2 text-xs">
-                  {data.trackers.contracts.map((ct) => (
+                  {(data.trackers.contracts ?? []).length === 0 ? (
+                    <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
+                  ) : data.trackers.contracts.map((ct) => (
                     <div key={ct.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <span className="font-bold text-emerald-300">
@@ -937,7 +1054,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
                 <h3 className="mb-3 text-sm font-semibold text-slate-100">{t("intel.fedTitle")}</h3>
                 <div className="space-y-2 text-xs">
-                  {data.trackers.fed.map((f) => (
+                  {(data.trackers.fed ?? []).length === 0 ? (
+                    <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
+                  ) : data.trackers.fed.map((f) => (
                     <div key={f.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between">
                         <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] uppercase text-indigo-300">
