@@ -27,6 +27,13 @@ import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-fe
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import {
+  countAlertsByStatus,
+  filterAndSortAlerts,
+  formatAlertPrice,
+  formatAlertsCsv,
+  validateAlertTarget,
+} from "../apps/terminal/web/src/alertsPanelHelper.js";
+import {
   KEYBOARD_SHORTCUT_GROUPS,
   filterAndRankPaletteItems,
   resolveGlobalHotkey,
@@ -2073,6 +2080,30 @@ async function main() {
       throw new Error(`Unexpected shortcut catalog: groups=${KEYBOARD_SHORTCUT_GROUPS.length} items=${allItems.length}`);
     }
     return `groups=3 items=${allItems.length} questionKey=ok guards=8/8`;
+  });
+
+  await check("AlertsUX", "Status Filters, Edit Validation, 5dp FX & Safe CSV Export", async () => {
+    const sample = [
+      { id: "a1", symbol: "BTCUSDT", condition: "above" as const, targetPrice: 95000, active: true, triggered: false, triggeredAt: null, triggeredPrice: null, note: "=cmd()", createdAt: "2026-12-25T01:00:00Z" },
+      { id: "a2", symbol: "EURUSD", condition: "below" as const, targetPrice: 1.07234, active: false, triggered: true, triggeredAt: "2026-12-25T02:00:00Z", triggeredPrice: 1.0721, note: "FX level", createdAt: "2026-12-25T02:00:00Z" },
+      { id: "a3", symbol: "BTCUSDT", condition: "below" as const, targetPrice: 88000, active: false, triggered: false, triggeredAt: null, triggeredPrice: null, note: "Paused", createdAt: "2026-12-25T03:00:00Z" },
+    ];
+    const counts = countAlertsByStatus(sample);
+    const activeOnly = filterAndSortAlerts(sample, "all", "BTCUSDT", "active");
+    const symAll = filterAndSortAlerts(sample, "symbol", "BTCUSDT", "all");
+    const csv = formatAlertsCsv(sample);
+    if (
+      counts.all !== 3 || counts.active !== 1 || counts.triggered !== 1 || counts.paused !== 1 ||
+      activeOnly.length !== 1 || activeOnly[0]?.id !== "a1" ||
+      symAll.length !== 2 || symAll[0]?.id !== "a1" ||
+      formatAlertPrice(1.07234) !== "1.07234" ||
+      validateAlertTarget("0").ok || validateAlertTarget("-5").ok || validateAlertTarget("").ok ||
+      !validateAlertTarget("1,072.50").ok ||
+      !csv.includes("'=cmd()") || !csv.includes("1.07234")
+    ) {
+      throw new Error(`Unexpected AlertsUX result: ${JSON.stringify({ counts, activeOnly, symAll })}`);
+    }
+    return `counts=3(1/1/1) fx5dp=1.07234 validate=ok csvGuard=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

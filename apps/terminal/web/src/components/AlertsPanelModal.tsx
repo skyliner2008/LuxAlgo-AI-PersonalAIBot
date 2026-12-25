@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Bell, Pause, Play, RotateCcw, Trash2, TrendingDown, TrendingUp, X } from "lucide-react";
+import { Bell, Check, Download, Pause, Pencil, Play, RotateCcw, Trash2, TrendingDown, TrendingUp, X } from "lucide-react";
 import type { PriceAlert, PriceAlertCondition } from "@luxalgo-ai/shared";
+import {
+  countAlertsByStatus,
+  filterAndSortAlerts,
+  formatAlertInputPrice,
+  formatAlertPrice,
+  formatAlertsCsv,
+  validateAlertTarget,
+  type AlertStatusFilter,
+} from "../alertsPanelHelper";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
@@ -15,17 +24,6 @@ interface AlertsPanelModalProps {
 
 const QUICK_OFFSETS = [-2, -0.5, 0.5, 2] as const;
 
-function formatAlertPrice(price: number): string {
-  if (!Number.isFinite(price)) return "0.00";
-  const dec = price < 10 ? 5 : 2;
-  return price.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
-}
-
-function formatInputPrice(price: number): string {
-  if (!Number.isFinite(price) || price <= 0) return "";
-  return price < 10 ? price.toFixed(5) : price.toFixed(2);
-}
-
 export function AlertsPanelModal({
   alerts,
   activeSymbol,
@@ -38,11 +36,17 @@ export function AlertsPanelModal({
   const [symbol, setSymbol] = useState(activeSymbol.toUpperCase());
   const [condition, setCondition] = useState<PriceAlertCondition>("above");
   const [targetPrice, setTargetPrice] = useState<string>(() =>
-    livePrice > 0 ? formatInputPrice(livePrice * 1.01) : "",
+    livePrice > 0 ? formatAlertInputPrice(livePrice * 1.01) : "",
   );
   const [note, setNote] = useState("");
   const [filterScope, setFilterScope] = useState<"symbol" | "all">("symbol");
+  const [statusFilter, setStatusFilter] = useState<AlertStatusFilter>("all");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editCondition, setEditCondition] = useState<PriceAlertCondition>("above");
+  const [editTarget, setEditTarget] = useState("");
+  const [editNote, setEditNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [clearingTriggered, setClearingTriggered] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,25 +66,88 @@ export function AlertsPanelModal({
     [alerts],
   );
 
-  const visibleAlerts = useMemo(() => {
+  const scopedAlerts = useMemo(() => {
     const upper = activeSymbol.toUpperCase();
-    const list =
-      filterScope === "symbol"
-        ? alerts.filter((a) => a.symbol.toUpperCase() === upper)
-        : alerts;
-    return [...list].sort((a, b) => {
-      const aActive = a.active && !a.triggered ? 0 : a.triggered ? 1 : 2;
-      const bActive = b.active && !b.triggered ? 0 : b.triggered ? 1 : 2;
-      if (aActive !== bActive) return aActive - bActive;
-      return b.createdAt.localeCompare(a.createdAt);
-    });
+    return filterScope === "symbol"
+      ? alerts.filter((a) => a.symbol.toUpperCase() === upper)
+      : alerts;
   }, [alerts, activeSymbol, filterScope]);
+  const statusCounts = useMemo(() => countAlertsByStatus(scopedAlerts), [scopedAlerts]);
+  const visibleAlerts = useMemo(
+    () => filterAndSortAlerts(alerts, filterScope, activeSymbol, statusFilter),
+    [alerts, filterScope, activeSymbol, statusFilter],
+  );
 
   const applyQuickOffset = (pct: number) => {
     if (!Number.isFinite(livePrice) || livePrice <= 0) return;
     setSymbol(activeSymbol.toUpperCase());
     setCondition(pct >= 0 ? "above" : "below");
-    setTargetPrice(formatInputPrice(livePrice * (1 + pct / 100)));
+    setTargetPrice(formatAlertInputPrice(livePrice * (1 + pct / 100)));
+  };
+
+  const handleExportCsv = () => {
+    if (alerts.length === 0) return;
+    const csv = formatAlertsCsv(visibleAlerts.length > 0 ? visibleAlerts : alerts);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `luxalgo-alerts-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onToast("ok", `${t("alert.exportDone")} (${(visibleAlerts.length > 0 ? visibleAlerts : alerts).length})`);
+  };
+
+  const handleClearTriggered = async () => {
+    const targets = alerts.filter((a) => a.triggered);
+    if (targets.length === 0) return;
+    setClearingTriggered(true);
+    try {
+      await Promise.all(targets.map((a) => api.deleteAlert(a.id)));
+      onToast("ok", `${t("alert.clearedToast")} (${targets.length})`);
+      if (statusFilter === "triggered") setStatusFilter("all");
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : t("alert.saveErr"));
+    } finally {
+      setClearingTriggered(false);
+    }
+  };
+
+  const beginEdit = (a: PriceAlert) => {
+    setEditingId(a.id);
+    setEditCondition(a.condition);
+    setEditTarget(formatAlertInputPrice(a.targetPrice));
+    setEditNote(a.note ?? "");
+  };
+
+  const handleSaveEdit = async (a: PriceAlert) => {
+    const parsed = validateAlertTarget(editTarget);
+    if (!parsed.ok) {
+      onToast("warn", t("alert.invalidInput"));
+      return;
+    }
+    setBusyId(a.id);
+    try {
+      const res = await api.updateAlert(a.id, {
+        condition: editCondition,
+        targetPrice: parsed.targetPrice,
+        note: editNote.trim(),
+        ...(a.triggered ? { active: true, reset: true } : {}),
+      });
+      if (!res.ok) {
+        onToast("err", res.error ?? t("alert.saveErr"));
+        return;
+      }
+      setEditingId(null);
+      await onRefresh();
+    } catch (e) {
+      onToast("err", e instanceof Error ? e.message : t("alert.saveErr"));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleCreate = async (ev: FormEvent) => {
@@ -299,44 +366,95 @@ export function AlertsPanelModal({
         </form>
 
         {/* Filter Bar */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-2 text-[11px]">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFilterScope("symbol")}
-              className={`rounded px-2.5 py-1 font-medium transition ${
-                filterScope === "symbol"
-                  ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600"
-                  : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-              }`}
-            >
-              {activeSymbol.toUpperCase()}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterScope("all")}
-              className={`rounded px-2.5 py-1 font-medium transition ${
-                filterScope === "all"
-                  ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600"
-                  : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-              }`}
-            >
-              {t("alert.allSymbols")} ({alerts.length})
-            </button>
+        <div className="space-y-2 border-b border-slate-800/80 px-5 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFilterScope("symbol")}
+                className={`rounded px-2.5 py-1 font-medium transition ${
+                  filterScope === "symbol"
+                    ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600"
+                    : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+                }`}
+              >
+                {activeSymbol.toUpperCase()}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterScope("all")}
+                className={`rounded px-2.5 py-1 font-medium transition ${
+                  filterScope === "all"
+                    ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600"
+                    : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+                }`}
+              >
+                {t("alert.allSymbols")} ({alerts.length})
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {triggeredTotal > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingTriggered}
+                  onClick={() => void handleClearTriggered()}
+                  className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                >
+                  {t("alert.clearTriggered")} ({triggeredTotal})
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={alerts.length === 0}
+                onClick={handleExportCsv}
+                className="flex items-center gap-1 rounded border border-slate-700 bg-[#090c13] px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
+              >
+                <Download className="h-3 w-3" /> {t("alert.exportCsv")}
+              </button>
+            </div>
           </div>
-          <span className="font-mono text-[10px] text-slate-500">{t("alert.storageNote")}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  ["all", t("alert.filterAll")],
+                  ["active", t("alert.filterActive")],
+                  ["triggered", t("alert.filterTriggered")],
+                  ["paused", t("alert.filterPaused")],
+                ] as const
+              ).map(([key, label]) => {
+                const active = statusFilter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setStatusFilter(key)}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                      active
+                        ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
+                        : "border-slate-800 bg-[#090c13] text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {label} <span className="font-mono text-[9.5px] opacity-80">{statusCounts[key]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="font-mono text-[9.5px] text-slate-500">{t("alert.storageNote")}</span>
+          </div>
         </div>
 
         {/* Alert List */}
         <div className="flex-1 overflow-y-auto px-5 py-3">
           {visibleAlerts.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-800 py-10 text-center text-xs text-slate-500">
-              {t("alert.empty")}
+              {scopedAlerts.length > 0 ? t("alert.emptyFiltered") : t("alert.empty")}
             </div>
           ) : (
             <div className="space-y-2">
               {visibleAlerts.map((a) => {
                 const isAbove = a.condition === "above";
+                const isEditing = editingId === a.id;
                 const statusBadge = a.triggered
                   ? { cls: "border-amber-500/35 bg-amber-500/15 text-amber-300", label: t("alert.statusTriggered") }
                   : a.active
@@ -353,69 +471,130 @@ export function AlertsPanelModal({
                         : "border-slate-800 bg-[#0d121a]/70 opacity-85"
                     }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
+                    {isEditing ? (
+                      <div className="flex flex-1 flex-wrap items-center gap-1.5">
                         <span className="font-mono text-xs font-bold text-slate-100">{a.symbol}</span>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                            isAbove
-                              ? "bg-amber-500/15 text-amber-300"
-                              : "bg-sky-500/15 text-sky-300"
+                        <button
+                          type="button"
+                          onClick={() => setEditCondition((c) => (c === "above" ? "below" : "above"))}
+                          className={`rounded border px-2 py-1 font-mono text-[10.5px] font-bold ${
+                            editCondition === "above"
+                              ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
+                              : "border-sky-500/45 bg-sky-500/15 text-sky-300"
                           }`}
                         >
-                          {isAbove ? ">=" : "<="} {formatAlertPrice(a.targetPrice)}
-                        </span>
-                        <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${statusBadge.cls}`}>
-                          {statusBadge.label}
-                        </span>
+                          {editCondition === "above" ? ">=" : "<="}
+                        </button>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={editTarget}
+                          onChange={(e) => setEditTarget(e.target.value)}
+                          className="w-28 rounded border border-slate-700 bg-[#080b12] px-2 py-1 font-mono text-xs text-slate-100 focus:border-amber-500/60 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={editNote}
+                          onChange={(e) => setEditNote(e.target.value)}
+                          placeholder={t("alert.notePlaceholder")}
+                          maxLength={200}
+                          className="min-w-[120px] flex-1 rounded border border-slate-700 bg-[#080b12] px-2 py-1 text-xs text-slate-100 focus:border-amber-500/60 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={busyId === a.id}
+                          onClick={() => void handleSaveEdit(a)}
+                          title={t("alert.saveEdit")}
+                          className="rounded border border-emerald-500/50 bg-emerald-500/20 p-1.5 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          title={t("alert.cancelEdit")}
+                          className="rounded border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      {(a.note || a.triggered) && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                          {a.note && <span className="truncate">{a.note}</span>}
-                          {a.triggered && a.triggeredPrice !== null && (
-                            <span className="font-mono text-[10px] text-amber-300/90">
-                              @ {formatAlertPrice(a.triggeredPrice)}
-                              {a.triggeredAt
-                                ? ` · ${new Date(a.triggeredAt).toLocaleTimeString([], { hour12: false })}`
-                                : ""}
+                    ) : (
+                      <>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-slate-100">{a.symbol}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                isAbove
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-sky-500/15 text-sky-300"
+                              }`}
+                            >
+                              {isAbove ? ">=" : "<="} {formatAlertPrice(a.targetPrice)}
                             </span>
+                            <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${statusBadge.cls}`}>
+                              {statusBadge.label}
+                            </span>
+                          </div>
+                          {(a.note || a.triggered) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                              {a.note && <span className="truncate">{a.note}</span>}
+                              {a.triggered && a.triggeredPrice !== null && (
+                                <span className="font-mono text-[10px] text-amber-300/90">
+                                  @ {formatAlertPrice(a.triggeredPrice)}
+                                  {a.triggeredAt
+                                    ? ` · ${new Date(a.triggeredAt).toLocaleTimeString([], { hour12: false })}`
+                                    : ""}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
-                    </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyId === a.id}
-                        onClick={() => void handleToggleOrRearm(a)}
-                        title={
-                          a.triggered
-                            ? t("alert.rearm")
-                            : a.active
-                              ? t("alert.pause")
-                              : t("alert.resume")
-                        }
-                        className="rounded-md border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-40"
-                      >
-                        {a.triggered ? (
-                          <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
-                        ) : a.active ? (
-                          <Pause className="h-3.5 w-3.5" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5 text-emerald-300" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === a.id}
-                        onClick={() => void handleDelete(a.id)}
-                        title={t("alert.delete")}
-                        className="rounded-md border border-slate-700 bg-slate-800/80 p-1.5 text-slate-400 transition hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyId === a.id}
+                            onClick={() => beginEdit(a)}
+                            title={t("alert.edit")}
+                            className="rounded-md border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === a.id}
+                            onClick={() => void handleToggleOrRearm(a)}
+                            title={
+                              a.triggered
+                                ? t("alert.rearm")
+                                : a.active
+                                  ? t("alert.pause")
+                                  : t("alert.resume")
+                            }
+                            className="rounded-md border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-40"
+                          >
+                            {a.triggered ? (
+                              <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
+                            ) : a.active ? (
+                              <Pause className="h-3.5 w-3.5" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 text-emerald-300" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === a.id}
+                            onClick={() => void handleDelete(a.id)}
+                            title={t("alert.delete")}
+                            className="rounded-md border border-slate-700 bg-slate-800/80 p-1.5 text-slate-400 transition hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
