@@ -415,6 +415,84 @@ fun AlertsScreen(
             }
 
             if (selectedSegment in 0..3) {
+                if (state.alerts.isNotEmpty()) {
+                    item(key = "alerts-health-banner") {
+                        val health = remember(state.alerts, state.activeSymbol, state.activePrice, state.watchlist) {
+                            AlertHealthHelper.summarize(state.alerts) { sym ->
+                                AlertSearchHelper.resolveReferencePrice(sym, state)
+                            }
+                        }
+                        val near = health.nearest
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(VelaColors.SurfaceCard)
+                                .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${when (state.lang) {
+                                        AppLang.TH -> "ใช้งาน"
+                                        AppLang.EN -> "ACT"
+                                        AppLang.ZH -> "生效"
+                                        AppLang.VI -> "BẬT"
+                                        AppLang.ID -> "AKT"
+                                    }} ${health.active}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.BullBright,
+                                )
+                                Text(
+                                    text = "${when (state.lang) {
+                                        AppLang.TH -> "ถึงเป้า"
+                                        AppLang.EN -> "HIT"
+                                        AppLang.ZH -> "触发"
+                                        AppLang.VI -> "CHẠM"
+                                        AppLang.ID -> "PICU"
+                                    }} ${health.triggered}",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.WarnAmber,
+                                )
+                                if (health.duplicateTargetCount > 0) {
+                                    Text(
+                                        text = "${when (state.lang) {
+                                            AppLang.TH -> "ซ้ำ"
+                                            AppLang.EN -> "DUP"
+                                            AppLang.ZH -> "重复"
+                                            AppLang.VI -> "TRÙNG"
+                                            AppLang.ID -> "DUP"
+                                        }} ${health.duplicateTargetCount}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.BearBright,
+                                    )
+                                }
+                            }
+                            if (near != null) {
+                                val arrow = if (near.condition == "ABOVE") "▲" else "▼"
+                                val nearColor = if (near.condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
+                                Text(
+                                    text = "$arrow ${near.symbol.take(8)} ${AlertHealthHelper.formatDistancePct(near.distancePct)}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = nearColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "alerts-search-bar") {
                     OutlinedTextField(
                         value = searchQuery,
