@@ -45,6 +45,14 @@ import {
 } from "../apps/terminal/web/src/guardrailValidation.js";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
 import {
+  buildPulseExportFilename,
+  countInsightsByStance,
+  filterLiveInsights,
+  formatInsightPrice,
+  formatLivePulseMarkdown,
+  listDistinctInsightSymbols,
+} from "../apps/terminal/web/src/livePulseExport.js";
+import {
   classifyMtfTrend,
   computeAtrOrderPreview,
   summarizeMtfConfluence,
@@ -1679,6 +1687,73 @@ async function main() {
       throw new Error(`Unexpected notional preset labels: ${presetLabels}`);
     }
     return `valid=ok dirtyEq=ok errors=5/5 warn=highDailyLoss presets=${presetLabels}`;
+  });
+
+  await check("PulseUX", "Agents Live Pulse Filter, FX Precision & Markdown Export", async () => {
+    const sample = [
+      {
+        id: "i1",
+        at: "2026-12-25T12:00:00Z",
+        symbol: "FX:EURUSD",
+        price: 1.07093,
+        bias: "long" as const,
+        confidence: 78,
+        summary: "HTF breakout above EMA20.",
+        providerUsed: "gemini-live",
+        modelUsed: "gemini-live-1",
+        toolCalls: [{ id: "t1", name: "market_get_snapshot", durationMs: 12, ok: true, resultPreview: "ok" }],
+        tokensUsed: 420,
+        tpmUtilizationPct: 12,
+      },
+      {
+        id: "i2",
+        at: "2026-12-25T12:01:00Z",
+        symbol: "BTCUSDT",
+        price: 50346.95,
+        bias: "short" as const,
+        confidence: 65,
+        summary: "Swept intraday highs.",
+        providerUsed: "local",
+        modelUsed: "quant-fallback",
+        toolCalls: [],
+        tokensUsed: 0,
+        tpmUtilizationPct: 12,
+      },
+      {
+        id: "i3",
+        at: "2026-12-25T12:02:00Z",
+        symbol: "btcusdt",
+        price: 50310.1,
+        bias: "neutral" as const,
+        confidence: 50,
+        summary: "Consolidating inside range.",
+        providerUsed: "local",
+        modelUsed: "quant-fallback",
+        toolCalls: [],
+        tokensUsed: 0,
+        tpmUtilizationPct: 12,
+      },
+    ];
+    const counts = countInsightsByStance(sample);
+    const syms = listDistinctInsightSymbols(sample);
+    const filtered = filterLiveInsights(sample, { stance: "short", symbol: "btcusdt" });
+    const md = formatLivePulseMarkdown(sample);
+    const emptyMd = formatLivePulseMarkdown([]);
+    const fn = buildPulseExportFilename(new Date("2026-12-25T12:00:00Z"));
+    if (
+      counts.all !== 3 || counts.long !== 1 || counts.short !== 1 || counts.neutral !== 1 ||
+      syms.join(",") !== "BTCUSDT,FX:EURUSD" ||
+      filtered.length !== 1 || filtered[0]?.id !== "i2" ||
+      formatInsightPrice(1.07093) !== "1.07093" ||
+      formatInsightPrice(50346.95) !== "50346.95" ||
+      !md.includes("BULLISH/LONG (78%) @ $1.07093") ||
+      !md.includes("420 tok · 1 tools") ||
+      !emptyMd.includes("No live pulse insights") ||
+      fn !== "luxalgo-live-pulse-2026-12-25.md"
+    ) {
+      throw new Error(`Unexpected PulseUX results: ${JSON.stringify({ counts, syms, filtered, fn })}`);
+    }
+    return `counts=3(1/1/1) syms=2 fx5dp=1.07093 md=ok file=${fn}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

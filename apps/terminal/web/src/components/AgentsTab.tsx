@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Filter,
   Gauge,
   KeyRound,
@@ -32,6 +33,16 @@ import {
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
+import {
+  buildPulseExportFilename,
+  countInsightsByStance,
+  filterLiveInsights,
+  formatInsightPrice,
+  formatLivePulseMarkdown,
+  formatSingleInsightMarkdown,
+  listDistinctInsightSymbols,
+  type PulseStanceFilter,
+} from "../livePulseExport";
 import type { GlobalAppState, LiveInsightView, LiveSessionStatusView } from "../types";
 
 interface AgentsTabProps {
@@ -114,6 +125,8 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const [connectingLive, setConnectingLive] = useState(false);
   const [newMemory, setNewMemory] = useState("");
   const [memCategory, setMemCategory] = useState<"playbook" | "mistake" | "regime">("playbook");
+  const [pulseStanceFilter, setPulseStanceFilter] = useState<PulseStanceFilter>("all");
+  const [pulseSymbolFilter, setPulseSymbolFilter] = useState<string>("");
 
   const loadStudio = useCallback(async () => {
     try {
@@ -695,58 +708,176 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
           </div>
 
           {/* Live Insights Stream */}
-          <div className="mt-3">
-            <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-slate-400">
-              <span>{t("ag.liveStreamTitle")} ({liveInsights.length})</span>
-              {liveStatus?.lastError && <span className="text-rose-400">Last error: {liveStatus.lastError}</span>}
-            </div>
-            {liveInsights.length === 0 ? (
-              <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
-                {t("ag.liveStreamEmpty")}
-              </div>
-            ) : (
-              <div className="max-h-56 space-y-2 overflow-y-auto">
-                {liveInsights.slice(0, 10).map((ins) => (
-                  <div key={ins.id} className="rounded border border-slate-800/90 bg-[#090c13] p-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-bold uppercase ${
-                            ins.bias === "long"
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : ins.bias === "short"
-                                ? "bg-rose-500/20 text-rose-300"
-                                : "bg-slate-700 text-slate-300"
+          {(() => {
+            const stanceCounts = countInsightsByStance(liveInsights);
+            const insightSymbols = listDistinctInsightSymbols(liveInsights);
+            const filteredInsights = filterLiveInsights(liveInsights, {
+              stance: pulseStanceFilter,
+              symbol: pulseSymbolFilter,
+            });
+            const stancePills: Array<{ key: PulseStanceFilter; label: string; count: number }> = [
+              { key: "all", label: t("ag.pulse.filterAll"), count: stanceCounts.all },
+              { key: "long", label: t("ag.pulse.filterBull"), count: stanceCounts.long },
+              { key: "short", label: t("ag.pulse.filterBear"), count: stanceCounts.short },
+              { key: "neutral", label: t("ag.pulse.filterNeutral"), count: stanceCounts.neutral },
+            ];
+            const copyPulseText = async (text: string) => {
+              try {
+                await navigator.clipboard.writeText(text);
+                onToast("ok", t("ag.pulse.copiedOk"));
+              } catch {
+                onToast("err", t("ag.pulse.copyErr"));
+              }
+            };
+            const downloadPulseMd = () => {
+              const md = formatLivePulseMarkdown(filteredInsights);
+              const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = buildPulseExportFilename();
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+              onToast("ok", t("ag.pulse.downloadedOk"));
+            };
+            return (
+              <div className="mt-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
+                  <span>{t("ag.liveStreamTitle")} ({filteredInsights.length}/{liveInsights.length})</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {liveInsights.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void copyPulseText(formatLivePulseMarkdown(filteredInsights))}
+                          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-[#0d121c] px-2 py-0.5 text-[10px] font-medium text-slate-200 transition hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" /> {t("ag.pulse.copyMd")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={downloadPulseMd}
+                          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 transition hover:bg-cyan-500/25"
+                        >
+                          <Download className="h-3 w-3" /> {t("ag.pulse.downloadMd")}
+                        </button>
+                      </>
+                    )}
+                    {liveStatus?.lastError && <span className="text-rose-400">Last error: {liveStatus.lastError}</span>}
+                  </div>
+                </div>
+                {liveInsights.length > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    {stancePills.map((pill) => {
+                      const active = pulseStanceFilter === pill.key;
+                      return (
+                        <button
+                          key={pill.key}
+                          type="button"
+                          onClick={() => setPulseStanceFilter(pill.key)}
+                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] transition ${
+                            active
+                              ? "bg-cyan-500/20 font-semibold text-cyan-200 ring-1 ring-cyan-500/50"
+                              : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                           }`}
                         >
-                          {ins.bias} {ins.confidence}%
-                        </span>
-                        <span className="font-bold text-slate-100">
-                          {ins.symbol} @ ${ins.price.toFixed(2)}
-                        </span>
-                        <span className="text-cyan-400">
-                          {ins.providerUsed} / {ins.modelUsed}
-                        </span>
-                        {ins.tokensUsed > 0 && <span className="text-slate-500">{ins.tokensUsed} tok</span>}
-                      </div>
-                      <span className="text-slate-500">{new Date(ins.at).toLocaleTimeString()}</span>
-                    </div>
-                    <p className="mt-1 text-slate-300">{ins.summary}</p>
-                    {ins.audioWavBase64 && (
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-                        <audio
-                          controls
-                          className="h-7 max-w-xs"
-                          src={`data:audio/wav;base64,${ins.audioWavBase64}`}
-                        />
-                      </div>
+                          {pill.label} ({pill.count})
+                        </button>
+                      );
+                    })}
+                    {insightSymbols.length >= 2 && (
+                      <select
+                        value={pulseSymbolFilter}
+                        onChange={(e) => setPulseSymbolFilter(e.target.value)}
+                        aria-label={t("ag.pulse.allSymbols")}
+                        className="rounded border border-slate-700 bg-[#090c13] px-1.5 py-0.5 font-mono text-[10px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                      >
+                        <option value="">{t("ag.pulse.allSymbols")}</option>
+                        {insightSymbols.map((sym) => (
+                          <option key={sym} value={sym}>
+                            {sym}
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
-                ))}
+                )}
+                {liveInsights.length === 0 ? (
+                  <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+                    {t("ag.liveStreamEmpty")}
+                  </div>
+                ) : filteredInsights.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 rounded border border-dashed border-slate-800 py-4 text-center text-xs text-slate-500">
+                    <span>{t("ag.pulse.filterEmpty")}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPulseStanceFilter("all");
+                        setPulseSymbolFilter("");
+                      }}
+                      className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      {t("ag.pulse.resetFilter")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-h-56 space-y-2 overflow-y-auto">
+                    {filteredInsights.slice(0, 15).map((ins) => (
+                      <div key={ins.id} className="rounded border border-slate-800/90 bg-[#090c13] p-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-bold uppercase ${
+                                ins.bias === "long"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : ins.bias === "short"
+                                    ? "bg-rose-500/20 text-rose-300"
+                                    : "bg-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {ins.bias} {ins.confidence}%
+                            </span>
+                            <span className="font-bold text-slate-100">
+                              {ins.symbol} @ ${formatInsightPrice(ins.price)}
+                            </span>
+                            <span className="text-cyan-400">
+                              {ins.providerUsed} / {ins.modelUsed}
+                            </span>
+                            {ins.tokensUsed > 0 && <span className="text-slate-500">{ins.tokensUsed} tok</span>}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-slate-500">{new Date(ins.at).toLocaleTimeString()}</span>
+                            <button
+                              type="button"
+                              title={t("ag.pulse.copyMd")}
+                              aria-label={t("ag.pulse.copyMd")}
+                              onClick={() => void copyPulseText(formatSingleInsightMarkdown(ins))}
+                              className="rounded p-0.5 text-slate-500 transition hover:bg-slate-800 hover:text-slate-200"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <p className="mt-1 text-slate-300">{ins.summary}</p>
+                        {ins.audioWavBase64 && (
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                            <audio
+                              controls
+                              className="h-7 max-w-xs"
+                              src={`data:audio/wav;base64,${ins.audioWavBase64}`}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
 
         {/* Multi-Agent Execution Trace with Filters & Stage Telemetry Inspector */}
