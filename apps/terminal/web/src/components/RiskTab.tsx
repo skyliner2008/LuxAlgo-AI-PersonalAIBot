@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { AlertTriangle, History, Play, ShieldCheck, Sliders, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Clock, History, Play, ShieldCheck, Sliders, X } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import {
@@ -11,6 +11,7 @@ import {
   type RiskHistoryEntry,
 } from "../riskHistory";
 import { computePayoutTracker } from "../payoutTracker";
+import { computeDailyResetBudget } from "../riskResetTimer";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -50,6 +51,12 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState<Record<string, unknown> | null>(null);
   const [mcHistory, setMcHistory] = useState<RiskHistoryEntry[]>(() => loadRiskHistory());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const rulesValid = useMemo(
     () =>
@@ -85,6 +92,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         maxHeadroomUsd: hud.maxHeadroom,
       }),
     [state.execution.startingEquity, state.execution.equity.equity, cfg.profitTargetPct, hud.maxHeadroom],
+  );
+  const resetBudget = useMemo(
+    () =>
+      computeDailyResetBudget({
+        nowMs,
+        dailyHeadroomUsd: hud.dailyHeadroom,
+        equity: state.execution.equity.equity,
+        maxRiskPerTradePct: cfg.maxRiskPerTradePct,
+        plannedTradesRemaining: 3,
+      }),
+    [nowMs, hud.dailyHeadroom, state.execution.equity.equity, cfg.maxRiskPerTradePct],
   );
   const rorResult = useMemo(
     () =>
@@ -297,6 +315,34 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   <span>{t("risk.payout.remaining")}: ${Math.round(payoutTrack.remainingToTargetUsd).toLocaleString()}</span>
                   <span>{t("risk.payout.est")}: <strong className="text-emerald-300">${Math.round(payoutTrack.estimatedPayoutUsd).toLocaleString()}</strong></span>
                   <span>{t("risk.payout.bufRatio")}: <strong className="text-cyan-300">{payoutTrack.bufferToTargetRatio.toFixed(2)}x</strong></span>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-800/80 pt-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                    <span>{t("risk.reset.title")}</span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        resetBudget.tier === "locked"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : resetBudget.tier === "caution"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {t(`risk.reset.tier.${resetBudget.tier}`)}
+                    </span>
+                  </span>
+                  <span className="text-cyan-300">
+                    {t("risk.reset.nextReset")} <strong>{resetBudget.formattedCountdown}</strong>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                  <span>{t("risk.reset.perTrade")}: <strong className="text-slate-200">${Math.round(resetBudget.oneRBudgetUsd).toLocaleString()}</strong></span>
+                  <span>{t("risk.reset.tradesLeft")}: <strong className={resetBudget.tier === "locked" ? "text-rose-400" : resetBudget.tier === "caution" ? "text-amber-300" : "text-emerald-300"}>{resetBudget.remainingTradesAt1R}</strong></span>
+                  <span>{t("risk.reset.avgBudget")}: <strong className="text-cyan-300">${Math.round(resetBudget.perTradeCapUsd).toLocaleString()}</strong></span>
                 </div>
               </div>
             </div>

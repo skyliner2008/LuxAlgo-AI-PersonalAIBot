@@ -74,6 +74,7 @@ import {
   countWatchlistByCategory,
   filterAndSortWatchlist,
 } from "../apps/terminal/web/src/watchlistFilter.js";
+import { computeDailyResetBudget } from "../apps/terminal/web/src/riskResetTimer.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3080,6 +3081,49 @@ async function main() {
       throw new Error(`Unexpected WatchlistFilterUX result: ${JSON.stringify({ counts, gainers, losers, def })}`);
     }
     return `all=5(2C/1FX/1M/1US) top=BTCUSDT(+2.5%) low=ETHUSDT(-3.1%) rng=50%/100%`;
+  });
+
+  await check("RiskResetUX", "UTC Daily Reset Countdown, 1R Budget & Safe Tier Guards", async () => {
+    const safe = computeDailyResetBudget({
+      nowMs: Date.parse("2026-12-26T18:30:15.000Z"),
+      dailyHeadroomUsd: 5000,
+      equity: 100000,
+      maxRiskPerTradePct: 1,
+      plannedTradesRemaining: 3,
+    });
+    const caution = computeDailyResetBudget({
+      nowMs: Date.parse("2026-12-26T22:00:00.000Z"),
+      dailyHeadroomUsd: 1800,
+      equity: 100000,
+      maxRiskPerTradePct: 1,
+    });
+    const locked = computeDailyResetBudget({
+      nowMs: Date.parse("2026-12-26T23:59:00.000Z"),
+      dailyHeadroomUsd: 0,
+      equity: 95000,
+      maxRiskPerTradePct: 1,
+    });
+    const nanSafe = computeDailyResetBudget({
+      nowMs: Number.NaN,
+      dailyHeadroomUsd: -50,
+      equity: Number.NaN,
+      maxRiskPerTradePct: -1,
+    });
+    if (
+      safe.formattedCountdown !== "05:29:45" ||
+      safe.oneRBudgetUsd !== 1000 ||
+      safe.remainingTradesAt1R !== 5 ||
+      Math.abs(safe.perTradeCapUsd - 5000 / 3) > 0.01 ||
+      safe.tier !== "safe" ||
+      caution.tier !== "caution" ||
+      caution.remainingTradesAt1R !== 1 ||
+      locked.tier !== "locked" ||
+      locked.formattedCountdown !== "00:01:00" ||
+      nanSafe.tier !== "locked"
+    ) {
+      throw new Error(`Unexpected RiskResetUX result: ${JSON.stringify({ safe, caution, locked, nanSafe })}`);
+    }
+    return `utc=05:29:45 1R=$1000 left=5(safe) caution=1 locked=00:01:00`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
