@@ -1,7 +1,9 @@
 package com.personalaibot.trading.i18n
 
+import com.personalaibot.trading.indicators.IndicatorEngine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class I18nParityTest {
@@ -28,6 +30,21 @@ class I18nParityTest {
                 s.journalMaxDd,
             )
             assertTrue(fields.all { it.isNotBlank() }, "Blank localized string detected for ${lang.code}")
+        }
+    }
+
+    @Test
+    fun allBuiltInIndicatorsHaveDistinct5LanguageDescriptions() {
+        assertTrue(IndicatorEngine.catalog.size >= 26, "Expected >=26 built-in indicators")
+        for (ind in IndicatorEngine.catalog) {
+            for (lang in AppLang.entries) {
+                val desc = ind.descriptionFor(lang)
+                assertTrue(desc.isNotBlank(), "Blank description for ${ind.id} (${lang.code})")
+            }
+            assertNotEquals(ind.descriptionEn, ind.descriptionTh, "${ind.id} TH must be translated")
+            assertNotEquals(ind.descriptionEn, ind.descriptionZh, "${ind.id} ZH must be translated")
+            assertNotEquals(ind.descriptionEn, ind.descriptionVi, "${ind.id} VI must be translated")
+            assertNotEquals(ind.descriptionEn, ind.descriptionId, "${ind.id} ID must be translated")
         }
     }
 }

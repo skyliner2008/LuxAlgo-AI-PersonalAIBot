@@ -1,5 +1,6 @@
 package com.personalaibot.trading.indicators
 
+import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.model.MarketBar
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -28,9 +29,20 @@ data class IndicatorDefinition(
     val placement: IndicatorPlacement,
     val descriptionTh: String,
     val descriptionEn: String,
+    val descriptionZh: String = descriptionEn,
+    val descriptionVi: String = descriptionEn,
+    val descriptionId: String = descriptionEn,
     val accentHex: Long,
     val isCustomPine: Boolean = false,
-)
+) {
+    fun descriptionFor(lang: AppLang): String = when (lang) {
+        AppLang.TH -> descriptionTh
+        AppLang.EN -> descriptionEn
+        AppLang.ZH -> descriptionZh
+        AppLang.VI -> descriptionVi
+        AppLang.ID -> descriptionId
+    }
+}
 
 @Serializable
 data class CustomPineScript(
@@ -565,7 +577,7 @@ object IndicatorMath {
 object IndicatorEngine {
 
     val catalog: List<IndicatorDefinition> = listOf(
-        // ── TREND / OVERLAYS (10) ──
+        // ── TREND / OVERLAYS (11) ──
         IndicatorDefinition(
             id = "ema-20-50",
             name = "EMA 20 / 50 Ribbon",
@@ -574,6 +586,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เส้นค่าเฉลี่ยเคลื่อนที่แบบเอ็กซ์โปเนนเชียล 20 และ 50 แท่ง วัดแนวโน้มระยะสั้น-กลาง",
             descriptionEn = "Exponential Moving Averages (20 & 50) for dynamic trend & crossover detection",
+            descriptionZh = "20 与 50 周期指数移动平均线，识别动态趋势与金叉/死叉",
+            descriptionVi = "Đường trung bình động hàm mũ (20 & 50) theo dõi xu hướng và điểm giao cắt",
+            descriptionId = "Exponential Moving Average (20 & 50) untuk deteksi tren dinamis & crossover",
             accentHex = 0xFF38BDF8,
         ),
         IndicatorDefinition(
@@ -584,6 +599,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เส้น EMA 200 มาตรฐานสถาบัน สำหรับแยกเทรนด์หลักขาขึ้นและขาลง",
             descriptionEn = "Institutional 200-period EMA baseline separating bull & bear regimes",
+            descriptionZh = "机构级 200 周期 EMA 基准线，区分牛熊主趋势",
+            descriptionVi = "Đường EMA 200 chuẩn tổ chức phân tách xu hướng tăng và giảm dài hạn",
+            descriptionId = "Garis dasar EMA 200 institusional pemisah rezim bull dan bear",
             accentHex = 0xFFEAB308,
         ),
         IndicatorDefinition(
@@ -594,6 +612,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เส้น SMA 50 และ 200 ตรวจจับ Golden Cross / Death Cross",
             descriptionEn = "Classic Simple Moving Averages (50 & 200) for Golden/Death Cross",
+            descriptionZh = "经典 50 与 200 周期简单移动平均线，捕捉黄金交叉/死亡交叉",
+            descriptionVi = "Đường SMA 50 & 200 cổ điển phát hiện Golden Cross / Death Cross",
+            descriptionId = "Simple Moving Average klasik (50 & 200) untuk Golden/Death Cross",
             accentHex = 0xFFF97316,
         ),
         IndicatorDefinition(
@@ -604,6 +625,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "กรอบความผันผวน SMA 20 ± 2 ส่วนเบี่ยงเบนมาตรฐาน พร้อมแรเงา",
             descriptionEn = "20-period SMA ± 2.0 population StdDev volatility envelope",
+            descriptionZh = "20 周期 SMA ± 2 倍标准差布林波动通道及阴影填充",
+            descriptionVi = "Dải biến động SMA 20 ± 2 độ lệch chuẩn kèm vùng tô mờ",
+            descriptionId = "Amplop volatilitas SMA 20 ± 2 simpangan baku dengan arsiran",
             accentHex = 0xFF3B82F6,
         ),
         IndicatorDefinition(
@@ -614,6 +638,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เส้น Trailing Stop ตามความผันผวน Wilder ATR เปลี่ยนสีตามทิศทางเทรนด์",
             descriptionEn = "ATR-based ratcheting trailing stop with instant bull/bear flips",
+            descriptionZh = "基于 Wilder ATR 的动态追踪止损线，实时切换多空方向",
+            descriptionVi = "Đường Trailing Stop theo Wilder ATR tự đổi màu khi đảo chiều xu hướng",
+            descriptionId = "Trailing stop dinamis berbasis Wilder ATR dengan sinyal flip bull/bear",
             accentHex = 0xFF10B981,
         ),
         IndicatorDefinition(
@@ -624,6 +651,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "ราคาเฉลี่ยถ่วงน้ำหนักด้วยวอลุ่มรายเซสชัน พร้อมกรอบ ±1σ",
             descriptionEn = "Session-anchored Volume Weighted Average Price with ±1σ bands",
+            descriptionZh = "按交易时段锚定的成交量加权平均价及 ±1σ 通道",
+            descriptionVi = "Giá trung bình gia quyền khối lượng theo phiên kèm dải ±1σ",
+            descriptionId = "Harga rata-rata tertimbang volume per sesi dengan pita ±1σ",
             accentHex = 0xFF22D3EE,
         ),
         IndicatorDefinition(
@@ -634,6 +664,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "จุดกลับตัว Stop and Reverse (0.02 / 0.2) แบบ 2-bar clamp มาตรฐาน Vela",
             descriptionEn = "Stop-and-Reverse dots with Vela's canonical 2-bar clamp",
+            descriptionZh = "抛物线转向点（0.02 / 0.2），采用 Vela 标准 2 根 K 线钳位",
+            descriptionVi = "Điểm đảo chiều Stop and Reverse (0.02 / 0.2) chuẩn kẹp 2 nến Vela",
+            descriptionId = "Titik Stop-and-Reverse (0.02 / 0.2) dengan clamp 2-bar standar Vela",
             accentHex = 0xFFF59E0B,
         ),
         IndicatorDefinition(
@@ -644,6 +677,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "กรอบราคาสูงสุด-ต่ำสุดย้อนหลัง 20 แท่ง สำหรับกลยุทธ์ Breakout",
             descriptionEn = "20-bar highest-high / lowest-low breakout channel with midline",
+            descriptionZh = "20 根 K 线高低突破通道及中轨，适用于突破策略",
+            descriptionVi = "Kênh phá vỡ đỉnh/đáy cao nhất-thấp nhất 20 nến kèm đường giữa",
+            descriptionId = "Kanal breakout tertinggi/terendah 20 bar lengkap dengan garis tengah",
             accentHex = 0xFF6366F1,
         ),
         IndicatorDefinition(
@@ -654,6 +690,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "กรอบ EMA 20 ± 2×ATR(10) สำหรับตรวจจับ Squeeze คู่ Bollinger Bands",
             descriptionEn = "EMA 20 ± 2×Wilder ATR(10) channel for volatility squeeze reads",
+            descriptionZh = "EMA 20 ± 2×ATR(10) 肯特纳通道，配合布林带识别挤压突破",
+            descriptionVi = "Kênh EMA 20 ± 2×ATR(10) nhận diện nén biến động cùng Bollinger Bands",
+            descriptionId = "Kanal EMA 20 ± 2×Wilder ATR(10) untuk pembacaan volatility squeeze",
             accentHex = 0xFFA855F7,
         ),
         IndicatorDefinition(
@@ -664,6 +703,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เมฆอิชิโมกุ Tenkan / Kijun / Kumo Cloud มองแนวรับ-ต้านและเทรนด์ครบในชุดเดียว",
             descriptionEn = "Tenkan-sen, Kijun-sen, and shaded Senkou A/B Kumo Cloud",
+            descriptionZh = "一目均衡表转换线、基准线与 Senkou A/B 云带",
+            descriptionVi = "Mây Ichimoku gồm Tenkan, Kijun và vùng mây Kumo xác định hỗ trợ/kháng cự",
+            descriptionId = "Awan Ichimoku Tenkan, Kijun, dan Kumo Senkou A/B dalam satu indikator",
             accentHex = 0xFF14B8A6,
         ),
         IndicatorDefinition(
@@ -674,6 +716,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "แนวรับ-แนวต้าน Floor Pivot (P, R1, R2, S1, S2) จากเซสชันก่อนหน้า",
             descriptionEn = "Traditional floor pivot levels (P, R1/R2, S1/S2) from prior session",
+            descriptionZh = "基于上一时段计算的经典枢轴点支撑阻力位（P, R1/R2, S1/S2）",
+            descriptionVi = "Mức hỗ trợ/kháng cự Pivot truyền thống (P, R1/R2, S1/S2) từ phiên trước",
+            descriptionId = "Level pivot lantai tradisional (P, R1/R2, S1/S2) dari sesi sebelumnya",
             accentHex = 0xFFFBBF24,
         ),
 
@@ -686,6 +731,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "อินดิเคเตอร์ Multi-TF 🧱 OB Wall + 🧲 Liquidity Wall + WSS/APS + ⭐4+ & 🎯 Break Magnet (© skyliner_jojo)",
             descriptionEn = "Multi-TF 🧱 OB Walls, 🧲 Liquidity Walls, WSS/APS NetBias, ⭐4+ ⚠ & 🎯 Break Magnet",
+            descriptionZh = "多周期 🧱 OB 墙、🧲 流动性墙、WSS/APS 净偏向、⭐4+ 警示与 🎯 突破磁力位",
+            descriptionVi = "Đa khung thời gian 🧱 OB Wall, 🧲 Liquidity Wall, WSS/APS, ⭐4+ & 🎯 Break Magnet",
+            descriptionId = "Multi-TF 🧱 Dinding OB, 🧲 Likuiditas, WSS/APS NetBias, ⭐4+ & 🎯 Break Magnet",
             accentHex = 0xFF00E5FF,
         ),
         IndicatorDefinition(
@@ -696,6 +744,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "ตรวจจับการทำลายโครงสร้าง BOS และจุดเปลี่ยนเทรนด์ CHoCH พร้อม Strong/Weak High-Low",
             descriptionEn = "Automatic Break of Structure (BOS), Change of Character (CHoCH) & Swing H/L",
+            descriptionZh = "自动识别结构突破（BOS）、特征变化（CHoCH）及强弱高低点",
+            descriptionVi = "Tự động phát hiện phá vỡ cấu trúc (BOS), đổi tính chất (CHoCH) & đỉnh/đáy",
+            descriptionId = "Deteksi otomatis Break of Structure (BOS), CHoCH & Swing High/Low",
             accentHex = 0xFF00D69F,
         ),
         IndicatorDefinition(
@@ -706,6 +757,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "กล่องโซน Order Block ที่ยังไม่ถูก Mitigation (กรองด้วย ATR Displacement ≥ 1.2×)",
             descriptionEn = "Unmitigated institutional Bull/Bear Order Block boxes (ATR-filtered)",
+            descriptionZh = "未回补机构级看涨/看跌订单块区域（经 ATR ≥ 1.2× 过滤）",
+            descriptionVi = "Vùng Order Block tổ chức chưa lấp đầy (lọc biến động ATR ≥ 1.2×)",
+            descriptionId = "Zona Order Block institusional bull/bear belum termitigasi (filter ATR)",
             accentHex = 0xFF10B981,
         ),
         IndicatorDefinition(
@@ -716,6 +770,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "ตรวจจับช่องว่างราคา 3 แท่ง (Imbalance) ที่ยังไม่ถูกปิด",
             descriptionEn = "3-candle unmitigated Bullish & Bearish Fair Value Gap zones",
+            descriptionZh = "三根 K 线未回补的看涨/看跌公允价值缺口（FVG 失衡区）",
+            descriptionVi = "Phát hiện vùng mất cân bằng 3 nến (FVG) tăng/giảm chưa được lấp",
+            descriptionId = "Zona Fair Value Gap (FVG) 3-candle bullish & bearish belum tertutup",
             accentHex = 0xFF8B5CF6,
         ),
         IndicatorDefinition(
@@ -726,6 +783,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "เส้นสภาพคล่อง Equal Highs/Lows แบบ 1-bar fractal rejection pivot และจุด Sweep",
             descriptionEn = "1-bar fractal Equal Highs/Lows & resting stop-hunt liquidity walls",
+            descriptionZh = "单根 K 线分形等高/等低点（EQH/EQL）流动性池与扫损位置",
+            descriptionVi = "Đường thanh khoản Equal Highs/Lows phân hình 1 nến và điểm quét Sweep",
+            descriptionId = "Garis likuiditas Equal Highs/Lows fractal 1-bar dan titik sapuan Sweep",
             accentHex = 0xFFF43F5E,
         ),
         IndicatorDefinition(
@@ -736,6 +796,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "แบ่งโซนแพง (Premium) · สมดุล 50% (EQ) · โซนถูก (Discount) ของช่วงสวิงล่าสุด",
             descriptionEn = "Shaded Premium, Equilibrium (50%) & Discount dealing range",
+            descriptionZh = "最近波段溢价区（Premium）、50% 均衡位（EQ）与折价区（Discount）",
+            descriptionVi = "Phân vùng Đắt (Premium), Cân bằng 50% (EQ) và Rẻ (Discount) của nhịp giá",
+            descriptionId = "Rentang area Premium, Equilibrium (50%), dan Discount dari swing terbaru",
             accentHex = 0xFFEC4899,
         ),
 
@@ -748,6 +811,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "ดัชนีกำลังสัมพัทธ์แบบ Wilder RMA พร้อมเส้น Overbought 70 / Oversold 30",
             descriptionEn = "Wilder-smoothed Relative Strength Index with 70/50/30 levels",
+            descriptionZh = "Wilder 平滑相对强弱指数，标注 70/50/30 超买超卖阈值",
+            descriptionVi = "Chỉ số sức mạnh tương đối Wilder RMA với ngưỡng 70 / 50 / 30",
+            descriptionId = "Relative Strength Index metode Wilder RMA dengan level 70/50/30",
             accentHex = 0xFFA78BFA,
         ),
         IndicatorDefinition(
@@ -758,6 +824,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "เส้น MACD, Signal และ Histogram 4 สีวัดแรงส่งโมเมนตัม",
             descriptionEn = "12/26/9 MACD line, Signal line & 4-state momentum histogram",
+            descriptionZh = "12/26/9 MACD 线、信号线及四态动能柱状图",
+            descriptionVi = "Đường MACD 12/26/9, Signal và biểu đồ động lượng 4 trạng thái màu",
+            descriptionId = "Garis MACD 12/26/9, Signal, dan histogram momentum 4 warna",
             accentHex = 0xFF38BDF8,
         ),
         IndicatorDefinition(
@@ -768,6 +837,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "Slow Stochastic %K / %D พร้อมโซน 80 / 20 ตรวจจับจังหวะกลับตัว",
             descriptionEn = "Slow Stochastic %K & %D lines with 80/20 threshold levels",
+            descriptionZh = "慢速随机指标 %K / %D 线及 80/20 反转阈值区",
+            descriptionVi = "Chỉ báo Stochastic chậm %K / %D kèm vùng quá mua/quá bán 80/20",
+            descriptionId = "Garis Slow Stochastic %K & %D dengan level batas jenuh 80/20",
             accentHex = 0xFFF59E0B,
         ),
         IndicatorDefinition(
@@ -778,6 +850,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "ค่าเฉลี่ยช่วงแกว่งจริงแบบ Wilder สำหรับตั้ง Stop Loss และวัดความผันผวน",
             descriptionEn = "Wilder Average True Range volatility readout for stop sizing",
+            descriptionZh = "Wilder 平均真实波幅（ATR），用于衡量波动率与止损间距",
+            descriptionVi = "Biên độ dao động thực trung bình Wilder ATR hỗ trợ đặt Stop Loss",
+            descriptionId = "Average True Range Wilder untuk mengukur volatilitas & ukuran Stop Loss",
             accentHex = 0xFFFB7185,
         ),
         IndicatorDefinition(
@@ -788,6 +863,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "วัดความแรงเทรนด์ ADX พร้อมเส้น +DI / −DI และเส้นเกณฑ์ 25",
             descriptionEn = "Wilder ADX trend strength with +DI, −DI and key 25 threshold",
+            descriptionZh = "Wilder ADX 趋势强度指标，含 +DI / −DI 线与 25 关键阈值",
+            descriptionVi = "Đo độ mạnh xu hướng ADX kèm đường +DI / −DI và mốc tham chiếu 25",
+            descriptionId = "Kekuatan tren Wilder ADX lengkap dengan +DI, −DI, dan ambang batas 25",
             accentHex = 0xFF34D399,
         ),
 
@@ -800,6 +878,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "แท่งปริมาณการซื้อขายแยกสีเขียว/แดง พร้อมเส้นค่าเฉลี่ย SMA 20",
             descriptionEn = "Directional volume bars with 20-bar Simple Moving Average",
+            descriptionZh = "多空配色成交量柱状图及 20 周期均量线",
+            descriptionVi = "Cột khối lượng giao dịch xanh/đỏ kèm đường trung bình SMA 20",
+            descriptionId = "Batang volume hijau/merah searah harga dengan rata-rata SMA 20",
             accentHex = 0xFF2DD4BF,
         ),
         IndicatorDefinition(
@@ -810,6 +891,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.OVERLAY,
             descriptionTh = "กราฟวอลุ่มตามระดับราคาด้านขวาของกราฟ พร้อมเส้น Point of Control (POC)",
             descriptionEn = "Horizontal visible-range volume profile with Point of Control (POC)",
+            descriptionZh = "可视范围成交量分布图及控制点（POC）价位线",
+            descriptionVi = "Biểu đồ phân bố khối lượng theo mức giá kèm đường Point of Control (POC)",
+            descriptionId = "Profil volume rentang terlihat horizontal beserta garis Point of Control (POC)",
             accentHex = 0xFF06B6D4,
         ),
         IndicatorDefinition(
@@ -820,6 +904,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "RSI ถ่วงน้ำหนักด้วยวอลุ่ม (Volume-Weighted RSI) พร้อมเส้น 80/20",
             descriptionEn = "Volume-weighted RSI measuring buying/selling money flow (80/20)",
+            descriptionZh = "成交量加权 RSI 资金流量指标，标注 80/20 阈值",
+            descriptionVi = "Chỉ số dòng tiền RSI gia quyền khối lượng với ngưỡng 80/20",
+            descriptionId = "Indeks arus uang berbasis RSI tertimbang volume dengan level 80/20",
             accentHex = 0xFF60A5FA,
         ),
         IndicatorDefinition(
@@ -830,6 +917,9 @@ object IndicatorEngine {
             placement = IndicatorPlacement.SUBPANE,
             descriptionTh = "วอลุ่มสะสมแยกทิศทางปิดแท่ง สำหรับจับ Divergence สะสม/กระจายของรายใหญ่",
             descriptionEn = "Cumulative directional volume flow for accumulation/distribution reads",
+            descriptionZh = "能量潮累计成交量指标，捕捉主力吸筹/派发背离",
+            descriptionVi = "Khối lượng cân bằng tích lũy phát hiện phân kỳ gom/phân phối",
+            descriptionId = "Arus volume kumulatif terarah untuk membaca divergensi akumulasi/distribusi",
             accentHex = 0xFF818CF8,
         ),
     )

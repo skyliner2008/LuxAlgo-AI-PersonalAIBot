@@ -138,6 +138,9 @@ fun IndicatorLibraryDialog(
                 placement = if (s.overlay) IndicatorPlacement.OVERLAY else IndicatorPlacement.SUBPANE,
                 descriptionTh = "ไฟล์นำเข้า: ${s.fileName} · ฟีเจอร์: ${meta.detectedFeatures.joinToString(", ")}",
                 descriptionEn = "Imported: ${s.fileName} · Detected: ${meta.detectedFeatures.joinToString(", ")}",
+                descriptionZh = "已导入: ${s.fileName} · 检测功能: ${meta.detectedFeatures.joinToString(", ")}",
+                descriptionVi = "Đã nhập: ${s.fileName} · Phát hiện: ${meta.detectedFeatures.joinToString(", ")}",
+                descriptionId = "Diimpor: ${s.fileName} · Terdeteksi: ${meta.detectedFeatures.joinToString(", ")}",
                 accentHex = 0xFF00E5FF,
                 isCustomPine = true,
             )
@@ -165,7 +168,10 @@ fun IndicatorLibraryDialog(
                 ind.name.lowercase().contains(q) ||
                 ind.shortName.lowercase().contains(q) ||
                 ind.descriptionTh.lowercase().contains(q) ||
-                ind.descriptionEn.lowercase().contains(q)
+                ind.descriptionEn.lowercase().contains(q) ||
+                ind.descriptionZh.lowercase().contains(q) ||
+                ind.descriptionVi.lowercase().contains(q) ||
+                ind.descriptionId.lowercase().contains(q)
             tabOk && qOk
         }
         if (selectedTab == LibraryTabFilter.ON_CHART) {
@@ -538,7 +544,7 @@ fun IndicatorLibraryDialog(
                                     }
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        text = if (lang == AppLang.TH) ind.descriptionTh else ind.descriptionEn,
+                                        text = ind.descriptionFor(lang),
                                         fontSize = 11.5.sp,
                                         lineHeight = 15.5.sp,
                                         color = VelaColors.TextSecondary,
