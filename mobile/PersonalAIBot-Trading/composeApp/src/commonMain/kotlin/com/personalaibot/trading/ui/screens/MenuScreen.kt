@@ -1,5 +1,6 @@
 package com.personalaibot.trading.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,10 +34,13 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +52,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +84,9 @@ import com.personalaibot.trading.indicators.IndicatorEngine
 import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
+import kotlinx.coroutines.delay
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.theme.formatSignedMoney
 import com.personalaibot.trading.ui.components.IndicatorLibraryDialog
@@ -1528,6 +1543,23 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
     val pfText = j.profitFactor?.let { formatPrice(it, 2) } ?: "—"
     val edgeText = j.edgeScore?.let { formatPrice(it, 1) } ?: "—"
     val netColor = if (j.netPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    val curve = remember(j.recentClosedTrades, j.netPnl) {
+        JournalEquityHelper.buildEquityCurve(
+            tradesNewestFirst = j.recentClosedTrades,
+            initialCapital = 100_000.0,
+            currentNetPnl = j.netPnl,
+        )
+    }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000L)
+            copied = false
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1535,7 +1567,7 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
             color = VelaColors.SurfaceCard,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 600.dp)
                 .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
         ) {
             Column(
@@ -1550,11 +1582,12 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Journal Edge Score & Risk Gate",
-                        fontSize = 15.5.sp,
+                        strings.menuJournalRisk,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = VelaColors.TextPrimary,
                         modifier = Modifier.weight(1f),
+                        maxLines = 2,
                     )
                     Icon(
                         Icons.Rounded.Close,
@@ -1621,6 +1654,11 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     fontFamily = FontFamily.Monospace,
                     color = VelaColors.TextSecondary,
                 )
+                MiniEquityCurveCard(
+                    curve = curve,
+                    title = strings.journalEquityCurveTitle,
+                    emptyLabel = strings.journalEmptyHistory,
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Closed: ${j.closedTrades} / ${j.totalTrades}", fontSize = 12.sp, color = VelaColors.TextPrimary)
                     Text(
@@ -1632,12 +1670,83 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     )
                 }
                 HorizontalDivider(color = VelaColors.BorderSubtle)
-                Text(
-                    "${strings.journalHistoryTitle} (${j.recentClosedTrades.size})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = VelaColors.TextPrimary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${strings.journalHistoryTitle} (${j.recentClosedTrades.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val copyBg = if (copied) VelaColors.BullBright.copy(alpha = 0.2f) else VelaColors.SurfaceElevated
+                        val copyTint = if (copied) VelaColors.BullBright else VelaColors.TextSecondary
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(copyBg)
+                                .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val text = JournalEquityHelper.formatLedgerExport(j, state.riskHud.ruleName)
+                                    clipboard.setText(AnnotatedString(text))
+                                    copied = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = strings.journalCopyLedger,
+                                tint = copyTint,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                if (copied) strings.journalCopied else strings.journalCopyLedger,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = copyTint,
+                                maxLines = 1,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                                .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val text = JournalEquityHelper.formatLedgerExport(j, state.riskHud.ruleName)
+                                    val launched = PlatformShare.shareText(strings.menuJournalRisk, text)
+                                    if (!launched) {
+                                        clipboard.setText(AnnotatedString(text))
+                                        copied = true
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = strings.journalShareLedger,
+                                tint = VelaColors.AccentCyan,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                strings.journalShareLedger,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.AccentCyan,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 if (j.recentClosedTrades.isEmpty()) {
                     Text(
                         strings.journalEmptyHistory,
@@ -1709,6 +1818,165 @@ private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss
                     }
                 }
             }
+        }
+    }
+}
+
+private val EquityBaselineDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+private val EquityLineStroke = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+@Composable
+private fun MiniEquityCurveCard(
+    curve: EquityCurveModel,
+    title: String,
+    emptyLabel: String,
+) {
+    val lineColor = if (curve.deltaUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val fillBrush = remember(lineColor) {
+        Brush.verticalGradient(
+            listOf(lineColor.copy(alpha = 0.28f), lineColor.copy(alpha = 0.02f)),
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(VelaColors.SurfaceElevated)
+            .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = VelaColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${formatSignedMoney(curve.deltaUsd)} · ${curve.tradeCount}T",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = lineColor,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val padX = 4f
+                val padY = 8f
+                val usableW = (w - padX * 2f).coerceAtLeast(1f)
+                val usableH = (h - padY * 2f).coerceAtLeast(1f)
+
+                val rawRange = curve.maxVal - curve.minVal
+                val yFor: (Double) -> Float = { v ->
+                    if (rawRange <= 1e-6) {
+                        h / 2f
+                    } else {
+                        val norm = ((v - curve.minVal) / rawRange).toFloat().coerceIn(0f, 1f)
+                        padY + usableH * (1f - norm)
+                    }
+                }
+
+                val baseY = yFor(curve.startEquity)
+                drawLine(
+                    color = Color(0x5594A3B8),
+                    start = Offset(padX, baseY),
+                    end = Offset(w - padX, baseY),
+                    strokeWidth = 1.2f,
+                    pathEffect = EquityBaselineDash,
+                )
+
+                val pts = curve.points
+                if (pts.size >= 2) {
+                    val stepX = usableW / (pts.size - 1).toFloat()
+                    linePath.reset()
+                    fillPath.reset()
+
+                    var peakIdx = 0
+                    var peakVal = pts[0]
+                    for (i in pts.indices) {
+                        val x = padX + i * stepX
+                        val y = yFor(pts[i])
+                        if (i == 0) {
+                            linePath.moveTo(x, y)
+                            fillPath.moveTo(x, baseY)
+                            fillPath.lineTo(x, y)
+                        } else {
+                            linePath.lineTo(x, y)
+                            fillPath.lineTo(x, y)
+                        }
+                        if (pts[i] >= peakVal) {
+                            peakVal = pts[i]
+                            peakIdx = i
+                        }
+                    }
+                    val lastX = padX + (pts.size - 1) * stepX
+                    val lastY = yFor(pts.last())
+                    fillPath.lineTo(lastX, baseY)
+                    fillPath.close()
+
+                    drawPath(path = fillPath, brush = fillBrush)
+                    drawPath(path = linePath, color = lineColor, style = EquityLineStroke)
+
+                    if (peakIdx in 1 until pts.lastIndex && peakVal > curve.startEquity) {
+                        val px = padX + peakIdx * stepX
+                        val py = yFor(peakVal)
+                        drawCircle(color = VelaColors.WarnAmber, radius = 3.5f, center = Offset(px, py))
+                    }
+                    drawCircle(color = lineColor, radius = 4.2f, center = Offset(lastX, lastY))
+                }
+            }
+
+            if (curve.tradeCount == 0) {
+                Text(
+                    emptyLabel,
+                    fontSize = 10.sp,
+                    color = VelaColors.TextMuted,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                "$${formatPrice(curve.startEquity, 0)}",
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextMuted,
+            )
+            Text(
+                "Peak $${formatPrice(curve.peakEquity, 0)}",
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.WarnAmber.copy(alpha = 0.85f),
+            )
+            Text(
+                "$${formatPrice(curve.endEquity, 0)}",
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = lineColor,
+            )
         }
     }
 }

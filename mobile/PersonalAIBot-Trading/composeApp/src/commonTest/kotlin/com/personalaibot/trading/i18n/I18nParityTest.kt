@@ -28,6 +28,10 @@ class I18nParityTest {
                 s.journalWinRate,
                 s.journalProfitFactor,
                 s.journalMaxDd,
+                s.journalEquityCurveTitle,
+                s.journalCopyLedger,
+                s.journalShareLedger,
+                s.journalCopied,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
             )
