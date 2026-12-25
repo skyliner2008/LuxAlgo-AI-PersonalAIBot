@@ -1544,34 +1544,56 @@ private fun QuickTradeTicketDialog(
                         )
                         closeablePositions.forEach { pos ->
                             val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${pos.side.uppercase()} · ${ChartPositionOverlayHelper.formatPnlSummary(pos)}",
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = pnlColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(VelaColors.BearPillBg)
-                                        .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                                        .clickable { onClosePosition(pos.id) }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                            val be = remember(pos) { BreakEvenHelper.analyzePosition(pos) }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = strings.chartClosePosBtn,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = VelaColors.BearBright,
+                                        text = "${pos.side.uppercase()} · ${ChartPositionOverlayHelper.formatPnlSummary(pos)}",
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pnlColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(VelaColors.BearPillBg)
+                                            .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                            .clickable { onClosePosition(pos.id) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = strings.chartClosePosBtn,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VelaColors.BearBright,
+                                        )
+                                    }
+                                }
+                                if (be != null) {
+                                    val beColor = if (be.isAboveBreakEven) VelaColors.BullBright else VelaColors.WarnAmber
+                                    val beTag = when (state.lang) {
+                                        AppLang.TH -> "คุ้มทุน"
+                                        AppLang.EN -> "BE"
+                                        AppLang.ZH -> "保本"
+                                        AppLang.VI -> "Hòa"
+                                        AppLang.ID -> "BE"
+                                    }
+                                    val riskPart = if (be.stopRiskUsd != null) " · SL -$${formatPrice(be.stopRiskUsd, 0)}" else ""
+                                    Text(
+                                        text = "$beTag ${formatPrice(be.breakEvenPrice, be.decimals)} · Fee $${formatPrice(be.estRoundTripFeeUsd, 2)}$riskPart",
+                                        fontSize = 9.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = beColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1748,6 +1770,23 @@ private fun QuickTradeTicketDialog(
                         ) {
                             Text(lbl, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = VelaColors.BearBright)
                         }
+                    }
+                    val beBuf = remember { BreakEvenHelper.minBreakEvenBufferPct() }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(VelaColors.BullPillBg)
+                            .border(0.7.dp, VelaColors.BullBright.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .clickable { slPct = formatPrice(beBuf, 2).replace(",", "") }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "BE",
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.BullBright,
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     listOf(1.5 to "1:1.5", 2.0 to "1:2", 3.0 to "1:3").forEach { (rr, lbl) ->
