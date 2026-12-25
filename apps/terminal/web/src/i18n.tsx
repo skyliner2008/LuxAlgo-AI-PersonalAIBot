@@ -690,6 +690,10 @@ export const TRANSLATIONS = {
     // Price Alerts Modal & Chart Overlay
     "alert.toolbarLabel": "Alerts",
     "alert.toolbarTooltip": "Persistent price alerts & horizontal chart alert lines",
+    "alert.chart.clearTrig": "Clear",
+    "alert.chart.clearedToast": "Cleared triggered chart alert(s)",
+    "alert.chart.clearErr": "Failed to clear triggered alerts",
+    "alert.chart.nearestPrefix": "Next",
     "alert.title": "Persistent Price Alerts",
     "alert.subtitle": "Saved in SQLite, evaluated on every live tick, and drawn directly on the Vela chart.",
     "alert.activeBadge": "active",
@@ -1496,6 +1500,10 @@ export const TRANSLATIONS = {
     // Price Alerts Modal & Chart Overlay
     "alert.toolbarLabel": "แจ้งเตือน",
     "alert.toolbarTooltip": "จัดการแจ้งเตือนราคาแบบถาวรและเส้นแจ้งเตือนบนกราฟ Vela",
+    "alert.chart.clearTrig": "ล้าง",
+    "alert.chart.clearedToast": "ล้างแจ้งเตือนที่ยิงแล้วของสัญลักษณ์นี้",
+    "alert.chart.clearErr": "ล้างแจ้งเตือนไม่สำเร็จ",
+    "alert.chart.nearestPrefix": "ใกล้สุด",
     "alert.title": "แจ้งเตือนราคาแบบถาวร",
     "alert.subtitle": "บันทึกลง SQLite ตรวจสอบทุก tick สด และวาดเส้นประแจ้งเตือนบนกราฟ Vela อัตโนมัติ",
     "alert.activeBadge": "ทำงานอยู่",

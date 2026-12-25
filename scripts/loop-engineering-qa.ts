@@ -141,6 +141,11 @@ import {
   formatFilteredTradesCsv,
 } from "../apps/terminal/web/src/journalTags.js";
 import {
+  computeDistanceToPricePct,
+  formatDistancePct,
+  summarizeChartAlerts,
+} from "../apps/terminal/web/src/chartAlertsHelper.js";
+import {
   MAX_CUSTOM_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_BYTES,
   deleteCustomPineScript,
@@ -2537,6 +2542,33 @@ async function main() {
       throw new Error(`Unexpected TagPerfUX result: ${JSON.stringify({ rows, csv })}`);
     }
     return `tags=${rows.length} smc=${smc.winRatePct}%/PF=${smc.profitFactor} fvgInf=ok fx5dp=ok csvGuard=ok`;
+  });
+
+  await check("ChartAlertsUX", "Chart Symbol Alert Grouping, Nearest Distance % & Triggered", async () => {
+    const sample = [
+      { id: "a1", symbol: "FX:EURUSD", condition: "above", targetPrice: 1.111, active: true, triggered: false },
+      { id: "a2", symbol: "EURUSD", condition: "below", targetPrice: 1.0945, active: true, triggered: false },
+      { id: "a3", symbol: "EURUSD", condition: "above", targetPrice: 1.12, active: false, triggered: true },
+      { id: "a4", symbol: "EURUSD", condition: "below", targetPrice: 1.05, active: false, triggered: false },
+      { id: "a5", symbol: "BTCUSDT", condition: "above", targetPrice: 99000, active: true, triggered: false },
+    ];
+    const sum = summarizeChartAlerts(sample, "FX:EURUSD", 1.1);
+    if (
+      sum.total !== 4 ||
+      sum.active !== 2 ||
+      sum.triggered !== 1 ||
+      sum.paused !== 1 ||
+      sum.nearestCondition !== "below" ||
+      sum.nearestDistancePct === null ||
+      Math.abs(sum.nearestDistancePct - (-0.5)) > 1e-4 ||
+      computeDistanceToPricePct(0, 1.1) !== null ||
+      computeDistanceToPricePct(1.1, Number.NaN) !== null ||
+      formatDistancePct(-0.5) !== "-0.50%" ||
+      formatDistancePct(12.34) !== "+12.3%"
+    ) {
+      throw new Error(`Unexpected ChartAlertsUX result: ${JSON.stringify(sum)}`);
+    }
+    return `eur=${sum.total}(${sum.active}A/${sum.triggered}T/${sum.paused}P) nearest=${sum.nearestCondition}(${formatDistancePct(sum.nearestDistancePct)})`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

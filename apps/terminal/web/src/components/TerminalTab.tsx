@@ -28,6 +28,7 @@ import {
 import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
+import { formatDistancePct, summarizeChartAlerts } from "../chartAlertsHelper";
 import { useI18n } from "../i18n";
 import {
   HTF_TIMEFRAMES,
@@ -576,7 +577,33 @@ export function TerminalTab({
   );
   const activePositions = state.execution.positions;
   const openOrders = state.execution.openOrders;
-  const activeAlertsCount = (state.alerts ?? []).filter((a) => a.active && !a.triggered).length;
+  const chartAlerts = useMemo(
+    () => summarizeChartAlerts(state.alerts ?? [], activeSymbol, livePrice),
+    [state.alerts, activeSymbol, livePrice],
+  );
+  const [clearingSymAlerts, setClearingSymAlerts] = useState(false);
+
+  const handleClearChartTriggered = async () => {
+    if (chartAlerts.triggeredAlerts.length === 0 || clearingSymAlerts) return;
+    setClearingSymAlerts(true);
+    let okCount = 0;
+    let errCount = 0;
+    for (const al of chartAlerts.triggeredAlerts) {
+      try {
+        await api.deleteAlert(al.id);
+        okCount += 1;
+      } catch {
+        errCount += 1;
+      }
+    }
+    setClearingSymAlerts(false);
+    if (errCount > 0) {
+      onToast("err", `${t("alert.chart.clearErr")} (${okCount}/${chartAlerts.triggeredAlerts.length})`);
+    } else {
+      onToast("ok", `${t("alert.chart.clearedToast")} (${okCount})`);
+    }
+    await onRefresh();
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
@@ -615,19 +642,38 @@ export function TerminalTab({
             </button>
             <button
               onClick={onOpenAlerts}
-              title={t("alert.toolbarTooltip")}
+              title={`${t("alert.toolbarTooltip")} (${activeSymbol}: ${chartAlerts.active} active, ${chartAlerts.triggered} triggered${chartAlerts.nearestDistancePct !== null ? ` · ${t("alert.chart.nearestPrefix")} ${formatDistancePct(chartAlerts.nearestDistancePct)}` : ""})`}
               className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium transition ${
-                activeAlertsCount > 0
-                  ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40"
-                  : "text-slate-300 hover:bg-slate-800"
+                chartAlerts.triggered > 0
+                  ? "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/40"
+                  : chartAlerts.active > 0
+                    ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40"
+                    : "text-slate-300 hover:bg-slate-800"
               }`}
             >
               <Bell className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden xl:inline">{t("alert.toolbarLabel")}</span>
-              {activeAlertsCount > 0 && (
-                <span className="font-mono text-[10px] font-semibold">{activeAlertsCount}</span>
+              {chartAlerts.active > 0 && (
+                <span className="font-mono text-[10px] font-semibold">{chartAlerts.active}</span>
+              )}
+              {chartAlerts.nearestDistancePct !== null && (
+                <span className="hidden font-mono text-[10px] opacity-85 xl:inline">
+                  {chartAlerts.nearestCondition === "below" ? "▼" : "▲"}
+                  {formatDistancePct(chartAlerts.nearestDistancePct)}
+                </span>
               )}
             </button>
+            {chartAlerts.triggered > 0 && (
+              <button
+                type="button"
+                disabled={clearingSymAlerts}
+                onClick={() => void handleClearChartTriggered()}
+                title={t("alert.chart.clearedToast")}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300 ring-1 ring-rose-500/40 hover:bg-rose-500/25 disabled:opacity-50"
+              >
+                {t("alert.chart.clearTrig")} ({chartAlerts.triggered})
+              </button>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-3 text-xs">
