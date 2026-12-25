@@ -26,6 +26,7 @@ import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
+import { evaluateBrokerGraduation } from "../apps/terminal/web/src/brokerGraduation.js";
 import {
   countAlertsByStatus,
   filterAndSortAlerts,
@@ -2228,6 +2229,80 @@ async function main() {
       throw new Error(`Unexpected OrderPreviewUX result: ${JSON.stringify({ fxBuy, sellOver, noBracket })}`);
     }
     return `fx5dp=${fxBuy.tpPrice}/${fxBuy.slPrice} rtFee=$${fxBuy.estRoundTripFeeUsd.toFixed(2)} netTP=$${fxBuy.netRewardUsd.toFixed(0)} netSL=$${fxBuy.netRiskUsd.toFixed(0)} tier=${fxBuy.rrTier} warns=ok`;
+  });
+
+  await check("GraduationUX", "Broker Graduation Readiness Score, Tiers & Safety Gate", async () => {
+    const ready = evaluateBrokerGraduation({
+      closedTrades: 28,
+      wins: 17,
+      profitFactor: 1.82,
+      profitFactorIsInfinite: false,
+      edgeScore: 64.2,
+      dailyLossPctUsed: 12,
+      maxLossPctUsed: 24,
+      breached: null,
+      killSwitchOn: false,
+      pausedEndpointsCount: 0,
+      maxDailyLoss: 2000,
+      maxPositionNotional: 10000,
+    });
+    const blocked = evaluateBrokerGraduation({
+      closedTrades: 40,
+      wins: 28,
+      profitFactor: 2.5,
+      profitFactorIsInfinite: false,
+      edgeScore: 78,
+      dailyLossPctUsed: 10,
+      maxLossPctUsed: 15,
+      breached: null,
+      killSwitchOn: true,
+      pausedEndpointsCount: 0,
+      maxDailyLoss: 2000,
+      maxPositionNotional: 10000,
+    });
+    const fresh = evaluateBrokerGraduation({
+      closedTrades: Number.NaN,
+      wins: 0,
+      profitFactor: null,
+      profitFactorIsInfinite: false,
+      edgeScore: null,
+      dailyLossPctUsed: 0,
+      maxLossPctUsed: 0,
+      breached: null,
+      killSwitchOn: false,
+      pausedEndpointsCount: 0,
+      unlimitedPositionSize: true,
+      noDailyLossLimit: true,
+    });
+    const breach = evaluateBrokerGraduation({
+      closedTrades: 25,
+      wins: 15,
+      profitFactor: 1.4,
+      profitFactorIsInfinite: false,
+      edgeScore: 55,
+      dailyLossPctUsed: 95,
+      maxLossPctUsed: 40,
+      breached: "daily-loss",
+      killSwitchOn: false,
+      pausedEndpointsCount: 1,
+      maxDailyLoss: 2000,
+    });
+    if (
+      ready.score !== 100 ||
+      ready.tier !== "ready" ||
+      ready.passedCount !== 6 ||
+      ready.criticalBlocked ||
+      blocked.tier !== "blocked" ||
+      !blocked.criticalBlocked ||
+      fresh.tier !== "building" ||
+      fresh.score !== 35 ||
+      fresh.criticalBlocked ||
+      breach.tier !== "blocked" ||
+      !breach.criticalBlocked
+    ) {
+      throw new Error(`Unexpected GraduationUX result: ${JSON.stringify({ ready, blocked, fresh, breach })}`);
+    }
+    return `ready=${ready.score}%(${ready.passedCount}/6) killBlock=ok breachBlock=ok fresh=${fresh.score}%(${fresh.tier})`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

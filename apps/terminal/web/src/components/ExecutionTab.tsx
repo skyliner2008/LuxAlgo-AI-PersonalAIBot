@@ -26,6 +26,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
+import { evaluateBrokerGraduation } from "../brokerGraduation";
 import {
   countPositionsBySide,
   filterAndSortPositions,
@@ -178,6 +179,41 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const activeVenueId: ExecutionVenueId = state.execution.activeVenueId ?? "simulator";
   const venues: ExecutionVenueView[] = state.execution.venues ?? [];
   const watchAccounts = state.execution.watchAccounts ?? [];
+  const graduation = useMemo(
+    () =>
+      evaluateBrokerGraduation({
+        closedTrades: state.journal.metrics.closedTrades,
+        wins: state.journal.metrics.wins,
+        profitFactor: state.journal.metrics.profitFactor,
+        profitFactorIsInfinite: state.journal.metrics.profitFactorIsInfinite,
+        edgeScore: state.journal.edgeScore.score,
+        dailyLossPctUsed: state.risk.hud.dailyLossPctUsed,
+        maxLossPctUsed: state.risk.hud.maxLossPctUsed,
+        breached: state.risk.hud.breached,
+        killSwitchOn: killOn,
+        pausedEndpointsCount: state.execution.status.pausedEndpoints.length,
+        maxDailyLoss: g.maxDailyLoss,
+        noDailyLossLimit: g.noDailyLossLimit,
+        maxPositionNotional: g.maxPositionSize?.notional,
+        unlimitedPositionSize: g.unlimitedPositionSize,
+      }),
+    [
+      state.journal.metrics.closedTrades,
+      state.journal.metrics.wins,
+      state.journal.metrics.profitFactor,
+      state.journal.metrics.profitFactorIsInfinite,
+      state.journal.edgeScore.score,
+      state.risk.hud.dailyLossPctUsed,
+      state.risk.hud.maxLossPctUsed,
+      state.risk.hud.breached,
+      killOn,
+      state.execution.status.pausedEndpoints.length,
+      g.maxDailyLoss,
+      g.noDailyLossLimit,
+      g.maxPositionSize?.notional,
+      g.unlimitedPositionSize,
+    ],
+  );
   const liveAckRequired =
     configVenue === "alpaca" && venueKey.trim().length > 0 && !venueKey.trim().startsWith("PK");
   const expectedAck =
@@ -892,6 +928,98 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
             <span className="rounded bg-slate-800 px-2.5 py-1 font-mono text-[10px] text-slate-300">
               AES-256-GCM Local Vault
             </span>
+          </div>
+
+          <div className="mb-3 rounded-lg border border-slate-800/90 bg-[#090c13] p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-100">{t("exec.grad.title")}</span>
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                      graduation.tier === "ready"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : graduation.tier === "progressing"
+                          ? "bg-cyan-500/20 text-cyan-300"
+                          : graduation.tier === "blocked"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {t(`exec.grad.tier.${graduation.tier}`)}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">{t("exec.grad.subtitle")}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <div className="text-right font-mono">
+                  <div className="text-sm font-bold text-slate-100">{graduation.score}%</div>
+                  <div className="whitespace-nowrap text-[10px] text-slate-400">
+                    {graduation.passedCount}/{graduation.totalCount} {t("exec.grad.checksPassed")}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  graduation.tier === "ready"
+                    ? "bg-emerald-400"
+                    : graduation.tier === "progressing"
+                      ? "bg-cyan-400"
+                      : graduation.tier === "blocked"
+                        ? "bg-rose-400"
+                        : "bg-amber-400"
+                }`}
+                style={{ width: `${graduation.score}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {graduation.checks.map((chk) => (
+                <div
+                  key={chk.id}
+                  className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] ${
+                    chk.status === "pass"
+                      ? "border-emerald-500/30 bg-emerald-950/15"
+                      : chk.status === "warn"
+                        ? "border-amber-500/30 bg-amber-950/15"
+                        : "border-rose-500/30 bg-rose-950/15"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {chk.status === "pass" ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : chk.status === "warn" ? (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    ) : (
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    )}
+                    <span className="truncate text-slate-200">{t(`exec.grad.check.${chk.id}`)}</span>
+                    {chk.critical && (
+                      <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">
+                        {t("exec.grad.criticalTag")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="shrink-0 text-right font-mono">
+                    <div
+                      className={`text-[11px] font-semibold ${
+                        chk.status === "pass"
+                          ? "text-emerald-300"
+                          : chk.status === "warn"
+                            ? "text-amber-300"
+                            : "text-rose-300"
+                      }`}
+                    >
+                      {chk.valueText}
+                    </div>
+                    <div className="text-[9px] text-slate-500">
+                      {t("exec.grad.targetPrefix")} {chk.targetText}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
