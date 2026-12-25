@@ -219,6 +219,21 @@ data class RiskHudSnapshot(
 )
 
 @Serializable
+data class ClosedTradeRecord(
+    val id: String,
+    val symbol: String,
+    val side: String, // "long" or "short"
+    val quantity: Double,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val netPnlUsd: Double,
+    val returnPct: Double,
+    val closeReason: String = "MANUAL", // "TP HIT", "SL HIT", "MANUAL"
+    val feesUsd: Double = 0.0,
+    val closedAtMs: Long = 0L,
+)
+
+@Serializable
 data class JournalSnapshot(
     val totalTrades: Int = 0,
     val closedTrades: Int = 0,
@@ -227,6 +242,9 @@ data class JournalSnapshot(
     val winRate: Double? = null,
     val profitFactor: Double? = null,
     val edgeScore: Double? = null,
+    val maxDrawdownUsd: Double = 0.0,
+    val maxDrawdownPct: Double = 0.0,
+    val recentClosedTrades: List<ClosedTradeRecord> = emptyList(),
 )
 
 @Serializable

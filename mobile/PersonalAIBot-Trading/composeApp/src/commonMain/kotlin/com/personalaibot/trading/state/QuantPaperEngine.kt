@@ -1,6 +1,7 @@
 package com.personalaibot.trading.state
 
 import com.personalaibot.trading.indicators.IndicatorMath
+import com.personalaibot.trading.model.ClosedTradeRecord
 import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.PositionItem
@@ -73,6 +74,7 @@ object QuantPaperEngine {
     const val MAX_EXPOSURE_MULTIPLIER = 2.0
     const val MIN_NOTIONAL_USD = 50.0
     const val MAX_NOTIONAL_USD = 25_000.0
+    const val MAX_CLOSED_LEDGER_SIZE = 50
 
     fun computeRiskHud(
         equity: Double,
@@ -326,11 +328,17 @@ object QuantPaperEngine {
         val unreal = updated.sumOf { it.unrealizedPnl }
         val eq = portfolio.cash + unreal
         val hwm = maxOf(portfolio.highWaterMark, eq)
+        val curDdUsd = (hwm - eq).coerceAtLeast(0.0)
+        val curDdPct = if (hwm > 0.0) (curDdUsd / hwm) * 100.0 else 0.0
         val nextState = portfolio.copy(
             positions = updated,
             unrealizedPnl = unreal,
             equity = eq,
             highWaterMark = hwm,
+            journal = portfolio.journal.copy(
+                maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
+                maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
+            ),
             riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
         )
         return MarkToMarketOutcome(nextState, triggered)
@@ -345,14 +353,18 @@ object QuantPaperEngine {
     fun closePaperPosition(
         portfolio: PaperPortfolioState,
         posId: String,
+        closeReason: String = "MANUAL",
+        closedAtMs: Long = 0L,
     ): ClosePositionOutcome {
         val pos = portfolio.positions.find { it.id == posId }
             ?: return ClosePositionOutcome(closed = false, state = portfolio)
 
-        val entryFee = (pos.quantity * pos.averageEntryPrice) * TAKER_FEE_RATE
+        val entryNotional = pos.quantity * pos.averageEntryPrice
+        val entryFee = entryNotional * TAKER_FEE_RATE
         val exitFee = (pos.quantity * pos.currentPrice) * TAKER_FEE_RATE
         val cashDelta = pos.unrealizedPnl - exitFee
         val roundTripNetPnl = pos.unrealizedPnl - entryFee - exitFee
+        val returnPct = if (entryNotional > 0.0) (roundTripNetPnl / entryNotional) * 100.0 else 0.0
 
         var nextWins = portfolio.realizedWins
         var nextLosses = portfolio.realizedLosses
@@ -379,6 +391,23 @@ object QuantPaperEngine {
         val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
         val nextEquity = nextCash + nextUnreal
         val nextHwm = maxOf(portfolio.highWaterMark, nextEquity)
+        val curDdUsd = (nextHwm - nextEquity).coerceAtLeast(0.0)
+        val curDdPct = if (nextHwm > 0.0) (curDdUsd / nextHwm) * 100.0 else 0.0
+
+        val record = ClosedTradeRecord(
+            id = "${pos.id}-$closedTotal",
+            symbol = pos.symbol,
+            side = pos.side,
+            quantity = pos.quantity,
+            entryPrice = pos.averageEntryPrice,
+            exitPrice = pos.currentPrice,
+            netPnlUsd = roundTripNetPnl,
+            returnPct = returnPct,
+            closeReason = closeReason,
+            feesUsd = entryFee + exitFee,
+            closedAtMs = closedAtMs,
+        )
+        val nextLedger = (listOf(record) + portfolio.journal.recentClosedTrades).take(MAX_CLOSED_LEDGER_SIZE)
 
         val nextState = portfolio.copy(
             cash = nextCash,
@@ -398,6 +427,9 @@ object QuantPaperEngine {
                 winRate = winRate,
                 profitFactor = pf,
                 edgeScore = edge,
+                maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
+                maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
+                recentClosedTrades = nextLedger,
             ),
         )
         return ClosePositionOutcome(

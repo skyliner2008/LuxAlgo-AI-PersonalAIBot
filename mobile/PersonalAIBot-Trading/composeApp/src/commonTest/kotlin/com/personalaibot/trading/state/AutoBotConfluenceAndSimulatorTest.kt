@@ -274,4 +274,44 @@ class AutoBotConfluenceAndSimulatorTest {
         assertTrue(portfolio.journal.edgeScore!! in 75.0..90.0, "Edge Score should reflect strong 2W/1L 2:1 R:R: ${portfolio.journal.edgeScore}")
         assertNear(portfolio.equity - 100_000.0, portfolio.journal.netPnl, msg = "Cumulative Journal netPnl must reconcile identically with equity delta")
     }
+
+    @Test
+    fun closedTradeLedgerCapsAt50NewestFirstAndPreservesPeakToTroughMaxDrawdown() {
+        var portfolio = PaperPortfolioState()
+        for (idx in 1..55) {
+            val isLoss = idx <= 2 // Force initial drawdown before 53 wins recover equity
+            val op = QuantPaperEngine.submitPaperOrder(
+                portfolio = portfolio,
+                killSwitchOn = false,
+                displaySymbol = "BTC-USD",
+                action = "buy",
+                price = 50_000.0,
+                notionalUsd = 10_000.0,
+                tpPct = 2.0,
+                slPct = 1.0,
+                positionId = "led-$idx",
+            )
+            assertTrue(op.accepted)
+            val exitPx = if (isLoss) 49_000.0 else 50_500.0
+            val mtm = QuantPaperEngine.markToMarket(op.state, mapOf("BTC-USD" to exitPx))
+            val reason = if (isLoss) "SL HIT" else "MANUAL"
+            portfolio = QuantPaperEngine.closePaperPosition(
+                portfolio = mtm.state,
+                posId = "led-$idx",
+                closeReason = reason,
+                closedAtMs = 1_766_500_000_000L + idx * 60_000L,
+            ).state
+        }
+
+        val ledger = portfolio.journal.recentClosedTrades
+        assertEquals(55, portfolio.journal.closedTrades, "Total closed count must still track all 55 trades")
+        assertEquals(50, ledger.size, "Persisted closed ledger must cap at 50 most recent records")
+        assertEquals("led-55-55", ledger.first().id, "Newest trade must appear first")
+        assertEquals("led-6-6", ledger.last().id, "Oldest 5 trades must be evicted")
+        assertEquals("MANUAL", ledger.first().closeReason)
+        assertEquals(1_766_500_000_000L + 55 * 60_000L, ledger.first().closedAtMs, "Timestamp must persist")
+        assertTrue(ledger.first().netPnlUsd > 0.0 && ledger.first().returnPct > 0.0 && ledger.first().feesUsd > 0.0)
+        assertTrue(portfolio.journal.maxDrawdownUsd > 400.0, "Max drawdown must record the 2 initial -$200 losses + fees even after full recovery: ${portfolio.journal.maxDrawdownUsd}")
+        assertTrue(portfolio.journal.maxDrawdownPct > 0.4, "Max drawdown % must be preserved: ${portfolio.journal.maxDrawdownPct}")
+    }
 }

@@ -1004,7 +1004,12 @@ class TradingStore {
 
     fun closePosition(posId: String, closeReason: String = "MANUAL") {
         val cur = _state.value
-        val outcome = QuantPaperEngine.closePaperPosition(currentPaperPortfolioState(cur), posId)
+        val outcome = QuantPaperEngine.closePaperPosition(
+            portfolio = currentPaperPortfolioState(cur),
+            posId = posId,
+            closeReason = closeReason,
+            closedAtMs = currentTimeMillis(),
+        )
         if (!outcome.closed || outcome.closedPosition == null) return
         val pos = outcome.closedPosition
         val pnl = outcome.realizedNetPnlUsd

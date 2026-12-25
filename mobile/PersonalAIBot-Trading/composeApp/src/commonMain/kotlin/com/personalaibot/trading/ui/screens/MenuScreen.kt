@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -500,7 +501,7 @@ fun MenuScreen(
     }
 
     if (showJournalDialog) {
-        JournalRiskDialog(state = state, onDismiss = { showJournalDialog = false })
+        JournalRiskDialog(state = state, strings = strings, onDismiss = { showJournalDialog = false })
     }
 }
 
@@ -1315,25 +1316,192 @@ private fun PortfolioSnapshotDialog(
 }
 
 @Composable
-private fun JournalRiskDialog(state: TradingUiState, onDismiss: () -> Unit) {
+private fun JournalRiskDialog(state: TradingUiState, strings: Strings, onDismiss: () -> Unit) {
+    val j = state.journal
+    val winRateText = j.winRate?.let { "${formatPrice(it * 100.0, 1)}%" } ?: "—"
+    val pfText = j.profitFactor?.let { formatPrice(it, 2) } ?: "—"
+    val edgeText = j.edgeScore?.let { formatPrice(it, 1) } ?: "—"
+    val netColor = if (j.netPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = VelaColors.SurfaceCard,
-            modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Journal Edge Score & Risk Gate", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Journal Edge Score & Risk Gate",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = VelaColors.TextSecondary,
+                        modifier = Modifier.clickable(onClick = onDismiss),
+                    )
                 }
-                Text("Rule: ${state.riskHud.ruleName}", fontSize = 13.sp, color = VelaColors.AccentCyan)
-                Text("Daily Loss Headroom: $${formatPrice(state.riskHud.dailyHeadroom, 2)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
-                Text("Trailing Max DD Headroom: $${formatPrice(state.riskHud.maxHeadroom, 2)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                Text("Rule: ${state.riskHud.ruleName}", fontSize = 12.sp, color = VelaColors.AccentCyan)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(10.dp),
+                    ) {
+                        Text("Edge Score", fontSize = 10.sp, color = VelaColors.TextMuted)
+                        Text(edgeText, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = VelaColors.WarnAmber)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(10.dp),
+                    ) {
+                        Text(strings.journalWinRate, fontSize = 10.sp, color = VelaColors.TextMuted)
+                        Text(winRateText, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = VelaColors.TextPrimary)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(10.dp),
+                    ) {
+                        Text(strings.journalProfitFactor, fontSize = 10.sp, color = VelaColors.TextMuted)
+                        Text(pfText, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = VelaColors.AccentCyan)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(10.dp),
+                    ) {
+                        Text(strings.journalMaxDd, fontSize = 10.sp, color = VelaColors.TextMuted)
+                        Text(
+                            "-$${formatPrice(j.maxDrawdownUsd, 0)} (${formatPrice(j.maxDrawdownPct, 2)}%)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.BearBright,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    "Daily DD: $${formatPrice(state.riskHud.dailyHeadroom, 0)} · Max DD: $${formatPrice(state.riskHud.maxHeadroom, 0)}",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextSecondary,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Closed: ${j.closedTrades} / ${j.totalTrades}", fontSize = 12.sp, color = VelaColors.TextPrimary)
+                    Text(
+                        formatSignedMoney(j.netPnl),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = netColor,
+                    )
+                }
                 HorizontalDivider(color = VelaColors.BorderSubtle)
-                Text("Closed Trades: ${state.journal.closedTrades} / Total: ${state.journal.totalTrades}", fontSize = 13.sp, color = VelaColors.TextPrimary)
-                Text("Net Realized P&L: ${formatSignedMoney(state.journal.netPnl)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = VelaColors.BullBright)
-                Text("Edge Score: ${state.journal.edgeScore?.let { formatPrice(it, 1) } ?: "Unlocks at 3 closed trades"}", fontSize = 13.sp, color = VelaColors.WarnAmber)
+                Text(
+                    "${strings.journalHistoryTitle} (${j.recentClosedTrades.size})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                )
+                if (j.recentClosedTrades.isEmpty()) {
+                    Text(
+                        strings.journalEmptyHistory,
+                        fontSize = 11.5.sp,
+                        color = VelaColors.TextMuted,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    j.recentClosedTrades.forEach { tr ->
+                        val isLong = !tr.side.equals("short", ignoreCase = true)
+                        val sideColor = if (isLong) VelaColors.BullBright else VelaColors.BearBright
+                        val pnlColor = if (tr.netPnlUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                        val reasonColor = when {
+                            tr.closeReason.contains("TP", ignoreCase = true) -> VelaColors.BullBright
+                            tr.closeReason.contains("SL", ignoreCase = true) -> VelaColors.BearBright
+                            else -> VelaColors.TextSecondary
+                        }
+                        val pctSign = if (tr.returnPct >= 0.0) "+" else ""
+                        val pxDec = if (tr.exitPrice >= 50.0) 2 else if (tr.exitPrice >= 5.0) 3 else 5
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.6.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (isLong) "LONG" else "SHORT",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = sideColor,
+                                    )
+                                    Text(
+                                        tr.symbol,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = VelaColors.TextPrimary,
+                                    )
+                                    Text(
+                                        tr.closeReason,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = reasonColor,
+                                    )
+                                }
+                                Text(
+                                    "${formatSignedMoney(tr.netPnlUsd)} ($pctSign${formatPrice(tr.returnPct, 2)}%)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = pnlColor,
+                                )
+                            }
+                            Text(
+                                "${formatPrice(tr.entryPrice, pxDec)} → ${formatPrice(tr.exitPrice, pxDec)}  ·  Fee $${formatPrice(tr.feesUsd, 2)}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextMuted,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
