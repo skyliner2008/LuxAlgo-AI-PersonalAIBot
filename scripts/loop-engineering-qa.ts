@@ -216,19 +216,35 @@ async function main() {
   });
 
   await check("PineTS", "Run Built-in Strategy (ema-rsi-momentum)", async () => {
-    const d = await postJson<{ ok?: boolean; result?: { plots?: unknown[]; barsCount?: number } }>("/api/pine/run", {
+    const d = await postJson<{
+      ok?: boolean;
+      result?: { plots?: unknown[]; barsEvaluated?: number; timeframe?: string; durationMs?: number };
+    }>("/api/pine/run", {
       strategyId: "ema-rsi-momentum",
       symbol: "BTCUSDT",
       timeframe: "15m",
     });
     if (!d.ok || !d.result) throw new Error("Pine run returned ok=false");
-    return `plots=${d.result.plots?.length ?? 0} bars=${d.result.barsCount ?? 0}`;
+    const r = d.result;
+    if (typeof r.barsEvaluated !== "number" || r.barsEvaluated <= 0) {
+      throw new Error(`Expected barsEvaluated > 0, got ${String(r.barsEvaluated)}`);
+    }
+    return `plots=${r.plots?.length ?? 0} bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} ms=${Math.round(r.durationMs ?? 0)}`;
   });
 
   await check("PineTS", "Run 4,934-line SMC V15.6 Strategy (OANDA:XAUUSD 15m)", async () => {
     const d = await postJson<{
       ok?: boolean;
-      result?: { plots?: unknown[]; boxes?: unknown[]; lines?: unknown[]; labels?: unknown[]; tables?: unknown[]; barsCount?: number };
+      result?: {
+        plots?: unknown[];
+        boxes?: unknown[];
+        lines?: unknown[];
+        labels?: unknown[];
+        tables?: unknown[];
+        barsEvaluated?: number;
+        timeframe?: string;
+        durationMs?: number;
+      };
     }>(
       "/api/pine/run",
       { strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m" },
@@ -236,7 +252,10 @@ async function main() {
     );
     if (!d.ok || !d.result) throw new Error("SMC V15.6 run failed");
     const r = d.result;
-    return `bars=${r.barsCount ?? 0} plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0}`;
+    if (typeof r.barsEvaluated !== "number" || r.barsEvaluated <= 0) {
+      throw new Error(`Expected SMC barsEvaluated > 0, got ${String(r.barsEvaluated)}`);
+    }
+    return `bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0} tables=${r.tables?.length ?? 0}`;
   });
 
   await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
@@ -320,12 +339,20 @@ async function main() {
   });
 
   await check("EdgeStats", "Run Preset Query (gap-fill on SPY)", async () => {
-    const d = await postJson<{ ok?: boolean; result?: { n?: number; rate?: number | null } }>("/api/intel/edge/preset", {
+    const d = await postJson<{
+      ok?: boolean;
+      result?: { n?: number; successes?: number; estimate?: number; ci95?: [number, number] };
+    }>("/api/intel/edge/preset", {
       presetId: "gap-fill",
       symbol: "SPY",
     });
-    if (!d.ok) throw new Error("edge preset failed");
-    return `n=${d.result?.n ?? 0} rate=${d.result?.rate ?? "n/a"}`;
+    if (!d.ok || !d.result) throw new Error("edge preset failed");
+    const { n, successes, estimate } = d.result;
+    if (typeof n !== "number" || n <= 0) throw new Error(`Expected n > 0, got ${String(n)}`);
+    if (typeof estimate !== "number" || !Number.isFinite(estimate) || estimate < 0 || estimate > 1) {
+      throw new Error(`Expected finite estimate in [0,1], got ${String(estimate)}`);
+    }
+    return `n=${n} successes=${successes ?? "?"} estimate=${(estimate * 100).toFixed(1)}%`;
   });
 
   // 5. Loop Engineering System Diagnostics
@@ -362,14 +389,30 @@ async function main() {
   });
 
   await check("Risk", "Prop-Firm Monte Carlo Simulation (200 paths)", async () => {
-    const mc = await postJson<{ ok?: boolean; result?: { passRate?: number; blownRate?: number }; summary?: { passRate?: number } }>("/api/risk/simulate", {
+    const mc = await postJson<{
+      ok?: boolean;
+      result?: {
+        perAttempt?: { passProbability?: number };
+        funded?: { blownProbability?: number };
+        ev?: { evTotal?: number };
+      };
+    }>("/api/risk/simulate", {
       paths: 200,
       winRate: 0.55,
       avgWinR: 1.8,
       avgLossR: 1.0,
     });
-    if (!mc.ok) throw new Error("Monte Carlo returned ok=false");
-    return `passRate=${mc.result?.passRate ?? mc.summary?.passRate ?? "ok"}`;
+    if (!mc.ok || !mc.result) throw new Error("Monte Carlo returned ok=false");
+    const passProb = mc.result.perAttempt?.passProbability;
+    const blownProb = mc.result.funded?.blownProbability;
+    const evTotal = mc.result.ev?.evTotal;
+    if (typeof passProb !== "number" || !Number.isFinite(passProb) || passProb < 0 || passProb > 1) {
+      throw new Error(`Expected finite perAttempt.passProbability in [0,1], got ${String(passProb)}`);
+    }
+    if (typeof blownProb !== "number" || !Number.isFinite(blownProb) || blownProb < 0 || blownProb > 1) {
+      throw new Error(`Expected finite funded.blownProbability in [0,1], got ${String(blownProb)}`);
+    }
+    return `passProb=${(passProb * 100).toFixed(1)}% blownProb=${(blownProb * 100).toFixed(1)}% ev=$${Math.round(evTotal ?? 0)}`;
   });
 
   // 7b. Unified MCP JSON-RPC Endpoint
