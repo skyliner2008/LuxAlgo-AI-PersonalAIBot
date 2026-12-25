@@ -26,6 +26,7 @@ import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
 import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
+import { filterAndRankPaletteItems, resolveGlobalHotkey } from "../apps/terminal/web/src/commandPalette.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1109,6 +1110,56 @@ async function main() {
   }
 
   // 11. Workspace Backup Export
+  await check("UX", "Command Palette Ranking & Safe Hotkey Gating", async () => {
+    const toggleInput = resolveGlobalHotkey({ key: "k", ctrlKey: true, target: { tagName: "INPUT" } });
+    const toggleMeta = resolveGlobalHotkey({ key: "K", metaKey: true, target: { tagName: "TEXTAREA" } });
+    if (toggleInput?.kind !== "toggle_palette" || toggleMeta?.kind !== "toggle_palette") {
+      throw new Error(`Expected Ctrl/Cmd+K to toggle palette even in inputs, got ${JSON.stringify({ toggleInput, toggleMeta })}`);
+    }
+    const blockedCases = [
+      resolveGlobalHotkey({ key: "1", target: { tagName: "INPUT" } }),
+      resolveGlobalHotkey({ key: "d", target: { tagName: "TEXTAREA" } }),
+      resolveGlobalHotkey({ key: "a", target: { tagName: "SELECT" } }),
+      resolveGlobalHotkey({ key: "2", target: { isContentEditable: true } }),
+      resolveGlobalHotkey({ key: "3" }, { paletteOpen: true }),
+      resolveGlobalHotkey({ key: "4" }, { modalBlocking: true }),
+      resolveGlobalHotkey({ key: "d", ctrlKey: true }),
+      resolveGlobalHotkey({ key: "a", shiftKey: true }),
+    ];
+    if (blockedCases.some((c) => c !== null)) {
+      throw new Error(`Expected all guarded hotkeys to return null, got ${JSON.stringify(blockedCases)}`);
+    }
+    const tf1 = resolveGlobalHotkey({ key: "1" });
+    const tf6 = resolveGlobalHotkey({ key: "6" });
+    const diag = resolveGlobalHotkey({ key: "d" });
+    const alerts = resolveGlobalHotkey({ key: "a" });
+    if (tf1?.kind !== "timeframe" || tf1.timeframe !== "1m" || tf6?.kind !== "timeframe" || tf6.timeframe !== "1d" || diag?.kind !== "open_diagnostics" || alerts?.kind !== "open_alerts") {
+      throw new Error(`Unexpected hotkey resolution: ${JSON.stringify({ tf1, tf6, diag, alerts })}`);
+    }
+    const ranked = filterAndRankPaletteItems(
+      [
+        { id: "s1", kind: "symbol", title: "OANDA:XAUUSD", subtitle: "Gold Spot · TV", keywords: "gold tv xau" },
+        { id: "s2", kind: "symbol", title: "XAUUSD", subtitle: "Gold Shorthand · SIM", keywords: "gold" },
+        { id: "a1", kind: "action", title: "Open Alerts", subtitle: "Alerts panel", keywords: "bell" },
+      ],
+      "XAUUSD",
+    );
+    if (ranked[0]?.id !== "s2" || ranked[1]?.id !== "s1" || ranked.length !== 2) {
+      throw new Error(`Unexpected exact ranking result: ${JSON.stringify(ranked.map((r) => r.id))}`);
+    }
+    const multiTok = filterAndRankPaletteItems(
+      [
+        { id: "s1", kind: "symbol", title: "OANDA:XAUUSD", subtitle: "Gold Spot · TV", keywords: "gold tv xau" },
+        { id: "s2", kind: "symbol", title: "BTCUSDT", subtitle: "Bitcoin · Crypto", keywords: "crypto" },
+      ],
+      "tv xau",
+    );
+    if (multiTok.length !== 1 || multiTok[0]?.id !== "s1") {
+      throw new Error(`Unexpected multi-token filter result: ${JSON.stringify(multiTok)}`);
+    }
+    return "ctrlCmdK=ok guardedCases=8/8 hotkeys=1-6/D/A ranking=exactFirst multiToken=ok";
+  });
+
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
     const d = await getJson<{ ok?: boolean; backup?: { version?: string } }>("/api/system/backup");
     const raw = JSON.stringify(d);

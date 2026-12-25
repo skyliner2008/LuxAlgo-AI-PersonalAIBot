@@ -1,10 +1,11 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Award,
   BookOpen,
   Bot,
   CandlestickChart,
+  Command,
   Globe,
   Radar,
   Search,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { AutonomyMode, FeedMode, PriceTick, TerminalWsEvent, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "./api";
+import { resolveGlobalHotkey, type PaletteCommandItem } from "./commandPalette";
 import { AiCommandDrawer } from "./components/AiCommandDrawer";
 import { TerminalTab } from "./components/TerminalTab";
 import { summarizeEngineHealth } from "./diagnostics";
@@ -25,6 +27,9 @@ import type { GlobalAppState, SystemDiagnosticsView, WorkspaceTab } from "./type
 
 const AlertsPanelModal = lazy(() =>
   import("./components/AlertsPanelModal").then((m) => ({ default: m.AlertsPanelModal })),
+);
+const CommandPaletteModal = lazy(() =>
+  import("./components/CommandPaletteModal").then((m) => ({ default: m.CommandPaletteModal })),
 );
 const AgentsTab = lazy(() => import("./components/AgentsTab").then((m) => ({ default: m.AgentsTab })));
 const ExecutionTab = lazy(() => import("./components/ExecutionTab").then((m) => ({ default: m.ExecutionTab })));
@@ -52,6 +57,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
@@ -202,7 +208,7 @@ export function App() {
     };
   }, [scheduleRefresh, pushToast]);
 
-  const handleSelectMarket = async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
+  const handleSelectMarket = useCallback(async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
     const seq = ++selectionSeqRef.current;
     try {
       const res = await api.selectMarket(next);
@@ -231,7 +237,119 @@ export function App() {
       if (seq !== selectionSeqRef.current) return;
       pushToast("err", e instanceof Error ? e.message : String(e));
     }
-  };
+  }, [pushToast]);
+
+  // Global keyboard shortcuts (Ctrl+K / Cmd+K palette, 1-6 timeframes, D diagnostics, A alerts)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const action = resolveGlobalHotkey(
+        {
+          key: ev.key,
+          ctrlKey: ev.ctrlKey,
+          metaKey: ev.metaKey,
+          altKey: ev.altKey,
+          shiftKey: ev.shiftKey,
+          target: ev.target as { tagName?: string; isContentEditable?: boolean } | null,
+        },
+        {
+          paletteOpen,
+          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen,
+        },
+      );
+      if (!action) return;
+      if (action.kind === "toggle_palette") {
+        ev.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (action.kind === "timeframe") {
+        ev.preventDefault();
+        void handleSelectMarket({ timeframe: action.timeframe });
+      } else if (action.kind === "open_diagnostics") {
+        ev.preventDefault();
+        setDiagnosticsOpen(true);
+        void refreshDiagnostics();
+      } else if (action.kind === "open_alerts") {
+        ev.preventDefault();
+        setAlertsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [alertsOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, refreshDiagnostics, tvSearchOpen]);
+
+  const paletteItems = useMemo<PaletteCommandItem[]>(() => {
+    const symbols = state?.market.symbols ?? [];
+    const activeAlerts = (state?.alerts ?? []).filter((a) => a.active && !a.triggered).length;
+    const tfs: Array<{ tf: Timeframe; key: string }> = [
+      { tf: "1m", key: "1" },
+      { tf: "5m", key: "2" },
+      { tf: "15m", key: "3" },
+      { tf: "1h", key: "4" },
+      { tf: "4h", key: "5" },
+      { tf: "1d", key: "6" },
+    ];
+    return [
+      { id: "act:alerts", kind: "action", title: t("cmd.actAlerts"), subtitle: t("alert.subtitle"), shortcut: "A", ...(activeAlerts > 0 ? { badge: String(activeAlerts) } : {}), keywords: "alert price bell notification" },
+      { id: "act:diag", kind: "action", title: t("cmd.actDiagnostics"), subtitle: t("diag.subtitle"), shortcut: "D", keywords: "health diagnostics status 9 engines" },
+      { id: "act:tv-search", kind: "action", title: t("cmd.actTvSearch"), subtitle: t("tv.modalSub"), keywords: "tradingview search symbol stock forex gold set" },
+      { id: "act:ai", kind: "action", title: t("cmd.actAiDrawer"), subtitle: t("ai.subtitle"), keywords: "gemini live ai chat copilot" },
+      { id: "act:lang", kind: "action", title: t("cmd.actToggleLang"), subtitle: lang === "th" ? "English" : "ภาษาไทย", keywords: "language english thai" },
+      { id: "tab:terminal", kind: "tab", title: t("nav.terminal"), subtitle: t("cmd.tabTerminalSub"), keywords: "chart pine order vela" },
+      { id: "tab:intelligence", kind: "tab", title: t("nav.intelligence"), subtitle: t("cmd.tabIntelSub"), keywords: "whale edge stats trackers" },
+      { id: "tab:risk", kind: "tab", title: t("nav.risk"), subtitle: t("cmd.tabRiskSub"), keywords: "monte carlo prop drawdown" },
+      { id: "tab:execution", kind: "tab", title: t("nav.execution"), subtitle: t("cmd.tabExecSub"), keywords: "broker oco orders positions" },
+      { id: "tab:journal", kind: "tab", title: t("nav.journal"), subtitle: t("cmd.tabJournalSub"), keywords: "csv trades edge score" },
+      { id: "tab:agents", kind: "tab", title: t("nav.agents"), subtitle: t("cmd.tabAgentsSub"), keywords: "agents gemini pulse memory" },
+      ...tfs.map(({ tf, key }) => ({
+        id: `tf:${tf}`,
+        kind: "timeframe" as const,
+        title: `${t("cmd.switchTf")} ${tf}`,
+        subtitle: state?.market.activeSymbol ?? "",
+        shortcut: key,
+        keywords: `timeframe chart ${tf}`,
+      })),
+      ...symbols.map((s) => ({
+        id: `sym:${s.feedMode}:${s.symbol}`,
+        kind: "symbol" as const,
+        title: s.symbol,
+        subtitle: `${s.name} · ${s.exchange}`,
+        badge: s.feedMode === "crypto-live" ? "CRYPTO" : s.feedMode === "tradingview" ? "TV" : "SIM",
+        keywords: `${s.symbol} ${s.name} ${s.exchange} ${s.assetClass}`,
+      })),
+    ];
+  }, [lang, state?.alerts, state?.market.activeSymbol, state?.market.symbols, t]);
+
+  const executePaletteItem = useCallback(
+    (id: string) => {
+      if (id === "act:alerts") {
+        setAlertsOpen(true);
+      } else if (id === "act:diag") {
+        setDiagnosticsOpen(true);
+        void refreshDiagnostics();
+      } else if (id === "act:tv-search") {
+        setTvSearchOpen(true);
+      } else if (id === "act:ai") {
+        setAiDrawerOpen((v) => !v);
+      } else if (id === "act:lang") {
+        const next = lang === "th" ? "en" : "th";
+        setLang(next);
+        pushToast("ok", next === "th" ? "เปลี่ยนภาษาเป็นภาษาไทยแล้ว" : "Language switched to English");
+      } else if (id.startsWith("tab:")) {
+        setActiveTab(id.slice(4) as WorkspaceTab);
+      } else if (id.startsWith("tf:")) {
+        void handleSelectMarket({ timeframe: id.slice(3) as Timeframe });
+      } else if (id.startsWith("sym:")) {
+        const rest = id.slice(4);
+        const sep = rest.indexOf(":");
+        if (sep > 0) {
+          const feedMode = rest.slice(0, sep) as FeedMode;
+          const symbol = rest.slice(sep + 1);
+          setActiveTab("terminal");
+          void handleSelectMarket({ feedMode, symbol });
+        }
+      }
+    },
+    [handleSelectMarket, lang, pushToast, refreshDiagnostics, setLang],
+  );
 
   if (bootError && !state) {
     return (
@@ -401,6 +519,16 @@ export function App() {
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700/90 bg-[#0e131f] text-sky-400 transition hover:border-sky-500/60 hover:bg-sky-950/40"
             >
               <Search className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              title={t("cmd.tooltip")}
+              aria-label={t("cmd.title")}
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-700/90 bg-[#0e131f] px-1.5 font-mono text-[10px] text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
+            >
+              <Command className="h-3 w-3 shrink-0" />
+              <span className="hidden 2xl:inline">Ctrl+K</span>
             </button>
           </div>
 
@@ -657,6 +785,18 @@ export function App() {
               setActiveTab("terminal");
               void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Global Command Palette (Ctrl+K / Cmd+K) */}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            items={paletteItems}
+            onExecute={executePaletteItem}
+            onOpenGlobalSearch={() => setTvSearchOpen(true)}
+            onClose={() => setPaletteOpen(false)}
           />
         </Suspense>
       )}
