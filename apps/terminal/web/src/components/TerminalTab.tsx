@@ -389,13 +389,13 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
       {/* Left Main Area: Vela Chart + Bottom Positions Strip */}
       <div className="flex min-w-0 flex-1 flex-col border-r border-slate-800/80">
         {/* Chart Toolbar */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0c1018] px-3 py-1.5">
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-between gap-2 overflow-hidden border-b border-slate-800/80 bg-[#0c1018] px-3 py-1.5">
+          <div className="flex min-w-0 items-center gap-1">
             {TIMEFRAMES.map((tf) => (
               <button
                 key={tf}
                 onClick={() => void onSelectTimeframe(tf)}
-                className={`rounded px-2 py-0.5 font-mono text-xs transition ${
+                className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-xs transition ${
                   state.market.activeTimeframe === tf
                     ? "bg-emerald-500/20 font-semibold text-emerald-300 ring-1 ring-emerald-500/40"
                     : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
@@ -405,26 +405,26 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
               </button>
             ))}
 
-            <div className="mx-1 h-4 w-px bg-slate-800" />
+            <div className="mx-1 h-4 w-px shrink-0 bg-slate-800" />
             <button
               onClick={() => setShowIndicatorPicker((v) => !v)}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-0.5 text-xs font-medium transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 py-0.5 text-xs font-medium transition ${
                 showIndicatorPicker || activeNativeIndicators.length > 0
                   ? "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40"
                   : "text-slate-300 hover:bg-slate-800"
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {lang === "th" ? "อินดิเคเตอร์" : "Indicators"} ({activeNativeIndicators.length})
               </span>
             </button>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex shrink-0 items-center gap-3 text-xs">
             {state.pine.lastResult && (
-              <span className="hidden items-center gap-1.5 font-mono text-[11px] text-slate-400 lg:flex">
-                <Code2 className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-slate-400 xl:flex">
+                <Code2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                 {state.pine.lastResult.strategyId}
                 <span className="text-slate-600">|</span>
                 <span className={(pineStats?.netProfit ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
@@ -440,7 +440,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
                   : "bg-slate-800 text-slate-400"
               }`}
             >
-              <Radio className="h-3 w-3" />
+              <Radio className="h-3 w-3 shrink-0" />
               {state.pine.liveScannerEnabled ? t("term.scannerOn") : t("term.scannerOff")}
             </button>
           </div>

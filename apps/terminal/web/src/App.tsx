@@ -564,7 +564,7 @@ export function App() {
 
       {/* Main Body: Left Navigation Rail + Active Workspace View */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <nav className="flex w-16 shrink-0 flex-col items-center gap-1 border-r border-slate-800/80 bg-[#0b0e15] py-2.5">
+        <nav className="flex w-[72px] shrink-0 flex-col items-center gap-1 border-r border-slate-800/80 bg-[#0b0e15] py-2.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -572,14 +572,14 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex w-14 flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition ${
+                className={`relative flex w-[64px] flex-col items-center gap-1 rounded-lg px-1 py-2 text-[10px] font-medium transition ${
                   active
                     ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                     : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
                 }`}
               >
                 <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
+                <span className="text-center leading-tight">{item.label}</span>
                 {item.badge !== undefined && (
                   <span className="absolute right-1 top-1 rounded bg-slate-800 px-1 font-mono text-[8px] text-slate-300">
                     {item.badge}

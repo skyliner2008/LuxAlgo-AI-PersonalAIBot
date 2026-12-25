@@ -288,13 +288,13 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Central AI Brain Settings */}
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-emerald-400" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <KeyRound className="h-4 w-4 shrink-0 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-100">{t("ag.routerTitle")}</h3>
               </div>
               <span
-                className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] ${
                   studio.settings.hasGeminiKey
                     ? "bg-emerald-500/15 text-emerald-300"
                     : "bg-amber-500/15 text-amber-300"
@@ -650,27 +650,27 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   <option value="60">60s</option>
                 </select>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-1.5 xl:flex-row">
                 <button
                   onClick={() => void handleTogglePulse()}
-                  className={`flex-1 rounded px-2.5 py-1.5 text-xs font-semibold transition ${
+                  className={`flex-1 whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-semibold transition ${
                     liveStatus?.realtimePulse.enabled
                       ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
                       : "bg-slate-800 text-slate-200 hover:bg-slate-700"
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    <Activity className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                    <Activity className="h-3.5 w-3.5 shrink-0" />
                     {liveStatus?.realtimePulse.enabled ? t("ag.pulseOn") : t("ag.pulseOff")}
                   </span>
                 </button>
                 <button
                   disabled={pulsingNow}
                   onClick={() => void handlePulseNow()}
-                  className="rounded bg-cyan-500/20 px-2.5 py-1.5 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-50"
+                  className="shrink-0 whitespace-nowrap rounded bg-cyan-500/20 px-2.5 py-1.5 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-50"
                 >
-                  <span className="inline-flex items-center gap-1">
-                    <Zap className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                    <Zap className="h-3.5 w-3.5 shrink-0" />
                     {pulsingNow ? "..." : t("ag.pulseNow")}
                   </span>
                 </button>

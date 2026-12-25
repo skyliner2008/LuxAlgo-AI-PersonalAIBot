@@ -104,12 +104,12 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Edge Score v2 Card */}
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Award className="h-4 w-4 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-slate-100">{t("jrn.edgeScore")} v{edge.version}</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Award className="h-4 w-4 shrink-0 text-emerald-400" />
+                <h3 className="truncate whitespace-nowrap text-sm font-semibold text-slate-100">{t("jrn.edgeScore")} v{edge.version}</h3>
               </div>
-              <span className="font-mono text-[10px] text-slate-400">@luxalgo/journal-core</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[9.5px] text-slate-400">@luxalgo/journal-core</span>
             </div>
 
             <div className="mt-3 flex items-baseline gap-3">

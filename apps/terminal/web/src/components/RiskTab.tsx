@@ -71,20 +71,20 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         {/* Live RuleState Gauges */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-100">{t("risk.liveGateTitle")}</h3>
               </div>
-              <span className="font-mono text-[10px] text-cyan-300">@luxalgo/prop-firm-sim-core</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[9.5px] text-cyan-300">@luxalgo/prop-firm-sim-core</span>
             </div>
             <p className="mt-1 text-xs text-slate-400">{hud.ruleName}</p>
 
             <div className="mt-4 space-y-3 font-mono text-xs tabular-nums">
               <div>
-                <div className="mb-1 flex justify-between">
-                  <span className="text-slate-400">{t("risk.dailyFloor")} ${hud.dailyFloor.toLocaleString()}</span>
-                  <span className="text-emerald-400">
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                  <span className="whitespace-nowrap text-slate-400">{t("risk.dailyFloor")} ${hud.dailyFloor.toLocaleString()}</span>
+                  <span className="whitespace-nowrap text-emerald-400">
                     {t("risk.headroom")} ${hud.dailyHeadroom.toLocaleString()} ({hud.dailyLossPctUsed}% {t("risk.used")})
                   </span>
                 </div>
@@ -97,9 +97,9 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
               </div>
 
               <div>
-                <div className="mb-1 flex justify-between">
-                  <span className="text-slate-400">{t("risk.maxFloor")} ${hud.maxFloor.toLocaleString()}</span>
-                  <span className="text-cyan-400">
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                  <span className="whitespace-nowrap text-slate-400">{t("risk.maxFloor")} ${hud.maxFloor.toLocaleString()}</span>
+                  <span className="whitespace-nowrap text-cyan-400">
                     {t("risk.headroom")} ${hud.maxHeadroom.toLocaleString()} ({hud.maxLossPctUsed}% {t("risk.used")})
                   </span>
                 </div>
@@ -115,14 +115,14 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
 
           {/* Configure Hard Gate Rules */}
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sliders className="h-4 w-4 text-amber-400" />
+                <Sliders className="h-4 w-4 shrink-0 text-amber-400" />
                 <h3 className="text-sm font-semibold text-slate-100">{t("risk.paramsTitle")}</h3>
               </div>
               <button
                 onClick={() => void handleSaveRules()}
-                className="rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30"
+                className="shrink-0 whitespace-nowrap rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30"
               >
                 {t("risk.applyLiveGate")}
               </button>

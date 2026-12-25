@@ -310,12 +310,12 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Active Execution Venue Card */}
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-100">
                 {activeVenueId === "simulator" ? t("exec.simTitle") : `${t("exec.activeBroker")} ${activeVenueId}`}
               </h3>
               <span
-                className={`rounded px-2 py-0.5 font-mono text-[10px] uppercase ${
+                className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] uppercase ${
                   state.execution.activeEnvironment === "live"
                     ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
                     : "bg-emerald-500/15 text-emerald-300"
@@ -414,11 +414,11 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
 
           {/* Guardrails Editor */}
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-100">{t("exec.guardrailsTitle")}</h3>
               <button
                 onClick={() => void handleSaveGuardrails()}
-                className="rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30"
+                className="shrink-0 whitespace-nowrap rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30"
               >
                 {t("exec.saveRails")}
               </button>
