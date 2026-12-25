@@ -1495,6 +1495,8 @@ private fun QuantAutoBotView(
                 RiskGuardrailsDialog(
                     current = state.riskGuardrails.copy(killSwitchArmed = state.killSwitchOn),
                     strings = strings,
+                    lang = state.lang,
+                    equityUsd = state.equity,
                     onSave = { cfg ->
                         showRiskSheet = false
                         onSaveRiskGuardrails(cfg)
@@ -2858,14 +2860,39 @@ private fun RiskGuardrailsCard(
 private fun RiskGuardrailsDialog(
     current: RiskGuardrailsConfig,
     strings: Strings,
+    lang: AppLang,
+    equityUsd: Double,
     onSave: (RiskGuardrailsConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
+    fun issueText(issue: GuardrailIssue, rangeLabel: String): String = when (issue) {
+        GuardrailIssue.EMPTY_OR_NAN -> t5("กรุณากรอกตัวเลขที่ถูกต้อง", "Enter a valid number", "请输入有效数字", "Nhập số hợp lệ", "Masukkan angka valid")
+        GuardrailIssue.OUT_OF_RANGE -> "${t5("ต้องอยู่ในช่วง", "Allowed range:", "允许范围:", "Phạm vi:", "Rentang:")} $rangeLabel"
+        GuardrailIssue.HIGH_DAILY_LOSS_WARN -> t5("คำเตือน: ขาดทุนรายวัน > 6% ของพอร์ต", "Warning: daily loss exceeds 6% of equity", "警告：单日亏损超过净值 6%", "Cảnh báo: lỗ ngày > 6% vốn", "Peringatan: batas rugi harian > 6% ekuitas")
+        GuardrailIssue.HIGH_RISK_PCT_WARN -> t5("คำเตือน: ความเสี่ยงต่อไม้ > 2%", "Warning: risk/trade exceeds 2%", "警告：单笔风险超过 2%", "Cảnh báo: rủi ro/lệnh > 2%", "Peringatan: risiko/trade > 2%")
+    }
+
     var dailyText by remember { mutableStateOf(formatPrice(current.maxDailyLossUsd, 0).replace(",", "")) }
     var maxPosText by remember { mutableStateOf(formatPrice(current.maxPositionNotionalUsd, 0).replace(",", "")) }
     var riskPctText by remember { mutableStateOf(formatPrice(current.riskPerTradePct, 2).replace(",", "")) }
     var killArmed by remember { mutableStateOf(current.killSwitchArmed) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val validation = remember(dailyText, maxPosText, riskPctText, killArmed, equityUsd) {
+        RiskGuardrailPresetsHelper.validateDraft(dailyText, maxPosText, riskPctText, killArmed, equityUsd)
+    }
+    val dirty = remember(current, dailyText, maxPosText, riskPctText, killArmed) {
+        RiskGuardrailPresetsHelper.isDirty(current, dailyText, maxPosText, riskPctText, killArmed)
+    }
+    val activePresetId = remember(dailyText, maxPosText, riskPctText) {
+        RiskGuardrailPresetsHelper.matchingPresetId(dailyText, maxPosText, riskPctText)
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -2873,55 +2900,147 @@ private fun RiskGuardrailsDialog(
             color = VelaColors.SurfaceCard,
             modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(strings.botRiskTitle, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(strings.botRiskTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (dirty) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(VelaColors.WarnAmber.copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    t5("ยังไม่บันทึก", "Unsaved", "未保存", "Chưa lưu", "Belum disimpan"),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.WarnAmber,
+                                )
+                            }
+                        }
+                    }
                     Icon(Icons.Rounded.Close, contentDescription = strings.alertsCancel, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                // Quick Risk Profile Presets
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RiskGuardrailPresetsHelper.PRESETS.forEach { preset ->
+                        val active = activePresetId == preset.id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
+                                .border(0.7.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    dailyText = formatPrice(preset.maxDailyLossUsd, 0).replace(",", "")
+                                    maxPosText = formatPrice(preset.maxPositionNotionalUsd, 0).replace(",", "")
+                                    riskPctText = formatPrice(preset.riskPerTradePct, 2).replace(",", "")
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = RiskGuardrailPresetsHelper.presetLabel(preset, lang),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = dailyText,
-                    onValueChange = { dailyText = it; errorMsg = null },
+                    onValueChange = { dailyText = it },
                     label = { Text(strings.botRiskDailyLoss, fontSize = 11.sp) },
+                    isError = validation.dailyError != null,
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = VelaColors.AccentCyan,
                         unfocusedBorderColor = VelaColors.BorderSubtle,
+                        errorBorderColor = VelaColors.BearBright,
                         focusedTextColor = VelaColors.TextPrimary,
                         unfocusedTextColor = VelaColors.TextPrimary,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                validation.dailyError?.let { Text(issueText(it, "$100–$50K"), fontSize = 10.sp, color = VelaColors.BearBright) }
                 OutlinedTextField(
                     value = maxPosText,
-                    onValueChange = { maxPosText = it; errorMsg = null },
+                    onValueChange = { maxPosText = it },
                     label = { Text(strings.botRiskMaxPos, fontSize = 11.sp) },
+                    isError = validation.maxPosError != null,
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = VelaColors.AccentCyan,
                         unfocusedBorderColor = VelaColors.BorderSubtle,
+                        errorBorderColor = VelaColors.BearBright,
                         focusedTextColor = VelaColors.TextPrimary,
                         unfocusedTextColor = VelaColors.TextPrimary,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    RiskGuardrailPresetsHelper.QUICK_NOTIONALS.forEach { amt ->
+                        val label = "$${(amt / 1_000.0).toInt()}K"
+                        val active = maxPosText.trim().replace(",", "").toDoubleOrNull() == amt
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceElevated)
+                                .border(0.6.dp, if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle, RoundedCornerShape(6.dp))
+                                .clickable { maxPosText = amt.toInt().toString() }
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = if (active) VelaColors.AccentCyan else VelaColors.TextMuted)
+                        }
+                    }
+                }
+                validation.maxPosError?.let { Text(issueText(it, "$500–$100K"), fontSize = 10.sp, color = VelaColors.BearBright) }
                 OutlinedTextField(
                     value = riskPctText,
-                    onValueChange = { riskPctText = it; errorMsg = null },
+                    onValueChange = { riskPctText = it },
                     label = { Text(strings.botRiskPerTrade, fontSize = 11.sp) },
+                    isError = validation.riskPctError != null,
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = VelaColors.AccentCyan,
                         unfocusedBorderColor = VelaColors.BorderSubtle,
+                        errorBorderColor = VelaColors.BearBright,
                         focusedTextColor = VelaColors.TextPrimary,
                         unfocusedTextColor = VelaColors.TextPrimary,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                errorMsg?.let { Text(it, fontSize = 11.sp, color = VelaColors.BearBright) }
+                validation.riskPctError?.let { Text(issueText(it, "0.1%–5.0%"), fontSize = 10.sp, color = VelaColors.BearBright) }
+                validation.warning?.let { warn ->
+                    Text(
+                        text = issueText(warn, ""),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VelaColors.WarnAmber,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.WarnAmber.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2934,30 +3053,37 @@ private fun RiskGuardrailsDialog(
                         colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VelaColors.BearBright),
                     )
                 }
-                Button(
-                    onClick = {
-                        val daily = dailyText.trim().replace(",", "").toDoubleOrNull()
-                        val maxPos = maxPosText.trim().replace(",", "").toDoubleOrNull()
-                        val riskPct = riskPctText.trim().replace(",", "").toDoubleOrNull()
-                        if (daily == null || daily <= 0.0 || maxPos == null || maxPos <= 0.0 || riskPct == null || riskPct <= 0.0) {
-                            errorMsg = strings.botRiskInvalid
-                        } else {
-                            val clean = QuantPaperEngine.sanitizeGuardrails(
-                                RiskGuardrailsConfig(
-                                    maxDailyLossUsd = daily,
-                                    maxPositionNotionalUsd = maxPos,
-                                    riskPerTradePct = riskPct,
-                                    killSwitchArmed = killArmed,
-                                ),
-                            )
-                            onSave(clean)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (dirty) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.8.dp, VelaColors.BorderStrong, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    dailyText = formatPrice(current.maxDailyLossUsd, 0).replace(",", "")
+                                    maxPosText = formatPrice(current.maxPositionNotionalUsd, 0).replace(",", "")
+                                    riskPctText = formatPrice(current.riskPerTradePct, 2).replace(",", "")
+                                    killArmed = current.killSwitchArmed
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(t5("รีเซ็ต", "Reset", "重置", "Đặt lại", "Reset"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextSecondary)
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(strings.alertsSaveBtn, fontWeight = FontWeight.Bold, color = Color(0xFF0A0D12))
+                    }
+                    Button(
+                        enabled = validation.isValid,
+                        onClick = {
+                            val clean = validation.parsed?.let { QuantPaperEngine.sanitizeGuardrails(it) } ?: return@Button
+                            onSave(clean)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, disabledContainerColor = VelaColors.SurfaceElevated),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(strings.alertsSaveBtn, fontWeight = FontWeight.Bold, color = if (validation.isValid) Color(0xFF0A0D12) else VelaColors.TextMuted)
+                    }
                 }
             }
         }
