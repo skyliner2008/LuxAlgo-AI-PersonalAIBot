@@ -281,6 +281,7 @@ fun QuantAiScreen(
                         onToggleAutoRead = onToggleAutoRead,
                         onOpenRecentChat = onOpenQuantChat,
                         onClearChat = onClearChat,
+                        onOpenTpmSheet = { showTpmSheet = true },
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -300,6 +301,7 @@ fun QuantAiScreen(
                         onTogglePinMessage = onTogglePinMessage,
                         onTranscriptCopied = onTranscriptCopied,
                         onStartVoiceLive = onStartVoiceLive,
+                        onOpenTpmSheet = { showTpmSheet = true },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -504,9 +506,9 @@ private fun QuantChatHubView(
     onToggleAutoRead: () -> Unit,
     onOpenRecentChat: () -> Unit,
     onClearChat: () -> Unit,
+    onOpenTpmSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val tpm = state.liveSession.tpm
     val sym = state.activeDisplaySymbol
     val tf = state.activeTimeframe
     val aiName = state.aiPersona.agentName.ifBlank { "PersonalAIBot" }
@@ -538,11 +540,10 @@ private fun QuantChatHubView(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = "${if (state.liveSession.hasApiKey) "Auto Free-Tier" else "Local Quant"}  ·  ${tpm.usedTpm / 1000}K/${tpm.limitTpm / 1000}K TPM",
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            color = VelaColors.AccentCyan.copy(alpha = 0.88f),
+        QuantBudgetMeterStrip(
+            state = state,
+            onClick = onOpenTpmSheet,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(10.dp))
         PersonaVoiceQuickBar(
@@ -771,6 +772,116 @@ private fun QuantChatHubView(
 }
 
 @Composable
+private fun QuantBudgetMeterStrip(
+    state: TradingUiState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val budget = remember(
+        state.liveSession.tpm,
+        state.memoryStats,
+        state.coreIdentity,
+        state.archivalFactsPreview,
+        state.chatMessages,
+    ) {
+        QuantBudgetHelper.evaluate(
+            tpm = state.liveSession.tpm,
+            memoryStats = state.memoryStats,
+            coreIdentity = state.coreIdentity,
+            archivalFacts = state.archivalFactsPreview,
+            chatMessages = state.chatMessages,
+        )
+    }
+    val tierColor = when (budget.tier) {
+        QuantBudgetTier.OK -> VelaColors.BullBright
+        QuantBudgetTier.BUSY -> VelaColors.WarnAmber
+        QuantBudgetTier.NEAR_CAP -> VelaColors.BearBright
+    }
+    val modeLabel = if (state.liveSession.hasApiKey) "Auto Free-Tier" else "Local Quant"
+    val usedFrac = (budget.usedPct / 100.0).toFloat().coerceIn(0f, 1f)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, tierColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(tierColor),
+                )
+                Text(
+                    text = "$modeLabel · ${QuantBudgetHelper.formatCompactCount(budget.usedTpm)}/${QuantBudgetHelper.formatCompactCount(budget.limitTpm)} TPM",
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = QuantBudgetHelper.contextLabel(budget.memoryChars, state.lang),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextMuted,
+                    maxLines = 1,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(tierColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "${QuantBudgetHelper.tierLabel(budget.tier, state.lang)} · ${QuantBudgetHelper.headroomLabel(budget.headroomPct, state.lang)}",
+                        fontSize = 8.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = tierColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(VelaColors.BorderSubtle),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(usedFrac.coerceAtLeast(if (budget.usedTpm > 0) 0.02f else 0f))
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(tierColor),
+            )
+        }
+    }
+}
+
+@Composable
 private fun PersonaVoiceQuickBar(
     state: TradingUiState,
     onOpenPersonaSettings: () -> Unit,
@@ -932,6 +1043,7 @@ private fun QuantActiveChatView(
     onTogglePinMessage: (String) -> Unit,
     onTranscriptCopied: () -> Unit,
     onStartVoiceLive: () -> Unit,
+    onOpenTpmSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -949,6 +1061,11 @@ private fun QuantActiveChatView(
             onOpenPersonaSettings = onOpenPersonaSettings,
             onToggleAutoRead = onToggleAutoRead,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        )
+        QuantBudgetMeterStrip(
+            state = state,
+            onClick = onOpenTpmSheet,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
         )
         if (state.chatMessages.isNotEmpty()) {
             Row(
