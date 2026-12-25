@@ -28,6 +28,13 @@ import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/share
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import { evaluateBrokerGraduation } from "../apps/terminal/web/src/brokerGraduation.js";
 import {
+  countWhaleByRight,
+  filterAndSortWhaleEvents,
+  formatMinNotionalLabel,
+  resolveOptionRight,
+  summarizeWhaleCallPut,
+} from "../apps/terminal/web/src/whaleFilter.js";
+import {
   countAlertsByStatus,
   filterAndSortAlerts,
   formatAlertPrice,
@@ -2303,6 +2310,32 @@ async function main() {
       throw new Error(`Unexpected GraduationUX result: ${JSON.stringify({ ready, blocked, fresh, breach })}`);
     }
     return `ready=${ready.score}%(${ready.passedCount}/6) killBlock=ok breachBlock=ok fresh=${fresh.score}%(${fresh.tier})`;
+  });
+
+  await check("WhaleUX", "Whale Flow Right Filter, OCC Fallback, C/P Ratio & Sort", async () => {
+    const events = [
+      { id: "e1", ts: 1, underlying: "NVDA", contract: "NVDA270101C00190000", kind: "sweep", side: "buy", premium: 600000, size: 400, score: { total: 72 } },
+      { id: "e2", ts: 2, underlying: "NVDA", contract: "NVDA270101P00180000", kind: "block", side: "buy", premium: 300000, size: 1200, right: "P", score: { total: 88 } },
+      { id: "e3", ts: 3, underlying: "NVDA", contract: "NVDA270115C00200000", kind: "sweep", side: "sell", premium: 40000, size: 100, right: "call", score: { total: 65 } },
+    ];
+    const counts = countWhaleByRight(events);
+    const cp = summarizeWhaleCallPut(events);
+    const callsOnly = filterAndSortWhaleEvents(events, { right: "call", minPremium: 100000, sort: "premium" });
+    const byScore = filterAndSortWhaleEvents(events, { right: "all", minPremium: 0, sort: "score" });
+    const bySize = filterAndSortWhaleEvents(events, { right: "all", minPremium: 0, sort: "size" });
+    const infCp = summarizeWhaleCallPut([events[0]]);
+    if (
+      resolveOptionRight(events[0]) !== "C" ||
+      counts.all !== 3 || counts.call !== 2 || counts.put !== 1 ||
+      cp.callPutRatio === null || Math.abs(cp.callPutRatio - 640000 / 300000) > 1e-6 ||
+      callsOnly.length !== 1 || callsOnly[0].id !== "e1" ||
+      byScore[0].id !== "e2" || bySize[0].id !== "e2" ||
+      !infCp.ratioInfinite || infCp.callPutRatio !== null ||
+      formatMinNotionalLabel(1000000) !== "$1M" || formatMinNotionalLabel(250000) !== "$250K"
+    ) {
+      throw new Error(`Unexpected WhaleUX result: ${JSON.stringify({ counts, cp, callsOnly, byScore, bySize, infCp })}`);
+    }
+    return `counts=3(2C/1P) cp=${cp.callPutRatio.toFixed(2)} min100K=${callsOnly.length}C topScore=e2 infOk=true`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

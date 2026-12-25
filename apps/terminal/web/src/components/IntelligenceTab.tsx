@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -28,6 +28,16 @@ import {
   type EdgeComparisonEntry,
 } from "../intelExport";
 import type { TradingViewQuoteView } from "../types";
+import {
+  MIN_NOTIONAL_PRESETS,
+  countWhaleByRight,
+  filterAndSortWhaleEvents,
+  formatMinNotionalLabel,
+  resolveOptionRight,
+  summarizeWhaleCallPut,
+  type WhaleRightFilter,
+  type WhaleSortMode,
+} from "../whaleFilter";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
 interface IntelligenceTabProps {
@@ -81,6 +91,9 @@ interface IntelSummaryData {
       side: string;
       premium: number;
       size: number;
+      right?: string;
+      strike?: number;
+      expiry?: string;
       reasons?: string[];
       score: { total: number; reasons?: string[] };
     }>;
@@ -177,6 +190,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
 
   // Whale controls
   const [whaleSym, setWhaleSym] = useState(activeSymbol.endsWith("USDT") ? "NVDA" : activeSymbol);
+  const [whaleRightFilter, setWhaleRightFilter] = useState<WhaleRightFilter>("all");
+  const [whaleMinPremium, setWhaleMinPremium] = useState<number>(0);
+  const [whaleSortMode, setWhaleSortMode] = useState<WhaleSortMode>("premium");
 
   // Trackers controls
   const [searchQ, setSearchQ] = useState("");
@@ -233,6 +249,19 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
     if (subTab !== "tv") return;
     void loadTvScreener(tvMarket, tvQuery);
   }, [subTab, tvMarket, tvQuery, loadTvScreener]);
+
+  const whaleEvents = data?.whale.topEvents ?? [];
+  const whaleCounts = useMemo(() => countWhaleByRight(whaleEvents), [whaleEvents]);
+  const whaleCpSummary = useMemo(() => summarizeWhaleCallPut(whaleEvents), [whaleEvents]);
+  const filteredWhaleEvents = useMemo(
+    () =>
+      filterAndSortWhaleEvents(whaleEvents, {
+        right: whaleRightFilter,
+        minPremium: whaleMinPremium,
+        sort: whaleSortMode,
+      }),
+    [whaleEvents, whaleRightFilter, whaleMinPremium, whaleSortMode],
+  );
 
   const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
     const r = raw as {
@@ -812,33 +841,151 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
             {/* Live Top Whale Tape + Strike x Expiry GEX Heatmap */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">
-                  {t("intel.topWhaleFlow")} ({data.whale.resolvedUnderlying})
-                </h3>
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t("intel.topWhaleFlow")} ({data.whale.resolvedUnderlying})
+                  </h3>
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-300">
+                    {t("intel.whale.cpRatio")}:{" "}
+                    <span className={whaleCpSummary.ratioInfinite || (whaleCpSummary.callPutRatio ?? 0) >= 1 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                      {whaleCpSummary.ratioInfinite
+                        ? "∞"
+                        : whaleCpSummary.callPutRatio !== null
+                          ? whaleCpSummary.callPutRatio.toFixed(2)
+                          : "—"}
+                    </span>
+                  </span>
+                </div>
+
+                {/* Call vs Put Notional Bar */}
+                {whaleCpSummary.totalPremium > 0 && (
+                  <div className="mb-3 space-y-1">
+                    <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
+                      <span className="text-emerald-400">
+                        C ${(whaleCpSummary.callPremium / 1e3).toFixed(0)}K ({whaleCpSummary.callSharePct.toFixed(0)}%)
+                      </span>
+                      <span className="text-rose-400">
+                        P ${(whaleCpSummary.putPremium / 1e3).toFixed(0)}K ({whaleCpSummary.putSharePct.toFixed(0)}%)
+                      </span>
+                    </div>
+                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div className="h-full bg-emerald-400" style={{ width: `${whaleCpSummary.callSharePct}%` }} />
+                      <div className="h-full bg-rose-400" style={{ width: `${whaleCpSummary.putSharePct}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {/* Right Filter, Min Notional & Sort Controls */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: "all", label: `${t("intel.whale.all")} (${whaleCounts.all})`, activeCls: "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40" },
+                        { id: "call", label: `${t("intel.whale.calls")} (${whaleCounts.call})`, activeCls: "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40" },
+                        { id: "put", label: `${t("intel.whale.puts")} (${whaleCounts.put})`, activeCls: "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40" },
+                      ] as const
+                    ).map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setWhaleRightFilter(pill.id)}
+                        className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+                          whaleRightFilter === pill.id ? pill.activeCls : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: "premium", label: t("intel.whale.sortPremium") },
+                        { id: "score", label: t("intel.whale.sortScore") },
+                        { id: "size", label: t("intel.whale.sortQty") },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setWhaleSortMode(s.id)}
+                        className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] transition ${
+                          whaleSortMode === s.id
+                            ? "bg-amber-500/20 font-semibold text-amber-300"
+                            : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mb-3 flex flex-wrap items-center gap-1">
+                  <span className="mr-1 text-[10px] text-slate-500">{t("intel.whale.minPrem")}:</span>
+                  {MIN_NOTIONAL_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setWhaleMinPremium(preset)}
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition ${
+                        whaleMinPremium === preset
+                          ? "bg-cyan-500/20 font-semibold text-cyan-300 ring-1 ring-cyan-500/40"
+                          : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {preset === 0 ? t("intel.whale.anyPrem") : formatMinNotionalLabel(preset)}
+                    </button>
+                  ))}
+                </div>
+
                 {data.health?.whale && !data.health.whale.ok && (
                   <div className="mb-2 rounded border border-amber-500/35 bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-200">
                     {t("intel.sourceDegraded")}: {data.health.whale.error ?? "whale-options"}
                   </div>
                 )}
                 <div className="space-y-2">
-                  {(data.whale.topEvents ?? []).length === 0 ? (
+                  {whaleEvents.length === 0 ? (
                     <div className="rounded border border-dashed border-slate-800 py-6 text-center text-xs text-slate-500">
                       {t("intel.emptyWhale")}
                     </div>
-                  ) : (data.whale.topEvents ?? []).map((ev) => {
+                  ) : filteredWhaleEvents.length === 0 ? (
+                    <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-400">
+                      <p>{t("intel.whale.emptyFiltered")}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWhaleRightFilter("all");
+                          setWhaleMinPremium(0);
+                        }}
+                        className="mt-2 rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-cyan-300 hover:bg-slate-700"
+                      >
+                        {t("intel.whale.reset")}
+                      </button>
+                    </div>
+                  ) : filteredWhaleEvents.map((ev) => {
                     const reasonTrail = (ev.reasons ?? ev.score?.reasons ?? []).slice(0, 2);
+                    const optRight = resolveOptionRight(ev);
                     return (
                       <div
                         key={ev.id}
                         className="flex items-center justify-between rounded border border-slate-800/80 bg-[#090c13] px-3 py-2 font-mono text-xs tabular-nums"
                       >
                         <div className="min-w-0 pr-3">
-                          <div className="flex items-center gap-2">
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                          <div className="flex items-center gap-1.5">
+                            {optRight !== "U" && (
+                              <span
+                                className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold ${
+                                  optRight === "C" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                                }`}
+                              >
+                                {optRight === "C" ? "CALL" : "PUT"}
+                              </span>
+                            )}
+                            <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
                               {ev.kind}
                             </span>
                             <span
-                              className={`text-[10px] font-bold uppercase ${
+                              className={`shrink-0 text-[10px] font-bold uppercase ${
                                 ev.side === "buy" ? "text-emerald-400" : ev.side === "sell" ? "text-rose-400" : "text-slate-400"
                               }`}
                             >
