@@ -29,6 +29,7 @@ import com.personalaibot.trading.state.TradingStore
 import com.personalaibot.trading.theme.PersonalAIBotTheme
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.ui.components.VelaFloatingBottomNav
+import com.personalaibot.trading.ui.screens.AlertsHelper
 import com.personalaibot.trading.ui.screens.AlertsScreen
 import com.personalaibot.trading.ui.screens.ChartScreen
 import com.personalaibot.trading.ui.screens.MenuScreen
@@ -116,6 +117,8 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             strings = strings,
                             onCreateAlert = store::addPriceAlert,
                             onToggleAlert = store::toggleAlert,
+                            onRearmAlert = store::rearmAlert,
+                            onEditAlert = store::updatePriceAlert,
                             onDeleteAlert = store::deleteAlert,
                             onTogglePulseLoop = { enabled -> store.triggerLivePulseNow(toggleLoop = enabled) },
                             onOpenSettings = {
@@ -162,7 +165,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                 VelaFloatingBottomNav(
                     activeTab = state.activeTab,
                     strings = strings,
-                    alertBadgeCount = state.alerts.count { it.active } + state.liveInsights.size,
+                    alertBadgeCount = AlertsHelper.countBadgeAlerts(state.alerts) + state.liveInsights.size,
                     onSelect = { tab ->
                         if (tab != BottomTab.MENU) openMenuSettings = false
                         store.selectTab(tab)

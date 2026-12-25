@@ -78,6 +78,8 @@ fun AlertsPreview() {
             strings = stringsFor(AppLang.TH),
             onCreateAlert = { _, _, _, _ -> },
             onToggleAlert = {},
+            onRearmAlert = {},
+            onEditAlert = { _, _, _, _ -> },
             onDeleteAlert = {},
             onTogglePulseLoop = {},
             onOpenSettings = {},

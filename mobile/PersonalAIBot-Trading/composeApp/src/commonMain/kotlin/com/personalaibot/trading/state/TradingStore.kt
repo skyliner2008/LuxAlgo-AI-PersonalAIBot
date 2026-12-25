@@ -22,6 +22,7 @@ import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.IntelSummarySnapshot
 import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.LiveInsightItem
+import com.personalaibot.trading.i18n.stringsFor
 import com.personalaibot.trading.model.LiveSessionSnapshot
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.PineSignal
@@ -37,6 +38,7 @@ import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
+import com.personalaibot.trading.ui.screens.AlertsHelper
 import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
 import com.personalaibot.trading.ui.screens.WatchlistScannerHelper
 import kotlinx.coroutines.async
@@ -2215,25 +2217,67 @@ class TradingStore {
 
     // ── On-Device Price Alerts ───────────────────────────────────────────────
     fun addPriceAlert(symbol: String, condition: String, targetPrice: Double, note: String) {
+        if (!targetPrice.isFinite() || targetPrice <= 0.0) {
+            showToast(stringsFor(_state.value.lang).alertsInvalidPrice)
+            return
+        }
+        val normSym = symbol.trim().uppercase().ifBlank { _state.value.activeSymbol }
+        val normCond = condition.trim().uppercase().let { if (it == "BELOW") "BELOW" else "ABOVE" }
+        val dec = if (targetPrice < 10.0) 5 else 2
         val alert = PriceAlertItem(
             id = "al-${currentTimeMillis()}",
-            symbol = symbol,
-            condition = condition,
+            symbol = normSym,
+            condition = normCond,
             targetPrice = targetPrice,
-            note = note.ifBlank { "$symbol $condition ${formatPrice(targetPrice)}" },
+            note = note.trim().ifBlank { "$normSym $normCond ${formatPrice(targetPrice, dec)}" },
             active = true,
             triggered = false,
         )
         val next = listOf(alert) + _state.value.alerts
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
-        showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(targetPrice)}")
+        showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(targetPrice, dec)}")
     }
 
     fun toggleAlert(id: String) {
-        val next = _state.value.alerts.map { if (it.id == id) it.copy(active = !it.active) else it }
+        val next = _state.value.alerts.map { if (it.id == id) AlertsHelper.toggleOrRearm(it) else it }
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
+    }
+
+    fun rearmAlert(id: String) {
+        var rearmed: PriceAlertItem? = null
+        val next = _state.value.alerts.map {
+            if (it.id == id) {
+                AlertsHelper.rearm(it).also { updated -> rearmed = updated }
+            } else it
+        }
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        rearmed?.let {
+            val s = stringsFor(_state.value.lang)
+            val dec = if (it.targetPrice < 10.0) 5 else 2
+            showToast("${s.alertsRearmBtn}: ${it.symbol} ${it.condition} ${formatPrice(it.targetPrice, dec)}")
+        }
+    }
+
+    fun updatePriceAlert(id: String, condition: String, targetPrice: Double, note: String) {
+        val s = stringsFor(_state.value.lang)
+        if (!targetPrice.isFinite() || targetPrice <= 0.0) {
+            showToast(s.alertsInvalidPrice)
+            return
+        }
+        var updatedItem: PriceAlertItem? = null
+        val next = _state.value.alerts.map { al ->
+            if (al.id == id) {
+                AlertsHelper.applyEdit(al, condition, targetPrice, note)?.also { updatedItem = it } ?: al
+            } else al
+        }
+        if (updatedItem == null) return
+        _state.update { it.copy(alerts = next) }
+        persistAlerts(next)
+        val dec = if (targetPrice < 10.0) 5 else 2
+        showToast("${s.alertsSaveBtn}: ${updatedItem!!.symbol} ${updatedItem!!.condition} ${formatPrice(targetPrice, dec)}")
     }
 
     fun deleteAlert(id: String) {
