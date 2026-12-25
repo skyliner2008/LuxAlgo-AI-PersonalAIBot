@@ -65,6 +65,10 @@ import {
   filterTradesBySessionAndWeekday,
 } from "../apps/terminal/web/src/journalSessions.js";
 import {
+  aggregateToolCallAudit,
+  filterToolAuditRows,
+} from "../apps/terminal/web/src/toolCallAudit.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -2981,6 +2985,59 @@ async function main() {
       throw new Error(`Unexpected JournalSessionUX result: ${JSON.stringify({ stats, filteredCount: filtered.length })}`);
     }
     return `closed=5 asia=+$300(infPF) lon=-$80 ny=1W/1BE best=asia/mon filter=2`;
+  });
+
+  await check("ToolAuditUX", "Per-Tool Invocation Counts, Failure Rate, P95/Max & Filter", async () => {
+    const runs = [
+      {
+        stages: [
+          {
+            toolCalls: [
+              { name: "market_bars", durationMs: 120, ok: true },
+              { name: "market_bars", durationMs: 380, ok: false },
+              { name: "pine_run", durationMs: 1200, ok: true },
+              { name: "   ", durationMs: 50, ok: true }, // ignored blank
+            ],
+          },
+        ],
+      },
+    ];
+    const insights = [
+      {
+        toolCalls: [
+          { name: "market_bars", durationMs: 250, ok: true },
+          { name: "pine_run", durationMs: Number.NaN, ok: true }, // NaN duration ignored, call counted
+        ],
+      },
+    ];
+    const audit = aggregateToolCallAudit(runs, insights);
+    const bars = audit.rows.find((r) => r.name === "market_bars")!;
+    const pine = audit.rows.find((r) => r.name === "pine_run")!;
+    const errOnly = filterToolAuditRows(audit.rows, "", true);
+    const search = filterToolAuditRows(audit.rows, "pine run", false);
+    const searchMiss = filterToolAuditRows(audit.rows, "whale", false);
+    if (
+      audit.totalCalls !== 5 ||
+      audit.totalFailures !== 1 ||
+      audit.uniqueTools !== 2 ||
+      audit.slowestTool?.name !== "pine_run" ||
+      bars.calls !== 3 ||
+      bars.failures !== 1 ||
+      Math.abs(bars.failureRatePct - (1 / 3) * 100) > 0.01 ||
+      bars.avgMs !== 250 ||
+      bars.p95Ms !== 380 ||
+      bars.maxMs !== 380 ||
+      pine.calls !== 2 ||
+      pine.maxMs !== 1200 ||
+      errOnly.length !== 1 ||
+      errOnly[0]!.name !== "market_bars" ||
+      search.length !== 1 ||
+      search[0]!.name !== "pine_run" ||
+      searchMiss.length !== 0
+    ) {
+      throw new Error(`Unexpected ToolAuditUX result: ${JSON.stringify({ audit, errOnly, search, searchMiss })}`);
+    }
+    return `calls=5 fails=1(20%) tools=2 slowest=pine_run(1200ms) errFilter=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -41,6 +41,7 @@ import {
 } from "../agentTrace";
 import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
+import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -140,6 +141,8 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const [memSearch, setMemSearch] = useState("");
   const [pulseStanceFilter, setPulseStanceFilter] = useState<PulseStanceFilter>("all");
   const [pulseSymbolFilter, setPulseSymbolFilter] = useState<string>("");
+  const [toolAuditQuery, setToolAuditQuery] = useState("");
+  const [toolAuditErrorsOnly, setToolAuditErrorsOnly] = useState(false);
 
   const loadStudio = useCallback(async () => {
     try {
@@ -305,6 +308,15 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
     },
     null,
     2,
+  );
+
+  const toolAudit = useMemo(
+    () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
+    [studio?.runs, liveInsights],
+  );
+  const filteredToolRows = useMemo(
+    () => filterToolAuditRows(toolAudit.rows, toolAuditQuery, toolAuditErrorsOnly),
+    [toolAudit.rows, toolAuditQuery, toolAuditErrorsOnly],
   );
 
   if (!studio) {
@@ -1065,6 +1077,103 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                           {b.reason} <strong className="text-rose-300">×{b.count}</strong>
                         </span>
                       ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {toolAudit.totalCalls > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Wrench className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                        {t("ag.tools.title")} ({filteredToolRows.length}/{toolAudit.uniqueTools})
+                      </span>
+                      {toolAudit.slowestTool && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] text-amber-300">
+                          {t("ag.tools.slowest")}: {toolAudit.slowestTool.name} {formatLatencyCompact(toolAudit.slowestTool.p95Ms ?? toolAudit.slowestTool.maxMs)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
+                        <input
+                          value={toolAuditQuery}
+                          onChange={(e) => setToolAuditQuery(e.target.value)}
+                          placeholder={t("ag.tools.searchPlaceholder")}
+                          className="w-36 rounded border border-slate-700/80 bg-[#0d121c] py-0.5 pl-6 pr-5 text-[10px] text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+                        />
+                        {toolAuditQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setToolAuditQuery("")}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setToolAuditErrorsOnly((v) => !v)}
+                        className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 text-[10px] transition ${
+                          toolAuditErrorsOnly
+                            ? "border-rose-500/60 bg-rose-500/20 font-bold text-rose-200"
+                            : "border-slate-700/80 bg-[#0d121c] text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {t("ag.tools.errorsOnly")} ({toolAudit.totalFailures})
+                      </button>
+                    </div>
+                  </div>
+                  {filteredToolRows.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 rounded border border-dashed border-slate-800 py-3 text-[10px] text-slate-500">
+                      <span>{t("ag.tools.empty")}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolAuditQuery("");
+                          setToolAuditErrorsOnly(false);
+                        }}
+                        className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:text-white"
+                      >
+                        {t("ag.tools.reset")}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="max-h-48 overflow-auto">
+                      <table className="w-full text-left text-[10px]">
+                        <thead className="border-b border-slate-800 text-[9.5px] uppercase text-slate-500">
+                          <tr>
+                            <th className="py-1 pr-2">{t("ag.tools.colTool")}</th>
+                            <th className="py-1 pr-2 text-right">{t("ag.tools.colCalls")}</th>
+                            <th className="py-1 pr-2 text-right">{t("ag.tools.colFail")}</th>
+                            <th className="py-1 pr-2 text-right">{t("ag.tools.colAvg")}</th>
+                            <th className="py-1 pr-2 text-right">{t("ag.tools.colP95")}</th>
+                            <th className="py-1 text-right">{t("ag.tools.colMax")}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/50">
+                          {filteredToolRows.slice(0, 30).map((row) => (
+                            <tr key={row.name} className="hover:bg-slate-800/30">
+                              <td className="py-1 pr-2 text-slate-200">{row.name}</td>
+                              <td className="py-1 pr-2 text-right text-slate-300">{row.calls}</td>
+                              <td
+                                className={`py-1 pr-2 text-right font-semibold ${
+                                  row.failures > 0 ? "text-rose-400" : "text-emerald-400"
+                                }`}
+                              >
+                                {row.failureRatePct.toFixed(0)}%
+                              </td>
+                              <td className="py-1 pr-2 text-right text-slate-300">{formatLatencyCompact(row.avgMs)}</td>
+                              <td className="py-1 pr-2 text-right text-cyan-300">{formatLatencyCompact(row.p95Ms)}</td>
+                              <td className="py-1 text-right text-slate-400">{formatLatencyCompact(row.maxMs)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
                 </div>
