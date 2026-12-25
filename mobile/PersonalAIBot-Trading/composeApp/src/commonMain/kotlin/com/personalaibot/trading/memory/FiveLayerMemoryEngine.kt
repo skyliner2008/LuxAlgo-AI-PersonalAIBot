@@ -305,6 +305,18 @@ class FiveLayerMemoryEngine(
         deleted
     }
 
+    suspend fun listGraphRelations(limit: Int = 60): List<GraphEdgeRecord> = withContext(Dispatchers.Default) {
+        PlatformMemoryDb.listGraphEdges(limit)
+    }
+
+    suspend fun deleteGraphRelation(id: Long): Boolean = withContext(Dispatchers.Default) {
+        val deleted = PlatformMemoryDb.deleteGraphEdge(id)
+        if (deleted) {
+            AppLog.i(LogTags.MEMORY, "Layer 4 Deleted GraphRAG edge #$id")
+        }
+        deleted
+    }
+
     suspend fun searchMemoryInteractive(query: String, limit: Int = 10): List<MemorySearchHit> =
         withContext(Dispatchers.Default) {
             val clean = query.trim()

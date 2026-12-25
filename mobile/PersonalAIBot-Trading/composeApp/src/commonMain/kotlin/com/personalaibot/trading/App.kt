@@ -152,6 +152,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onArchiveFact = store::archiveCustomTradingFact,
                             onSearchMemory = store::searchArchivalMemory,
                             onDeleteFact = store::deleteArchivalFact,
+                            onDeleteGraphEdge = store::deleteGraphEdge,
                             onDownloadOnnx = store::downloadLocalOnnxModel,
                             onDeleteOnnx = store::deleteLocalOnnxModel,
                             onReembedMemory = store::reembedMemoryNow,

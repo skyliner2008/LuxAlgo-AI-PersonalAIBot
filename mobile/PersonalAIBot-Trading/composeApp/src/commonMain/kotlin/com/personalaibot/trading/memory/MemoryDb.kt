@@ -41,6 +41,15 @@ data class GraphEdgeView(
 )
 
 @Serializable
+data class GraphEdgeRecord(
+    val id: Long,
+    val sourceName: String,
+    val targetName: String,
+    val relation: String,
+    val weight: Double,
+)
+
+@Serializable
 data class MemoryStatsSnapshot(
     val coreCount: Int = 0,
     val workingCount: Int = 0,
@@ -95,6 +104,8 @@ expect object PlatformMemoryDb {
     fun getNodeByName(name: String): GraphNodeRow?
     fun upsertKnowledgeEdge(sourceId: Long, targetId: Long, relation: String, weightDelta: Double, now: Long)
     fun getEdgesForNode(nodeId: Long, limit: Int): List<GraphEdgeView>
+    fun listGraphEdges(limit: Int): List<GraphEdgeRecord>
+    fun deleteGraphEdge(id: Long): Boolean
     fun countGraphNodes(): Int
     fun countGraphEdges(): Int
 

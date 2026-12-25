@@ -114,6 +114,7 @@ fun MenuScreen(
     onArchiveFact: (String) -> Unit = {},
     onSearchMemory: (String) -> Unit = {},
     onDeleteFact: (Long) -> Unit = {},
+    onDeleteGraphEdge: (Long) -> Unit = {},
     onDownloadOnnx: () -> Unit = {},
     onDeleteOnnx: () -> Unit = {},
     onReembedMemory: () -> Unit = {},
@@ -505,6 +506,7 @@ fun MenuScreen(
             onArchiveFact = onArchiveFact,
             onSearchMemory = onSearchMemory,
             onDeleteFact = onDeleteFact,
+            onDeleteGraphEdge = onDeleteGraphEdge,
             onDownloadOnnx = onDownloadOnnx,
             onDeleteOnnx = onDeleteOnnx,
             onReembed = onReembedMemory,
@@ -1072,6 +1074,7 @@ private fun AiPersonaDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FiveLayerMemoryDialog(
     state: TradingUiState,
@@ -1079,6 +1082,7 @@ private fun FiveLayerMemoryDialog(
     onArchiveFact: (String) -> Unit,
     onSearchMemory: (String) -> Unit,
     onDeleteFact: (Long) -> Unit,
+    onDeleteGraphEdge: (Long) -> Unit,
     onDownloadOnnx: () -> Unit,
     onDeleteOnnx: () -> Unit,
     onReembed: () -> Unit,
@@ -1471,8 +1475,235 @@ private fun FiveLayerMemoryDialog(
                         }
                     }
                 }
+
+                HorizontalDivider(color = VelaColors.BorderSubtle)
+
+                // Layer 4 & 5: Sleep Cycle Insights & GraphRAG Relations Browser
+                val sleepSummary = remember(stats) {
+                    com.personalaibot.trading.memory.MemoryGraphBrowserHelper.summarizeSleepCycle(stats)
+                }
+                val neverText = t5("ยังไม่เคย", "never", "从未", "chưa", "belum")
+                val lastSleepLabel = remember(stats.lastSleepCycleAt, neverText) {
+                    com.personalaibot.trading.memory.MemoryGraphBrowserHelper.formatLastSleepAge(
+                        lastSleepAtMs = stats.lastSleepCycleAt,
+                        nowMs = com.personalaibot.trading.network.currentTimeMillis(),
+                        neverLabel = neverText,
+                    )
+                }
+                val avgEdgesLabel = remember(sleepSummary.avgEdgesPerNode) {
+                    com.personalaibot.trading.memory.MemoryGraphBrowserHelper.formatOneDecimal(sleepSummary.avgEdgesPerNode)
+                }
+                var graphQuery by remember { mutableStateOf("") }
+                val filteredEdges = remember(state.graphEdgesPreview, graphQuery) {
+                    com.personalaibot.trading.memory.MemoryGraphBrowserHelper.filterEdges(state.graphEdgesPreview, graphQuery)
+                }
+
+                Text(
+                    t5(
+                        "Layer 4 & 5: GraphRAG & Sleep Cycle",
+                        "Layer 4 & 5: GraphRAG & Sleep Cycle",
+                        "Layer 4 & 5: 知识图谱与睡眠巩固",
+                        "Layer 4 & 5: GraphRAG & Sleep Cycle",
+                        "Layer 4 & 5: GraphRAG & Sleep Cycle",
+                    ),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.AccentCyan,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MemoryStatPill(
+                        label = t5("รอบ Sleep", "Cycles", "睡眠轮次", "Chu kỳ", "Siklus"),
+                        value = "${sleepSummary.totalCycles}",
+                        color = if (sleepSummary.hasSlept) VelaColors.BullBright else VelaColors.TextMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MemoryStatPill(
+                        label = t5("ล่าสุด", "Last Sleep", "上次", "Gần nhất", "Terakhir"),
+                        value = lastSleepLabel,
+                        color = if (stats.lastSleepCycleAt > 0L) VelaColors.AccentCyan else VelaColors.TextMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MemoryStatPill(
+                        label = t5("เวกเตอร์", "Embedded", "向量覆盖", "Vector", "Tertanam"),
+                        value = "${sleepSummary.embeddedCoveragePct}%",
+                        color = if (sleepSummary.embeddedCoveragePct >= 80) VelaColors.BullBright else VelaColors.Gold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MemoryStatPill(
+                        label = t5("เส้น/โหนด", "E/Node", "边/节点", "Cạnh/Nút", "Sisi/Simpul"),
+                        value = avgEdgesLabel,
+                        color = VelaColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = graphQuery,
+                    onValueChange = { graphQuery = it },
+                    placeholder = {
+                        Text(
+                            t5(
+                                "กรองกราฟ เช่น XAUUSD, FVG, risk...",
+                                "Filter graph (e.g. XAUUSD, FVG, risk)...",
+                                "筛选图谱关系 (如 XAUUSD, risk)...",
+                                "Lọc đồ thị (vd XAUUSD, FVG)...",
+                                "Filter grafik (mis. XAUUSD, FVG)...",
+                            ),
+                            fontSize = 11.sp,
+                            color = VelaColors.TextMuted,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(16.dp))
+                    },
+                    trailingIcon = {
+                        if (graphQuery.isNotEmpty()) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = t5("ล้างคำค้น", "Clear filter", "清除筛选", "Xóa bộ lọc", "Hapus filter"),
+                                tint = VelaColors.TextSecondary,
+                                modifier = Modifier.size(16.dp).clickable { graphQuery = "" },
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VelaColors.AccentCyan,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedTextColor = VelaColors.TextPrimary,
+                        unfocusedTextColor = VelaColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (filteredEdges.isEmpty()) {
+                    Text(
+                        text = if (state.graphEdgesPreview.isEmpty()) {
+                            t5(
+                                "ยังไม่มีความสัมพันธ์ GraphRAG — กด Sleep Cycle เพื่อให้ AI สกัดโหนดและเส้นความสัมพันธ์",
+                                "No GraphRAG relations yet — run Sleep Cycle to extract entity triples.",
+                                "暂无知识图谱关系 — 运行睡眠巩固以提取实体三元组。",
+                                "Chưa có quan hệ GraphRAG — chạy Sleep Cycle để trích xuất bộ ba thực thể.",
+                                "Belum ada relasi GraphRAG — jalankan Sleep Cycle untuk mengekstrak triple entitas.",
+                            )
+                        } else {
+                            t5(
+                                "ไม่พบความสัมพันธ์ที่ตรงกับ \"$graphQuery\"",
+                                "No relations match \"$graphQuery\"",
+                                "未找到匹配 \"$graphQuery\" 的关系",
+                                "Không có quan hệ khớp \"$graphQuery\"",
+                                "Tidak ada relasi cocok \"$graphQuery\"",
+                            )
+                        },
+                        fontSize = 10.5.sp,
+                        color = VelaColors.TextMuted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        filteredEdges.take(20).forEach { edge ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = edge.sourceName,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.TextPrimary,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(
+                                                text = edge.relation,
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = VelaColors.AccentCyan,
+                                            )
+                                        }
+                                        Text(
+                                            text = edge.targetName,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VelaColors.TextPrimary,
+                                        )
+                                    }
+                                    Text(
+                                        text = "#${edge.id} · w ${com.personalaibot.trading.memory.MemoryGraphBrowserHelper.formatOneDecimal(edge.weight)}",
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextMuted,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = t5("ลบความสัมพันธ์", "Delete relation", "删除关系", "Xóa quan hệ", "Hapus relasi"),
+                                    tint = VelaColors.BearBright,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onDeleteGraphEdge(edge.id) }
+                                        .padding(1.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun MemoryStatPill(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(VelaColors.SurfaceElevated)
+            .border(0.6.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        Text(
+            text = value,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = color,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            fontSize = 8.5.sp,
+            color = VelaColors.TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

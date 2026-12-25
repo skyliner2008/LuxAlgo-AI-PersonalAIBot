@@ -425,6 +425,32 @@ actual object PlatformMemoryDb {
         return out
     }
 
+    actual fun listGraphEdges(limit: Int): List<GraphEdgeRecord> {
+        val database = db() ?: return emptyList()
+        val out = mutableListOf<GraphEdgeRecord>()
+        database.rawQuery(
+            """
+            SELECT e.id, s.name, t.name, e.relation, e.weight
+            FROM knowledge_edges e
+            JOIN knowledge_nodes s ON s.id = e.source_id
+            JOIN knowledge_nodes t ON t.id = e.target_id
+            ORDER BY e.weight DESC, e.id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(GraphEdgeRecord(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getDouble(4)))
+            }
+        }
+        return out
+    }
+
+    actual fun deleteGraphEdge(id: Long): Boolean {
+        val database = db() ?: return false
+        return database.delete("knowledge_edges", "id = ?", arrayOf(id.toString())) > 0
+    }
+
     actual fun countGraphNodes(): Int {
         val database = db() ?: return 0
         database.rawQuery("SELECT COUNT(*) FROM knowledge_nodes", null).use { c ->

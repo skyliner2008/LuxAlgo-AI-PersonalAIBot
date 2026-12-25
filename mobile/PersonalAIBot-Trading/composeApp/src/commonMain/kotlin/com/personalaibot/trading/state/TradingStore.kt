@@ -325,6 +325,7 @@ class TradingStore {
             val stats = memoryEngine.getStats()
             val core = memoryEngine.getCoreMemoryMap()
             val preview = memoryEngine.listCuratedFacts(25)
+            val graphEdges = memoryEngine.listGraphRelations(60)
             _state.update { st ->
                 // Merge existing SQLite Layer 1 Core Identity into Persona if LocalPrefs wasn't populated yet
                 val p = st.aiPersona
@@ -338,6 +339,7 @@ class TradingStore {
                     memoryStats = stats,
                     coreIdentity = core,
                     archivalFactsPreview = preview,
+                    graphEdgesPreview = graphEdges,
                     aiPersona = mergedPersona,
                 )
             }
@@ -461,6 +463,26 @@ class TradingStore {
                     AppLang.ZH -> "已删除记忆条目 #$id"
                     AppLang.VI -> "Đã xóa mục ký ức #$id"
                     AppLang.ID -> "Fakta arsip #$id dihapus"
+                }
+                showToast(msg)
+            }
+        }
+    }
+
+    fun deleteGraphEdge(id: Long) {
+        scope.launch {
+            val removed = memoryEngine.deleteGraphRelation(id)
+            if (removed) {
+                _state.update { st ->
+                    st.copy(graphEdgesPreview = st.graphEdgesPreview.filterNot { it.id == id })
+                }
+                refreshMemoryStats()
+                val msg = when (_state.value.lang) {
+                    AppLang.TH -> "ลบความสัมพันธ์กราฟ #$id แล้ว"
+                    AppLang.EN -> "Deleted graph relation #$id"
+                    AppLang.ZH -> "已删除图关系 #$id"
+                    AppLang.VI -> "Đã xóa quan hệ đồ thị #$id"
+                    AppLang.ID -> "Relasi grafik #$id dihapus"
                 }
                 showToast(msg)
             }

@@ -5,7 +5,7 @@ actual object PlatformMemoryDb {
     private val working = mutableListOf<WorkingMessageRow>()
     private val archival = mutableListOf<ArchivalFactRow>()
     private val nodes = mutableListOf<GraphNodeRow>()
-    private val edges = mutableListOf<GraphEdgeView>()
+    private val edges = mutableListOf<GraphEdgeRecord>()
     private val meta = mutableMapOf<String, String>()
     private var nextId = 1L
 
@@ -67,12 +67,18 @@ actual object PlatformMemoryDb {
         val t = nodes.firstOrNull { it.id == targetId }?.name ?: return
         val idx = edges.indexOfFirst { it.sourceName == s && it.targetName == t && it.relation == relation }
         if (idx >= 0) edges[idx] = edges[idx].copy(weight = edges[idx].weight + weightDelta)
-        else edges.add(GraphEdgeView(s, t, relation, 0.5 + weightDelta))
+        else edges.add(GraphEdgeRecord(nextId++, s, t, relation, 0.5 + weightDelta))
     }
     actual fun getEdgesForNode(nodeId: Long, limit: Int): List<GraphEdgeView> {
         val n = nodes.firstOrNull { it.id == nodeId }?.name ?: return emptyList()
-        return edges.filter { it.sourceName == n || it.targetName == n }.sortedByDescending { it.weight }.take(limit)
+        return edges.filter { it.sourceName == n || it.targetName == n }
+            .sortedByDescending { it.weight }
+            .take(limit)
+            .map { GraphEdgeView(it.sourceName, it.targetName, it.relation, it.weight) }
     }
+    actual fun listGraphEdges(limit: Int): List<GraphEdgeRecord> =
+        edges.sortedWith(compareByDescending<GraphEdgeRecord> { it.weight }.thenByDescending { it.id }).take(limit)
+    actual fun deleteGraphEdge(id: Long): Boolean = edges.removeAll { it.id == id }
     actual fun countGraphNodes(): Int = nodes.size
     actual fun countGraphEdges(): Int = edges.size
     actual fun putMeta(key: String, value: String) { meta[key] = value }

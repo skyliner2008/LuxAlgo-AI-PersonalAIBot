@@ -3,6 +3,7 @@ package com.personalaibot.trading.model
 import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.indicators.CustomPineScript
 import com.personalaibot.trading.memory.ArchivalFactRow
+import com.personalaibot.trading.memory.GraphEdgeRecord
 import com.personalaibot.trading.memory.MemorySearchHit
 import com.personalaibot.trading.memory.MemoryStatsSnapshot
 import com.personalaibot.trading.voice.VoiceLiveState
@@ -451,6 +452,7 @@ data class TradingUiState(
     val intelSummary: IntelSummarySnapshot = IntelSummarySnapshot(),
     val memoryStats: MemoryStatsSnapshot = MemoryStatsSnapshot(),
     val archivalFactsPreview: List<ArchivalFactRow> = emptyList(),
+    val graphEdgesPreview: List<GraphEdgeRecord> = emptyList(),
     val memorySearchQuery: String = "",
     val memorySearchResults: List<MemorySearchHit> = emptyList(),
     val memorySearching: Boolean = false,
