@@ -296,6 +296,13 @@ fun ChartScreen(
     val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
         IndicatorEngine.computeBundle(state.bars, state.activeIndicatorIds, state.customPineScripts)
     }
+    val overlaySummary = remember(state.activeIndicatorIds, state.customPineScripts) {
+        ChartOverlaySummaryHelper.summarize(
+            activeIds = state.activeIndicatorIds,
+            catalog = IndicatorEngine.catalog,
+            customScripts = state.customPineScripts,
+        )
+    }
 
     val isUp = state.activeChangePct >= 0.0
     val decimals = if (state.activePrice >= 50.0) 2 else if (state.activePrice >= 5.0) 3 else 5
@@ -588,6 +595,26 @@ fun ChartScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                        .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                        .clickable {
+                            openLibraryOnChartTab = true
+                            showIndicatorLibrary = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                ) {
+                    Text(
+                        text = ChartOverlaySummaryHelper.formatCompactPill(overlaySummary, state.lang),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.AccentCyan,
+                        maxLines = 1,
+                    )
+                }
                 activeChips.forEach { chip ->
                     val accent = Color(chip.accentHex)
                     Row(
@@ -747,15 +774,15 @@ fun ChartScreen(
                     )
                 }
 
-                // 4. Full Indicator Library & Custom .pine Importer (with active count badge!)
+                // 4. Full Indicator Library & Custom .pine Importer (with accurate active count badge!)
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (state.activeIndicatorIds.isNotEmpty()) Color(0xFF102430) else Color.Transparent)
+                        .background(if (overlaySummary.hasActive) Color(0xFF102430) else Color.Transparent)
                         .border(
                             1.dp,
-                            if (state.activeIndicatorIds.isNotEmpty()) VelaColors.AccentCyan.copy(alpha = 0.5f) else Color.Transparent,
+                            if (overlaySummary.hasActive) VelaColors.AccentCyan.copy(alpha = 0.5f) else Color.Transparent,
                             RoundedCornerShape(9.dp),
                         )
                         .clickable {
@@ -770,7 +797,7 @@ fun ChartScreen(
                         tint = if (showOverlays) VelaColors.AccentCyan else VelaColors.TextPrimary,
                         modifier = Modifier.size(21.dp),
                     )
-                    if (state.activeIndicatorIds.isNotEmpty()) {
+                    if (overlaySummary.hasActive) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -780,7 +807,7 @@ fun ChartScreen(
                                 .padding(horizontal = 4.dp),
                         ) {
                             Text(
-                                text = state.activeIndicatorIds.size.toString(),
+                                text = overlaySummary.totalCount.toString(),
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF061016),
