@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { Award, BookOpen, Download, FileSpreadsheet, Upload } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Award, BarChart3, BookOpen, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
+import { buildJournalEquitySvg, computeSymbolBreakdown } from "../journalAnalytics";
 import type { GlobalAppState } from "../types";
 
 interface JournalTabProps {
@@ -30,6 +31,8 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const [exporting, setExporting] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [symbolFilter, setSymbolFilter] = useState<string | null>(null);
 
   const fmtTradePrice = (price: number): string =>
     `$${Math.abs(price) > 0 && Math.abs(price) < 10 ? price.toFixed(5) : price.toFixed(2)}`;
@@ -80,22 +83,21 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
     }
   };
 
-  // Build simple SVG equity curve path
-  const curve = j.equityCurve;
-  const svgPath = (() => {
-    if (curve.length < 2) return "";
-    const vals = curve.map((p) => (Number.isFinite(p.cumNetPnl) ? p.cumNetPnl : 0));
-    const min = Math.min(0, ...vals);
-    const max = Math.max(1, ...vals);
-    const span = max - min || 1;
-    return vals
-      .map((v, i) => {
-        const x = (i / (vals.length - 1)) * 500;
-        const y = 110 - ((v - min) / span) * 96;
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  })();
+  const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
+  const symbolRows = useMemo(() => computeSymbolBreakdown(j.trades), [j.trades]);
+  const maxAbsSymPnl = useMemo(
+    () => Math.max(1, ...symbolRows.map((r) => Math.abs(r.netPnl))),
+    [symbolRows],
+  );
+  const hoveredPoint =
+    hoverIdx !== null && equityModel ? (equityModel.points[hoverIdx] ?? null) : null;
+  const visibleTrades = useMemo(
+    () =>
+      symbolFilter
+        ? j.trades.filter((tr) => tr.symbol.trim().toUpperCase() === symbolFilter)
+        : j.trades,
+    [j.trades, symbolFilter],
+  );
 
   return (
     <div className="h-full overflow-y-auto p-5">
@@ -203,20 +205,184 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
               </div>
             </div>
 
-            {/* Cumulative Equity Curve */}
+            {/* Interactive Cumulative Equity Curve (Peak & Max-DD Markers) */}
             <div className="mt-4 rounded border border-slate-800/80 bg-[#090c13] p-3">
-              <div className="mb-1 text-[11px] font-medium text-slate-400">{t("jrn.equityCurve")}</div>
-              {curve.length < 2 ? (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-slate-400">
+                  <span className="font-medium">{t("jrn.equityCurve")}</span>
+                  {equityModel && (
+                    <>
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-amber-300">
+                        {t("jrn.peakLabel")}: {equityModel.peakValue >= 0 ? "+" : ""}${equityModel.peakValue.toFixed(2)}
+                      </span>
+                      {equityModel.maxDrawdownUsd > 0 && (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-rose-300">
+                          {t("jrn.ddTroughLabel")}: -${equityModel.maxDrawdownUsd.toFixed(2)}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+                {hoveredPoint && (
+                  <span className="font-mono text-[10px] tabular-nums text-cyan-200">
+                    {hoveredPoint.t.slice(0, 10)} · {hoveredPoint.cumNetPnl >= 0 ? "+" : ""}${hoveredPoint.cumNetPnl.toFixed(2)} · {t("jrn.ddFromPeak")}: -${hoveredPoint.drawdownUsd.toFixed(2)}
+                  </span>
+                )}
+              </div>
+              {!equityModel ? (
                 <div className="flex h-24 items-center justify-center text-xs text-slate-500">
                   {t("jrn.closeTwoTrades")}
                 </div>
               ) : (
-                <svg viewBox="0 0 500 120" className="h-28 w-full">
-                  <path d={svgPath} fill="none" stroke="#10b981" strokeWidth="2.5" />
+                <svg
+                  viewBox={`0 0 ${equityModel.width} ${equityModel.height}`}
+                  className="h-32 w-full"
+                  onMouseLeave={() => setHoverIdx(null)}
+                >
+                  <defs>
+                    <linearGradient id="jrnEqFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="0%"
+                        stopColor={equityModel.isPositive ? "#10b981" : "#f43f5e"}
+                        stopOpacity="0.28"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={equityModel.isPositive ? "#10b981" : "#f43f5e"}
+                        stopOpacity="0.02"
+                      />
+                    </linearGradient>
+                  </defs>
+                  <line
+                    x1="12"
+                    x2={equityModel.width - 12}
+                    y1={equityModel.baselineY}
+                    y2={equityModel.baselineY}
+                    stroke="#334155"
+                    strokeDasharray="4 4"
+                    strokeWidth="1"
+                  />
+                  <path d={equityModel.areaPath} fill="url(#jrnEqFill)" />
+                  <path
+                    d={equityModel.linePath}
+                    fill="none"
+                    stroke={equityModel.isPositive ? "#10b981" : "#f43f5e"}
+                    strokeWidth="2.2"
+                  />
+                  {equityModel.showPeakDot && (
+                    <circle cx={equityModel.peakPoint.x} cy={equityModel.peakPoint.y} r="3.6" fill="#f59e0b" />
+                  )}
+                  {equityModel.showDdDot && (
+                    <circle cx={equityModel.ddTroughPoint.x} cy={equityModel.ddTroughPoint.y} r="3.6" fill="#f43f5e" />
+                  )}
+                  <circle
+                    cx={equityModel.endPoint.x}
+                    cy={equityModel.endPoint.y}
+                    r="4"
+                    fill={equityModel.isPositive ? "#34d399" : "#fb7185"}
+                    stroke="#090c13"
+                    strokeWidth="1.2"
+                  />
+                  {hoveredPoint && (
+                    <>
+                      <line
+                        x1={hoveredPoint.x}
+                        x2={hoveredPoint.x}
+                        y1="8"
+                        y2={equityModel.height - 8}
+                        stroke="#22d3ee"
+                        strokeOpacity="0.45"
+                        strokeDasharray="2 3"
+                        strokeWidth="1"
+                      />
+                      <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="4.5" fill="#22d3ee" stroke="#090c13" strokeWidth="1.4" />
+                    </>
+                  )}
+                  {equityModel.points.map((pt) => {
+                    const step = (equityModel.width - 24) / Math.max(1, equityModel.points.length - 1);
+                    return (
+                      <rect
+                        key={pt.index}
+                        x={pt.x - step / 2}
+                        y={0}
+                        width={Math.max(8, step)}
+                        height={equityModel.height}
+                        fill="transparent"
+                        className="cursor-crosshair"
+                        onMouseEnter={() => setHoverIdx(pt.index)}
+                      />
+                    );
+                  })}
                 </svg>
               )}
             </div>
           </div>
+        </div>
+
+        {/* Per-Symbol Performance Breakdown */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                {t("jrn.symTitle")} ({symbolRows.length})
+              </h3>
+            </div>
+            {symbolFilter && (
+              <button
+                type="button"
+                onClick={() => setSymbolFilter(null)}
+                className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] text-cyan-200 hover:bg-cyan-500/25"
+              >
+                {t("jrn.symFilterActive")}: {symbolFilter} · {t("jrn.symClearFilter")}
+              </button>
+            )}
+          </div>
+          {symbolRows.length === 0 ? (
+            <div className="rounded border border-dashed border-slate-800 py-5 text-center text-xs text-slate-500">
+              {t("jrn.symEmpty")}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {symbolRows.map((row) => {
+                const active = symbolFilter === row.symbol;
+                const barPct = Math.min(100, Math.max(4, (Math.abs(row.netPnl) / maxAbsSymPnl) * 100));
+                return (
+                  <button
+                    key={row.symbol}
+                    type="button"
+                    onClick={() => setSymbolFilter(active ? null : row.symbol)}
+                    className={`rounded-lg border p-3 text-left font-mono text-xs tabular-nums transition ${
+                      active
+                        ? "border-cyan-500/65 bg-cyan-950/25"
+                        : "border-slate-800/90 bg-[#090c13] hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-bold text-slate-100">{row.symbol}</span>
+                      <span className={`font-bold ${row.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {row.netPnl >= 0 ? "+" : ""}${row.netPnl.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                      <span>
+                        {t("jrn.symTrades")}: {row.trades} ({row.wins}/{row.losses}/{row.breakevens})
+                      </span>
+                      <span>
+                        WR {row.winRatePct.toFixed(0)}% · PF {row.profitFactorInfinite ? "∞" : row.profitFactor !== null ? row.profitFactor.toFixed(2) : "—"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${row.netPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Round-Trip Trades Table */}
@@ -257,7 +423,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {j.trades.slice(0, 30).map((trade) => (
+                  {visibleTrades.slice(0, 30).map((trade) => (
                     <tr key={trade.key} className="hover:bg-slate-800/30">
                       <td className="py-2 pr-3">
                         <span

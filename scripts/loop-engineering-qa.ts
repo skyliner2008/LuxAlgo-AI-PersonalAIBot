@@ -37,6 +37,7 @@ import {
   summarizeRunDurationMs,
 } from "../apps/terminal/web/src/agentTrace.js";
 import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
+import { buildJournalEquitySvg, computeSymbolBreakdown } from "../apps/terminal/web/src/journalAnalytics.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1509,6 +1510,52 @@ async function main() {
       throw new Error(`Unexpected position HUD summary: ${JSON.stringify(hud)}`);
     }
     return "prefixMatch=FX:EURUSD fx5dp=1.07093 dustDropped=ok tp=emerald sl=rose limit=cyan closedExcluded=ok";
+  });
+
+  await check("JournalUX", "Interactive Equity SVG & Per-Symbol Breakdown", async () => {
+    const svg = buildJournalEquitySvg([
+      { t: "2026-12-03T00:00:00Z", cumNetPnl: -100 }, // out-of-order point
+      { t: "2026-12-01T00:00:00Z", cumNetPnl: 200 },
+      { t: "2026-12-02T00:00:00Z", cumNetPnl: 500 }, // peak
+      { t: "2026-12-04T00:00:00Z", cumNetPnl: 300 },
+      { t: "2026-12-05T00:00:00Z", cumNetPnl: Number.NaN }, // dropped
+    ]);
+    if (
+      !svg ||
+      svg.points.length !== 4 ||
+      svg.peakValue !== 500 ||
+      svg.maxDrawdownUsd !== 600 ||
+      !svg.showPeakDot ||
+      !svg.showDdDot ||
+      svg.ddTroughPoint.cumNetPnl !== -100 ||
+      !svg.linePath.startsWith("M") ||
+      svg.linePath.includes("NaN")
+    ) {
+      throw new Error(`Unexpected journal equity SVG geometry: ${JSON.stringify(svg)}`);
+    }
+    const breakdown = computeSymbolBreakdown([
+      { symbol: "eurusd", status: "win", netPnl: 120 },
+      { symbol: "EURUSD", status: "win", netPnl: 80 },
+      { symbol: "btcusdt", status: "win", netPnl: 300 },
+      { symbol: "BTCUSDT", status: "breakeven", netPnl: 0 },
+      { symbol: "BTCUSDT", status: "loss", netPnl: -100 },
+      { symbol: "AAPL", status: "open", netPnl: 500 }, // excluded
+    ]);
+    if (
+      breakdown.length !== 2 ||
+      breakdown[0]?.symbol !== "BTCUSDT" ||
+      breakdown[0].trades !== 3 ||
+      breakdown[0].wins !== 1 ||
+      breakdown[0].breakevens !== 1 ||
+      Math.abs(breakdown[0].netPnl - 200) > 1e-6 ||
+      Math.abs((breakdown[0].profitFactor ?? 0) - 3.0) > 1e-6 ||
+      breakdown[1]?.symbol !== "EURUSD" ||
+      !breakdown[1].profitFactorInfinite ||
+      breakdown[1].profitFactor !== null
+    ) {
+      throw new Error(`Unexpected symbol breakdown: ${JSON.stringify(breakdown)}`);
+    }
+    return "pts=4 peak=$500 maxDd=$600 nanDropped=ok syms=2 btcPf=3.0 eurPfInf=ok openExcluded=ok";
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
