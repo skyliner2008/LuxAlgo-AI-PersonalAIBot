@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +66,7 @@ import com.personalaibot.trading.indicators.IndicatorDefinition
 import com.personalaibot.trading.indicators.IndicatorEngine
 import com.personalaibot.trading.indicators.IndicatorPlacement
 import com.personalaibot.trading.indicators.OnDevicePineEngine
+import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.theme.VelaColors
 
 /**
@@ -76,6 +79,7 @@ import com.personalaibot.trading.theme.VelaColors
  */
 enum class LibraryTabFilter {
     ON_CHART,
+    FAVORITES,
     ALL,
     SMC,
     TREND,
@@ -114,6 +118,21 @@ fun IndicatorLibraryDialog(
     var selectedTab by remember(startTab) { mutableStateOf(startTab) }
     var searchQuery by remember { mutableStateOf("") }
     var showPastePineDialog by remember { mutableStateOf(false) }
+    var favoriteIds by remember {
+        mutableStateOf(
+            IndicatorFavoritesHelper.decodeFavoriteIds(
+                LocalPrefs.getString(IndicatorFavoritesHelper.PREF_KEY_FAVORITES, ""),
+            ),
+        )
+    }
+    val toggleFavorite: (String) -> Unit = { id ->
+        val next = IndicatorFavoritesHelper.toggleFavorite(favoriteIds, id)
+        favoriteIds = next
+        LocalPrefs.putString(
+            IndicatorFavoritesHelper.PREF_KEY_FAVORITES,
+            IndicatorFavoritesHelper.encodeFavoriteIds(next),
+        )
+    }
 
     fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
         AppLang.TH -> th
@@ -151,12 +170,17 @@ fun IndicatorLibraryDialog(
     val activeCount = remember(allIndicators, activeIndicatorIds) {
         allIndicators.count { it.id in activeIndicatorIds }
     }
+    val favoritesCount = remember(allIndicators, favoriteIds) {
+        IndicatorFavoritesHelper.countFavorites(allIndicators, favoriteIds)
+    }
+    val favTabLabel = t5("รายการโปรด", "Favorites", "收藏", "Yêu thích", "Favorit")
 
-    val filtered = remember(allIndicators, activeIndicatorIds, selectedTab, searchQuery) {
+    val filtered = remember(allIndicators, activeIndicatorIds, favoriteIds, selectedTab, searchQuery) {
         val q = searchQuery.trim().lowercase()
         val base = allIndicators.filter { ind ->
             val tabOk = when (selectedTab) {
                 LibraryTabFilter.ON_CHART -> ind.id in activeIndicatorIds
+                LibraryTabFilter.FAVORITES -> ind.id in favoriteIds
                 LibraryTabFilter.ALL -> true
                 LibraryTabFilter.SMC -> ind.category == IndicatorCategory.SMC
                 LibraryTabFilter.TREND -> ind.category == IndicatorCategory.TREND
@@ -174,11 +198,12 @@ fun IndicatorLibraryDialog(
                 ind.descriptionId.lowercase().contains(q)
             tabOk && qOk
         }
-        if (selectedTab == LibraryTabFilter.ON_CHART) {
+        val ordered = if (selectedTab == LibraryTabFilter.ON_CHART) {
             base.sortedBy { if (it.placement == IndicatorPlacement.OVERLAY) 0 else 1 }
         } else {
             base
         }
+        IndicatorFavoritesHelper.sortPinnedFirst(ordered, favoriteIds)
     }
 
     Dialog(
@@ -351,6 +376,7 @@ fun IndicatorLibraryDialog(
                 ) {
                     val tabs: List<Pair<LibraryTabFilter, String>> = listOf(
                         LibraryTabFilter.ON_CHART to "$onChartTabLabel ($activeCount)",
+                        LibraryTabFilter.FAVORITES to "★ $favTabLabel ($favoritesCount)",
                         LibraryTabFilter.ALL to "$allTabLabel (${allIndicators.size})",
                         LibraryTabFilter.SMC to strings.menuChipSmc,
                         LibraryTabFilter.TREND to strings.menuChipTrend,
@@ -437,6 +463,13 @@ fun IndicatorLibraryDialog(
                                             "Chưa có chỉ báo nào trên biểu đồ",
                                             "Belum ada indikator aktif di grafik",
                                         )
+                                        LibraryTabFilter.FAVORITES -> t5(
+                                            "ยังไม่มีรายการโปรด — แตะไอคอนดาวเพื่อปักหมุดอินดิเคเตอร์ที่ใช้บ่อย",
+                                            "No favorite indicators yet — tap the star icon to pin frequently used ones",
+                                            "暂无收藏指标 — 点击星标固定常用指标",
+                                            "Chưa có chỉ báo yêu thích — nhấn sao để ghim chỉ báo hay dùng",
+                                            "Belum ada indikator favorit — ketuk ikon bintang untuk menyematkan",
+                                        )
                                         LibraryTabFilter.PINE -> t5(
                                             "ยังไม่มีไฟล์ Pine Script นำเข้า — กดปุ่ม \"นำเข้าไฟล์ .pine\" ด้านบนได้เลย",
                                             "No custom Pine Scripts yet — tap \"Import .pine File\" above",
@@ -455,7 +488,7 @@ fun IndicatorLibraryDialog(
                                     fontSize = 12.5.sp,
                                     color = VelaColors.TextMuted,
                                 )
-                                if (selectedTab == LibraryTabFilter.ON_CHART) {
+                                if (selectedTab == LibraryTabFilter.ON_CHART || selectedTab == LibraryTabFilter.FAVORITES) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
@@ -554,6 +587,26 @@ fun IndicatorLibraryDialog(
                                 }
 
                                 Spacer(Modifier.width(8.dp))
+
+                                val isFav = ind.id in favoriteIds
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isFav) Color(0x26F59E0B) else VelaColors.SurfaceElevated)
+                                        .clickable { toggleFavorite(ind.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                        contentDescription = if (isFav) t5("เลิกปักหมุด", "Unpin favorite", "取消收藏", "Bỏ ghim", "Hapus favorit")
+                                        else t5("ปักหมุดโปรด", "Pin favorite", "收藏", "Ghim yêu thích", "Sematkan favorit"),
+                                        tint = if (isFav) Color(0xFFFBBF24) else VelaColors.TextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+
+                                Spacer(Modifier.width(6.dp))
 
                                 if (ind.isCustomPine) {
                                     Box(
