@@ -66,6 +66,11 @@ import {
   shortSymbolLabel,
   togglePinRecentSymbol,
 } from "../apps/terminal/web/src/recentSymbols.js";
+import {
+  PROP_SCENARIO_PRESETS,
+  computeDrawdownStress,
+  validateRiskConfigDraft,
+} from "../apps/terminal/web/src/riskScenarios.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
@@ -1789,6 +1794,51 @@ async function main() {
       throw new Error(`Unexpected recent symbols round-trip: ${JSON.stringify(roundTrip)}`);
     }
     return `cap=6 pinnedFirst=OANDA:XAUUSD corruptFallback=ok short=EURUSD feedInfer=ok`;
+  });
+
+  await check("RiskUX", "Prop-Firm Scenario Presets & Drawdown Stress Calculator", async () => {
+    const ftmo = PROP_SCENARIO_PRESETS.find((p) => p.id === "ftmo-100k");
+    const apex = PROP_SCENARIO_PRESETS.find((p) => p.id === "apex-50k-trailing");
+    if (!ftmo || !apex || PROP_SCENARIO_PRESETS.length < 4) {
+      throw new Error(`Missing prop scenario presets: ${JSON.stringify(PROP_SCENARIO_PRESETS)}`);
+    }
+    const ftmoStress = computeDrawdownStress({
+      accountSize: ftmo.accountSize,
+      dailyLossPct: ftmo.dailyLossPct,
+      maxLossPct: ftmo.maxLossPct,
+      riskPerTradePct: ftmo.maxRiskPerTradePct,
+      payoutBufferUsd: ftmo.payoutBufferUsd,
+    });
+    const apexStress = computeDrawdownStress({
+      accountSize: apex.accountSize,
+      dailyLossPct: apex.dailyLossPct,
+      maxLossPct: apex.maxLossPct,
+      riskPerTradePct: apex.maxRiskPerTradePct,
+      payoutBufferUsd: apex.payoutBufferUsd,
+    });
+    const fragile = computeDrawdownStress({
+      accountSize: 100_000,
+      dailyLossPct: 5,
+      maxLossPct: 10,
+      riskPerTradePct: 3,
+      payoutBufferUsd: 0,
+    });
+    if (
+      ftmoStress.consecutiveLossesToDaily !== 5 ||
+      ftmoStress.consecutiveLossesToMax !== 10 ||
+      ftmoStress.survivalTier !== "safe" ||
+      apexStress.consecutiveLossesToDaily !== 6 ||
+      Math.abs(apexStress.bufferRatioPct - 80) > 1e-4 ||
+      fragile.consecutiveLossesToMax !== 3 ||
+      fragile.survivalTier !== "fragile" ||
+      !fragile.steps.some((s) => s.breached) ||
+      validateRiskConfigDraft({ dailyLossPct: 12, maxLossPct: 10, maxRiskPerTradePct: 1 }) ||
+      validateRiskConfigDraft({ dailyLossPct: Number.NaN, maxLossPct: 10, maxRiskPerTradePct: 1 }) ||
+      !validateRiskConfigDraft({ dailyLossPct: 5, maxLossPct: 10, maxRiskPerTradePct: 1 })
+    ) {
+      throw new Error(`Unexpected RiskUX results: ${JSON.stringify({ ftmoStress, apexStress, fragile })}`);
+    }
+    return `presets=4 ftmo=${ftmoStress.consecutiveLossesToMax}x(${ftmoStress.survivalTier}) apexBuf=80% fragile=3x validate=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
