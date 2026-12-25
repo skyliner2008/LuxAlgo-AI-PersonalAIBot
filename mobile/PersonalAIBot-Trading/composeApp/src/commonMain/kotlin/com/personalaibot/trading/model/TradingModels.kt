@@ -465,6 +465,7 @@ data class TradingUiState(
     val voiceLive: VoiceLiveState = VoiceLiveState(),
     val speakingMessageId: String? = null,
     val speakingMessageLoading: Boolean = false,
+    val autoReadReplies: Boolean = false,
     val toastMessage: String? = null,
 )
 

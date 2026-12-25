@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -105,6 +106,7 @@ import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.components.AssetEmblem
 import com.personalaibot.trading.ui.components.PersonalBotEmblem
+import com.personalaibot.trading.voice.VoiceAutoReadHelper
 import com.personalaibot.trading.voice.VoiceLiveStatus
 
 /**
@@ -138,6 +140,8 @@ fun QuantAiScreen(
     onTogglePinMessage: (String) -> Unit = {},
     onTranscriptCopied: () -> Unit = {},
     onToggleReadMessage: (messageId: String, content: String) -> Unit = { _, _ -> },
+    onOpenPersonaSettings: () -> Unit = {},
+    onToggleAutoRead: () -> Unit = {},
     onStartVoiceLive: () -> Unit = {},
     onStopVoiceLive: () -> Unit = {},
     onToggleVoiceMute: () -> Unit = {},
@@ -270,6 +274,8 @@ fun QuantAiScreen(
                             input = ""
                         },
                         onStartVoiceLive = onStartVoiceLive,
+                        onOpenPersonaSettings = onOpenPersonaSettings,
+                        onToggleAutoRead = onToggleAutoRead,
                         onOpenRecentChat = onOpenQuantChat,
                         onClearChat = onClearChat,
                         modifier = Modifier.weight(1f),
@@ -286,6 +292,8 @@ fun QuantAiScreen(
                             input = ""
                         },
                         onToggleReadMessage = onToggleReadMessage,
+                        onOpenPersonaSettings = onOpenPersonaSettings,
+                        onToggleAutoRead = onToggleAutoRead,
                         onTogglePinMessage = onTogglePinMessage,
                         onTranscriptCopied = onTranscriptCopied,
                         onStartVoiceLive = onStartVoiceLive,
@@ -489,6 +497,8 @@ private fun QuantChatHubView(
     onInputChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onStartVoiceLive: () -> Unit,
+    onOpenPersonaSettings: () -> Unit,
+    onToggleAutoRead: () -> Unit,
     onOpenRecentChat: () -> Unit,
     onClearChat: () -> Unit,
     modifier: Modifier = Modifier,
@@ -526,10 +536,16 @@ private fun QuantChatHubView(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "${if (state.liveSession.hasApiKey) "Auto Free-Tier" else "Local Quant"}  ·  🔊 ${state.aiPersona.voiceName}  ·  ${tpm.usedTpm / 1000}K/${tpm.limitTpm / 1000}K TPM",
+            text = "${if (state.liveSession.hasApiKey) "Auto Free-Tier" else "Local Quant"}  ·  ${tpm.usedTpm / 1000}K/${tpm.limitTpm / 1000}K TPM",
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             color = VelaColors.AccentCyan.copy(alpha = 0.88f),
+        )
+        Spacer(Modifier.height(10.dp))
+        PersonaVoiceQuickBar(
+            state = state,
+            onOpenPersonaSettings = onOpenPersonaSettings,
+            onToggleAutoRead = onToggleAutoRead,
         )
 
         Spacer(Modifier.height(22.dp))
@@ -675,6 +691,124 @@ private fun QuantChatHubView(
 }
 
 @Composable
+private fun PersonaVoiceQuickBar(
+    state: TradingUiState,
+    onOpenPersonaSettings: () -> Unit,
+    onToggleAutoRead: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tpm = state.liveSession.tpm
+    val quotaGuarded = VoiceAutoReadHelper.isAutoReadQuotaGuarded(tpm.usedTpm, tpm.limitTpm)
+    val pillLabel = VoiceAutoReadHelper.personaVoicePillLabel(
+        agentName = state.aiPersona.agentName,
+        voiceName = state.aiPersona.voiceName,
+    )
+    val autoLabel = when {
+        state.autoReadReplies && quotaGuarded -> when (state.lang) {
+            AppLang.TH -> "พักเสียง (TPM)"
+            AppLang.EN -> "Auto (TPM Cap)"
+            AppLang.ZH -> "自动暂停 (TPM)"
+            AppLang.VI -> "Tạm dừng (TPM)"
+            AppLang.ID -> "Jeda (TPM)"
+        }
+        state.autoReadReplies -> when (state.lang) {
+            AppLang.TH -> "อ่านอัตโนมัติ"
+            AppLang.EN -> "Auto-Read"
+            AppLang.ZH -> "自动朗读"
+            AppLang.VI -> "Tự đọc"
+            AppLang.ID -> "Baca Oto"
+        }
+        else -> when (state.lang) {
+            AppLang.TH -> "ปิดอ่านอัตโนมัติ"
+            AppLang.EN -> "Auto-Read Off"
+            AppLang.ZH -> "自动朗读关"
+            AppLang.VI -> "Tắt tự đọc"
+            AppLang.ID -> "Baca Off"
+        }
+    }
+    val personaCd = when (state.lang) {
+        AppLang.TH -> "ตั้งค่าตัวตนและเสียง AI"
+        AppLang.EN -> "Configure AI Persona and Voice"
+        AppLang.ZH -> "配置 AI 人设与声音"
+        AppLang.VI -> "Cấu hình Persona & Giọng nói AI"
+        AppLang.ID -> "Atur Persona & Suara AI"
+    }
+    val autoAccent = when {
+        state.autoReadReplies && quotaGuarded -> VelaColors.WarnAmber
+        state.autoReadReplies -> VelaColors.BullBright
+        else -> VelaColors.TextMuted
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(VelaColors.SurfaceCard)
+                .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .clickable(onClick = onOpenPersonaSettings)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SmartToy,
+                contentDescription = personaCd,
+                tint = VelaColors.AccentCyan,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = pillLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = VelaColors.TextMuted,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (state.autoReadReplies) autoAccent.copy(alpha = 0.14f) else VelaColors.SurfaceCard,
+                )
+                .border(
+                    1.dp,
+                    if (state.autoReadReplies) autoAccent.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
+                    RoundedCornerShape(14.dp),
+                )
+                .clickable(onClick = onToggleAutoRead)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = if (state.autoReadReplies) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                contentDescription = autoLabel,
+                tint = autoAccent,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = autoLabel,
+                fontSize = 10.5.sp,
+                fontWeight = if (state.autoReadReplies) FontWeight.Bold else FontWeight.Medium,
+                color = if (state.autoReadReplies) autoAccent else VelaColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickPromptPill(
     label: String,
     accent: Color,
@@ -713,6 +847,8 @@ private fun QuantActiveChatView(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onSend: (String) -> Unit,
     onToggleReadMessage: (String, String) -> Unit,
+    onOpenPersonaSettings: () -> Unit,
+    onToggleAutoRead: () -> Unit,
     onTogglePinMessage: (String) -> Unit,
     onTranscriptCopied: () -> Unit,
     onStartVoiceLive: () -> Unit,
@@ -728,6 +864,12 @@ private fun QuantActiveChatView(
         state.chatMessages.count { it.id in state.pinnedChatMessageIds }
     }
     Column(modifier = modifier.fillMaxWidth()) {
+        PersonaVoiceQuickBar(
+            state = state,
+            onOpenPersonaSettings = onOpenPersonaSettings,
+            onToggleAutoRead = onToggleAutoRead,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        )
         if (state.chatMessages.isNotEmpty()) {
             Row(
                 modifier = Modifier

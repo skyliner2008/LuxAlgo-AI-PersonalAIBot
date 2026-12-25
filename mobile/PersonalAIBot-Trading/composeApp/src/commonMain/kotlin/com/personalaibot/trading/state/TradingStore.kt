@@ -52,6 +52,7 @@ import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.theme.formatSignedMoney
 import com.personalaibot.trading.voice.GeminiLiveSpeechReader
+import com.personalaibot.trading.voice.VoiceAutoReadHelper
 import com.personalaibot.trading.voice.GeminiLiveVoiceSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +102,9 @@ class TradingStore {
     private val savedCustomPines: List<CustomPineScript> = loadCustomPineScripts()
     private val savedGuardrails: RiskGuardrailsConfig = loadRiskGuardrails()
     private val savedPinnedChatIds: Set<String> = ChatTranscriptHelper.decodePinnedIds(LocalPrefs.getString("pinned_chat_ids_v1", ""))
+    private val savedAutoReadReplies: Boolean = VoiceAutoReadHelper.decodeAutoReadPref(
+        LocalPrefs.getString(VoiceAutoReadHelper.PREF_KEY_AUTO_READ, "false"),
+    )
 
     private val initialSymbolItem = savedWatchlist.find { it.symbol == "BTCUSDT" } ?: savedWatchlist.firstOrNull()
     private val initialBars = SeedMarketData.generateSampleBars(
@@ -131,6 +135,7 @@ class TradingStore {
             aiPersona = savedPersona,
             alerts = savedAlerts,
             pinnedChatMessageIds = savedPinnedChatIds,
+            autoReadReplies = savedAutoReadReplies,
             liveSession = LiveSessionSnapshot(
                 connected = geminiApiKey.isNotBlank(),
                 provider = if (geminiApiKey.isNotBlank()) "gemini-auto" else "local-quant",
@@ -1594,6 +1599,34 @@ class TradingStore {
         voiceSession.sendSpokenTextPrompt(text)
     }
 
+    fun toggleAutoReadReplies() {
+        val next = !_state.value.autoReadReplies
+        LocalPrefs.putString(VoiceAutoReadHelper.PREF_KEY_AUTO_READ, VoiceAutoReadHelper.encodeAutoReadPref(next))
+        if (!next) {
+            speechReader.stop()
+        }
+        _state.update { it.copy(autoReadReplies = next) }
+        val lang = _state.value.lang
+        val msg = if (next) {
+            when (lang) {
+                AppLang.TH -> "เปิดอ่านคำตอบอัตโนมัติ (หยุดเมื่อ TPM ≥ 75%)"
+                AppLang.EN -> "Auto-read replies ON (paused at TPM ≥ 75%)"
+                AppLang.ZH -> "已开启自动朗读回复 (TPM ≥ 75% 自动暂停)"
+                AppLang.VI -> "Đã bật tự động đọc phản hồi (tạm dừng khi TPM ≥ 75%)"
+                AppLang.ID -> "Baca otomatis balasan AKTIF (jeda saat TPM ≥ 75%)"
+            }
+        } else {
+            when (lang) {
+                AppLang.TH -> "ปิดอ่านคำตอบอัตโนมัติแล้ว"
+                AppLang.EN -> "Auto-read replies OFF"
+                AppLang.ZH -> "已关闭自动朗读回复"
+                AppLang.VI -> "Đã tắt tự động đọc phản hồi"
+                AppLang.ID -> "Baca otomatis balasan NONAKTIF"
+            }
+        }
+        showToast(msg)
+    }
+
     /** Toggle AI Live Read-Aloud summary on a specific assistant chat message bubble. */
     fun toggleReadMessageAloud(messageId: String, content: String) {
         if (_state.value.voiceLive.active) {
@@ -1750,16 +1783,38 @@ class TradingStore {
                 memoryEngine.archiveFact("User note (${cur.activeDisplaySymbol}): $prompt", sourceRole = "user", importance = 0.92f)
             }
 
+            val latestTpm = market.getTpmStatus(cur.liveSession.pulseIntervalSec)
             _state.update { st ->
                 st.copy(
                     chatMessages = st.chatMessages + reply,
                     chatSending = false,
                     liveSession = st.liveSession.copy(
-                        tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec),
+                        tpm = latestTpm,
                     ),
                 )
             }
             refreshMemoryStats()
+
+            // Quota-safe Auto-Read of fresh Gemini replies (never fires offline, during voice call, local fallback, or TPM >= 75%)
+            val afterState = _state.value
+            if (VoiceAutoReadHelper.shouldAutoReadReply(
+                    autoReadEnabled = afterState.autoReadReplies,
+                    hasApiKey = afterState.liveSession.hasApiKey,
+                    voiceLiveActive = afterState.voiceLive.active,
+                    providerUsed = reply.providerUsed,
+                    replyContent = reply.content,
+                    usedTpm = latestTpm.usedTpm,
+                    limitTpm = latestTpm.limitTpm,
+                )
+            ) {
+                speechReader.speakMessageSummary(
+                    messageId = reply.id,
+                    content = reply.content,
+                    apiKey = geminiApiKey,
+                    uiLang = afterState.lang,
+                    persona = afterState.aiPersona,
+                )
+            }
 
             // Layer 5 Auto Sleep Cycle check in background
             if (memoryEngine.shouldAutoTriggerSleepCycle() && !_state.value.sleepCycleRunning) {

@@ -41,6 +41,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
     val state by store.state.collectAsState()
     val strings = remember(state.lang) { stringsFor(state.lang) }
     var openMenuSettings by remember { mutableStateOf(false) }
+    var openMenuPersona by remember { mutableStateOf(false) }
 
     PersonalAIBotTheme {
         Box(
@@ -113,6 +114,11 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onTogglePinMessage = store::togglePinChatMessage,
                             onTranscriptCopied = store::notifyTranscriptCopied,
                             onToggleReadMessage = store::toggleReadMessageAloud,
+                            onOpenPersonaSettings = {
+                                openMenuPersona = true
+                                store.selectTab(BottomTab.MENU)
+                            },
+                            onToggleAutoRead = store::toggleAutoReadReplies,
                             onStartVoiceLive = store::startLiveVoiceCall,
                             onStopVoiceLive = store::stopLiveVoiceCall,
                             onToggleVoiceMute = store::toggleLiveVoiceMute,
@@ -141,6 +147,8 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             state = state,
                             strings = strings,
                             openSettingsInitially = openMenuSettings,
+                            openPersonaInitially = openMenuPersona,
+                            onConsumedOpenPersona = { openMenuPersona = false },
                             onSaveSettings = { model, tpm, key ->
                                 openMenuSettings = false
                                 store.saveGeminiSettings(model, tpm, key)

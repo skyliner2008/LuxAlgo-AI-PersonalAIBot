@@ -106,6 +106,8 @@ fun MenuScreen(
     state: TradingUiState,
     strings: Strings,
     openSettingsInitially: Boolean = false,
+    openPersonaInitially: Boolean = false,
+    onConsumedOpenPersona: () -> Unit = {},
     onSaveSettings: (liveModel: String, tpmCap: Int, apiKey: String) -> Unit,
     onTestGeminiKey: (liveModel: String, apiKeyInput: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
     onSavePersona: (AiPersonaConfig) -> Unit = {},
@@ -132,7 +134,13 @@ fun MenuScreen(
     onOpenAlerts: () -> Unit,
 ) {
     var showSettingsDialog by remember(openSettingsInitially) { mutableStateOf(openSettingsInitially) }
-    var showPersonaDialog by remember { mutableStateOf(false) }
+    var showPersonaDialog by remember { mutableStateOf(openPersonaInitially) }
+    LaunchedEffect(openPersonaInitially) {
+        if (openPersonaInitially) {
+            showPersonaDialog = true
+            onConsumedOpenPersona()
+        }
+    }
     var showMemoryDialog by remember { mutableStateOf(false) }
     var showPortfolioDialog by remember { mutableStateOf(false) }
     var showJournalDialog by remember { mutableStateOf(false) }
