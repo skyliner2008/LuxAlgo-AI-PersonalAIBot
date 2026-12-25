@@ -154,6 +154,7 @@ data class WatchlistItem(
     val rating: String? = null,
     val bid: Double? = null,
     val ask: Double? = null,
+    val pinned: Boolean = false,
 )
 
 @Serializable

@@ -36,6 +36,7 @@ import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
+import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
@@ -507,7 +508,7 @@ class TradingStore {
         val raw = LocalPrefs.getString("watchlist_v1", "")
         if (raw.isNotBlank()) {
             val parsed = runCatching { json.decodeFromString<List<WatchlistItem>>(raw) }.getOrNull()
-            if (!parsed.isNullOrEmpty()) return parsed
+            if (!parsed.isNullOrEmpty()) return WatchlistOrderHelper.sortPinnedFirst(parsed)
         }
         return SeedMarketData.defaultWatchlist()
     }
@@ -902,6 +903,30 @@ class TradingStore {
         removed?.let {
             showToast(if (_state.value.lang == AppLang.TH) "ลบ ${it.displayTitle} ออกจากรายการแล้ว" else "Removed ${it.displayTitle} from Watchlist")
         }
+    }
+
+    fun toggleWatchlistPin(symbol: String) {
+        val cur = _state.value.watchlist
+        val next = WatchlistOrderHelper.togglePinned(cur, symbol)
+        val toggled = next.find { it.symbol.equals(symbol, ignoreCase = true) } ?: return
+        _state.update { it.copy(watchlist = next) }
+        persistWatchlist(next)
+        val msg = when (_state.value.lang) {
+            AppLang.TH -> if (toggled.pinned) "ปักหมุด ${toggled.displayTitle} ไว้บนสุดแล้ว" else "ยกเลิกปักหมุด ${toggled.displayTitle}"
+            AppLang.EN -> if (toggled.pinned) "Pinned ${toggled.displayTitle} to top" else "Unpinned ${toggled.displayTitle}"
+            AppLang.ZH -> if (toggled.pinned) "已置顶 ${toggled.displayTitle}" else "已取消置顶 ${toggled.displayTitle}"
+            AppLang.VI -> if (toggled.pinned) "Đã ghim ${toggled.displayTitle} lên đầu" else "Đã bỏ ghim ${toggled.displayTitle}"
+            AppLang.ID -> if (toggled.pinned) "Menyematkan ${toggled.displayTitle} ke atas" else "Batal sematkan ${toggled.displayTitle}"
+        }
+        showToast(msg)
+    }
+
+    fun moveWatchlistSymbol(symbol: String, delta: Int) {
+        val cur = _state.value
+        val next = WatchlistOrderHelper.moveInCategory(cur.watchlist, symbol, cur.activeCategory, delta)
+        if (next === cur.watchlist) return
+        _state.update { it.copy(watchlist = next) }
+        persistWatchlist(next)
     }
 
     // ── On-Device Intel 360° & Quant Strategy Engine ─────────────────────────

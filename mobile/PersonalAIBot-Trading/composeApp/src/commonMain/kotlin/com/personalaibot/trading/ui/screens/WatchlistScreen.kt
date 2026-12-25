@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,8 +33,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -253,6 +258,8 @@ fun WatchlistScreen(
     onAddCustomSymbol: (String) -> Unit,
     onDeleteSymbol: (String) -> Unit,
     onRefresh: () -> Unit,
+    onTogglePin: (String) -> Unit = {},
+    onMoveSymbol: (String, Int) -> Unit = { _, _ -> },
 ) {
     var showSearchDialog by remember { mutableStateOf(false) }
     var editMode by remember { mutableStateOf(false) }
@@ -267,7 +274,7 @@ fun WatchlistScreen(
     )
 
     val filteredItems = remember(state.watchlist, state.activeCategory) {
-        state.watchlist.filter { state.activeCategory in it.categories }
+        WatchlistOrderHelper.sortPinnedFirst(state.watchlist.filter { state.activeCategory in it.categories })
     }
 
     val existingSymbols = remember(state.watchlist) {
@@ -450,15 +457,23 @@ fun WatchlistScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 18.dp),
             ) {
-                items(filteredItems, key = { it.symbol }) { item ->
+                items(filteredItems.indices.toList(), key = { idx -> filteredItems[idx].symbol }) { idx ->
+                    val item = filteredItems[idx]
+                    val prevSameGroup = idx > 0 && filteredItems[idx - 1].pinned == item.pinned
+                    val nextSameGroup = idx < filteredItems.lastIndex && filteredItems[idx + 1].pinned == item.pinned
                     WatchlistAssetRow(
                         item = item,
                         strings = strings,
                         nowUtcMs = nowUtcMs,
                         editMode = editMode,
+                        canMoveUp = prevSameGroup,
+                        canMoveDown = nextSameGroup,
                         removeLabel = strings.removeSymbol,
                         onClick = { if (!editMode) onOpenSymbol(item) },
                         onLongClick = { editMode = !editMode },
+                        onTogglePin = { onTogglePin(item.symbol) },
+                        onMoveUp = { onMoveSymbol(item.symbol, -1) },
+                        onMoveDown = { onMoveSymbol(item.symbol, 1) },
                         onDelete = { onDeleteSymbol(item.symbol) },
                     )
                 }
@@ -511,9 +526,14 @@ private fun WatchlistAssetRow(
     strings: Strings,
     nowUtcMs: Long,
     editMode: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     removeLabel: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val isUp = item.changePct >= 0.0
@@ -555,6 +575,14 @@ private fun WatchlistAssetRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (item.pinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = strings.wlPin,
+                            tint = VelaColors.WarnAmber,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -593,16 +621,76 @@ private fun WatchlistAssetRow(
         if (editMode) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(VelaColors.BearPillBg)
-                    .border(1.dp, VelaColors.BearRed.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onDelete)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = removeLabel, tint = VelaColors.BearBright, modifier = Modifier.size(16.dp))
-                Text(removeLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BearBright)
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (item.pinned) VelaColors.WarnAmber.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
+                        .border(
+                            0.8.dp,
+                            if (item.pinned) VelaColors.WarnAmber.copy(alpha = 0.6f) else VelaColors.BorderSubtle,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable(onClick = onTogglePin),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (item.pinned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = if (item.pinned) strings.wlUnpin else strings.wlPin,
+                        tint = if (item.pinned) VelaColors.WarnAmber else VelaColors.TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = canMoveUp, onClick = onMoveUp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = strings.wlMoveUp,
+                        tint = if (canMoveUp) VelaColors.TextPrimary else VelaColors.TextMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = canMoveDown, onClick = onMoveDown),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = strings.wlMoveDown,
+                        tint = if (canMoveDown) VelaColors.TextPrimary else VelaColors.TextMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelaColors.BearPillBg)
+                        .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = removeLabel,
+                        tint = VelaColors.BearBright,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         } else {
             Column(horizontalAlignment = Alignment.End) {
@@ -658,6 +746,7 @@ private fun WatchlistAssetRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SymbolSearchDialog(
     strings: Strings,
@@ -742,6 +831,48 @@ private fun SymbolSearchDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
+                val quickSuggestions = remember(existingSymbols) {
+                    WatchlistOrderHelper.availableQuickAddSuggestions(existingSymbols)
+                }
+                if (!searching && query.isBlank() && results.isEmpty() && quickSuggestions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = strings.wlQuickAddTitle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.TextMuted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            quickSuggestions.forEach { sym ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(VelaColors.SurfaceElevated)
+                                        .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                        .clickable { onAddCustom(sym) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = sym.substringAfter(':'),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (searching) {
                     Text("Searching TradingView & Binance live...", fontSize = 12.sp, color = VelaColors.AccentCyan)
                 } else {

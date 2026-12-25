@@ -32,6 +32,11 @@ class I18nParityTest {
                 s.journalCopyLedger,
                 s.journalShareLedger,
                 s.journalCopied,
+                s.wlPin,
+                s.wlUnpin,
+                s.wlMoveUp,
+                s.wlMoveDown,
+                s.wlQuickAddTitle,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
             )
