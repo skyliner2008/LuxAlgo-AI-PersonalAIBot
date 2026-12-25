@@ -116,6 +116,10 @@ export const TRANSLATIONS = {
     "term.trades": "Trades",
     "term.maxDd": "Max DD",
     "term.plotsAlerts": "Plots / Alerts",
+    "term.tearsheetTitle": "Backtest Tearsheet",
+    "term.tearsheetExpectancy": "Expectancy",
+    "term.tearsheetNoTrades": "No closed strategy trades yet",
+    "term.tearsheetAvgWL": "Avg Win / Avg Loss",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -620,6 +624,10 @@ export const TRANSLATIONS = {
     "term.trades": "จำนวนไม้",
     "term.maxDd": "Max DD",
     "term.plotsAlerts": "เส้นกราฟ / แจ้งเตือน",
+    "term.tearsheetTitle": "สรุปผล Backtest",
+    "term.tearsheetExpectancy": "ค่าคาดหวัง/ไม้",
+    "term.tearsheetNoTrades": "ยังไม่มีไม้กลยุทธ์ที่ปิด",
+    "term.tearsheetAvgWL": "เฉลี่ยชนะ / เฉลี่ยแพ้",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",

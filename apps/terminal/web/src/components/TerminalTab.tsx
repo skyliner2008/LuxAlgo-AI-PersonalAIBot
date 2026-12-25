@@ -23,6 +23,7 @@ import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type { PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import type { GlobalAppState } from "../types";
 import { VelaChartView } from "./VelaChartView";
 
@@ -383,6 +384,11 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   };
 
   const pineStats = state.pine.lastResult?.strategy;
+  const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
+  const pineSvg = useMemo(
+    () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
+    [pineTearsheet],
+  );
   const activePositions = state.execution.positions;
   const openOrders = state.execution.openOrders;
   const activeAlertsCount = (state.alerts ?? []).filter((a) => a.active && !a.triggered).length;
@@ -991,7 +997,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
               value={pineCode}
               onChange={(e) => setPineCode(e.target.value)}
               spellCheck={false}
-              className={`min-h-0 flex-1 resize-none rounded border bg-[#080a10] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 focus:outline-none ${
+              className={`min-h-[140px] flex-1 resize-none rounded border bg-[#080a10] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 focus:outline-none ${
                 pineError ? "border-rose-500/70 focus:border-rose-400" : "border-slate-800 focus:border-amber-500/60"
               }`}
             />
@@ -1081,36 +1087,152 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
               </div>
             )}
 
-            {pineStats && (
-              <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded border border-slate-800 bg-[#101522] p-2 font-mono text-[11px] tabular-nums">
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.netProfit")}</div>
-                  <div className={pineStats.netProfit >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
-                    ${pineStats.netProfit.toLocaleString()}
+            {pineTearsheet && pineSvg && (
+              <div className="mt-2.5 space-y-2 rounded-md border border-slate-800 bg-[#0d121d] p-2.5 font-mono text-[11px] tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-sans text-[11px] font-semibold text-slate-200">
+                      {t("term.tearsheetTitle")}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                        pineTearsheet.returnPct >= 0
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {pineTearsheet.returnPct >= 0 ? "+" : ""}
+                      {pineTearsheet.returnPct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {pineTearsheet.closedTrades} {t("term.trades")}
+                  </span>
+                </div>
+
+                {/* Inline SVG Equity Curve */}
+                <div className="relative h-[64px] w-full overflow-hidden rounded border border-slate-800/80 bg-[#080b12]">
+                  <svg viewBox="0 0 280 64" className="h-full w-full" preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="pineEqGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop
+                          offset="0%"
+                          stopColor={pineTearsheet.netProfit >= 0 ? "#10b981" : "#f43f5e"}
+                          stopOpacity="0.32"
+                        />
+                        <stop
+                          offset="100%"
+                          stopColor={pineTearsheet.netProfit >= 0 ? "#10b981" : "#f43f5e"}
+                          stopOpacity="0.02"
+                        />
+                      </linearGradient>
+                    </defs>
+                    <line
+                      x1="4"
+                      y1={pineSvg.baselineY}
+                      x2="276"
+                      y2={pineSvg.baselineY}
+                      stroke="#475569"
+                      strokeDasharray="3 3"
+                      strokeWidth="0.9"
+                    />
+                    {pineSvg.areaPath && <path d={pineSvg.areaPath} fill="url(#pineEqGrad)" />}
+                    {pineSvg.linePath && (
+                      <path
+                        d={pineSvg.linePath}
+                        fill="none"
+                        stroke={pineTearsheet.netProfit >= 0 ? "#10b981" : "#f43f5e"}
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                    {pineSvg.showPeakDot && (
+                      <circle cx={pineSvg.peakX} cy={pineSvg.peakY} r="2.6" fill="#f59e0b" />
+                    )}
+                    {pineTearsheet.equityPoints.length >= 2 && (
+                      <circle
+                        cx={pineSvg.endX}
+                        cy={pineSvg.endY}
+                        r="3"
+                        fill={pineTearsheet.netProfit >= 0 ? "#34d399" : "#fb7185"}
+                      />
+                    )}
+                  </svg>
+                  {pineTearsheet.equityPoints.length < 2 && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[10px] text-slate-500">
+                      {t("term.tearsheetNoTrades")}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2x3 KPI Tearsheet Grid */}
+                <div className="grid grid-cols-3 gap-x-2 gap-y-1.5">
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.netProfit")}</div>
+                    <div className={pineTearsheet.netProfit >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                      {pineTearsheet.netProfit >= 0 ? "+" : "-"}${Math.abs(pineTearsheet.netProfit).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.winRate")}</div>
+                    <div className="font-bold text-slate-100">
+                      {pineTearsheet.winRatePct !== null ? `${pineTearsheet.winRatePct.toFixed(1)}%` : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.profitFactor")}</div>
+                    <div className="font-bold text-cyan-400">
+                      {pineTearsheet.profitFactorInfinite
+                        ? "∞"
+                        : pineTearsheet.profitFactor !== null
+                          ? pineTearsheet.profitFactor.toFixed(2)
+                          : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.tearsheetExpectancy")}</div>
+                    <div
+                      className={
+                        pineTearsheet.expectancy === null
+                          ? "text-slate-400"
+                          : pineTearsheet.expectancy >= 0
+                            ? "font-semibold text-emerald-300"
+                            : "font-semibold text-rose-300"
+                      }
+                    >
+                      {pineTearsheet.expectancy !== null
+                        ? `${pineTearsheet.expectancy >= 0 ? "+" : "-"}$${Math.abs(pineTearsheet.expectancy).toFixed(2)}`
+                        : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.maxDd")}</div>
+                    <div className="text-rose-300">
+                      {pineTearsheet.maxDrawdownPct.toFixed(2)}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-slate-400">{t("term.plotsAlerts")}</div>
+                    <div className="text-amber-300">
+                      {state.pine.lastResult?.plots.length ?? 0} / {state.pine.lastResult?.alerts.length ?? 0}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.winRate")}</div>
-                  <div className="font-bold text-slate-100">{pineStats.winRatePct}%</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.profitFactor")}</div>
-                  <div className="font-bold text-cyan-400">{pineStats.profitFactor ?? "—"}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.trades")}</div>
-                  <div className="text-slate-200">{pineStats.totalClosedTrades}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.maxDd")}</div>
-                  <div className="text-rose-300">{pineStats.maxDrawdownPct}%</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">{t("term.plotsAlerts")}</div>
-                  <div className="text-amber-300">
-                    {state.pine.lastResult?.plots.length ?? 0} / {state.pine.lastResult?.alerts.length ?? 0}
+                {(pineTearsheet.avgWin !== null || pineTearsheet.avgLoss !== null) && (
+                  <div className="flex items-center justify-between border-t border-slate-800/70 pt-1 text-[9.5px] text-slate-400">
+                    <span>{t("term.tearsheetAvgWL")}</span>
+                    <span>
+                      <span className="text-emerald-300">
+                        {pineTearsheet.avgWin !== null ? `+$${pineTearsheet.avgWin.toFixed(2)}` : "—"}
+                      </span>
+                      {" / "}
+                      <span className="text-rose-300">
+                        {pineTearsheet.avgLoss !== null ? `-$${Math.abs(pineTearsheet.avgLoss).toFixed(2)}` : "—"}
+                      </span>
+                    </span>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>

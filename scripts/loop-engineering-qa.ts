@@ -28,6 +28,7 @@ import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/share
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import { filterAndRankPaletteItems, resolveGlobalHotkey } from "../apps/terminal/web/src/commandPalette.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
+import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
@@ -363,6 +364,66 @@ async function main() {
       throw new Error(`Expected deduped <=24 labels on 1m, got ${keptLabels.length}`);
     }
     return `1m trades 60->${kept1m.length} markers (minGap>=120s, newestKept=true), labels 30->${keptLabels.length}`;
+  });
+
+  await check("PineTS", "Strategy Backtest Tearsheet & SVG Equity Geometry", async () => {
+    const empty = buildPineBacktestTearsheet({ strategy: null, trades: [] });
+    if (empty !== null) throw new Error("Expected null tearsheet for indicator-only script");
+
+    const ts = buildPineBacktestTearsheet({
+      strategy: {
+        initialCapital: 100_000,
+        equity: 101_000,
+        netProfit: 1_000,
+        grossProfit: 2_000,
+        grossLoss: 1_000,
+        openProfit: 0,
+        maxDrawdown: 500,
+        maxDrawdownPct: 0.5,
+        winTrades: 2,
+        lossTrades: 1,
+        evenTrades: 0,
+        totalClosedTrades: 3,
+        winRatePct: 66.7,
+        profitFactor: 2,
+        sharpeRatio: null,
+        positionSize: 0,
+        positionAvgPrice: 0,
+      },
+      trades: [
+        { id: 3, entryId: "L3", entryPrice: 100, entryTime: 300, exitPrice: 110, exitTime: 400, size: 10, profit: 500, status: "closed" },
+        { id: 9, entryId: "OPEN", entryPrice: 105, entryTime: 450, size: 1, status: "open" },
+        { id: 2, entryId: "S2", entryPrice: 100, entryTime: 150, exitPrice: 105, exitTime: 250, size: -10, profit: -1_000, status: "closed" },
+        { id: 1, entryId: "L1", entryPrice: 100, entryTime: 50, exitPrice: 115, exitTime: 100, size: 10, profit: 1_500, status: "closed" },
+        { id: 8, entryId: "NAN", entryPrice: 100, entryTime: 90, exitTime: 95, size: 1, profit: Number.NaN, status: "closed" },
+      ],
+    });
+    if (!ts || ts.closedTrades !== 3 || ts.openTrades !== 1 || ts.wins !== 2 || ts.losses !== 1) {
+      throw new Error(`Unexpected tearsheet counts: ${JSON.stringify(ts)}`);
+    }
+    if (
+      Math.abs(ts.netProfit - 1_000) > 1e-6 ||
+      Math.abs(ts.maxDrawdown - 1_000) > 1e-6 ||
+      Math.abs((ts.profitFactor ?? 0) - 2.0) > 1e-6 ||
+      Math.abs((ts.expectancy ?? 0) - 1_000 / 3) > 1e-6 ||
+      Math.abs((ts.avgWin ?? 0) - 1_000) > 1e-6 ||
+      Math.abs((ts.avgLoss ?? 0) - -1_000) > 1e-6
+    ) {
+      throw new Error(`Unexpected tearsheet math: ${JSON.stringify(ts)}`);
+    }
+
+    const svg = buildEquitySvgGeometry(ts.equityPoints, 280, 64);
+    if (!svg.linePath.startsWith("M") || !svg.areaPath.endsWith("Z") || /NaN|Infinity/.test(svg.linePath + svg.areaPath)) {
+      throw new Error(`Invalid SVG equity geometry: ${JSON.stringify(svg)}`);
+    }
+    const allWins = buildPineBacktestTearsheet({
+      strategy: null,
+      trades: [{ id: 1, entryId: "L", entryPrice: 10, entryTime: 1, exitTime: 2, size: 1, profit: 250, status: "closed" }],
+    });
+    if (!allWins || !allWins.profitFactorInfinite || allWins.profitFactor !== null) {
+      throw new Error(`Expected infinite PF flag on 100%-win tearsheet, got ${JSON.stringify(allWins)}`);
+    }
+    return `closed=3 open=1 net=$${ts.netProfit} maxDd=$${ts.maxDrawdown} pf=${ts.profitFactor} exp=$${ts.expectancy?.toFixed(2)} infPf=ok svg=ok`;
   });
 
   await check("PineTS", "Cross-TF Atomic Run Matrix & Live EURUSD Parity (6 TFs)", async () => {
