@@ -1770,6 +1770,65 @@ private fun FiveLayerMemoryDialog(
                     color = VelaColors.AccentCyan,
                 )
 
+                val memAudit = remember(stats) {
+                    com.personalaibot.trading.memory.MemoryBackupAuditHelper.audit(
+                        stats = stats,
+                        nowMs = com.personalaibot.trading.network.currentTimeMillis(),
+                    )
+                }
+                val auditAccent = when (memAudit.recommendedAction) {
+                    com.personalaibot.trading.memory.MemorySleepAction.HEALTHY -> VelaColors.BullBright
+                    com.personalaibot.trading.memory.MemorySleepAction.RUN_SLEEP_SOON -> VelaColors.WarnAmber
+                    com.personalaibot.trading.memory.MemorySleepAction.SLEEP_RECOMMENDED -> VelaColors.BearBright
+                    com.personalaibot.trading.memory.MemorySleepAction.INITIALIZE_MEMORY -> VelaColors.TextMuted
+                }
+                val auditLabel = when (memAudit.recommendedAction) {
+                    com.personalaibot.trading.memory.MemorySleepAction.HEALTHY -> t5(
+                        "สุขภาพดี · ครบถ้วน", "Healthy · Synced", "健康 · 已同步", "Tốt · Đồng bộ", "Sehat · Sinkron",
+                    )
+                    com.personalaibot.trading.memory.MemorySleepAction.RUN_SLEEP_SOON -> t5(
+                        "แนะนำรัน Sleep เร็วๆ นี้", "Run Sleep soon", "建议尽快运行 Sleep", "Nên chạy Sleep sớm", "Jalankan Sleep segera",
+                    )
+                    com.personalaibot.trading.memory.MemorySleepAction.SLEEP_RECOMMENDED -> t5(
+                        "ควรรัน Sleep Cycle ทันที", "Sleep recommended now", "建议立即运行 Sleep", "Khuyến nghị chạy Sleep", "Disarankan jalankan Sleep",
+                    )
+                    com.personalaibot.trading.memory.MemorySleepAction.INITIALIZE_MEMORY -> t5(
+                        "ยังไม่มีข้อมูลความจำ", "Memory empty", "记忆为空", "Bộ nhớ trống", "Memori kosong",
+                    )
+                }
+                val canTapSleep = !state.sleepCycleRunning && (
+                    memAudit.recommendedAction == com.personalaibot.trading.memory.MemorySleepAction.RUN_SLEEP_SOON ||
+                        memAudit.recommendedAction == com.personalaibot.trading.memory.MemorySleepAction.SLEEP_RECOMMENDED
+                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(auditAccent.copy(alpha = 0.12f))
+                        .border(0.8.dp, auditAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable(enabled = canTapSleep, onClick = onRunSleepCycle)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = auditLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = auditAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    )
+                    Text(
+                        text = "${memAudit.totalItems} · ${memAudit.unembeddedCount} unemb · ~${memAudit.estimatedDbKb}KB",
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextSecondary,
+                        maxLines = 1,
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
