@@ -767,7 +767,14 @@ export function App() {
               />
             )}
             {activeTab === "risk" && <RiskTab state={state} onRefresh={refreshState} onToast={pushToast} />}
-            {activeTab === "execution" && <ExecutionTab state={state} onRefresh={refreshState} onToast={pushToast} />}
+            {activeTab === "execution" && (
+              <ExecutionTab
+                state={state}
+                onRefresh={refreshState}
+                onToast={pushToast}
+                onOpenBackup={() => setBackupOpen(true)}
+              />
+            )}
             {activeTab === "journal" && <JournalTab state={state} onRefresh={refreshState} onToast={pushToast} />}
             {activeTab === "agents" && <AgentsTab state={state} onRefresh={refreshState} onToast={pushToast} />}
           </Suspense>

@@ -1,11 +1,10 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
   Copy,
-  Download,
   Eye,
   FlaskConical,
   KeyRound,
@@ -21,7 +20,6 @@ import {
   ShieldCheck,
   ShieldOff,
   Trash2,
-  Upload,
   Webhook,
   X,
   XCircle,
@@ -35,9 +33,10 @@ interface ExecutionTabProps {
   state: GlobalAppState;
   onRefresh: () => Promise<void>;
   onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
+  onOpenBackup: () => void;
 }
 
-export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
+export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: ExecutionTabProps) {
   const { t } = useI18n();
   const g = state.execution.guardrails;
   const [maxOrdersPerDay, setMaxOrdersPerDay] = useState(String(g.maxOrdersPerDay ?? 100));
@@ -60,16 +59,14 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
   const [watchPreselect, setWatchPreselect] = useState<string | null>(null);
   const [watchSyncing, setWatchSyncing] = useState(false);
 
-  // Hardening: Chaos Suite + Backup/Restore + TradingView Webhook test
+  // Hardening: Chaos Suite + TradingView Webhook test
   const [chaosRunning, setChaosRunning] = useState(false);
   const [chaosReport, setChaosReport] = useState<ChaosSuiteReportView | null>(null);
-  const [backupBusy, setBackupBusy] = useState(false);
   const [tvWebhookBusy, setTvWebhookBusy] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editPriceText, setEditPriceText] = useState("");
   const [editQtyText, setEditQtyText] = useState("");
   const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
-  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   const openEditOrder = (ord: OrderView) => {
     setEditingOrderId(ord.id);
@@ -253,53 +250,6 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
       setChaosRunning(false);
-    }
-  };
-
-  const handleExportBackup = async () => {
-    setBackupBusy(true);
-    try {
-      const res = await api.exportWorkspaceBackup();
-      const json = JSON.stringify(res.backup, null, 2);
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const dateStr = new Date().toISOString().slice(0, 10);
-      a.href = url;
-      a.download = `luxalgo-ai-backup-${dateStr}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      onToast("ok", "Exported workspace backup JSON (all API keys & secrets redacted)");
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setBackupBusy(false);
-    }
-  };
-
-  const handleRestoreFile = async (file: File) => {
-    setBackupBusy(true);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as unknown;
-      const res = await api.restoreWorkspaceBackup(parsed, false);
-      if (!res.ok) {
-        onToast("err", res.error ?? "Backup restore failed");
-        return;
-      }
-      const s = res.summary;
-      onToast(
-        "ok",
-        `Restored backup: ${s?.restoredStrategies ?? 0} strategies, ${s?.restoredExecutions ?? 0} fills, ${s?.restoredMemory ?? 0} memory notes`,
-      );
-      await onRefresh();
-    } catch (e) {
-      onToast("err", `Invalid backup JSON: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBackupBusy(false);
-      if (restoreInputRef.current) restoreInputRef.current.value = "";
     }
   };
 
@@ -918,29 +868,13 @@ export function ExecutionTab({ state, onRefresh, onToast }: ExecutionTabProps) {
                 {chaosRunning ? t("exec.runningChaos") : t("exec.runChaos")}
               </button>
               <button
-                disabled={backupBusy}
-                onClick={() => void handleExportBackup()}
-                className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                type="button"
+                onClick={onOpenBackup}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/20"
               >
-                <Download className="h-3.5 w-3.5" /> {t("exec.exportBackup")}
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                <span>{t("backup.openFromDiag")}</span>
               </button>
-              <button
-                disabled={backupBusy}
-                onClick={() => restoreInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" /> {t("exec.importRestore")}
-              </button>
-              <input
-                ref={restoreInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleRestoreFile(file);
-                }}
-              />
             </div>
           </div>
 
