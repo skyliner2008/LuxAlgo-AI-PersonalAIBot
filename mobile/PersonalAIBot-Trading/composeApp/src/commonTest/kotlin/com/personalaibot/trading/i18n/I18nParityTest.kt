@@ -69,6 +69,8 @@ class I18nParityTest {
                 s.chatTranscriptCopied,
                 s.chartClearIndicators,
                 s.chartRemoveIndicatorCd,
+                s.chartPrevSymbolCd,
+                s.chartNextSymbolCd,
             )
             assertTrue(fields.all { it.isNotBlank() }, "Blank localized string detected for ${lang.code}")
         }

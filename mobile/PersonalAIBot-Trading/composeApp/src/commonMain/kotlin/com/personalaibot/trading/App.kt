@@ -85,6 +85,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onSubmitOrder = store::submitOrder,
                             onQuickAddAlert = store::addPriceAlert,
                             onOpenWatchlist = { store.selectTab(BottomTab.WATCHLIST) },
+                            onSelectSymbol = store::openSymbolOnChart,
                         )
 
                         BottomTab.QUANT -> QuantAiScreen(

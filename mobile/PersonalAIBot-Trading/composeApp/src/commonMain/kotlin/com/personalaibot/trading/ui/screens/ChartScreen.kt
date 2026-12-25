@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.AreaChart
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -64,6 +66,7 @@ import com.personalaibot.trading.model.AVAILABLE_TIMEFRAMES
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPercent
 import com.personalaibot.trading.theme.formatPrice
@@ -252,6 +255,7 @@ fun ChartScreen(
     onSubmitOrder: (action: String, notionalUsd: Double, tpPct: Double?, slPct: Double?) -> Unit,
     onQuickAddAlert: (symbol: String, cond: String, target: Double, note: String) -> Unit,
     onOpenWatchlist: () -> Unit,
+    onSelectSymbol: (WatchlistItem) -> Unit = {},
 ) {
     var showOverlays by remember { mutableStateOf(true) }
     var showTfDialog by remember { mutableStateOf(false) }
@@ -268,6 +272,12 @@ fun ChartScreen(
     }
     val activeSymbolPositions = remember(state.positions, state.activeSymbol, state.activeDisplaySymbol) {
         ChartPositionOverlayHelper.filterActiveForSymbol(state.positions, state.activeSymbol, state.activeDisplaySymbol)
+    }
+    val canStepSymbols = remember(state.watchlist) {
+        ChartSymbolStepperHelper.orderedWatchlist(state.watchlist).size >= 2
+    }
+    val symbolPositionLabel = remember(state.watchlist, state.activeSymbol) {
+        ChartSymbolStepperHelper.positionLabel(state.watchlist, state.activeSymbol)
     }
 
     val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
@@ -344,41 +354,104 @@ fun ChartScreen(
                 }
             }
 
-            // Compact active Candle Type chip + optional live paper position P&L badge
+            // Compact Prev/Next Watchlist symbol stepper + Candle Type chip + optional live position P&L badge
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(VelaColors.SurfaceCard)
-                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
-                        .clickable { showStyleDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = shortStyleLabel(state.chartStyle),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = VelaColors.AccentCyan,
-                    )
-                }
-                activeSymbolPositions.firstOrNull()?.let { pos ->
-                    val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                    if (canStepSymbols) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(VelaColors.SurfaceCard)
+                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    ChartSymbolStepperHelper.stepSymbol(state.watchlist, state.activeSymbol, -1)
+                                        ?.let(onSelectSymbol)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = strings.chartPrevSymbolCd,
+                                tint = VelaColors.TextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(pnlColor.copy(alpha = 0.14f))
-                            .border(0.8.dp, pnlColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                            .clickable { showTradeDialog = true }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceCard)
+                            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+                            .clickable { showStyleDialog = true }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            text = ChartPositionOverlayHelper.formatPnlSummary(pos),
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = pnlColor,
-                            maxLines = 1,
+                            text = shortStyleLabel(state.chartStyle),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.AccentCyan,
                         )
+                    }
+                    if (canStepSymbols) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(VelaColors.SurfaceCard)
+                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    ChartSymbolStepperHelper.stepSymbol(state.watchlist, state.activeSymbol, +1)
+                                        ?.let(onSelectSymbol)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = strings.chartNextSymbolCd,
+                                tint = VelaColors.TextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                if (activeSymbolPositions.isNotEmpty() || symbolPositionLabel != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (symbolPositionLabel != null) {
+                            Text(
+                                text = symbolPositionLabel,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextMuted,
+                                maxLines = 1,
+                            )
+                        }
+                        activeSymbolPositions.firstOrNull()?.let { pos ->
+                            val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(pnlColor.copy(alpha = 0.14f))
+                                    .border(0.8.dp, pnlColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                    .clickable { showTradeDialog = true }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = ChartPositionOverlayHelper.formatPnlSummary(pos),
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = pnlColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }
