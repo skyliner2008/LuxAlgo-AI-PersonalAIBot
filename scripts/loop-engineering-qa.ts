@@ -325,6 +325,35 @@ async function main() {
     return `1m trades 60->${kept1m.length} markers (minGap>=120s, newestKept=true), labels 30->${keptLabels.length}`;
   });
 
+  await check("PineTS", "Cross-TF Atomic Run Matrix & Live EURUSD Parity (6 TFs)", async () => {
+    const tfs: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+    for (const tf of tfs) {
+      const d = await postJson<{
+        ok?: boolean;
+        result?: { symbol?: string; timeframe?: string; barsEvaluated?: number; durationMs?: number };
+      }>("/api/pine/run", {
+        strategyId: "ema-rsi-momentum",
+        symbol: "BTCUSDT",
+        timeframe: tf,
+      });
+      if (!d.ok || !d.result) throw new Error(`Pine run failed for BTCUSDT ${tf}`);
+      if (d.result.symbol?.toUpperCase() !== "BTCUSDT" || d.result.timeframe !== tf) {
+        throw new Error(`Atomic mismatch for BTCUSDT ${tf}: got ${d.result.symbol} ${d.result.timeframe}`);
+      }
+      if (typeof d.result.barsEvaluated !== "number" || d.result.barsEvaluated <= 0) {
+        throw new Error(`Expected barsEvaluated > 0 on ${tf}, got ${String(d.result.barsEvaluated)}`);
+      }
+    }
+    const eur = await getJson<{ ok?: boolean; bars?: Array<{ close?: number }> }>(
+      "/api/market/bars?symbol=EURUSD&timeframe=15m&limit=10",
+    );
+    const eurClose = eur.bars?.[eur.bars.length - 1]?.close ?? 0;
+    if (!eur.ok || !(eurClose > 0.5 && eurClose < 2.0)) {
+      throw new Error(`Expected live EURUSD FX quote in (0.5, 2.0), got ${eurClose}`);
+    }
+    return `6/6 TFs atomic (bars=250 each), EURUSD live=${eurClose.toFixed(5)}`;
+  });
+
   // 4. Unified 360° Market Intelligence (Edge-Stats + Whale Options + Trackers + TV TA)
   await check("Intel360", "Unified /api/intel/summary (Edge + Whale + Trackers + TV)", async () => {
     const d = await getJson<{

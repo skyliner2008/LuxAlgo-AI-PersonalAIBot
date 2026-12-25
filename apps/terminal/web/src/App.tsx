@@ -239,14 +239,20 @@ export function App() {
   }
 
   const activeSymbol = state.market.activeSymbol;
-  const activePrice =
-    (latestTick?.symbol === activeSymbol ? latestTick.price : undefined) ??
-    state.market.bars[state.market.bars.length - 1]?.close ??
-    0;
+  const activeTimeframe = state.market.activeTimeframe;
+  const matchedTick =
+    latestTick &&
+    latestTick.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
+    latestTick.timeframe === activeTimeframe &&
+    Number.isFinite(latestTick.price) &&
+    latestTick.price > 0
+      ? latestTick
+      : null;
+  const activePrice = matchedTick?.price ?? state.market.bars[state.market.bars.length - 1]?.close ?? 0;
+  const activePriceDecimals = activePrice > 0 && activePrice < 10 ? 5 : 2;
   const changePct =
-    latestTick?.symbol === activeSymbol
-      ? latestTick.change24hPct
-      : (state.market.ticks.find((t) => t.symbol === activeSymbol)?.change24hPct ?? 0);
+    matchedTick?.change24hPct ??
+    (state.market.ticks.find((t) => t.symbol.toUpperCase() === activeSymbol.toUpperCase())?.change24hPct ?? 0);
   const killOn = state.execution.status.killSwitch.on;
   const diagSummary = diagnostics ? summarizeEngineHealth(diagnostics) : null;
   const healthOk = wsConnected && (diagSummary ? diagSummary.allHealthy : true);
@@ -379,7 +385,7 @@ export function App() {
           </div>
 
           <div className="hidden items-baseline gap-1.5 font-mono tabular-nums sm:flex">
-            <span className="text-sm font-bold text-white">${activePrice.toFixed(2)}</span>
+            <span className="text-sm font-bold text-white">${activePrice.toFixed(activePriceDecimals)}</span>
             <span className={`text-[11px] font-medium ${changePct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
               {changePct >= 0 ? "+" : ""}
               {changePct}%
@@ -581,7 +587,7 @@ export function App() {
           {activeTab === "terminal" && (
             <TerminalTab
               state={state}
-              latestTick={latestTick}
+              latestTick={matchedTick}
               onRefresh={refreshState}
               onToast={pushToast}
               onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}

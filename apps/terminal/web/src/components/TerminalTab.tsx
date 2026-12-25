@@ -80,6 +80,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   const [pineError, setPineError] = useState<PineDiagnosticError | null>(null);
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
   const pineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pineRunSeqRef = useRef(0);
 
   const recordPineError = (rawMessage: string) => {
     const loc = parsePineErrorLocation(rawMessage);
@@ -148,8 +149,10 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
 
   const handleImportPineFile = async (file: File | undefined) => {
     if (!file) return;
+    const seq = ++pineRunSeqRef.current;
     try {
       const source = await file.text();
+      if (seq !== pineRunSeqRef.current) return;
       if (!source.trim()) {
         onToast("warn", "Empty Pine Script file.");
         return;
@@ -167,6 +170,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
       await api.savePineStrategy({ id: baseId, source, enabledForLiveScan: false });
       onToast("ok", `Imported ${file.name} (${(source.length / 1024).toFixed(1)} KB) — running PineTS...`);
       await onRefresh();
+      if (seq !== pineRunSeqRef.current) return;
 
       setPineRunning(true);
       setPineError(null);
@@ -176,6 +180,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         symbol: activeSymbol,
         timeframe: state.market.activeTimeframe,
       });
+      if (seq !== pineRunSeqRef.current) return;
       if (!res.ok) {
         const msg = res.error ?? "PineTS execution failed";
         recordPineError(msg);
@@ -192,11 +197,12 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         await onRefresh();
       }
     } catch (e) {
+      if (seq !== pineRunSeqRef.current) return;
       const msg = e instanceof Error ? e.message : String(e);
       recordPineError(msg);
       onToast("err", msg);
     } finally {
-      setPineRunning(false);
+      if (seq === pineRunSeqRef.current) setPineRunning(false);
     }
   };
 
@@ -214,8 +220,20 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   const [submitting, setSubmitting] = useState(false);
 
   const activeSymbol = state.market.activeSymbol;
+  const activeTimeframe = state.market.activeTimeframe;
+  useEffect(() => {
+    // Invalidate any in-flight Pine run when the active symbol or timeframe changes
+    pineRunSeqRef.current++;
+    setPineRunning(false);
+  }, [activeSymbol, activeTimeframe]);
   const livePrice =
-    (latestTick?.symbol === activeSymbol ? latestTick.price : undefined) ??
+    (latestTick &&
+    latestTick.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
+    latestTick.timeframe === activeTimeframe &&
+    Number.isFinite(latestTick.price) &&
+    latestTick.price > 0
+      ? latestTick.price
+      : undefined) ??
     state.market.bars[state.market.bars.length - 1]?.close ??
     100;
 
@@ -234,15 +252,19 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   };
 
   const handleRunPine = async () => {
+    const seq = ++pineRunSeqRef.current;
+    const reqSymbol = activeSymbol;
+    const reqTf = activeTimeframe;
     setPineRunning(true);
     setPineError(null);
     try {
       const res = await api.runPine({
         strategyId: selectedStrategyId,
         source: pineCode,
-        symbol: activeSymbol,
-        timeframe: state.market.activeTimeframe,
+        symbol: reqSymbol,
+        timeframe: reqTf,
       });
+      if (seq !== pineRunSeqRef.current) return;
       if (!res.ok) {
         const msg = res.error ?? "PineTS execution failed";
         recordPineError(msg);
@@ -260,11 +282,12 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
         await onRefresh();
       }
     } catch (e) {
+      if (seq !== pineRunSeqRef.current) return;
       const msg = e instanceof Error ? e.message : String(e);
       recordPineError(msg);
       onToast("err", msg);
     } finally {
-      setPineRunning(false);
+      if (seq === pineRunSeqRef.current) setPineRunning(false);
     }
   };
 
