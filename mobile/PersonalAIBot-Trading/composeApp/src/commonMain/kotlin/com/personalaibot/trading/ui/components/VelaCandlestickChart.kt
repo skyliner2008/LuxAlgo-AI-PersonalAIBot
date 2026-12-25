@@ -70,6 +70,43 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private object ChartDrawCache {
+    val GRID_COLOR = Color(0xFF151922)
+    val VPVR_BULL_COLOR = Color(0x4500D69F)
+    val VPVR_BEAR_COLOR = Color(0x45FF5252)
+    val VPVR_POC_COLOR = Color(0xCCFBBF24)
+    val CROSSHAIR_COLOR = Color.White.copy(alpha = 0.48f)
+    val SUBPANE_REF_COLOR = Color(0x55718096)
+
+    val DASH_POC = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
+    val DASH_HLINE = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+    val DASH_SERIES = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+    val DASH_LIVE = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+    val DASH_ALERT = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
+    val DASH_POSITION = PathEffect.dashPathEffect(floatArrayOf(9f, 5f))
+    val DASH_CROSSHAIR = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
+    val DASH_SUBPANE_REF = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
+
+    val STROKE_BOX_BORDER = Stroke(width = 1.2f)
+    val STROKE_AREA_LINE = Stroke(width = 3.0f)
+
+    val AREA_FILL_BRUSH = Brush.verticalGradient(
+        colors = listOf(VelaColors.AccentCyan.copy(alpha = 0.32f), Color.Transparent),
+    )
+}
+
+private class BandScratchBuffer(initialCapacity: Int = 256) {
+    var xs = FloatArray(initialCapacity)
+    var ys = FloatArray(initialCapacity)
+
+    fun ensure(size: Int) {
+        if (xs.size < size) {
+            xs = FloatArray(size)
+            ys = FloatArray(size)
+        }
+    }
+}
+
 /**
  * Pure matching & condition-suggestion logic for price-alert lines overlaid on the chart.
  */
@@ -276,6 +313,18 @@ fun VelaCandlestickChart(
     val positionLines = remember(activePositions, decimals) {
         ChartPositionOverlayHelper.buildLines(activePositions, decimals)
     }
+    val drawableAlerts = remember(activeAlerts) {
+        activeAlerts.filter {
+            it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
+        }
+    }
+    val vpvrMaxVol = remember(indicatorBundle.vpvrBuckets) {
+        indicatorBundle.vpvrBuckets.maxOfOrNull { it.bullVolume + it.bearVolume } ?: 1.0
+    }
+    // Reusable scratch buffers to keep 120Hz Canvas draw pass free of per-frame Path/List GC churn
+    val scratchPath = remember { Path() }
+    val scratchFillPath = remember { Path() }
+    val bandScratch = remember { BandScratchBuffer(256) }
 
     Column(
         modifier = modifier.background(VelaColors.ChartBg),
@@ -364,16 +413,15 @@ fun VelaCandlestickChart(
                     }
 
                     // Subtle dark gridlines
-                    val gridColor = Color(0xFF151922)
                     val hGrid = 8
                     for (i in 0..hGrid) {
                         val y = h * (i.toFloat() / hGrid)
-                        drawLine(color = gridColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = 1f)
+                        drawLine(color = ChartDrawCache.GRID_COLOR, start = Offset(0f, y), end = Offset(w, y), strokeWidth = 1f)
                     }
                     val vGrid = 4
                     for (i in 1 until vGrid) {
                         val x = w * (i.toFloat() / vGrid)
-                        drawLine(color = gridColor, start = Offset(x, 0f), end = Offset(x, h), strokeWidth = 1f)
+                        drawLine(color = ChartDrawCache.GRID_COLOR, start = Offset(x, 0f), end = Offset(x, h), strokeWidth = 1f)
                     }
 
                     val plotW = w * 0.92f
@@ -387,27 +435,26 @@ fun VelaCandlestickChart(
 
                     // 1. VPVR (Right-Edge Horizontal Volume Profile)
                     if (showOverlays && indicatorBundle.vpvrBuckets.isNotEmpty()) {
-                        val maxVol = indicatorBundle.vpvrBuckets.maxOfOrNull { it.bullVolume + it.bearVolume } ?: 1.0
                         val maxBarW = w * 0.24f
                         for (bucket in indicatorBundle.vpvrBuckets) {
                             val yTop = priceToY(bucket.priceHigh)
                             val yBot = priceToY(bucket.priceLow)
                             if (yBot < 0f || yTop > h) continue
                             val rowH = max(2f, abs(yBot - yTop) - 1f)
-                            val totalW = (((bucket.bullVolume + bucket.bearVolume) / max(1e-6, maxVol)) * maxBarW).toFloat()
+                            val totalW = (((bucket.bullVolume + bucket.bearVolume) / max(1e-6, vpvrMaxVol)) * maxBarW).toFloat()
                             val bullFrac = (bucket.bullVolume / max(1e-6, bucket.bullVolume + bucket.bearVolume)).toFloat()
                             val bullW = totalW * bullFrac
                             val bearW = totalW - bullW
                             if (bullW > 0.5f) {
                                 drawRect(
-                                    color = Color(0x4500D69F),
+                                    color = ChartDrawCache.VPVR_BULL_COLOR,
                                     topLeft = Offset(w - totalW, min(yTop, yBot)),
                                     size = Size(bullW, rowH),
                                 )
                             }
                             if (bearW > 0.5f) {
                                 drawRect(
-                                    color = Color(0x45FF5252),
+                                    color = ChartDrawCache.VPVR_BEAR_COLOR,
                                     topLeft = Offset(w - bearW, min(yTop, yBot)),
                                     size = Size(bearW, rowH),
                                 )
@@ -415,11 +462,11 @@ fun VelaCandlestickChart(
                             if (bucket.isPoc) {
                                 val pocY = (yTop + yBot) / 2f
                                 drawLine(
-                                    color = Color(0xCCFBBF24),
+                                    color = ChartDrawCache.VPVR_POC_COLOR,
                                     start = Offset(w * 0.35f, pocY),
                                     end = Offset(w, pocY),
                                     strokeWidth = 1.5f,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+                                    pathEffect = ChartDrawCache.DASH_POC,
                                 )
                             }
                         }
@@ -429,8 +476,9 @@ fun VelaCandlestickChart(
                     if (showOverlays) {
                         for (band in indicatorBundle.bands) {
                             if (band.bearFillHex == null) {
-                                val fillPath = Path()
-                                val lowerPts = mutableListOf<Offset>()
+                                bandScratch.ensure(visibleBars.size)
+                                scratchFillPath.reset()
+                                var lowerCount = 0
                                 var started = false
                                 for (i in visibleBars.indices) {
                                     val g = startIdx + i
@@ -439,22 +487,26 @@ fun VelaCandlestickChart(
                                     if (u == null || l == null) continue
                                     val x = i * stepX + stepX * 0.5f
                                     if (!started) {
-                                        fillPath.moveTo(x, priceToY(u))
+                                        scratchFillPath.moveTo(x, priceToY(u))
                                         started = true
                                     } else {
-                                        fillPath.lineTo(x, priceToY(u))
+                                        scratchFillPath.lineTo(x, priceToY(u))
                                     }
-                                    lowerPts += Offset(x, priceToY(l))
+                                    bandScratch.xs[lowerCount] = x
+                                    bandScratch.ys[lowerCount] = priceToY(l)
+                                    lowerCount++
                                 }
-                                if (started && lowerPts.size >= 2) {
-                                    for (k in lowerPts.lastIndex downTo 0) {
-                                        fillPath.lineTo(lowerPts[k].x, lowerPts[k].y)
+                                if (started && lowerCount >= 2) {
+                                    for (k in lowerCount - 1 downTo 0) {
+                                        scratchFillPath.lineTo(bandScratch.xs[k], bandScratch.ys[k])
                                     }
-                                    fillPath.close()
-                                    drawPath(fillPath, color = Color(band.fillHex))
+                                    scratchFillPath.close()
+                                    drawPath(scratchFillPath, color = Color(band.fillHex))
                                 }
                             } else {
                                 // Segment-by-segment bull/bear cloud fill (Ichimoku Kumo)
+                                val bullColor = Color(band.fillHex)
+                                val bearColor = Color(band.bearFillHex)
                                 for (i in 0 until visibleBars.lastIndex) {
                                     val g0 = startIdx + i
                                     val g1 = g0 + 1
@@ -464,15 +516,13 @@ fun VelaCandlestickChart(
                                     val l1 = band.lower.getOrNull(g1) ?: continue
                                     val x0 = i * stepX + stepX * 0.5f
                                     val x1 = (i + 1) * stepX + stepX * 0.5f
-                                    val quad = Path().apply {
-                                        moveTo(x0, priceToY(u0))
-                                        lineTo(x1, priceToY(u1))
-                                        lineTo(x1, priceToY(l1))
-                                        lineTo(x0, priceToY(l0))
-                                        close()
-                                    }
-                                    val c = if ((u0 + u1) >= (l0 + l1)) Color(band.fillHex) else Color(band.bearFillHex)
-                                    drawPath(quad, color = c)
+                                    scratchPath.reset()
+                                    scratchPath.moveTo(x0, priceToY(u0))
+                                    scratchPath.lineTo(x1, priceToY(u1))
+                                    scratchPath.lineTo(x1, priceToY(l1))
+                                    scratchPath.lineTo(x0, priceToY(l0))
+                                    scratchPath.close()
+                                    drawPath(scratchPath, color = if ((u0 + u1) >= (l0 + l1)) bullColor else bearColor)
                                 }
                             }
                         }
@@ -497,7 +547,7 @@ fun VelaCandlestickChart(
                                 color = Color(box.borderHex),
                                 topLeft = Offset(leftX, yStart),
                                 size = Size(boxW, boxH),
-                                style = Stroke(width = 1.2f),
+                                style = ChartDrawCache.STROKE_BOX_BORDER,
                             )
                         }
 
@@ -512,7 +562,7 @@ fun VelaCandlestickChart(
                                 start = Offset(x1, y),
                                 end = Offset(x2, y),
                                 strokeWidth = hl.strokeWidthDp * 1.2f,
-                                pathEffect = if (hl.dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 5f)) else null,
+                                pathEffect = if (hl.dashed) ChartDrawCache.DASH_HLINE else null,
                             )
                         }
 
@@ -528,7 +578,7 @@ fun VelaCandlestickChart(
                                     drawCircle(color = col, radius = max(2.2f, min(4.2f, stepX * 0.22f)), center = Offset(x, y))
                                 }
                             } else {
-                                val path = Path()
+                                scratchPath.reset()
                                 var started = false
                                 for (i in visibleBars.indices) {
                                     val v = series.values.getOrNull(startIdx + i)
@@ -539,18 +589,18 @@ fun VelaCandlestickChart(
                                     val x = i * stepX + stepX * 0.5f
                                     val y = priceToY(v)
                                     if (!started) {
-                                        path.moveTo(x, y)
+                                        scratchPath.moveTo(x, y)
                                         started = true
                                     } else {
-                                        path.lineTo(x, y)
+                                        scratchPath.lineTo(x, y)
                                     }
                                 }
                                 drawPath(
-                                    path = path,
+                                    path = scratchPath,
                                     color = Color(series.colorHex),
                                     style = Stroke(
                                         width = series.strokeWidthDp * 1.35f,
-                                        pathEffect = if (series.dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 5f)) else null,
+                                        pathEffect = if (series.dashed) ChartDrawCache.DASH_SERIES else null,
                                     ),
                                 )
                             }
@@ -560,7 +610,7 @@ fun VelaCandlestickChart(
                     // 6. Render Selected Chart Style (All 6 Types!)
                     when (chartStyle) {
                         ChartStyle.LINE, ChartStyle.AREA -> {
-                            val linePath = Path()
+                            scratchPath.reset()
                             var firstX = 0f
                             var lastX = 0f
                             for (i in visibleBars.indices) {
@@ -568,27 +618,24 @@ fun VelaCandlestickChart(
                                 val y = priceToY(visibleBars[i].close)
                                 if (i == 0) {
                                     firstX = x
-                                    linePath.moveTo(x, y)
+                                    scratchPath.moveTo(x, y)
                                 } else {
-                                    linePath.lineTo(x, y)
+                                    scratchPath.lineTo(x, y)
                                 }
                                 lastX = x
                             }
                             if (chartStyle == ChartStyle.AREA && visibleBars.size >= 2) {
-                                val fillPath = Path().apply {
-                                    addPath(linePath)
-                                    lineTo(lastX, h)
-                                    lineTo(firstX, h)
-                                    close()
-                                }
+                                scratchFillPath.reset()
+                                scratchFillPath.addPath(scratchPath)
+                                scratchFillPath.lineTo(lastX, h)
+                                scratchFillPath.lineTo(firstX, h)
+                                scratchFillPath.close()
                                 drawPath(
-                                    path = fillPath,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(VelaColors.AccentCyan.copy(alpha = 0.32f), Color.Transparent),
-                                    ),
+                                    path = scratchFillPath,
+                                    brush = ChartDrawCache.AREA_FILL_BRUSH,
                                 )
                             }
-                            drawPath(linePath, color = VelaColors.AccentCyan, style = Stroke(width = 3.0f))
+                            drawPath(scratchPath, color = VelaColors.AccentCyan, style = ChartDrawCache.STROKE_AREA_LINE)
                         }
 
                         ChartStyle.BARS -> {
@@ -660,19 +707,18 @@ fun VelaCandlestickChart(
                             val y = priceToY(mark.price)
                             val isBuy = mark.action.equals("buy", ignoreCase = true)
                             val color = if (isBuy) VelaColors.BullBright else VelaColors.BearBright
-                            val tri = Path().apply {
-                                if (isBuy) {
-                                    moveTo(cx, y + 10f)
-                                    lineTo(cx - 7f, y + 22f)
-                                    lineTo(cx + 7f, y + 22f)
-                                } else {
-                                    moveTo(cx, y - 10f)
-                                    lineTo(cx - 7f, y - 22f)
-                                    lineTo(cx + 7f, y - 22f)
-                                }
-                                close()
+                            scratchPath.reset()
+                            if (isBuy) {
+                                scratchPath.moveTo(cx, y + 10f)
+                                scratchPath.lineTo(cx - 7f, y + 22f)
+                                scratchPath.lineTo(cx + 7f, y + 22f)
+                            } else {
+                                scratchPath.moveTo(cx, y - 10f)
+                                scratchPath.lineTo(cx - 7f, y - 22f)
+                                scratchPath.lineTo(cx + 7f, y - 22f)
                             }
-                            drawPath(tri, color = color)
+                            scratchPath.close()
+                            drawPath(scratchPath, color = color)
                         }
                     }
 
@@ -684,14 +730,11 @@ fun VelaCandlestickChart(
                             start = Offset(0f, liveY),
                             end = Offset(w, liveY),
                             strokeWidth = 1.4f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
+                            pathEffect = ChartDrawCache.DASH_LIVE,
                         )
                     }
 
                     // Active Price-Alert Horizontal Dashed Lines
-                    val drawableAlerts = activeAlerts.filter {
-                        it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
-                    }
                     for (alert in drawableAlerts) {
                         val ay = priceToY(alert.targetPrice)
                         if (ay < 0f || ay > h) continue
@@ -702,7 +745,7 @@ fun VelaCandlestickChart(
                             start = Offset(0f, ay),
                             end = Offset(w, ay),
                             strokeWidth = 1.7f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)),
+                            pathEffect = ChartDrawCache.DASH_ALERT,
                         )
                     }
 
@@ -715,7 +758,7 @@ fun VelaCandlestickChart(
                             start = Offset(0f, py),
                             end = Offset(w, py),
                             strokeWidth = if (pLine.dashed) 1.7f else 2.2f,
-                            pathEffect = if (pLine.dashed) PathEffect.dashPathEffect(floatArrayOf(9f, 5f)) else null,
+                            pathEffect = if (pLine.dashed) ChartDrawCache.DASH_POSITION else null,
                         )
                     }
 
@@ -726,9 +769,8 @@ fun VelaCandlestickChart(
                             val bar = visibleBars[localIdx]
                             val cx = localIdx * stepX + stepX * 0.5f
                             val cy = priceToY(bar.close)
-                            val crossColor = Color.White.copy(alpha = 0.48f)
-                            drawLine(crossColor, Offset(cx, 0f), Offset(cx, h), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)))
-                            drawLine(crossColor, Offset(0f, cy), Offset(w, cy), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)))
+                            drawLine(ChartDrawCache.CROSSHAIR_COLOR, Offset(cx, 0f), Offset(cx, h), strokeWidth = 1.2f, pathEffect = ChartDrawCache.DASH_CROSSHAIR)
+                            drawLine(ChartDrawCache.CROSSHAIR_COLOR, Offset(0f, cy), Offset(w, cy), strokeWidth = 1.2f, pathEffect = ChartDrawCache.DASH_CROSSHAIR)
                             drawCircle(VelaColors.AccentCyan, radius = 5f, center = Offset(cx, cy))
                         }
                     }
@@ -779,10 +821,7 @@ fun VelaCandlestickChart(
                 }
 
                 // Active Price-Alert & Live Paper Position Pills on left side of main plot
-                val visibleAlerts = activeAlerts.filter {
-                    it.active && !it.triggered && it.targetPrice.isFinite() && it.targetPrice > 0.0
-                }
-                if (visibleAlerts.isNotEmpty() || positionLines.isNotEmpty()) {
+                if (drawableAlerts.isNotEmpty() || positionLines.isNotEmpty()) {
                     val placedLeftYs = mutableListOf<Float>()
                     positionLines.take(6).forEach { pLine ->
                         val frac = ((priceHigh - pLine.price) / priceRange).toFloat()
@@ -811,7 +850,7 @@ fun VelaCandlestickChart(
                             )
                         }
                     }
-                    visibleAlerts.take(6).forEach { alert ->
+                    drawableAlerts.take(6).forEach { alert ->
                         val frac = ((priceHigh - alert.targetPrice) / priceRange).toFloat()
                         if (frac !in 0.03f..0.93f) return@forEach
                         val yPx = frac * plotPxHeight
@@ -1176,7 +1215,9 @@ fun VelaCandlestickChart(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val labels = computeTimeAxisLabels(visibleBars, timeframe)
+                val labels = remember(startIdx, endIdx, visibleBars.size, timeframe) {
+                    computeTimeAxisLabels(visibleBars, timeframe)
+                }
                 labels.forEach { lbl ->
                     Text(
                         text = lbl,
@@ -1243,6 +1284,7 @@ private fun SubPaneStrip(
     val span = max(1e-6, hi - lo)
 
     val latestVal = pane.series.lastOrNull()?.values?.lastOrNull { it != null }
+    val scratchPath = remember { Path() }
     val fmtLatest = latestVal?.let {
         when {
             abs(it) >= 10000 -> "${(it / 1000).roundToInt()}K"
@@ -1281,11 +1323,11 @@ private fun SubPaneStrip(
                 for (ref in pane.refLevels) {
                     val y = valToY(ref)
                     drawLine(
-                        color = Color(0x55718096),
+                        color = ChartDrawCache.SUBPANE_REF_COLOR,
                         start = Offset(0f, y),
                         end = Offset(w, y),
                         strokeWidth = 1f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                        pathEffect = ChartDrawCache.DASH_SUBPANE_REF,
                     )
                 }
 
@@ -1312,7 +1354,7 @@ private fun SubPaneStrip(
                             )
                         }
                     } else {
-                        val path = Path()
+                        scratchPath.reset()
                         var started = false
                         for (i in 0 until visibleCount) {
                             val v = s.values.getOrNull(startIdx + i)
@@ -1323,13 +1365,13 @@ private fun SubPaneStrip(
                             val x = i * stepX + stepX * 0.5f
                             val y = valToY(v)
                             if (!started) {
-                                path.moveTo(x, y)
+                                scratchPath.moveTo(x, y)
                                 started = true
                             } else {
-                                path.lineTo(x, y)
+                                scratchPath.lineTo(x, y)
                             }
                         }
-                        drawPath(path, color = Color(s.colorHex), style = Stroke(width = s.strokeWidthDp * 1.25f))
+                        drawPath(scratchPath, color = Color(s.colorHex), style = Stroke(width = s.strokeWidthDp * 1.25f))
                     }
                 }
             }
