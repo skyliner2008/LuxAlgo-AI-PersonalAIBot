@@ -69,6 +69,12 @@ import {
   filterToolAuditRows,
 } from "../apps/terminal/web/src/toolCallAudit.js";
 import {
+  classifyWatchlistCategory,
+  computeRangePositionPct,
+  countWatchlistByCategory,
+  filterAndSortWatchlist,
+} from "../apps/terminal/web/src/watchlistFilter.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3038,6 +3044,42 @@ async function main() {
       throw new Error(`Unexpected ToolAuditUX result: ${JSON.stringify({ audit, errOnly, search, searchMiss })}`);
     }
     return `calls=5 fails=1(20%) tools=2 slowest=pine_run(1200ms) errFilter=1`;
+  });
+
+  await check("WatchlistFilterUX", "Category Pills, Mover Sort & Range Position Bar", async () => {
+    const sample = [
+      { symbol: "BTCUSDT", assetClass: "crypto", price: 95000, change24hPct: 2.5, low: 90000, high: 100000 },
+      { symbol: "FX:EURUSD", assetClass: "forex", price: 1.07, change24hPct: -0.4, low: 1.06, high: 1.08, pinned: true },
+      { symbol: "OANDA:XAUUSD", assetClass: "commodity", price: 2700, change24hPct: 1.2, low: 2680, high: 2700 },
+      { symbol: "NASDAQ:NVDA", assetClass: "equity", price: 140, change24hPct: null, low: 138, high: 142 },
+      { symbol: "ETHUSDT", assetClass: "crypto", price: 3200, change24hPct: -3.1, low: 3100, high: 3300 },
+    ];
+    const counts = countWatchlistByCategory(sample);
+    const gainers = filterAndSortWatchlist(sample, "all", "gainers");
+    const losers = filterAndSortWatchlist(sample, "all", "losers");
+    const def = filterAndSortWatchlist(sample, "all", "default");
+    const cryptoOnly = filterAndSortWatchlist(sample, "crypto", "gainers");
+    if (
+      classifyWatchlistCategory({ symbol: "OANDA:XAUUSD" }) !== "metals" ||
+      classifyWatchlistCategory({ symbol: "BTCUSDT" }) !== "crypto" ||
+      classifyWatchlistCategory({ symbol: "FX:EURUSD" }) !== "fx" ||
+      counts.all !== 5 ||
+      counts.crypto !== 2 ||
+      counts.fx !== 1 ||
+      counts.metals !== 1 ||
+      counts.us !== 1 ||
+      gainers[0]!.symbol !== "BTCUSDT" ||
+      gainers[gainers.length - 1]!.symbol !== "NASDAQ:NVDA" ||
+      losers[0]!.symbol !== "ETHUSDT" ||
+      def[0]!.symbol !== "FX:EURUSD" ||
+      cryptoOnly.length !== 2 ||
+      computeRangePositionPct(95000, 90000, 100000) !== 50 ||
+      computeRangePositionPct(2700, 2680, 2700) !== 100 ||
+      computeRangePositionPct(10, 20, 20) !== null
+    ) {
+      throw new Error(`Unexpected WatchlistFilterUX result: ${JSON.stringify({ counts, gainers, losers, def })}`);
+    }
+    return `all=5(2C/1FX/1M/1US) top=BTCUSDT(+2.5%) low=ETHUSDT(-3.1%) rng=50%/100%`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

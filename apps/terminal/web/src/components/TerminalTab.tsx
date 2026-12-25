@@ -62,6 +62,7 @@ import {
 } from "../pineCompare";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import {
+  inferFeedMode,
   loadRecentSymbols,
   pushRecentSymbol,
   saveRecentSymbols,
@@ -69,6 +70,13 @@ import {
   togglePinRecentSymbol,
   type RecentSymbolEntry,
 } from "../recentSymbols";
+import {
+  countWatchlistByCategory,
+  filterAndSortWatchlist,
+  type WatchlistCategory,
+  type WatchlistRowInput,
+  type WatchlistSortMode,
+} from "../watchlistFilter";
 import type { GlobalAppState } from "../types";
 import { VelaChartView } from "./VelaChartView";
 
@@ -297,6 +305,9 @@ export function TerminalTab({
   const [mtfError, setMtfError] = useState(false);
   const [quickAtrOpen, setQuickAtrOpen] = useState(false);
   const [recentSymbols, setRecentSymbols] = useState<RecentSymbolEntry[]>(() => loadRecentSymbols());
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const [wlCategory, setWlCategory] = useState<WatchlistCategory>("all");
+  const [wlSort, setWlSort] = useState<WatchlistSortMode>("default");
   const mtfLoadSeqRef = useRef(0);
 
   useEffect(() => {
@@ -627,6 +638,58 @@ export function TerminalTab({
     () => summarizeChartAlerts(state.alerts ?? [], activeSymbol, livePrice),
     [state.alerts, activeSymbol, livePrice],
   );
+  const watchlistRows = useMemo<WatchlistRowInput[]>(() => {
+    const tickMap = new Map<string, { price: number; change24hPct: number; high: number; low: number }>();
+    for (const tk of state.market.ticks) {
+      tickMap.set(tk.symbol.trim().toUpperCase(), {
+        price: tk.price,
+        change24hPct: tk.change24hPct,
+        high: tk.bar.high,
+        low: tk.bar.low,
+      });
+    }
+    const pinnedSet = new Set(
+      recentSymbols.filter((r) => r.pinned).map((r) => r.symbol.trim().toUpperCase()),
+    );
+    const merged = new Map<string, WatchlistRowInput>();
+    for (const sym of state.market.symbols) {
+      const key = sym.symbol.trim().toUpperCase();
+      const tk = tickMap.get(key);
+      merged.set(key, {
+        symbol: sym.symbol,
+        assetClass: sym.assetClass,
+        feedMode: sym.feedMode,
+        exchange: sym.exchange,
+        name: sym.name,
+        price: tk?.price ?? sym.basePrice,
+        change24hPct: tk?.change24hPct ?? null,
+        high: tk?.high ?? null,
+        low: tk?.low ?? null,
+        pinned: pinnedSet.has(key),
+      });
+    }
+    for (const rec of recentSymbols) {
+      const key = rec.symbol.trim().toUpperCase();
+      if (!merged.has(key)) {
+        const tk = tickMap.get(key);
+        merged.set(key, {
+          symbol: rec.symbol,
+          feedMode: rec.feedMode,
+          price: tk?.price ?? null,
+          change24hPct: tk?.change24hPct ?? null,
+          high: tk?.high ?? null,
+          low: tk?.low ?? null,
+          pinned: Boolean(rec.pinned),
+        });
+      }
+    }
+    return Array.from(merged.values());
+  }, [state.market.symbols, state.market.ticks, recentSymbols]);
+  const wlCounts = useMemo(() => countWatchlistByCategory(watchlistRows), [watchlistRows]);
+  const wlFiltered = useMemo(
+    () => filterAndSortWatchlist(watchlistRows, wlCategory, wlSort),
+    [watchlistRows, wlCategory, wlSort],
+  );
   const [clearingSymAlerts, setClearingSymAlerts] = useState(false);
 
   const handleClearChartTriggered = async () => {
@@ -875,6 +938,111 @@ export function TerminalTab({
                 </div>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setWatchlistOpen((v) => !v)}
+              className={`ml-auto shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition ${
+                watchlistOpen
+                  ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-200"
+                  : "border-slate-700/80 bg-slate-900/90 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+              }`}
+            >
+              {t("term.wl.toggle")} ({wlCounts.all})
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Watchlist Category Pills, Mover Sort & Range-Position Strip */}
+        {watchlistOpen && onSelectSymbol && (
+          <div className="space-y-1.5 border-b border-slate-800/70 bg-[#070a10] px-3 py-1.5 font-mono text-[10px] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                {(["all", "crypto", "fx", "metals", "us"] as const).map((cat) => {
+                  const active = wlCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setWlCategory(cat)}
+                      className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[9.5px] transition ${
+                        active
+                          ? "border-cyan-500/60 bg-cyan-500/20 font-bold text-cyan-200"
+                          : "border-slate-800 bg-slate-900/90 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {t(`term.wl.${cat}`)} ({wlCounts[cat]})
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {(
+                  [
+                    { key: "default", labelKey: "term.wl.sortDefault" },
+                    { key: "gainers", labelKey: "term.wl.sortGainers" },
+                    { key: "losers", labelKey: "term.wl.sortLosers" },
+                  ] as const
+                ).map((s) => {
+                  const active = wlSort === s.key;
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setWlSort(s.key)}
+                      className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[9.5px] transition ${
+                        active
+                          ? "border-amber-500/60 bg-amber-500/20 font-bold text-amber-200"
+                          : "border-slate-800 bg-slate-900/90 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {t(s.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {wlFiltered.length === 0 ? (
+              <div className="py-1 text-center text-[10px] text-slate-500">{t("term.wl.empty")}</div>
+            ) : (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {wlFiltered.slice(0, 20).map((row) => {
+                  const isCurrent = row.symbol.toUpperCase() === activeSymbol.toUpperCase();
+                  const chg = row.change24hPct;
+                  const chgColor =
+                    chg === null ? "text-slate-500" : chg >= 0 ? "text-emerald-400" : "text-rose-400";
+                  const mode = (row.feedMode as FeedMode | undefined) ?? inferFeedMode(row.symbol, state.market.feedMode);
+                  return (
+                    <button
+                      key={row.symbol}
+                      type="button"
+                      onClick={() => void onSelectSymbol(row.symbol, mode)}
+                      className={`flex min-w-[96px] shrink-0 flex-col gap-0.5 rounded border px-2 py-1 text-left transition ${
+                        isCurrent
+                          ? "border-cyan-500/60 bg-cyan-950/30"
+                          : "border-slate-800 bg-slate-900/80 hover:border-slate-600"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[10px] font-bold text-slate-100">
+                          {shortSymbolLabel(row.symbol)}
+                        </span>
+                        <span className={`text-[9.5px] font-semibold ${chgColor}`}>
+                          {chg === null ? "—" : `${chg >= 0 ? "+" : ""}${chg.toFixed(1)}%`}
+                        </span>
+                      </div>
+                      <div className="relative h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                        {row.rangePosPct !== null && (
+                          <div
+                            className={`h-full rounded-full ${chg !== null && chg < 0 ? "bg-rose-400" : "bg-emerald-400"}`}
+                            style={{ width: `${Math.max(6, row.rangePosPct)}%` }}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
