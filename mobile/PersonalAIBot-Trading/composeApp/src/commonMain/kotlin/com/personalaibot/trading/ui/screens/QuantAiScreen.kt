@@ -95,6 +95,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.AgentRunItem
+import com.personalaibot.trading.model.ClosedTradeRecord
 import com.personalaibot.trading.model.LiveInsightItem
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.RiskGuardrailsConfig
@@ -1384,6 +1385,14 @@ private fun QuantAutoBotView(
                 state = state,
                 onOpenRiskSettings = { showRiskSheet = true },
                 onToggleKillSwitch = onToggleKillSwitch,
+            )
+        }
+
+        // 0b. Long vs Short Hit-Rate & TP/SL/Manual Exit Breakdown Card
+        item(key = "autobot-perf-breakdown") {
+            AutoBotPerformanceCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
             )
         }
 
@@ -3658,5 +3667,228 @@ private fun PromptTemplatesDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AutoBotPerformanceCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
+
+    val perf = remember(trades) { AutoBotPerformanceHelper.summarize(trades) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = t5(
+                    "ผลงานตามฝั่ง & รูปแบบการปิดไม้",
+                    "Direction Hit-Rate & Exit Mix",
+                    "多空胜率与平仓构成",
+                    "Tỷ lệ Long/Short & Thoát lệnh",
+                    "Win-Rate Arah & Mix Exit",
+                ),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+            )
+            Text(
+                text = if (perf.totalClosed > 0) {
+                    "${perf.totalClosed} ${t5("ไม้", "closed", "笔", "lệnh", "tutup")}"
+                } else {
+                    t5("ยังไม่มีประวัติ", "No trades yet", "暂无记录", "Chưa có lệnh", "Belum ada")
+                },
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextMuted,
+            )
+        }
+
+        if (perf.totalClosed == 0) {
+            Text(
+                text = t5(
+                    "เมื่อปิดออเดอร์จำลองแล้ว จะสรุป Win Rate / PF แยก Long-Short และสัดส่วน TP/SL/Manual อัตโนมัติ",
+                    "Close a paper trade to view Long vs Short win rate, PF & TP/SL/Manual mix.",
+                    "平仓模拟单后将自动汇总多空胜率、盈亏比与止盈/止损/手动占比。",
+                    "Đóng lệnh paper để xem tỷ lệ thắng Long/Short, PF và TP/SL/Manual.",
+                    "Tutup posisi paper untuk melihat win-rate Long/Short, PF & mix TP/SL/Manual.",
+                ),
+                fontSize = 10.5.sp,
+                color = VelaColors.TextSecondary,
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DirectionPerfTile(
+                    label = t5("LONG (ขาขึ้น)", "LONG", "多头 LONG", "LONG", "LONG"),
+                    stats = perf.longStats,
+                    isBest = perf.bestDirection == "long",
+                    accent = VelaColors.BullBright,
+                    lang = lang,
+                    modifier = Modifier.weight(1f),
+                )
+                DirectionPerfTile(
+                    label = t5("SHORT (ขาลง)", "SHORT", "空头 SHORT", "SHORT", "SHORT"),
+                    stats = perf.shortStats,
+                    isBest = perf.bestDirection == "short",
+                    accent = VelaColors.BearBright,
+                    lang = lang,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // TP / SL / Manual Exit Mix Bar
+            val mix = perf.exitMix
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = t5("สัดส่วนออกออเดอร์", "Exit Mix", "平仓占比", "Tỷ trọng thoát", "Mix Exit") +
+                            " · TP ${mix.tpHits} · SL ${mix.slHits} · " +
+                            t5("มือ", "MAN", "手动", "THỦ", "MAN") + " ${mix.manualCloses}",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${t5("ฟี", "Fees", "费", "Phí", "Fee")} $${formatPrice(perf.totalFeesUsd, 2)}",
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.WarnAmber,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(VelaColors.BorderSubtle),
+                ) {
+                    if (mix.tpHits > 0) {
+                        Box(modifier = Modifier.weight(mix.tpHits.toFloat()).height(5.dp).background(VelaColors.BullBright))
+                    }
+                    if (mix.slHits > 0) {
+                        Box(modifier = Modifier.weight(mix.slHits.toFloat()).height(5.dp).background(VelaColors.BearBright))
+                    }
+                    if (mix.manualCloses > 0) {
+                        Box(modifier = Modifier.weight(mix.manualCloses.toFloat()).height(5.dp).background(VelaColors.AccentCyan))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectionPerfTile(
+    label: String,
+    stats: DirectionPerfStats,
+    isBest: Boolean,
+    accent: Color,
+    lang: AppLang,
+    modifier: Modifier = Modifier,
+) {
+    val wrText = stats.winRatePct?.let { "${kotlin.math.round(it).toInt()}%" } ?: "—"
+    val pfText = AutoBotPerformanceHelper.formatPf(stats)
+    val avgRet = if (stats.trades > 0) AutoBotPerformanceHelper.formatSignedPct(stats.avgReturnPct) else "—"
+    val pnlColor = when {
+        stats.trades == 0 -> VelaColors.TextMuted
+        stats.netPnlUsd > 0.0 -> VelaColors.BullBright
+        stats.netPnlUsd < 0.0 -> VelaColors.BearBright
+        else -> VelaColors.TextSecondary
+    }
+    val bestTag = when (lang) {
+        AppLang.TH -> "เด่น"
+        AppLang.EN -> "LEAD"
+        AppLang.ZH -> "领先"
+        AppLang.VI -> "TỐT"
+        AppLang.ID -> "UNGGUL"
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(VelaColors.ObsidianBg)
+            .border(
+                width = if (isBest) 1.dp else 0.7.dp,
+                color = if (isBest) accent.copy(alpha = 0.65f) else VelaColors.BorderSubtle,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = accent,
+                maxLines = 1,
+            )
+            if (isBest) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = bestTag,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    )
+                }
+            }
+        }
+        Text(
+            text = "WR $wrText · PF $pfText",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = VelaColors.TextPrimary,
+            maxLines = 1,
+        )
+        Text(
+            text = "${stats.wins}W/${stats.losses}L · $avgRet",
+            fontSize = 9.5.sp,
+            fontFamily = FontFamily.Monospace,
+            color = pnlColor,
+            maxLines = 1,
+        )
     }
 }
