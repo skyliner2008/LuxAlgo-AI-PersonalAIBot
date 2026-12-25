@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -263,7 +265,12 @@ fun WatchlistScreen(
 ) {
     var showSearchDialog by remember { mutableStateOf(false) }
     var editMode by remember { mutableStateOf(false) }
+    var assetFilter by remember { mutableStateOf(WatchlistAssetFilter.ALL) }
     val nowUtcMs = remember(state.lastWatchlistSyncMs, state.watchlist.size) { currentTimeMillis() }
+
+    LaunchedEffect(state.activeCategory) {
+        assetFilter = WatchlistAssetFilter.ALL
+    }
 
     val categories = listOf(
         WatchlistCategory.MY_WATCHLIST to strings.catWatchlist,
@@ -273,8 +280,29 @@ fun WatchlistScreen(
         WatchlistCategory.FOREX_GOLD to strings.catForexGold,
     )
 
-    val filteredItems = remember(state.watchlist, state.activeCategory) {
-        WatchlistOrderHelper.sortPinnedFirst(state.watchlist.filter { state.activeCategory in it.categories })
+    val categoryItems = remember(state.watchlist, state.activeCategory) {
+        state.watchlist.filter { state.activeCategory in it.categories }
+    }
+
+    val filterCounts = remember(categoryItems) {
+        WatchlistFilterHelper.countByFilter(categoryItems)
+    }
+
+    val filteredItems = remember(categoryItems, assetFilter) {
+        WatchlistFilterHelper.filterAndSort(categoryItems, assetFilter)
+    }
+
+    val maxAbsMove = remember(filteredItems) {
+        WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
+    }
+
+    val filterPills = remember(strings) {
+        listOf(
+            WatchlistAssetFilter.ALL to strings.wlFilterAll,
+            WatchlistAssetFilter.CRYPTO to strings.wlFilterCrypto,
+            WatchlistAssetFilter.FX_METALS to strings.wlFilterFxMetals,
+            WatchlistAssetFilter.STOCKS to strings.wlFilterStocks,
+        )
     }
 
     val existingSymbols = remember(state.watchlist) {
@@ -399,6 +427,64 @@ fun WatchlistScreen(
 
         HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.7.dp)
 
+        // Asset-Class Quick Filter Pills with Live Counts
+        val showFilterRow = remember(filterCounts, assetFilter) {
+            assetFilter != WatchlistAssetFilter.ALL ||
+                listOf(
+                    WatchlistAssetFilter.CRYPTO,
+                    WatchlistAssetFilter.FX_METALS,
+                    WatchlistAssetFilter.STOCKS,
+                ).count { (filterCounts[it] ?: 0) > 0 } >= 2
+        }
+        if (showFilterRow) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                filterPills.forEach { (filter, label) ->
+                    val count = filterCounts[filter] ?: 0
+                    val selected = assetFilter == filter
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (selected) VelaColors.AccentCyan.copy(alpha = 0.16f)
+                                else VelaColors.SurfaceElevated,
+                            )
+                            .border(
+                                0.8.dp,
+                                if (selected) VelaColors.AccentCyan.copy(alpha = 0.7f)
+                                else VelaColors.BorderSubtle,
+                                RoundedCornerShape(16.dp),
+                            )
+                            .clickable { assetFilter = filter }
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "$count",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) VelaColors.AccentCyan else VelaColors.TextMuted,
+                        )
+                    }
+                }
+            }
+        }
+
         // Table Column Header: "สัญลักษณ์" | Sync clock | "ล่าสุด · %เปลี่ยน"
         Row(
             modifier = Modifier
@@ -457,25 +543,45 @@ fun WatchlistScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 18.dp),
             ) {
-                items(filteredItems.indices.toList(), key = { idx -> filteredItems[idx].symbol }) { idx ->
-                    val item = filteredItems[idx]
-                    val prevSameGroup = idx > 0 && filteredItems[idx - 1].pinned == item.pinned
-                    val nextSameGroup = idx < filteredItems.lastIndex && filteredItems[idx + 1].pinned == item.pinned
-                    WatchlistAssetRow(
-                        item = item,
-                        strings = strings,
-                        nowUtcMs = nowUtcMs,
-                        editMode = editMode,
-                        canMoveUp = prevSameGroup,
-                        canMoveDown = nextSameGroup,
-                        removeLabel = strings.removeSymbol,
-                        onClick = { if (!editMode) onOpenSymbol(item) },
-                        onLongClick = { editMode = !editMode },
-                        onTogglePin = { onTogglePin(item.symbol) },
-                        onMoveUp = { onMoveSymbol(item.symbol, -1) },
-                        onMoveDown = { onMoveSymbol(item.symbol, 1) },
-                        onDelete = { onDeleteSymbol(item.symbol) },
-                    )
+                if (filteredItems.isEmpty()) {
+                    item(key = "wl_empty_filter") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 48.dp)
+                                .clickable(enabled = assetFilter != WatchlistAssetFilter.ALL) {
+                                    assetFilter = WatchlistAssetFilter.ALL
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = strings.wlFilterEmpty,
+                                fontSize = 13.sp,
+                                color = VelaColors.TextMuted,
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(filteredItems, key = { _, item -> item.symbol }) { idx, item ->
+                        val prevSameGroup = idx > 0 && filteredItems[idx - 1].pinned == item.pinned
+                        val nextSameGroup = idx < filteredItems.lastIndex && filteredItems[idx + 1].pinned == item.pinned
+                        WatchlistAssetRow(
+                            item = item,
+                            strings = strings,
+                            nowUtcMs = nowUtcMs,
+                            maxAbsMove = maxAbsMove,
+                            editMode = editMode,
+                            canMoveUp = prevSameGroup,
+                            canMoveDown = nextSameGroup,
+                            removeLabel = strings.removeSymbol,
+                            onClick = { if (!editMode) onOpenSymbol(item) },
+                            onLongClick = { editMode = !editMode },
+                            onTogglePin = { onTogglePin(item.symbol) },
+                            onMoveUp = { onMoveSymbol(item.symbol, -1) },
+                            onMoveDown = { onMoveSymbol(item.symbol, 1) },
+                            onDelete = { onDeleteSymbol(item.symbol) },
+                        )
+                    }
                 }
             }
         }
@@ -525,6 +631,7 @@ private fun WatchlistAssetRow(
     item: WatchlistItem,
     strings: Strings,
     nowUtcMs: Long,
+    maxAbsMove: Double,
     editMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -546,6 +653,9 @@ private fun WatchlistAssetRow(
     val sColor = sessionColor(session)
     val spreadText = remember(item.bid, item.ask, strings.wlSpreadLabel) {
         WatchlistSessionHelper.formatSpread(item.bid, item.ask, strings.wlSpreadLabel)
+    }
+    val momentumBar = remember(item.changePct, item.bid, item.ask, item.assetClass, maxAbsMove) {
+        WatchlistFilterHelper.computeMomentumBar(item, maxAbsMove)
     }
 
     Row(
@@ -615,6 +725,45 @@ private fun WatchlistAssetRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(72.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF1A2230)),
+                    ) {
+                        if (momentumBar.fillFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(momentumBar.fillFraction)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(
+                                        if (momentumBar.isBullish) VelaColors.BullBright else VelaColors.BearBright,
+                                    ),
+                            )
+                        }
+                    }
+                    if (momentumBar.tightness != SpreadTightness.UNKNOWN) {
+                        val dotColor = when (momentumBar.tightness) {
+                            SpreadTightness.TIGHT -> VelaColors.BullBright
+                            SpreadTightness.NORMAL -> VelaColors.WarnAmber
+                            SpreadTightness.WIDE -> VelaColors.BearBright
+                            SpreadTightness.UNKNOWN -> Color.Transparent
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
+                }
             }
         }
 
