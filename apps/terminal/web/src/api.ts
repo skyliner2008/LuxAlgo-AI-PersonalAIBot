@@ -419,4 +419,44 @@ export const api = {
         body: rawBody,
       },
     ),
+
+  // ── Persistent Price Alerts
+  listAlerts: (symbol?: string) =>
+    requestJson<{ ok: boolean; alerts: import("@luxalgo-ai/shared").PriceAlert[] }>(
+      `/api/alerts${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`,
+    ),
+
+  createAlert: (payload: {
+    symbol: string;
+    targetPrice: number;
+    condition: import("@luxalgo-ai/shared").PriceAlertCondition;
+    note?: string;
+  }) =>
+    requestJson<{ ok: boolean; error?: string; alert?: import("@luxalgo-ai/shared").PriceAlert }>("/api/alerts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateAlert: (
+    id: string,
+    patch: {
+      active?: boolean;
+      targetPrice?: number;
+      condition?: import("@luxalgo-ai/shared").PriceAlertCondition;
+      note?: string;
+      reset?: boolean;
+    },
+  ) =>
+    requestJson<{ ok: boolean; error?: string; alert?: import("@luxalgo-ai/shared").PriceAlert }>(
+      `/api/alerts/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  deleteAlert: (id: string) =>
+    requestJson<{ ok: boolean; error?: string }>(`/api/alerts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 };

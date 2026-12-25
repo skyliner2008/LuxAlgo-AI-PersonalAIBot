@@ -5,6 +5,7 @@ import type {
   MarketBar,
   PineRunResult,
   PineStrategyFile,
+  PriceAlert,
   PriceTick,
   RiskHudState,
   SymbolSpec,
@@ -335,6 +336,7 @@ export interface GlobalAppState {
     liveInsights?: LiveInsightView[];
   };
   decisionMarks: AgentDecisionMark[];
+  alerts?: PriceAlert[];
 }
 
 export interface TpmGovernorStatusView {

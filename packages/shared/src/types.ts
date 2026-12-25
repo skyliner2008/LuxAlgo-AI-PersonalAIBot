@@ -248,6 +248,21 @@ export interface AgentDecisionMark {
   signalId?: string;
 }
 
+export type PriceAlertCondition = "above" | "below";
+
+export interface PriceAlert {
+  id: string;
+  symbol: string;
+  targetPrice: number;
+  condition: PriceAlertCondition;
+  note: string;
+  active: boolean;
+  triggered: boolean;
+  triggeredAt: string | null;
+  triggeredPrice: number | null;
+  createdAt: string;
+}
+
 export interface TerminalWsEvent {
   type:
     | "tick"
@@ -261,7 +276,9 @@ export interface TerminalWsEvent {
     | "decision_mark"
     | "mode_changed"
     | "live_insight"
-    | "live_status";
+    | "live_status"
+    | "alert_triggered"
+    | "alerts_update";
   payload: unknown;
   at: string;
 }

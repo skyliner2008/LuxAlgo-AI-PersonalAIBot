@@ -998,6 +998,105 @@ async function main() {
 
       return `zero=null wins=${wins.edgeScore.score}(infPF) losses=${losses.edgeScore.score}(pf=0) even=${even.edgeScore.score}(ddNeutral=50)`;
     });
+
+    await check("AlertsE2E", "Persistent Price Alerts CRUD, SQLite Restart & Tick Trigger", async () => {
+      const badCreate = await qaApp.request("/alerts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "BTCUSDT", targetPrice: -50, condition: "above" }),
+      });
+      if (badCreate.status !== 400) {
+        throw new Error(`Expected HTTP 400 for negative targetPrice, got ${badCreate.status}`);
+      }
+      const missingPatch = await qaApp.request("/alerts/non-existent-id", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ active: false }),
+      });
+      if (missingPatch.status !== 404) {
+        throw new Error(`Expected HTTP 404 for missing alert PATCH, got ${missingPatch.status}`);
+      }
+
+      const aboveRes = await appJson<{ ok: boolean; alert: { id: string; symbol: string; targetPrice: number; condition: string; active: boolean; triggered: boolean } }>("/alerts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "btcusdt", targetPrice: 51_000, condition: "above", note: "Breakout watch" }),
+      });
+      const belowRes = await appJson<{ ok: boolean; alert: { id: string; active: boolean; triggered: boolean } }>("/alerts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbol: "EURUSD", targetPrice: 1.055, condition: "below", note: "FX support" }),
+      });
+      if (!aboveRes.ok || aboveRes.alert.symbol !== "BTCUSDT" || !belowRes.ok) {
+        throw new Error(`Unexpected create alert response: ${JSON.stringify({ aboveRes, belowRes })}`);
+      }
+
+      const triggeredEvents: Array<{ id: string; triggeredPrice: number | null }> = [];
+      const off = tempKernel!.bus.on("alertTriggered", (evt) => {
+        triggeredEvents.push({ id: evt.id, triggeredPrice: evt.triggeredPrice });
+      });
+      try {
+        tempKernel!.bus.emit("tick", {
+          symbol: "BTCUSDT",
+          timeframe: "15m",
+          price: 51_250,
+          time: Date.now(),
+          change24hPct: 2.5,
+          bar: { time: Date.now(), open: 50_900, high: 51_300, low: 50_850, close: 51_250, volume: 10 },
+          source: "qa-synthetic",
+        });
+      } finally {
+        off();
+      }
+      if (triggeredEvents.length !== 1 || triggeredEvents[0]!.id !== aboveRes.alert.id || triggeredEvents[0]!.triggeredPrice !== 51_250) {
+        throw new Error(`Expected exactly 1 alertTriggered event for BTCUSDT, got ${JSON.stringify(triggeredEvents)}`);
+      }
+
+      // Verify SQLite persistence across fresh LuxAlgoKernel reload pointing to the exact same dataDir
+      const reloadKernel = new LuxAlgoKernel({
+        rootDir: process.cwd(),
+        dataDir: join(tempRoot, "data"),
+        strategiesDir: join(tempRoot, "strategies"),
+        defaultFeedMode: "synthetic-us",
+        defaultSymbol: "BTCUSDT",
+        defaultTimeframe: "15m",
+        startingEquity: 100_000,
+      });
+      try {
+        const reloaded = reloadKernel.listAlerts();
+        const rAbove = reloaded.find((a) => a.id === aboveRes.alert.id);
+        const rBelow = reloaded.find((a) => a.id === belowRes.alert.id);
+        if (!rAbove || !rAbove.triggered || rAbove.active || rAbove.triggeredPrice !== 51_250) {
+          throw new Error(`Reloaded ABOVE alert state mismatch: ${JSON.stringify(rAbove)}`);
+        }
+        if (!rBelow || rBelow.triggered || !rBelow.active || rBelow.targetPrice !== 1.055) {
+          throw new Error(`Reloaded BELOW alert state mismatch: ${JSON.stringify(rBelow)}`);
+        }
+      } finally {
+        await reloadKernel.stop();
+      }
+
+      // Re-arm triggered alert via PATCH, then delete both cleanly
+      const rearmed = await appJson<{ ok: boolean; alert: { active: boolean; triggered: boolean; triggeredAt: string | null } }>(
+        `/alerts/${encodeURIComponent(aboveRes.alert.id)}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ active: true, reset: true }),
+        },
+      );
+      if (!rearmed.ok || !rearmed.alert.active || rearmed.alert.triggered || rearmed.alert.triggeredAt !== null) {
+        throw new Error(`Failed to re-arm alert: ${JSON.stringify(rearmed)}`);
+      }
+
+      await appJson(`/alerts/${encodeURIComponent(aboveRes.alert.id)}`, { method: "DELETE" });
+      await appJson(`/alerts/${encodeURIComponent(belowRes.alert.id)}`, { method: "DELETE" });
+      const finalList = await appJson<{ alerts: unknown[] }>("/alerts");
+      if (finalList.alerts.length !== 0) {
+        throw new Error(`Expected 0 alerts after delete, got ${finalList.alerts.length}`);
+      }
+      return "badCreate=HTTP400 missing=HTTP404 tickTriggered=51250 sqliteReload=ok rearm=ok deleted=2";
+    });
   } finally {
     if (tempKernel) {
       await tempKernel.stop();

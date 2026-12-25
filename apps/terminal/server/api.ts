@@ -797,6 +797,68 @@ export function createApiApp(kernel: LuxAlgoKernel): Hono {
     return c.json({ ok: true });
   });
 
+  // ── Persistent Price Alerts (SQLite) ────────────────────────────────────────
+  api.get("/alerts", (c) => {
+    const symbol = c.req.query("symbol");
+    return c.json({ ok: true, alerts: kernel.listAlerts(symbol) });
+  });
+
+  api.post("/alerts", async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        symbol?: string;
+        targetPrice?: number;
+        condition?: "above" | "below";
+        note?: string;
+      };
+      const alert = kernel.createAlert({
+        symbol: body?.symbol ?? "",
+        targetPrice: Number(body?.targetPrice),
+        condition: body?.condition as "above" | "below",
+        note: body?.note,
+      });
+      return c.json({ ok: true, alert }, 201);
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
+  api.patch("/alerts/:id", async (c) => {
+    try {
+      const id = c.req.param("id");
+      const body = (await c.req.json()) as {
+        active?: boolean;
+        targetPrice?: number;
+        condition?: "above" | "below";
+        note?: string;
+        reset?: boolean;
+      };
+      const patch: {
+        active?: boolean;
+        targetPrice?: number;
+        condition?: "above" | "below";
+        note?: string;
+        reset?: boolean;
+      } = {};
+      if (body.active !== undefined) patch.active = Boolean(body.active);
+      if (body.targetPrice !== undefined) patch.targetPrice = Number(body.targetPrice);
+      if (body.condition !== undefined) patch.condition = body.condition;
+      if (body.note !== undefined) patch.note = body.note;
+      if (body.reset !== undefined) patch.reset = Boolean(body.reset);
+      const alert = kernel.updateAlert(id, patch);
+      if (!alert) return c.json({ ok: false, error: "Alert not found" }, 404);
+      return c.json({ ok: true, alert });
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
+  api.delete("/alerts/:id", (c) => {
+    const ok = kernel.deleteAlert(c.req.param("id"));
+    if (!ok) return c.json({ ok: false, error: "Alert not found" }, 404);
+    return c.json({ ok: true });
+  });
+
   // ── Autonomy Control ────────────────────────────────────────────────────────
   api.post("/autonomy", async (c) => {
     const body = (await c.req.json()) as { mode: AutonomyMode };

@@ -5,6 +5,7 @@ import type {
   FeedMode,
   MarketBar,
   PineRunResult,
+  PriceAlert,
   PriceTick,
   RiskHudState,
   Timeframe,
@@ -32,6 +33,8 @@ export interface KernelEventMap {
   modeChanged: { feedMode: FeedMode; symbol: string; timeframe: Timeframe };
   liveInsight: unknown;
   liveStatus: unknown;
+  alertTriggered: PriceAlert;
+  alertsUpdated: { count: number; activeCount: number };
 }
 
 export class KernelEventBus {

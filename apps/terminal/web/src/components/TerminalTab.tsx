@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
   Code2,
@@ -67,9 +68,10 @@ interface TerminalTabProps {
   onRefresh: () => Promise<void>;
   onToast: (kind: "ok" | "warn" | "err", msg: string) => void;
   onSelectTimeframe: (tf: Timeframe) => Promise<void>;
+  onOpenAlerts: () => void;
 }
 
-export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTimeframe }: TerminalTabProps) {
+export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTimeframe, onOpenAlerts }: TerminalTabProps) {
   const { lang, t } = useI18n();
   const [rightPane, setRightPane] = useState<"order" | "pine">("order");
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>(
@@ -383,6 +385,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
   const pineStats = state.pine.lastResult?.strategy;
   const activePositions = state.execution.positions;
   const openOrders = state.execution.openOrders;
+  const activeAlertsCount = (state.alerts ?? []).filter((a) => a.active && !a.triggered).length;
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
@@ -418,6 +421,21 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
               <span>
                 {lang === "th" ? "อินดิเคเตอร์" : "Indicators"} ({activeNativeIndicators.length})
               </span>
+            </button>
+            <button
+              onClick={onOpenAlerts}
+              title={t("alert.toolbarTooltip")}
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium transition ${
+                activeAlertsCount > 0
+                  ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xl:inline">{t("alert.toolbarLabel")}</span>
+              {activeAlertsCount > 0 && (
+                <span className="font-mono text-[10px] font-semibold">{activeAlertsCount}</span>
+              )}
             </button>
           </div>
 
@@ -458,6 +476,7 @@ export function TerminalTab({ state, latestTick, onRefresh, onToast, onSelectTim
             activeNativeIndicators={activeNativeIndicators}
             positions={activePositions}
             openOrders={openOrders}
+            alerts={state.alerts ?? []}
             decisionMarks={state.decisionMarks}
             riskHud={state.risk.hud}
           />

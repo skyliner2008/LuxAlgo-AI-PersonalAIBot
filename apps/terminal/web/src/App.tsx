@@ -23,6 +23,9 @@ import { summarizeEngineHealth } from "./diagnostics";
 import { useI18n } from "./i18n";
 import type { GlobalAppState, SystemDiagnosticsView, WorkspaceTab } from "./types";
 
+const AlertsPanelModal = lazy(() =>
+  import("./components/AlertsPanelModal").then((m) => ({ default: m.AlertsPanelModal })),
+);
 const AgentsTab = lazy(() => import("./components/AgentsTab").then((m) => ({ default: m.AgentsTab })));
 const ExecutionTab = lazy(() => import("./components/ExecutionTab").then((m) => ({ default: m.ExecutionTab })));
 const IntelligenceTab = lazy(() =>
@@ -48,6 +51,7 @@ export function App() {
   const [state, setState] = useState<GlobalAppState | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [tvSearchOpen, setTvSearchOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsView | null>(null);
@@ -148,6 +152,15 @@ export function App() {
           } else if (msg.type === "pine_signal") {
             const sig = msg.payload as { action: string; symbol: string; message: string };
             pushToast("ok", `PineTS Signal: ${sig.action.toUpperCase()} ${sig.symbol}`);
+            scheduleRefresh();
+          } else if (msg.type === "alerts_update") {
+            scheduleRefresh();
+          } else if (msg.type === "alert_triggered") {
+            const alert = msg.payload as import("@luxalgo-ai/shared").PriceAlert;
+            const dec = alert.targetPrice < 10 ? 5 : 2;
+            const op = alert.condition === "above" ? ">=" : "<=";
+            const suffix = alert.note ? ` · ${alert.note}` : "";
+            pushToast("warn", `🔔 ${alert.symbol} ${op} ${alert.targetPrice.toFixed(dec)}${suffix}`);
             scheduleRefresh();
           } else if (msg.type === "live_status") {
             setState((prev) =>
@@ -598,6 +611,7 @@ export function App() {
               onRefresh={refreshState}
               onToast={pushToast}
               onSelectTimeframe={(tf) => handleSelectMarket({ timeframe: tf })}
+              onOpenAlerts={() => setAlertsOpen(true)}
             />
           )}
           <Suspense
@@ -643,6 +657,20 @@ export function App() {
               setActiveTab("terminal");
               void handleSelectMarket({ feedMode: "tradingview", symbol: sym });
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Global Persistent Price Alerts Modal */}
+      {alertsOpen && (
+        <Suspense fallback={null}>
+          <AlertsPanelModal
+            alerts={state.alerts ?? []}
+            activeSymbol={activeSymbol}
+            livePrice={activePrice}
+            onRefresh={refreshState}
+            onToast={pushToast}
+            onClose={() => setAlertsOpen(false)}
           />
         </Suspense>
       )}

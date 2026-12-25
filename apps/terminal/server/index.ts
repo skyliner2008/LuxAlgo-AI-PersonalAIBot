@@ -167,6 +167,8 @@ async function main(): Promise<void> {
   kernel.bus.on("modeChanged", (payload) => broadcast({ type: "mode_changed", payload, at: new Date().toISOString() }));
   kernel.bus.on("liveInsight", (payload) => broadcast({ type: "live_insight", payload, at: new Date().toISOString() }));
   kernel.bus.on("liveStatus", (payload) => broadcast({ type: "live_status", payload, at: new Date().toISOString() }));
+  kernel.bus.on("alertTriggered", (payload) => broadcast({ type: "alert_triggered", payload, at: new Date().toISOString() }));
+  kernel.bus.on("alertsUpdated", (payload) => broadcast({ type: "alerts_update", payload, at: new Date().toISOString() }));
 
   await new Promise<void>((resolveListen) => {
     httpServer.listen(port, host, () => resolveListen());

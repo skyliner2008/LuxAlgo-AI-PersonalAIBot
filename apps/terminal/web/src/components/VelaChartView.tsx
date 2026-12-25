@@ -16,7 +16,7 @@ import type {
   SeriesSpec,
   TradeExecution,
 } from "@luxalgo/vela/plugin";
-import type { AgentDecisionMark, MarketBar, PineRunResult, PriceTick, RiskHudState, Timeframe } from "@luxalgo-ai/shared";
+import type { AgentDecisionMark, MarketBar, PineRunResult, PriceAlert, PriceTick, RiskHudState, Timeframe } from "@luxalgo-ai/shared";
 import { declutterPineLabels, declutterPineTrades } from "../pineMarkers";
 import type { OrderView, PositionView } from "../types";
 
@@ -26,6 +26,7 @@ interface OverlayState {
   pineResult: PineRunResult | null;
   positions: PositionView[];
   openOrders: OrderView[];
+  alerts: PriceAlert[];
   riskHud: RiskHudState;
 }
 
@@ -39,6 +40,7 @@ interface VelaChartViewProps {
   activeNativeIndicators?: string[];
   positions: PositionView[];
   openOrders: OrderView[];
+  alerts?: PriceAlert[];
   decisionMarks: AgentDecisionMark[];
   riskHud: RiskHudState;
 }
@@ -229,6 +231,25 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
     });
   }
 
+  // Persistent Price Alert horizontal dashed lines (active & untriggered)
+  for (const alert of state.alerts) {
+    if (!alert.active || alert.triggered) continue;
+    if (alert.symbol.toUpperCase() !== state.symbol.toUpperCase()) continue;
+    if (!Number.isFinite(alert.targetPrice) || alert.targetPrice <= 0) continue;
+    const isAbove = alert.condition === "above";
+    const dec = alert.targetPrice < 10 ? 5 : 2;
+    const noteSuffix = alert.note ? ` · ${alert.note.slice(0, 24)}` : "";
+    priceLines.push({
+      id: `alert-${alert.id}`,
+      paneId: "price",
+      price: alert.targetPrice,
+      color: isAbove ? "#f59e0b" : "#38bdf8",
+      lineStyle: "dashed",
+      width: 1.5,
+      title: `ALERT ${isAbove ? ">=" : "<="} ${alert.targetPrice.toFixed(dec)}${noteSuffix}`,
+    });
+  }
+
   return {
     id: instanceId,
     title: state.pineResult ? `PineTS: ${state.pineResult.strategyId}` : "LuxAlgo-AI Overlay",
@@ -303,6 +324,7 @@ export function VelaChartView(props: VelaChartViewProps) {
     pineResult: props.pineResult,
     positions: props.positions,
     openOrders: props.openOrders,
+    alerts: props.alerts ?? [],
     riskHud: props.riskHud,
   });
 
@@ -313,6 +335,7 @@ export function VelaChartView(props: VelaChartViewProps) {
     pineResult: props.pineResult,
     positions: props.positions,
     openOrders: props.openOrders,
+    alerts: props.alerts ?? [],
     riskHud: props.riskHud,
   };
 
@@ -435,10 +458,10 @@ export function VelaChartView(props: VelaChartViewProps) {
     onBarRef.current?.({ ...props.latestTick.bar });
   }, [props.latestTick, props.symbol, props.timeframe]);
 
-  // Repaint Pine plots, Live Positions & Bracket TP/SL lines whenever state updates
+  // Repaint Pine plots, Live Positions, Bracket TP/SL & Price Alert lines whenever state updates
   useEffect(() => {
     pushOverlayRef.current?.();
-  }, [props.pineResult, props.positions, props.openOrders, props.riskHud]);
+  }, [props.pineResult, props.positions, props.openOrders, props.alerts, props.riskHud]);
 
   // Sync AI & Execution decision timeline marks
   useEffect(() => {

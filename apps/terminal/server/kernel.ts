@@ -21,6 +21,8 @@ import {
   type AutonomyMode,
   type FeedMode,
   type NodeSqliteDatabase,
+  type PriceAlert,
+  type PriceAlertCondition,
   type Timeframe,
 } from "@luxalgo-ai/shared";
 import { buildUnifiedTools } from "./tools.js";
@@ -50,6 +52,7 @@ export class LuxAlgoKernel {
   private readonly metaDb: NodeSqliteDatabase;
   private autonomyMode: AutonomyMode = "co-pilot";
   private readonly decisionMarks: AgentDecisionMark[] = [];
+  private readonly priceAlerts: PriceAlert[] = [];
   private toolsCache: ToolSpec[] | null = null;
   private lastClosedTradeCount = 0;
 
@@ -77,6 +80,19 @@ export class LuxAlgoKernel {
         signal_id TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_marks_time ON decision_marks(time DESC);
+      CREATE TABLE IF NOT EXISTS price_alerts (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        target_price REAL NOT NULL,
+        condition TEXT NOT NULL CHECK(condition IN ('above', 'below')),
+        note TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1,
+        triggered INTEGER NOT NULL DEFAULT 0,
+        triggered_at TEXT,
+        triggered_price REAL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_price_alerts_active ON price_alerts(active, triggered, symbol);
     `);
 
     const savedMode = this.metaDb.prepare("SELECT value FROM kv WHERE key = ?").get<{ value: string }>("autonomyMode");
@@ -109,6 +125,36 @@ export class LuxAlgoKernel {
         summary: row.summary,
         source: row.source,
         ...(row.signal_id ? { signalId: row.signal_id } : {}),
+      });
+    }
+
+    const savedAlerts = this.metaDb
+      .prepare("SELECT * FROM price_alerts ORDER BY created_at DESC LIMIT 200")
+      .all<{
+        id: string;
+        symbol: string;
+        target_price: number;
+        condition: PriceAlertCondition;
+        note: string;
+        active: number;
+        triggered: number;
+        triggered_at: string | null;
+        triggered_price: number | null;
+        created_at: string;
+      }>();
+
+    for (const row of savedAlerts) {
+      this.priceAlerts.push({
+        id: row.id,
+        symbol: row.symbol,
+        targetPrice: row.target_price,
+        condition: row.condition,
+        note: row.note,
+        active: Boolean(row.active),
+        triggered: Boolean(row.triggered),
+        triggeredAt: row.triggered_at,
+        triggeredPrice: row.triggered_price,
+        createdAt: row.created_at,
       });
     }
 
@@ -209,7 +255,8 @@ export class LuxAlgoKernel {
     });
 
     let lastRiskSyncAt = 0;
-    this.bus.on("tick", () => {
+    this.bus.on("tick", (tick) => {
+      this.evaluatePriceAlerts(tick.symbol, tick.price, tick.time);
       const now = Date.now();
       if (now - lastRiskSyncAt < 2500) return;
       lastRiskSyncAt = now;
@@ -342,6 +389,157 @@ export class LuxAlgoKernel {
     return this.decisionMarks.filter((m) => m.symbol === upper).slice(-80);
   }
 
+  private emitAlertsUpdated(): void {
+    const activeCount = this.priceAlerts.filter((a) => a.active && !a.triggered).length;
+    this.bus.emit("alertsUpdated", { count: this.priceAlerts.length, activeCount });
+  }
+
+  listAlerts(symbol?: string): PriceAlert[] {
+    const filter = symbol?.trim().toUpperCase();
+    const list = filter ? this.priceAlerts.filter((a) => a.symbol.toUpperCase() === filter) : this.priceAlerts;
+    return list.map((a) => ({ ...a }));
+  }
+
+  createAlert(input: { symbol: string; targetPrice: number; condition: PriceAlertCondition; note?: string }): PriceAlert {
+    const symbol = typeof input.symbol === "string" ? input.symbol.trim().toUpperCase() : "";
+    if (!symbol || symbol.length > 40) {
+      throw new Error("symbol must be a non-empty string (<= 40 chars)");
+    }
+    const targetPrice = Number(input.targetPrice);
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+      throw new Error("targetPrice must be a positive finite number");
+    }
+    if (input.condition !== "above" && input.condition !== "below") {
+      throw new Error("condition must be 'above' or 'below'");
+    }
+    const note = typeof input.note === "string" ? input.note.trim().slice(0, 200) : "";
+    const alert: PriceAlert = {
+      id: randomUUID(),
+      symbol,
+      targetPrice,
+      condition: input.condition,
+      note,
+      active: true,
+      triggered: false,
+      triggeredAt: null,
+      triggeredPrice: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.metaDb
+      .prepare(
+        `INSERT INTO price_alerts (id, symbol, target_price, condition, note, active, triggered, triggered_at, triggered_price, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        alert.id,
+        alert.symbol,
+        alert.targetPrice,
+        alert.condition,
+        alert.note,
+        1,
+        0,
+        null,
+        null,
+        alert.createdAt,
+      );
+    this.priceAlerts.unshift(alert);
+    this.emitAlertsUpdated();
+    return { ...alert };
+  }
+
+  updateAlert(
+    id: string,
+    patch: { active?: boolean; targetPrice?: number; condition?: PriceAlertCondition; note?: string; reset?: boolean },
+  ): PriceAlert | null {
+    const alert = this.priceAlerts.find((a) => a.id === id);
+    if (!alert) return null;
+
+    if (patch.targetPrice !== undefined) {
+      const targetPrice = Number(patch.targetPrice);
+      if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+        throw new Error("targetPrice must be a positive finite number");
+      }
+      alert.targetPrice = targetPrice;
+    }
+    if (patch.condition !== undefined) {
+      if (patch.condition !== "above" && patch.condition !== "below") {
+        throw new Error("condition must be 'above' or 'below'");
+      }
+      alert.condition = patch.condition;
+    }
+    if (patch.note !== undefined) {
+      alert.note = typeof patch.note === "string" ? patch.note.trim().slice(0, 200) : "";
+    }
+    if (patch.reset || (patch.active === true && alert.triggered)) {
+      alert.triggered = false;
+      alert.triggeredAt = null;
+      alert.triggeredPrice = null;
+      alert.active = patch.active ?? true;
+    } else if (patch.active !== undefined) {
+      alert.active = Boolean(patch.active);
+    }
+
+    this.metaDb
+      .prepare(
+        `UPDATE price_alerts
+         SET target_price = ?, condition = ?, note = ?, active = ?, triggered = ?, triggered_at = ?, triggered_price = ?
+         WHERE id = ?`,
+      )
+      .run(
+        alert.targetPrice,
+        alert.condition,
+        alert.note,
+        alert.active ? 1 : 0,
+        alert.triggered ? 1 : 0,
+        alert.triggeredAt,
+        alert.triggeredPrice,
+        alert.id,
+      );
+    this.emitAlertsUpdated();
+    return { ...alert };
+  }
+
+  deleteAlert(id: string): boolean {
+    const idx = this.priceAlerts.findIndex((a) => a.id === id);
+    if (idx === -1) return false;
+    this.priceAlerts.splice(idx, 1);
+    this.metaDb.prepare("DELETE FROM price_alerts WHERE id = ?").run(id);
+    this.emitAlertsUpdated();
+    return true;
+  }
+
+  evaluatePriceAlerts(symbol: string, price: number, timeMs: number = Date.now()): PriceAlert[] {
+    if (!Number.isFinite(price) || price <= 0) return [];
+    const upper = symbol.trim().toUpperCase();
+    const fired: PriceAlert[] = [];
+    const stmt = this.metaDb.prepare(
+      `UPDATE price_alerts SET active = 0, triggered = 1, triggered_at = ?, triggered_price = ? WHERE id = ?`,
+    );
+    const iso = new Date(Number.isFinite(timeMs) && timeMs > 0 ? timeMs : Date.now()).toISOString();
+
+    for (const alert of this.priceAlerts) {
+      if (!alert.active || alert.triggered) continue;
+      if (alert.symbol.toUpperCase() !== upper) continue;
+      const crossed =
+        alert.condition === "above" ? price >= alert.targetPrice : price <= alert.targetPrice;
+      if (!crossed) continue;
+
+      alert.active = false;
+      alert.triggered = true;
+      alert.triggeredAt = iso;
+      alert.triggeredPrice = price;
+      stmt.run(iso, price, alert.id);
+      const copy = { ...alert };
+      fired.push(copy);
+      this.bus.emit("alertTriggered", copy);
+    }
+
+    if (fired.length > 0) {
+      this.emitAlertsUpdated();
+    }
+    return fired;
+  }
+
   async start(): Promise<void> {
     await Promise.all([
       this.market.start(),
@@ -422,6 +620,7 @@ export class LuxAlgoKernel {
         liveInsights: this.agents.listLiveInsights().slice(0, 15),
       },
       decisionMarks: this.getDecisionMarks(marketState.activeSymbol),
+      alerts: this.listAlerts(),
     };
   }
 
