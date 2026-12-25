@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.outlined.CandlestickChart
@@ -30,7 +31,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Button
@@ -65,6 +68,8 @@ import com.personalaibot.trading.indicators.IndicatorPlacement
 import com.personalaibot.trading.model.AVAILABLE_TIMEFRAMES
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.PositionItem
+import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.theme.VelaColors
@@ -256,6 +261,9 @@ fun ChartScreen(
     onQuickAddAlert: (symbol: String, cond: String, target: Double, note: String) -> Unit,
     onOpenWatchlist: () -> Unit,
     onSelectSymbol: (WatchlistItem) -> Unit = {},
+    onClosePosition: (posId: String) -> Unit = {},
+    onRearmAlert: (alertId: String) -> Unit = {},
+    onDeleteAlert: (alertId: String) -> Unit = {},
 ) {
     var showOverlays by remember { mutableStateOf(true) }
     var showTfDialog by remember { mutableStateOf(false) }
@@ -269,6 +277,9 @@ fun ChartScreen(
 
     val activeSymbolAlerts = remember(state.alerts, state.activeSymbol) {
         ChartAlertOverlayHelper.filterActiveForSymbol(state.alerts, state.activeSymbol)
+    }
+    val chartSymbolAllAlerts = remember(state.alerts, state.activeSymbol, state.activeDisplaySymbol) {
+        ChartCleanupHelper.alertsForSymbol(state.alerts, state.activeSymbol, state.activeDisplaySymbol)
     }
     val activeSymbolPositions = remember(state.positions, state.activeSymbol, state.activeDisplaySymbol) {
         ChartPositionOverlayHelper.filterActiveForSymbol(state.positions, state.activeSymbol, state.activeDisplaySymbol)
@@ -904,6 +915,11 @@ fun ChartScreen(
         QuickTradeTicketDialog(
             state = state,
             strings = strings,
+            activePositions = activeSymbolPositions,
+            onClosePosition = { posId ->
+                showTradeDialog = false
+                onClosePosition(posId)
+            },
             onSubmit = { side, notional, tp, sl ->
                 showTradeDialog = false
                 onSubmitOrder(side, notional, tp, sl)
@@ -946,6 +962,9 @@ fun ChartScreen(
             initialTargetPrice = seedPx,
             decimals = decimals,
             strings = strings,
+            existingAlerts = chartSymbolAllAlerts,
+            onRearmAlert = onRearmAlert,
+            onDeleteAlert = onDeleteAlert,
             onCreate = { condition, target, note ->
                 showQuickAlertDialog = false
                 onQuickAddAlert(state.activeSymbol, condition, target, note)
@@ -962,6 +981,9 @@ private fun QuickAlertFromChartDialog(
     initialTargetPrice: Double,
     decimals: Int,
     strings: Strings,
+    existingAlerts: List<PriceAlertItem> = emptyList(),
+    onRearmAlert: (String) -> Unit = {},
+    onDeleteAlert: (String) -> Unit = {},
     onCreate: (condition: String, targetPrice: Double, note: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1108,6 +1130,84 @@ private fun QuickAlertFromChartDialog(
                         modifier = Modifier.weight(1.3f),
                     ) {
                         Text(strings.alertsCreate, color = Color(0xFF0A0D14), fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (existingAlerts.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.7.dp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "${strings.chartExistingAlerts} (${existingAlerts.size})",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        existingAlerts.take(5).forEach { al ->
+                            val alDec = if (al.targetPrice < 10.0) 5 else 2
+                            val badgeColor = when {
+                                al.triggered -> VelaColors.WarnAmber
+                                !al.active -> VelaColors.TextMuted
+                                al.condition.equals("ABOVE", ignoreCase = true) -> VelaColors.BullBright
+                                else -> VelaColors.BearBright
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${al.condition.uppercase()} ${formatPrice(al.targetPrice, alDec)}",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (al.triggered || !al.active) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(VelaColors.BullPillBg)
+                                                .clickable { onRearmAlert(al.id) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = strings.alertsRearmBtn,
+                                                tint = VelaColors.BullBright,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(VelaColors.BearPillBg)
+                                            .clickable { onDeleteAlert(al.id) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = strings.removeSymbol,
+                                            tint = VelaColors.BearBright,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1258,6 +1358,8 @@ private fun ChartStylePickerDialog(
 private fun QuickTradeTicketDialog(
     state: TradingUiState,
     strings: Strings,
+    activePositions: List<PositionItem> = emptyList(),
+    onClosePosition: (String) -> Unit = {},
     onSubmit: (String, Double, Double?, Double?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1280,7 +1382,7 @@ private fun QuickTradeTicketDialog(
             color = VelaColors.SurfaceCard,
             modifier = Modifier.fillMaxWidth().border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1288,6 +1390,60 @@ private fun QuickTradeTicketDialog(
                 ) {
                     Text("${strings.chartTrade} · ${state.activeDisplaySymbol}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary, modifier = Modifier.weight(1f))
                     Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.clickable(onClick = onDismiss))
+                }
+                val closeablePositions = activePositions.filter { ChartCleanupHelper.canClosePosition(it) }
+                if (closeablePositions.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(0.8.dp, VelaColors.BorderStrong, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${strings.chartOpenPositions} (${closeablePositions.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.TextSecondary,
+                        )
+                        closeablePositions.forEach { pos ->
+                            val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${pos.side.uppercase()} · ${ChartPositionOverlayHelper.formatPnlSummary(pos)}",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pnlColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(VelaColors.BearPillBg)
+                                        .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                        .clickable { onClosePosition(pos.id) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = strings.chartClosePosBtn,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VelaColors.BearBright,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

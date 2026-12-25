@@ -24,7 +24,59 @@ enum class AppLang(
     }
 }
 
-data class Strings(
+data class MenuAndPersonaStrings(
+    // Menu & Settings
+    val menuTitle: String,
+    val menuFreeBadge: String,
+    val menuStandaloneSub: String,
+    val menuExecutionBroker: String,
+    val menuJournalRisk: String,
+    val menuLibrarySection: String,
+    val menuLibraryTitle: String,
+    val menuLibraryDesc: String,
+    val menuChipTrend: String,
+    val menuChipMomentum: String,
+    val menuChipVolume: String,
+    val menuChipSmc: String,
+    val menuGeneralSection: String,
+    val menuPersonaTitle: String,
+    val menuMemoryTitle: String,
+    val menuSettings: String,
+    val menuAlertsSafety: String,
+    val settingsGeminiModel: String,
+    val settingsGeminiKey: String,
+    val settingsTpmCap: String,
+    val settingsLanguage: String,
+    val settingsSave: String,
+    val settingsResetSim: String,
+    val settingsTestKey: String,
+    val killSwitchArm: String,
+    val killSwitchDisarm: String,
+    val standaloneLiveBadge: String,
+    val localQuantBadge: String,
+    // AI Persona & Identity Dialog
+    val personaDialogTitle: String,
+    val personaAiName: String,
+    val personaUserName: String,
+    val personaGenderTitle: String,
+    val personaGenderMale: String,
+    val personaGenderFemale: String,
+    val personaGenderNeutral: String,
+    val personaEndingTitle: String,
+    val personaEndingKhrap: String,
+    val personaEndingKha: String,
+    val personaEndingCasual: String,
+    val personaAiLangTitle: String,
+    val personaAiLangAuto: String,
+    val personaVoiceTitle: String,
+    val personaPreviewVoice: String,
+    val personaStopPreview: String,
+    val personaTradingStyle: String,
+    val personaRiskRule: String,
+    val personaSaveBtn: String,
+)
+
+class Strings(
     val appName: String,
     // Bottom Navigation (5 Vela tabs)
     val navWatchlist: String,
@@ -92,6 +144,9 @@ data class Strings(
     val chartRemoveIndicatorCd: String,
     val chartPrevSymbolCd: String,
     val chartNextSymbolCd: String,
+    val chartOpenPositions: String,
+    val chartClosePosBtn: String,
+    val chartExistingAlerts: String,
     val chartAtrApply: String,
     val chartAtrRiskLabel: String,
     val chartAtrSizeLabel: String,
@@ -229,56 +284,57 @@ data class Strings(
     val journalCopyLedger: String,
     val journalShareLedger: String,
     val journalCopied: String,
-    // Menu & Settings
-    val menuTitle: String,
-    val menuFreeBadge: String,
-    val menuStandaloneSub: String,
-    val menuExecutionBroker: String,
-    val menuJournalRisk: String,
-    val menuLibrarySection: String,
-    val menuLibraryTitle: String,
-    val menuLibraryDesc: String,
-    val menuChipTrend: String,
-    val menuChipMomentum: String,
-    val menuChipVolume: String,
-    val menuChipSmc: String,
-    val menuGeneralSection: String,
-    val menuPersonaTitle: String,
-    val menuMemoryTitle: String,
-    val menuSettings: String,
-    val menuAlertsSafety: String,
-    val settingsGeminiModel: String,
-    val settingsGeminiKey: String,
-    val settingsTpmCap: String,
-    val settingsLanguage: String,
-    val settingsSave: String,
-    val settingsResetSim: String,
-    val settingsTestKey: String,
-    val killSwitchArm: String,
-    val killSwitchDisarm: String,
-    val standaloneLiveBadge: String,
-    val localQuantBadge: String,
-    // AI Persona & Identity Dialog
-    val personaDialogTitle: String,
-    val personaAiName: String,
-    val personaUserName: String,
-    val personaGenderTitle: String,
-    val personaGenderMale: String,
-    val personaGenderFemale: String,
-    val personaGenderNeutral: String,
-    val personaEndingTitle: String,
-    val personaEndingKhrap: String,
-    val personaEndingKha: String,
-    val personaEndingCasual: String,
-    val personaAiLangTitle: String,
-    val personaAiLangAuto: String,
-    val personaVoiceTitle: String,
-    val personaPreviewVoice: String,
-    val personaStopPreview: String,
-    val personaTradingStyle: String,
-    val personaRiskRule: String,
-    val personaSaveBtn: String,
-)
+    private val menuPersona: MenuAndPersonaStrings,
+) {
+    // Menu & Settings forwarding getters (keeps Strings.<init> well under JVM 255-slot limit)
+    val menuTitle: String get() = menuPersona.menuTitle
+    val menuFreeBadge: String get() = menuPersona.menuFreeBadge
+    val menuStandaloneSub: String get() = menuPersona.menuStandaloneSub
+    val menuExecutionBroker: String get() = menuPersona.menuExecutionBroker
+    val menuJournalRisk: String get() = menuPersona.menuJournalRisk
+    val menuLibrarySection: String get() = menuPersona.menuLibrarySection
+    val menuLibraryTitle: String get() = menuPersona.menuLibraryTitle
+    val menuLibraryDesc: String get() = menuPersona.menuLibraryDesc
+    val menuChipTrend: String get() = menuPersona.menuChipTrend
+    val menuChipMomentum: String get() = menuPersona.menuChipMomentum
+    val menuChipVolume: String get() = menuPersona.menuChipVolume
+    val menuChipSmc: String get() = menuPersona.menuChipSmc
+    val menuGeneralSection: String get() = menuPersona.menuGeneralSection
+    val menuPersonaTitle: String get() = menuPersona.menuPersonaTitle
+    val menuMemoryTitle: String get() = menuPersona.menuMemoryTitle
+    val menuSettings: String get() = menuPersona.menuSettings
+    val menuAlertsSafety: String get() = menuPersona.menuAlertsSafety
+    val settingsGeminiModel: String get() = menuPersona.settingsGeminiModel
+    val settingsGeminiKey: String get() = menuPersona.settingsGeminiKey
+    val settingsTpmCap: String get() = menuPersona.settingsTpmCap
+    val settingsLanguage: String get() = menuPersona.settingsLanguage
+    val settingsSave: String get() = menuPersona.settingsSave
+    val settingsResetSim: String get() = menuPersona.settingsResetSim
+    val settingsTestKey: String get() = menuPersona.settingsTestKey
+    val killSwitchArm: String get() = menuPersona.killSwitchArm
+    val killSwitchDisarm: String get() = menuPersona.killSwitchDisarm
+    val standaloneLiveBadge: String get() = menuPersona.standaloneLiveBadge
+    val localQuantBadge: String get() = menuPersona.localQuantBadge
+    val personaDialogTitle: String get() = menuPersona.personaDialogTitle
+    val personaAiName: String get() = menuPersona.personaAiName
+    val personaUserName: String get() = menuPersona.personaUserName
+    val personaGenderTitle: String get() = menuPersona.personaGenderTitle
+    val personaGenderMale: String get() = menuPersona.personaGenderMale
+    val personaGenderFemale: String get() = menuPersona.personaGenderFemale
+    val personaGenderNeutral: String get() = menuPersona.personaGenderNeutral
+    val personaEndingTitle: String get() = menuPersona.personaEndingTitle
+    val personaEndingKhrap: String get() = menuPersona.personaEndingKhrap
+    val personaEndingKha: String get() = menuPersona.personaEndingKha
+    val personaEndingCasual: String get() = menuPersona.personaEndingCasual
+    val personaAiLangTitle: String get() = menuPersona.personaAiLangTitle
+    val personaAiLangAuto: String get() = menuPersona.personaAiLangAuto
+    val personaVoiceTitle: String get() = menuPersona.personaVoiceTitle
+    val personaPreviewVoice: String get() = menuPersona.personaPreviewVoice
+    val personaStopPreview: String get() = menuPersona.personaStopPreview
+    val personaTradingStyle: String get() = menuPersona.personaTradingStyle
+    val personaRiskRule: String get() = menuPersona.personaRiskRule
+    val personaSaveBtn: String get() = menuPersona.personaSaveBtn
+}
 
 private val ThaiStrings = Strings(
     appName = "PersonalAIBot-Trading",
@@ -345,6 +401,9 @@ private val ThaiStrings = Strings(
     chartRemoveIndicatorCd = "นำอินดิเคเตอร์ออก",
     chartPrevSymbolCd = "สัญลักษณ์ก่อนหน้า",
     chartNextSymbolCd = "สัญลักษณ์ถัดไป",
+    chartOpenPositions = "สถานะเปิดบนกราฟ",
+    chartClosePosBtn = "ปิดไม้",
+    chartExistingAlerts = "แจ้งเตือนของคู่นี้",
     chartAtrApply = "ใช้ค่า ATR",
     chartAtrRiskLabel = "เสี่ยง",
     chartAtrSizeLabel = "ขนาดแนะนำ",
@@ -478,6 +537,7 @@ private val ThaiStrings = Strings(
     journalCopyLedger = "คัดลอก",
     journalShareLedger = "แชร์",
     journalCopied = "คัดลอกแล้ว",
+    menuPersona = MenuAndPersonaStrings(
     menuTitle = "เมนู",
     menuFreeBadge = "STANDALONE",
     menuStandaloneSub = "ทำงานอิสระบนมือถือ • ข้อมูลตลาดสดตรง",
@@ -525,6 +585,7 @@ private val ThaiStrings = Strings(
     personaTradingStyle = "สไตล์การเทรด (เช่น SMC / ICT 15m)",
     personaRiskRule = "กฎคุมความเสี่ยง (เช่น Max 1%/ไม้)",
     personaSaveBtn = "บันทึกตัวตนและเสียง AI",
+    ),
 )
 
 private val EnglishStrings = Strings(
@@ -592,6 +653,9 @@ private val EnglishStrings = Strings(
     chartRemoveIndicatorCd = "Remove indicator",
     chartPrevSymbolCd = "Previous symbol",
     chartNextSymbolCd = "Next symbol",
+    chartOpenPositions = "Open on Chart",
+    chartClosePosBtn = "Close",
+    chartExistingAlerts = "Alerts on Chart",
     chartAtrApply = "Apply ATR",
     chartAtrRiskLabel = "Risk",
     chartAtrSizeLabel = "ATR Size",
@@ -725,6 +789,7 @@ private val EnglishStrings = Strings(
     journalCopyLedger = "Copy",
     journalShareLedger = "Share",
     journalCopied = "Copied",
+    menuPersona = MenuAndPersonaStrings(
     menuTitle = "Menu",
     menuFreeBadge = "STANDALONE",
     menuStandaloneSub = "100% On-Device • Direct Live Market Feeds",
@@ -772,6 +837,7 @@ private val EnglishStrings = Strings(
     personaTradingStyle = "Trading Style (e.g., SMC / ICT 15m)",
     personaRiskRule = "Risk Rule (e.g., Max 1%/trade)",
     personaSaveBtn = "Save AI Persona & Voice",
+    ),
 )
 
 private val ChineseStrings = Strings(
@@ -839,6 +905,9 @@ private val ChineseStrings = Strings(
     chartRemoveIndicatorCd = "移除指标",
     chartPrevSymbolCd = "上一个标的",
     chartNextSymbolCd = "下一个标的",
+    chartOpenPositions = "当前持仓",
+    chartClosePosBtn = "平仓",
+    chartExistingAlerts = "此标的警报",
     chartAtrApply = "应用 ATR",
     chartAtrRiskLabel = "风险",
     chartAtrSizeLabel = "建议仓位",
@@ -972,6 +1041,7 @@ private val ChineseStrings = Strings(
     journalCopyLedger = "复制",
     journalShareLedger = "分享",
     journalCopied = "已复制",
+    menuPersona = MenuAndPersonaStrings(
     menuTitle = "菜单",
     menuFreeBadge = "独立版",
     menuStandaloneSub = "100% 本机运行 • 直连实时行情",
@@ -1019,6 +1089,7 @@ private val ChineseStrings = Strings(
     personaTradingStyle = "交易风格 (如 SMC / ICT 15m)",
     personaRiskRule = "风控规则 (如单笔最大风险 1%)",
     personaSaveBtn = "保存 AI 人设与语音",
+    ),
 )
 
 private val VietnameseStrings = Strings(
@@ -1086,6 +1157,9 @@ private val VietnameseStrings = Strings(
     chartRemoveIndicatorCd = "Gỡ chỉ báo",
     chartPrevSymbolCd = "Mã trước",
     chartNextSymbolCd = "Mã tiếp theo",
+    chartOpenPositions = "Vị thế đang mở",
+    chartClosePosBtn = "Đóng",
+    chartExistingAlerts = "Cảnh báo mã này",
     chartAtrApply = "Áp dụng ATR",
     chartAtrRiskLabel = "Rủi ro",
     chartAtrSizeLabel = "Cỡ ATR",
@@ -1219,6 +1293,7 @@ private val VietnameseStrings = Strings(
     journalCopyLedger = "Sao chép",
     journalShareLedger = "Chia sẻ",
     journalCopied = "Đã sao chép",
+    menuPersona = MenuAndPersonaStrings(
     menuTitle = "Menu",
     menuFreeBadge = "ĐỘC LẬP",
     menuStandaloneSub = "100% Trên máy • Dữ liệu thị trường trực tiếp",
@@ -1266,6 +1341,7 @@ private val VietnameseStrings = Strings(
     personaTradingStyle = "Phong cách giao dịch (VD: SMC / ICT 15m)",
     personaRiskRule = "Quy tắc rủi ro (VD: Max 1%/lệnh)",
     personaSaveBtn = "Lưu Danh tính & Giọng nói AI",
+    ),
 )
 
 private val IndonesianStrings = Strings(
@@ -1333,6 +1409,9 @@ private val IndonesianStrings = Strings(
     chartRemoveIndicatorCd = "Hapus indikator",
     chartPrevSymbolCd = "Simbol sebelumnya",
     chartNextSymbolCd = "Simbol berikutnya",
+    chartOpenPositions = "Posisi terbuka",
+    chartClosePosBtn = "Tutup",
+    chartExistingAlerts = "Peringatan di Grafik",
     chartAtrApply = "Pakai ATR",
     chartAtrRiskLabel = "Risiko",
     chartAtrSizeLabel = "Ukuran ATR",
@@ -1466,6 +1545,7 @@ private val IndonesianStrings = Strings(
     journalCopyLedger = "Salin",
     journalShareLedger = "Bagikan",
     journalCopied = "Disalin",
+    menuPersona = MenuAndPersonaStrings(
     menuTitle = "Menu",
     menuFreeBadge = "MANDIRI",
     menuStandaloneSub = "100% Di Perangkat • Data Pasar Langsung",
@@ -1513,6 +1593,7 @@ private val IndonesianStrings = Strings(
     personaTradingStyle = "Gaya Trading (mis. SMC / ICT 15m)",
     personaRiskRule = "Aturan Risiko (mis. Max 1%/trade)",
     personaSaveBtn = "Simpan Persona & Suara AI",
+    ),
 )
 
 fun stringsFor(lang: AppLang): Strings = when (lang) {
