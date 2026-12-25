@@ -43,6 +43,7 @@ import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
 } from "../apps/terminal/web/src/riskOfRuin.js";
+import { computeExecutionAudit } from "../apps/terminal/web/src/executionAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -2643,6 +2644,40 @@ async function main() {
       throw new Error(`Unexpected RiskRuinUX result: ${JSON.stringify({ opt, exactCoin, negEv, invalid, aOk, aWarn, aCrit })}`);
     }
     return `optRoR=${opt.riskOfRuinPct.toFixed(2)}% halfKelly=${opt.halfKellyPct.toFixed(1)}% coinParity=${exactCoin.riskOfRuinPct.toFixed(2)}% ddAlerts=ok`;
+  });
+
+  await check("ExecAuditUX", "Execution Fee Drag, Fill Notional, Effective BPS & Tier Guards", async () => {
+    const sampleTrades = [
+      { status: "win", quantity: 0.5, avgEntry: 50000, avgExit: 51000, netPnl: 479.8, executionCount: 2 },
+      { status: "loss", quantity: 10, avgEntry: 100, avgExit: 98, netPnl: -20.8, executionCount: 2 },
+      { status: "open", quantity: 99, avgEntry: 50000, netPnl: 9999, executionCount: 1 },
+      { status: "win", quantity: Number.NaN, avgEntry: 100, netPnl: 50 },
+    ];
+    const opt = computeExecutionAudit({
+      trades: sampleTrades,
+      grossPnl: 480,
+      netPnl: 459,
+      fees: 21,
+      startingEquity: 100000,
+      currentEquity: 100459,
+    });
+    const zeroGross = computeExecutionAudit({ trades: sampleTrades, grossPnl: 0, netPnl: -10, fees: 10 });
+    const empty = computeExecutionAudit({ trades: [], grossPnl: 0, netPnl: 0, fees: 0 });
+    if (
+      opt.closedTradesCount !== 2 ||
+      opt.totalFills !== 4 ||
+      opt.tier !== "optimal" ||
+      opt.feeDragPct === null ||
+      Math.abs(opt.feeDragPct - 4.375) > 0.01 ||
+      opt.netEfficiencyPct === null ||
+      Math.abs(opt.netEfficiencyPct - 95.625) > 0.05 ||
+      !zeroGross.feeDragInfinite ||
+      zeroGross.tier !== "negative_gross" ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(`Unexpected ExecAuditUX result: ${JSON.stringify({ opt, zeroGross, empty })}`);
+    }
+    return `closed=2 fills=4 drag=${opt.feeDragPct.toFixed(1)}% eff=${opt.netEfficiencyPct.toFixed(1)}% bps=${opt.effectiveFeeBps.toFixed(2)} infGuard=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
