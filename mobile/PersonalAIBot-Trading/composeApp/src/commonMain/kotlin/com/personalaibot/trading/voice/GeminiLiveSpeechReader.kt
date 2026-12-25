@@ -78,6 +78,9 @@ class GeminiLiveSpeechReader(
     @Volatile
     private var stoppingFlag: Boolean = false
 
+    @Volatile
+    private var modelCooldowns: Map<String, Long> = emptyMap()
+
     companion object {
         private const val GEMINI_API_REVISION = "2026-05-20"
         const val PREVIEW_MSG_ID = "__persona_voice_preview__"
@@ -140,12 +143,8 @@ class GeminiLiveSpeechReader(
         val cleanKey = apiKey.trim()
         val targetLang = persona.resolvedLanguage(uiLang)
         val safeVoice = persona.voiceName.trim().ifBlank { "Fola" }
-        val isThUi = uiLang == AppLang.TH
         if (cleanKey.isEmpty()) {
-            onErrorToast(
-                if (isThUi) "กรุณาใส่ GEMINI_API_KEY ใน เมนู → การตั้งค่า เพื่อใช้เสียงอ่านสรุป"
-                else "Set GEMINI_API_KEY in Menu → Settings to listen to voice summaries",
-            )
+            onErrorToast(GeminiVoiceCascadeHelper.noApiKeyMessage(uiLang, isLiveCall = false))
             return
         }
         if (!PlatformVoiceAudio.isSupported()) {
@@ -183,53 +182,61 @@ class GeminiLiveSpeechReader(
             if (!playOk) {
                 AppLog.e(LogTags.VOICE, "ReadAloud failed: AudioTrack init failed")
                 _state.value = SpeechReaderState()
-                onErrorToast(if (isThUi) "ไม่สามารถเปิดลำโพงเพื่ออ่านเสียงได้" else "Failed to initialize speaker playback")
+                onErrorToast(GeminiVoiceCascadeHelper.speakerInitFailMessage(uiLang))
                 return@launch
             }
 
             try {
                 var gotAudio = false
-                val err1 = runCatching {
-                    gotAudio = streamBidiSummaryAudio(
-                        apiKey = cleanKey,
-                        model = "gemini-4-live",
-                        voiceName = safeVoice,
-                        systemInstruction = sysPrompt,
-                        prompt = userPrompt,
-                        onFirstAudio = {
-                            _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
-                        },
-                    )
-                }.exceptionOrNull()
-
-                if (err1 is CancellationException || stoppingFlag) return@launch
-
-                if (!gotAudio && !stoppingFlag) {
-                    AppLog.w(LogTags.VOICE, "ReadAloud(gemini-4-live) produced no audio (${err1?.message}) -> fallback to gemini-live-1")
-                    val err2 = runCatching {
-                        gotAudio = streamLiveInteractionsSummaryAudio(
-                            apiKey = cleanKey,
-                            model = "gemini-live-1",
-                            voiceName = safeVoice,
-                            bcp47Lang = targetLang.bcp47,
-                            systemInstruction = sysPrompt,
-                            prompt = userPrompt,
-                            onFirstAudio = {
-                                _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
-                            },
-                        )
+                var lastErr: Throwable? = null
+                val candidates = GeminiVoiceCascadeHelper.orderedCandidates(
+                    cooldownUntilByModel = modelCooldowns,
+                    nowMs = currentTimeMillis(),
+                )
+                for (model in candidates) {
+                    if (stoppingFlag || gotAudio) break
+                    val err = runCatching {
+                        gotAudio = if (model == "gemini-4-live") {
+                            streamBidiSummaryAudio(
+                                apiKey = cleanKey,
+                                model = model,
+                                voiceName = safeVoice,
+                                systemInstruction = sysPrompt,
+                                prompt = userPrompt,
+                                onFirstAudio = {
+                                    _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                },
+                            )
+                        } else {
+                            streamLiveInteractionsSummaryAudio(
+                                apiKey = cleanKey,
+                                model = model,
+                                voiceName = safeVoice,
+                                bcp47Lang = targetLang.bcp47,
+                                systemInstruction = sysPrompt,
+                                prompt = userPrompt,
+                                onFirstAudio = {
+                                    _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                },
+                            )
+                        }
                     }.exceptionOrNull()
 
-                    if (err2 is CancellationException || stoppingFlag) return@launch
-                    if (!gotAudio) {
-                        val reason = err2?.message ?: err1?.message ?: "No audio received"
-                        AppLog.e(LogTags.VOICE, "ReadAloud failed on all Live models: $reason")
-                        onErrorToast(
-                            if (isThUi) "อ่านสรุปด้วยเสียงไม่สำเร็จ: ${reason.take(90)}"
-                            else "Voice summary failed: ${reason.take(90)}",
-                        )
-                        return@launch
+                    if (err is CancellationException || stoppingFlag) return@launch
+                    if (gotAudio) {
+                        modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
+                    } else {
+                        lastErr = err ?: lastErr
+                        modelCooldowns = GeminiVoiceCascadeHelper.recordFailure(modelCooldowns, model, err?.message, currentTimeMillis())
+                        AppLog.w(LogTags.VOICE, "ReadAloud($model) produced no audio (${err?.message}) -> trying next candidate")
                     }
+                }
+
+                if (!gotAudio && !stoppingFlag) {
+                    val reason = lastErr?.message ?: "No audio received"
+                    AppLog.e(LogTags.VOICE, "ReadAloud failed on all Live models: $reason")
+                    onErrorToast(GeminiVoiceCascadeHelper.readAloudFailedMessage(uiLang, reason))
+                    return@launch
                 }
 
                 // Clean hardware drain: plays EVERY remaining PCM chunk & hardware mixer tail (~680ms)
@@ -263,11 +270,8 @@ class GeminiLiveSpeechReader(
         }
     }
 
-    private fun isSilentTinyChunk(pcm: ByteArray): Boolean {
-        if (pcm.isEmpty()) return true
-        if (pcm.size <= 4 && pcm.all { it == 0.toByte() }) return true
-        return false
-    }
+    private fun isSilentTinyChunk(pcm: ByteArray): Boolean =
+        GeminiVoiceCascadeHelper.isSilentTinyChunk(pcm)
 
     private suspend fun streamBidiSummaryAudio(
         apiKey: String,
@@ -307,15 +311,9 @@ class GeminiLiveSpeechReader(
                 send(Frame.Text(setupJson))
 
                 var sentPrompt = false
-                var generationCompleteSeen = false
+                var drainState = AudioDrainState()
                 while (isActive && !stoppingFlag) {
-                    // After generationComplete=true, keep draining ALL remaining trailing frames for up to 2.5s
-                    // until turnComplete=true arrives (never break after a single frame!)
-                    val waitMs = when {
-                        generationCompleteSeen && audioChunks > 0 -> 2_500L
-                        audioChunks > 0 -> 10_000L
-                        else -> 15_000L
-                    }
+                    val waitMs = drainState.receiveTimeoutMs()
                     val recv = withTimeoutOrNull(waitMs) { incoming.receiveCatching() } ?: break
                     val frame = recv.getOrNull() ?: break
                     val raw = decodeFrameText(frame) ?: continue
@@ -358,6 +356,7 @@ class GeminiLiveSpeechReader(
                                     onFirstAudio()
                                 }
                                 audioChunks++
+                                drainState = drainState.onAudioChunk()
                                 PlatformVoiceAudio.enqueuePlaybackPcm24k(pcm24k)
                             }
                         }
@@ -365,13 +364,16 @@ class GeminiLiveSpeechReader(
 
                     val turnComplete = (sc["turnComplete"] as? JsonPrimitive)?.contentOrNull == "true"
                     val genComplete = (sc["generationComplete"] as? JsonPrimitive)?.contentOrNull == "true"
-                    if (genComplete && !generationCompleteSeen) {
-                        generationCompleteSeen = true
-                        AppLog.d(LogTags.VOICE, "ReadAloud Bidi($model) generationComplete=true | chunks=$audioChunks (draining until turnComplete)")
+                    if (genComplete && !drainState.generationCompleteSeen) {
+                        drainState = drainState.onGenerationComplete()
+                        AppLog.d(LogTags.VOICE, "ReadAloud Bidi($model) generationComplete=true | chunks=${drainState.audioChunks} (draining until turnComplete)")
                     }
-                    if (turnComplete && audioChunks > 0) {
-                        AppLog.d(LogTags.VOICE, "ReadAloud Bidi($model) turnComplete | chunks=$audioChunks tok=$totalTokens elapsed=${currentTimeMillis() - t0}ms")
-                        break
+                    if (turnComplete) {
+                        drainState = drainState.onTurnComplete()
+                        if (drainState.shouldFinishLoop()) {
+                            AppLog.d(LogTags.VOICE, "ReadAloud Bidi($model) turnComplete | chunks=${drainState.audioChunks} tok=$totalTokens elapsed=${currentTimeMillis() - t0}ms")
+                            break
+                        }
                     }
                 }
             }

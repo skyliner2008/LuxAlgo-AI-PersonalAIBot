@@ -1,5 +1,6 @@
 package com.personalaibot.trading.voice
 
+import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.logging.AppLog
 import com.personalaibot.trading.logging.LogTags
 import com.personalaibot.trading.logging.maskSecret
@@ -113,6 +114,9 @@ class GeminiLiveVoiceSession(
     @Volatile
     private var stoppingFlag: Boolean = false
 
+    @Volatile
+    private var modelCooldowns: Map<String, Long> = emptyMap()
+
     companion object {
         private const val GEMINI_API_REVISION = "2026-05-20"
     }
@@ -132,11 +136,7 @@ class GeminiLiveVoiceSession(
                 active = true,
                 status = VoiceLiveStatus.ERROR,
                 voiceName = safeVoice,
-                errorMessage = if (langCode == "th") {
-                    "กรุณาใส่ GEMINI_API_KEY ใน เมนู → การตั้งค่า ก่อนใช้งาน Live Voice"
-                } else {
-                    "Please set GEMINI_API_KEY in Menu → Settings before starting Live Voice"
-                },
+                errorMessage = GeminiVoiceCascadeHelper.noApiKeyMessage(AppLang.fromCode(langCode), isLiveCall = true),
             )
             return
         }
@@ -169,11 +169,7 @@ class GeminiLiveVoiceSession(
                         active = true,
                         status = VoiceLiveStatus.ERROR,
                         voiceName = safeVoice,
-                        errorMessage = if (langCode == "th") {
-                            "ไม่ได้รับสิทธิ์ใช้งานไมโครโฟน กรุณาอนุญาตสิทธิ์ไมค์ในการตั้งค่าแอป"
-                        } else {
-                            "Microphone permission denied. Please grant RECORD_AUDIO permission."
-                        },
+                        errorMessage = GeminiVoiceCascadeHelper.micDeniedMessage(AppLang.fromCode(langCode)),
                     )
                 }
             }
@@ -207,55 +203,66 @@ class GeminiLiveVoiceSession(
 
         sessionJob = scope.launch(Dispatchers.IO) {
             AppLog.i(LogTags.VOICE, "=== Starting Real-Time Gemini Live Voice === voice=$voiceName lang=$bcp47Lang key=${maskSecret(apiKey)} sysChars=${systemInstruction.length}")
-            val err1 = runCatching {
-                runBidiVoiceSession(apiKey, "gemini-4-live", systemInstruction, voiceName)
-            }.exceptionOrNull()
+            val candidates = GeminiVoiceCascadeHelper.orderedCandidates(
+                cooldownUntilByModel = modelCooldowns,
+                nowMs = currentTimeMillis(),
+            )
+            var lastErr: Throwable? = null
+            var completedCleanly = false
+            for ((idx, model) in candidates.withIndex()) {
+                if (stoppingFlag) return@launch
+                _voiceState.update {
+                    it.copy(
+                        status = VoiceLiveStatus.CONNECTING,
+                        modelUsed = model,
+                        voiceName = voiceName,
+                        transport = when {
+                            model == "gemini-4-live" -> "Bidi Audio WS (Free ∞)"
+                            idx > 0 -> "Live Interactions WS (Fallback)"
+                            else -> "Live Interactions WS"
+                        },
+                        errorMessage = null,
+                    )
+                }
+                val err = runCatching {
+                    if (model == "gemini-4-live") {
+                        runBidiVoiceSession(apiKey, model, systemInstruction, voiceName)
+                    } else {
+                        runLiveInteractionsVoiceSession(apiKey, model, systemInstruction, voiceName, bcp47Lang)
+                    }
+                }.exceptionOrNull()
 
-            if (err1 == null || err1 is CancellationException || stoppingFlag) {
-                AppLog.i(LogTags.VOICE, "gemini-4-live voice session ended cleanly")
+                if (err == null || err is CancellationException || stoppingFlag) {
+                    modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
+                    completedCleanly = true
+                    break
+                }
+                lastErr = err
+                modelCooldowns = GeminiVoiceCascadeHelper.recordFailure(modelCooldowns, model, err.message, currentTimeMillis())
+                AppLog.w(LogTags.VOICE, "$model live voice failed (${err.message}) -> trying next candidate")
                 cleanupHardware()
+            }
+
+            cleanupHardware()
+            if (completedCleanly) {
+                AppLog.i(LogTags.VOICE, "Gemini Live Voice session ended cleanly")
                 if (!stoppingFlag) {
                     _voiceState.update { it.copy(active = false, status = VoiceLiveStatus.IDLE, micLevel = 0f, speakerLevel = 0f) }
                 }
-                return@launch
-            }
-
-            AppLog.w(LogTags.VOICE, "gemini-4-live Bidi Audio failed (${err1.message}) -> Auto-Fallback to gemini-live-1 Live Interactions WS")
-            cleanupHardware()
-            if (stoppingFlag) return@launch
-
-            _voiceState.update {
-                it.copy(
-                    status = VoiceLiveStatus.CONNECTING,
-                    modelUsed = "gemini-live-1",
-                    voiceName = voiceName,
-                    transport = "Live Interactions WS (Fallback)",
-                    errorMessage = null,
-                )
-            }
-
-            val err2 = runCatching {
-                runLiveInteractionsVoiceSession(apiKey, "gemini-live-1", systemInstruction, voiceName, bcp47Lang)
-            }.exceptionOrNull()
-
-            cleanupHardware()
-            if (err2 != null && err2 !is CancellationException && !stoppingFlag) {
-                AppLog.e(LogTags.VOICE, "All Gemini Live Voice endpoints failed | primary=${err1.message} | fallback=${err2.message}")
+            } else if (!stoppingFlag && lastErr != null) {
+                AppLog.e(LogTags.VOICE, "All Gemini Live Voice endpoints failed | last=${lastErr.message}")
                 _voiceState.update {
                     it.copy(
                         active = true,
                         status = VoiceLiveStatus.ERROR,
                         micLevel = 0f,
                         speakerLevel = 0f,
-                        errorMessage = if (langCode == "th") {
-                            "ไม่สามารถเชื่อมต่อเสียงสดได้: ${err2.message?.take(120)}"
-                        } else {
-                            "Live Voice connection failed: ${err2.message?.take(120)}"
-                        },
+                        errorMessage = GeminiVoiceCascadeHelper.liveConnectFailedMessage(
+                            AppLang.fromCode(langCode),
+                            lastErr.message ?: "Unknown error",
+                        ),
                     )
                 }
-            } else if (!stoppingFlag) {
-                _voiceState.update { it.copy(active = false, status = VoiceLiveStatus.IDLE, micLevel = 0f, speakerLevel = 0f) }
             }
         }
     }
