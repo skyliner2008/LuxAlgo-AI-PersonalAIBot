@@ -120,6 +120,9 @@ export const TRANSLATIONS = {
     "term.tearsheetExpectancy": "Expectancy",
     "term.tearsheetNoTrades": "No closed strategy trades yet",
     "term.tearsheetAvgWL": "Avg Win / Avg Loss",
+    "term.posLong": "LONG",
+    "term.posShort": "SHORT",
+    "term.posEntry": "@",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -680,6 +683,9 @@ export const TRANSLATIONS = {
     "term.tearsheetExpectancy": "ค่าคาดหวัง/ไม้",
     "term.tearsheetNoTrades": "ยังไม่มีไม้กลยุทธ์ที่ปิด",
     "term.tearsheetAvgWL": "เฉลี่ยชนะ / เฉลี่ยแพ้",
+    "term.posLong": "ซื้อ (LONG)",
+    "term.posShort": "ขาย (SHORT)",
+    "term.posEntry": "เข้า",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",

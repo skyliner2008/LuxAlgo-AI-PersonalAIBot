@@ -36,6 +36,7 @@ import {
   listDistinctRunSymbols,
   summarizeRunDurationMs,
 } from "../apps/terminal/web/src/agentTrace.js";
+import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 
@@ -1475,6 +1476,39 @@ async function main() {
       throw new Error(`Stage telemetry mismatch: ${JSON.stringify({ dur, analystTele, riskTele, execTele })}`);
     }
     return "counts=ok filters=action+sym+query dur=1250ms fx5dp=ok capInf=ok guard=duplicateSignal";
+  });
+
+  await check("ChartUX", "Position Entry / TP / SL Lines & FX Prefix Parity", async () => {
+    const samplePositions = [
+      { symbol: "EURUSD", quantity: 10000, marketValue: 10750, averageEntryPrice: 1.07093, currentPrice: 1.075, unrealizedPnl: 40.7, unrealizedPnlPct: 0.38 },
+      { symbol: "FX:EURUSD", quantity: 1e-7, marketValue: 0, averageEntryPrice: 1.07, currentPrice: 1.07, unrealizedPnl: 0, unrealizedPnlPct: 0 }, // dust
+      { symbol: "BTCUSDT", quantity: -0.1, marketValue: -5000, averageEntryPrice: 50000, currentPrice: 49500, unrealizedPnl: 50, unrealizedPnlPct: 1.0 },
+    ];
+    const sampleOrders = [
+      { id: "o-tp", clientOrderId: "sig-1:tp", symbol: "EURUSD", side: "sell" as const, type: "limit" as const, status: "new", limitPrice: 1.08125, filledQuantity: 0 },
+      { id: "o-sl", clientOrderId: "sig-1:sl", symbol: "EURUSD", side: "sell" as const, type: "stop" as const, status: "new", stopPrice: 1.0645, filledQuantity: 0 },
+      { id: "o-lim", clientOrderId: "manual-limit", symbol: "FX:EURUSD", side: "buy" as const, type: "limit" as const, status: "new", limitPrice: 1.06801, filledQuantity: 0 },
+      { id: "o-done", clientOrderId: "old:tp", symbol: "EURUSD", side: "sell" as const, type: "limit" as const, status: "filled", limitPrice: 1.09, filledQuantity: 100 },
+    ];
+    const lines = buildChartPositionLines(samplePositions, sampleOrders, "FX:EURUSD");
+    const entry = lines.find((l) => l.kind === "entry");
+    const tp = lines.find((l) => l.kind === "tp");
+    const sl = lines.find((l) => l.kind === "sl");
+    const lim = lines.find((l) => l.kind === "limit");
+    if (
+      lines.length !== 4 ||
+      !entry || entry.lineStyle !== "solid" || !entry.title.includes("1.07093") ||
+      !tp || tp.lineStyle !== "dashed" || tp.color !== "#10b981" || !tp.title.includes("1.08125") ||
+      !sl || sl.lineStyle !== "dashed" || sl.color !== "#f43f5e" || !sl.title.includes("1.06450") ||
+      !lim || lim.color !== "#38bdf8" || !lim.title.startsWith("LIMIT")
+    ) {
+      throw new Error(`Unexpected chart position lines: ${JSON.stringify(lines)}`);
+    }
+    const hud = formatPositionHudSummary(samplePositions, "FX:EURUSD");
+    if (!hud || !hud.isLong || hud.formattedEntry !== "1.07093" || hud.formattedPnl !== "+$40.70" || hud.count !== 1) {
+      throw new Error(`Unexpected position HUD summary: ${JSON.stringify(hud)}`);
+    }
+    return "prefixMatch=FX:EURUSD fx5dp=1.07093 dustDropped=ok tp=emerald sl=rose limit=cyan closedExcluded=ok";
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

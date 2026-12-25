@@ -17,7 +17,14 @@ import type {
   TradeExecution,
 } from "@luxalgo/vela/plugin";
 import type { AgentDecisionMark, MarketBar, PineRunResult, PriceAlert, PriceTick, RiskHudState, Timeframe } from "@luxalgo-ai/shared";
+import { useI18n } from "../i18n";
 import { declutterPineLabels, declutterPineTrades } from "../pineMarkers";
+import {
+  buildChartPositionLines,
+  formatLevelPrice,
+  formatPositionHudSummary,
+  symbolsMatchChart,
+} from "../positionLines";
 import type { OrderView, PositionView } from "../types";
 
 interface OverlayState {
@@ -199,45 +206,25 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
     trades.push(...declutterPineTrades(state.pineResult.trades, state.timeframe));
   }
 
-  // Live position avgEntry line on Vela price pane
-  for (const pos of state.positions) {
-    if (pos.symbol.toUpperCase() !== state.symbol.toUpperCase()) continue;
-    const isLong = pos.quantity > 0;
+  // Live paper position solid ENTRY + attached OCO TP/SL & working order dashed lines (5dp FX, dust-safe)
+  for (const spec of buildChartPositionLines(state.positions, state.openOrders, state.symbol)) {
     priceLines.push({
-      id: `pos-${pos.symbol}`,
+      id: spec.id,
       paneId: "price",
-      price: pos.averageEntryPrice,
-      color: isLong ? "#06b6d4" : "#f97316",
-      lineStyle: "solid",
-      width: 2,
-      title: `${isLong ? "LONG" : "SHORT"} ${Math.abs(pos.quantity)} @ ${pos.averageEntryPrice.toFixed(2)} (${pos.unrealizedPnl >= 0 ? "+" : ""}$${pos.unrealizedPnl.toFixed(2)})`,
+      price: spec.price,
+      color: spec.color,
+      lineStyle: spec.lineStyle,
+      width: spec.width,
+      title: spec.title,
     });
   }
 
-  // Working Limit / Stop / Bracket TP & SL price lines
-  for (const ord of state.openOrders) {
-    if (ord.symbol.toUpperCase() !== state.symbol.toUpperCase()) continue;
-    const level = ord.limitPrice ?? ord.stopPrice;
-    if (!level || level <= 0) continue;
-    const isTp = ord.clientOrderId?.endsWith(":tp") || ord.type === "limit";
-    priceLines.push({
-      id: `ord-${ord.id}`,
-      paneId: "price",
-      price: level,
-      color: isTp ? "#10b981" : "#f43f5e",
-      lineStyle: "dashed",
-      width: 1.5,
-      title: `${ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase()} ${ord.side.toUpperCase()} @ ${level.toFixed(2)}`,
-    });
-  }
-
-  // Persistent Price Alert horizontal dashed lines (active & untriggered)
+  // Persistent Price Alert horizontal dashed lines (active & untriggered, prefix-safe symbol match)
   for (const alert of state.alerts) {
     if (!alert.active || alert.triggered) continue;
-    if (alert.symbol.toUpperCase() !== state.symbol.toUpperCase()) continue;
+    if (!symbolsMatchChart(alert.symbol, state.symbol)) continue;
     if (!Number.isFinite(alert.targetPrice) || alert.targetPrice <= 0) continue;
     const isAbove = alert.condition === "above";
-    const dec = alert.targetPrice < 10 ? 5 : 2;
     const noteSuffix = alert.note ? ` · ${alert.note.slice(0, 24)}` : "";
     priceLines.push({
       id: `alert-${alert.id}`,
@@ -246,7 +233,7 @@ function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorMo
       color: isAbove ? "#f59e0b" : "#38bdf8",
       lineStyle: "dashed",
       width: 1.5,
-      title: `ALERT ${isAbove ? ">=" : "<="} ${alert.targetPrice.toFixed(dec)}${noteSuffix}`,
+      title: `ALERT ${isAbove ? ">=" : "<="} ${formatLevelPrice(alert.targetPrice)}${noteSuffix}`,
     });
   }
 
@@ -469,7 +456,8 @@ export function VelaChartView(props: VelaChartViewProps) {
     chartRef.current.marks.set(toTimelineMarks(props.decisionMarks, props.symbol));
   }, [props.decisionMarks, props.symbol]);
 
-  const activePos = props.positions.find((p) => p.symbol.toUpperCase() === props.symbol.toUpperCase());
+  const { t } = useI18n();
+  const posSummary = formatPositionHudSummary(props.positions, props.symbol);
   const activeBar =
     props.latestTick?.symbol.toUpperCase() === props.symbol.toUpperCase() &&
     props.latestTick.timeframe === props.timeframe
@@ -512,14 +500,17 @@ export function VelaChartView(props: VelaChartViewProps) {
           </div>
         )}
 
-        {activePos && (
+        {posSummary && (
           <div className="flex items-center gap-2 rounded-md border border-cyan-500/40 bg-cyan-950/70 px-2.5 py-1 font-mono text-[11px] tabular-nums backdrop-blur">
-            <span className={activePos.quantity > 0 ? "font-semibold text-emerald-300" : "font-semibold text-rose-300"}>
-              {activePos.quantity > 0 ? "LONG" : "SHORT"} {Math.abs(activePos.quantity)}
+            <span className={posSummary.isLong ? "font-semibold text-emerald-300" : "font-semibold text-rose-300"}>
+              {posSummary.isLong ? t("term.posLong") : t("term.posShort")} {posSummary.absQty}
             </span>
-            <span className="text-slate-300">@ ${activePos.averageEntryPrice.toFixed(2)}</span>
-            <span className={activePos.unrealizedPnl >= 0 ? "font-semibold text-emerald-400" : "font-semibold text-rose-400"}>
-              {activePos.unrealizedPnl >= 0 ? "+" : ""}${activePos.unrealizedPnl.toFixed(2)} ({activePos.unrealizedPnlPct}%)
+            <span className="text-slate-300">
+              {t("term.posEntry")} ${posSummary.formattedEntry}
+            </span>
+            <span className={posSummary.totalUnrealizedPnl >= 0 ? "font-semibold text-emerald-400" : "font-semibold text-rose-400"}>
+              {posSummary.formattedPnl} ({posSummary.totalPnlPct >= 0 ? "+" : ""}
+              {posSummary.totalPnlPct.toFixed(2)}%)
             </span>
           </div>
         )}
