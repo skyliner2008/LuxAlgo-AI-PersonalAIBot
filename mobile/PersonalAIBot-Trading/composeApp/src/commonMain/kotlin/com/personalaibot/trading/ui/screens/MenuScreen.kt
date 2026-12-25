@@ -614,20 +614,39 @@ private fun StandaloneSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = if (state.lang == AppLang.TH) "โหมดจัดสรรโมเดลอัตโนมัติ (Auto Free-Tier Router)" else "Auto Free-Tier Smart Router",
+                        text = when (state.lang) {
+                            AppLang.TH -> "โหมดจัดสรรโมเดลอัตโนมัติ (Auto Free-Tier Router)"
+                            AppLang.ZH -> "自动免费层模型路由 (Auto Free-Tier Router)"
+                            AppLang.VI -> "Định tuyến miễn phí tự động (Auto Free-Tier Router)"
+                            AppLang.ID -> "Router Gratis Otomatis (Auto Free-Tier Router)"
+                            AppLang.EN -> "Auto Free-Tier Smart Router"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = VelaColors.AccentCyan,
                     )
                     Text(
-                        text = if (state.lang == AppLang.TH) {
-                            "• งานเร็ว/Pulse: 3.5/3.1-flash-lite (500/วัน) → 4-live (∞) → gemma-4 (14.4K/วัน)\n" +
-                                "• แชท/เรียลไทม์: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (ท้ายสุด)\n" +
-                                "• วิเคราะห์ลึก SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
-                        } else {
-                            "• Fast/Pulse: 3.5/3.1-flash-lite (500/d) → 4-live (∞) → gemma-4 (14.4K/d)\n" +
-                                "• Live Chat: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (last)\n" +
-                                "• Deep SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                        text = when (state.lang) {
+                            AppLang.TH ->
+                                "• งานเร็ว/Pulse: 3.5/3.1-flash-lite (500/วัน) → 4-live (∞) → gemma-4 (14.4K/วัน)\n" +
+                                    "• แชท/เรียลไทม์: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (ท้ายสุด)\n" +
+                                    "• วิเคราะห์ลึก SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                            AppLang.ZH ->
+                                "• 快速/Pulse: 3.5/3.1-flash-lite (500/天) → 4-live (∞) → gemma-4 (14.4K/天)\n" +
+                                    "• 实时对话: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (兜底)\n" +
+                                    "• 深度 SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                            AppLang.VI ->
+                                "• Nhanh/Pulse: 3.5/3.1-flash-lite (500/ngày) → 4-live (∞) → gemma-4 (14.4K/ngày)\n" +
+                                    "• Chat/Live: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (cuối)\n" +
+                                    "• Phân tích sâu SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                            AppLang.ID ->
+                                "• Cepat/Pulse: 3.5/3.1-flash-lite (500/hr) → 4-live (∞) → gemma-4 (14.4K/hr)\n" +
+                                    "• Chat/Live: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (akhir)\n" +
+                                    "• Analisis SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
+                            AppLang.EN ->
+                                "• Fast/Pulse: 3.5/3.1-flash-lite (500/d) → 4-live (∞) → gemma-4 (14.4K/d)\n" +
+                                    "• Live Chat: gemini-4-live (∞) → flash-lite → gemma-4 → helium → live-1 (last)\n" +
+                                    "• Deep SMC/360°: helium → 4-hydrogen → flash-lite → 4-live → gemma-4 → live-1"
                         },
                         fontSize = 10.sp,
                         lineHeight = 14.5.sp,
@@ -689,7 +708,16 @@ private fun StandaloneSettingsDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (testing) "Testing Gemini Live..." else if (state.lang == AppLang.TH) "ทดสอบเชื่อมต่อ Gemini Live API Key" else "Test Gemini Live API Key",
+                        text = when {
+                            testing -> "Testing Gemini Live..."
+                            else -> when (state.lang) {
+                                AppLang.TH -> "ทดสอบเชื่อมต่อ Gemini Live API Key"
+                                AppLang.ZH -> "测试 Gemini Live API Key 连接"
+                                AppLang.VI -> "Kiểm tra kết nối Gemini Live API Key"
+                                AppLang.ID -> "Uji Koneksi Gemini Live API Key"
+                                AppLang.EN -> "Test Gemini Live API Key"
+                            }
+                        },
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = VelaColors.AccentCyan,
@@ -1034,7 +1062,13 @@ private fun FiveLayerMemoryDialog(
     onRunSleepCycle: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isTh = state.lang == AppLang.TH
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (state.lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
     val stats = state.memoryStats
     var userName by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["user_name"] ?: "") }
     var agentName by remember(state.coreIdentity) { mutableStateOf(state.coreIdentity["agent_name"] ?: "PersonalAIBot") }
@@ -1060,7 +1094,7 @@ private fun FiveLayerMemoryDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (isTh) "สมองความจำ 5 ชั้น (5-Layer Memory)" else "5-Layer Memory Engine",
+                        t5("สมองความจำ 5 ชั้น (5-Layer Memory)", "5-Layer Memory Engine", "5 层记忆引擎 (5-Layer Memory)", "Bộ nhớ 5 lớp (5-Layer Memory)", "Mesin Memori 5 Lapis (5-Layer Memory)"),
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = VelaColors.TextPrimary,
@@ -1099,7 +1133,7 @@ private fun FiveLayerMemoryDialog(
 
                 // Layer 3: LocalOnnx (EmbeddingGemma 2 text q4, ~205 MB offline, 768d)
                 Text(
-                    if (isTh) "Layer 3 · LocalOnnx (EmbeddingGemma 2 Q4 · ~205MB · 768d)" else "Layer 3 · LocalOnnx (EmbeddingGemma 2 Q4 · ~205MB · 768d)",
+                    "Layer 3 · LocalOnnx (EmbeddingGemma 2 Q4 · ~205MB · 768d)",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = VelaColors.AccentCyan,
@@ -1128,8 +1162,8 @@ private fun FiveLayerMemoryDialog(
                         Text(
                             text = when {
                                 state.onnxDownloadProgress in 0f..0.999f -> "${(state.onnxDownloadProgress * 100).toInt()}%"
-                                state.onnxLoaded -> if (isTh) "✓ พร้อมใช้งานออฟไลน์" else "✓ Offline Ready"
-                                else -> if (isTh) "ดาวน์โหลด (~205 MB)" else "Download (~205 MB)"
+                                state.onnxLoaded -> t5("✓ พร้อมใช้งานออฟไลน์", "✓ Offline Ready", "✓ 离线就绪", "✓ Sẵn sàng ngoại tuyến", "✓ Siap Offline")
+                                else -> t5("ดาวน์โหลด (~205 MB)", "Download (~205 MB)", "下载 (~205 MB)", "Tải xuống (~205 MB)", "Unduh (~205 MB)")
                             },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -1145,7 +1179,7 @@ private fun FiveLayerMemoryDialog(
                                 .clickable(onClick = onDeleteOnnx)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
-                            Text(if (isTh) "ลบ" else "Del", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.BearBright)
+                            Text(t5("ลบ", "Del", "删除", "Xóa", "Hapus"), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.BearBright)
                         }
                     }
                 }
@@ -1161,7 +1195,7 @@ private fun FiveLayerMemoryDialog(
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(if (isTh) "Re-Embed Vector" else "Re-Embed Vectors", fontSize = 11.5.sp, color = VelaColors.TextPrimary)
+                        Text(t5("Re-Embed Vector", "Re-Embed Vectors", "重建向量", "Tạo lại Vector", "Re-Embed Vektor"), fontSize = 11.5.sp, color = VelaColors.TextPrimary)
                     }
                     Box(
                         modifier = Modifier
@@ -1174,7 +1208,7 @@ private fun FiveLayerMemoryDialog(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (state.sleepCycleRunning) "Running..." else if (isTh) "รัน Sleep Cycle (L5)" else "Run Sleep Cycle (L5)",
+                            if (state.sleepCycleRunning) "Running..." else t5("รัน Sleep Cycle (L5)", "Run Sleep Cycle (L5)", "运行 Sleep Cycle (L5)", "Chạy Sleep Cycle (L5)", "Jalankan Sleep Cycle (L5)"),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = VelaColors.AccentCyan,
@@ -1186,7 +1220,7 @@ private fun FiveLayerMemoryDialog(
 
                 // Layer 1: Protected Core Identity (Settings-only — never overwritten by heuristics!)
                 Text(
-                    if (isTh) "Layer 1 · Core Identity (แก้ไขผ่านตั้งค่าเท่านั้น กันทับ)" else "Layer 1 · Core Identity (Protected)",
+                    t5("Layer 1 · Core Identity (แก้ไขผ่านตั้งค่าเท่านั้น กันทับ)", "Layer 1 · Core Identity (Protected)", "Layer 1 · 核心身份 (受保护)", "Layer 1 · Danh tính cốt lõi (Được bảo vệ)", "Layer 1 · Identitas Inti (Dilindungi)"),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = VelaColors.AccentCyan,
@@ -1194,7 +1228,7 @@ private fun FiveLayerMemoryDialog(
                 OutlinedTextField(
                     value = userName,
                     onValueChange = { userName = it },
-                    label = { Text(if (isTh) "ชื่อผู้ใช้ / เทรดเดอร์" else "Trader Name", fontSize = 11.sp) },
+                    label = { Text(t5("ชื่อผู้ใช้ / เทรดเดอร์", "Trader Name", "交易员名称", "Tên nhà giao dịch", "Nama Trader"), fontSize = 11.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
                     modifier = Modifier.fillMaxWidth(),
@@ -1202,7 +1236,7 @@ private fun FiveLayerMemoryDialog(
                 OutlinedTextField(
                     value = tradingStyle,
                     onValueChange = { tradingStyle = it },
-                    label = { Text(if (isTh) "สไตล์เทรด (เช่น SMC 15m, Swing)" else "Trading Style", fontSize = 11.sp) },
+                    label = { Text(t5("สไตล์เทรด (เช่น SMC 15m, Swing)", "Trading Style", "交易风格", "Phong cách giao dịch", "Gaya Trading"), fontSize = 11.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
                     modifier = Modifier.fillMaxWidth(),
@@ -1210,7 +1244,7 @@ private fun FiveLayerMemoryDialog(
                 OutlinedTextField(
                     value = riskRule,
                     onValueChange = { riskRule = it },
-                    label = { Text(if (isTh) "กฎคุมความเสี่ยง (เช่น Max 1%/ไม้)" else "Risk Rule", fontSize = 11.sp) },
+                    label = { Text(t5("กฎคุมความเสี่ยง (เช่น Max 1%/ไม้)", "Risk Rule", "风控规则", "Quy tắc rủi ro", "Aturan Risiko"), fontSize = 11.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
                     modifier = Modifier.fillMaxWidth(),
@@ -1221,14 +1255,14 @@ private fun FiveLayerMemoryDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (isTh) "บันทึก Core Identity" else "Save Core Identity", fontWeight = FontWeight.Bold, color = Color(0xFF041416))
+                    Text(t5("บันทึก Core Identity", "Save Core Identity", "保存核心身份", "Lưu danh tính cốt lõi", "Simpan Identitas Inti"), fontWeight = FontWeight.Bold, color = Color(0xFF041416))
                 }
 
                 // Quick add long-term trading lesson to Layer 3 Archival Memory
                 OutlinedTextField(
                     value = customFact,
                     onValueChange = { customFact = it },
-                    label = { Text(if (isTh) "เพิ่มบทเรียน/กฎเทรดลงความจำระยะยาว (L3)" else "Add Long-Term Rule to Archival (L3)", fontSize = 11.sp) },
+                    label = { Text(t5("เพิ่มบทเรียน/กฎเทรดลงความจำระยะยาว (L3)", "Add Long-Term Rule to Archival (L3)", "添加长期规则至档案库 (L3)", "Thêm quy tắc dài hạn vào lưu trữ (L3)", "Tambah Aturan Jangka Panjang ke Arsip (L3)"), fontSize = 11.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = VelaColors.AccentCyan, unfocusedBorderColor = VelaColors.BorderSubtle, focusedTextColor = VelaColors.TextPrimary, unfocusedTextColor = VelaColors.TextPrimary),
                     modifier = Modifier.fillMaxWidth(),
@@ -1247,7 +1281,7 @@ private fun FiveLayerMemoryDialog(
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(if (isTh) "+ บันทึกเข้า Archival (768d)" else "+ Save to Archival (768d)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BullBright)
+                        Text(t5("+ บันทึกเข้า Archival (768d)", "+ Save to Archival (768d)", "+ 保存至档案库 (768d)", "+ Lưu vào kho lưu trữ (768d)", "+ Simpan ke Arsip (768d)"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VelaColors.BullBright)
                     }
                 }
             }

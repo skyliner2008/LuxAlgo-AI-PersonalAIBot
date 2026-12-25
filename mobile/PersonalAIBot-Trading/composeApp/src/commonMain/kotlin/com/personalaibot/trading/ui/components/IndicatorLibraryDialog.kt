@@ -114,29 +114,18 @@ fun IndicatorLibraryDialog(
     var selectedTab by remember(startTab) { mutableStateOf(startTab) }
     var searchQuery by remember { mutableStateOf("") }
     var showPastePineDialog by remember { mutableStateOf(false) }
-    val isThai = lang == AppLang.TH
 
-    val onChartTabLabel = when (lang) {
-        AppLang.TH -> "บนกราฟ"
-        AppLang.EN -> "On Chart"
-        AppLang.ZH -> "图表中"
-        AppLang.VI -> "Trên biểu đồ"
-        AppLang.ID -> "Di Grafik"
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
     }
-    val allTabLabel = when (lang) {
-        AppLang.TH -> "ทั้งหมด"
-        AppLang.EN -> "All"
-        AppLang.ZH -> "全部"
-        AppLang.VI -> "Tất cả"
-        AppLang.ID -> "Semua"
-    }
-    val turnOffLabel = when (lang) {
-        AppLang.TH -> "ปิด"
-        AppLang.EN -> "Off"
-        AppLang.ZH -> "关闭"
-        AppLang.VI -> "Tắt"
-        AppLang.ID -> "Tutup"
-    }
+
+    val onChartTabLabel = t5("บนกราฟ", "On Chart", "图表中", "Trên biểu đồ", "Di Grafik")
+    val allTabLabel = t5("ทั้งหมด", "All", "全部", "Tất cả", "Semua")
+    val turnOffLabel = t5("ปิด", "Off", "关闭", "Tắt", "Tutup")
 
     val customDefs = remember(customPineScripts) {
         customPineScripts.map { s ->
@@ -233,10 +222,13 @@ fun IndicatorLibraryDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (isThai)
-                                    "${allIndicators.size} อินดิเคเตอร์ · เปิดใช้งานบนกราฟ ${activeIndicatorIds.size}"
-                                else
+                                text = t5(
+                                    "${allIndicators.size} อินดิเคเตอร์ · เปิดใช้งานบนกราฟ ${activeIndicatorIds.size}",
                                     "${allIndicators.size} Indicators · ${activeIndicatorIds.size} Active on Chart",
+                                    "${allIndicators.size} 个指标 · 图表已启用 ${activeIndicatorIds.size}",
+                                    "${allIndicators.size} chỉ báo · Đang bật ${activeIndicatorIds.size}",
+                                    "${allIndicators.size} Indikator · ${activeIndicatorIds.size} Aktif di Grafik",
+                                ),
                                 fontSize = 11.5.sp,
                                 color = VelaColors.AccentCyan,
                             )
@@ -270,7 +262,13 @@ fun IndicatorLibraryDialog(
                         },
                         placeholder = {
                             Text(
-                                text = if (isThai) "ค้นหา SMC, V15.6, RSI, MACD, Bollinger, VWAP..." else "Search SMC, V15.6, RSI, MACD, Bollinger, VWAP...",
+                                text = t5(
+                                    "ค้นหา SMC, V15.6, RSI, MACD, Bollinger, VWAP...",
+                                    "Search SMC, V15.6, RSI, MACD, Bollinger, VWAP...",
+                                    "搜索 SMC、V15.6、RSI、MACD、Bollinger、VWAP...",
+                                    "Tìm SMC, V15.6, RSI, MACD, Bollinger, VWAP...",
+                                    "Cari SMC, V15.6, RSI, MACD, Bollinger, VWAP...",
+                                ),
                                 fontSize = 12.5.sp,
                                 color = VelaColors.TextMuted,
                             )
@@ -306,7 +304,7 @@ fun IndicatorLibraryDialog(
                             Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (isThai) "นำเข้าไฟล์ .pine" else "Import .pine File",
+                                text = t5("นำเข้าไฟล์ .pine", "Import .pine File", "导入 .pine 文件", "Nhập tệp .pine", "Impor File .pine"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = VelaColors.AccentCyan,
@@ -327,7 +325,7 @@ fun IndicatorLibraryDialog(
                             Icon(Icons.Rounded.Code, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (isThai) "วางโค้ด PineScript" else "Paste Pine Code",
+                                text = t5("วางโค้ด PineScript", "Paste Pine Code", "粘贴 Pine 代码", "Dán mã Pine", "Tempel Kode Pine"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = VelaColors.TextPrimary,
@@ -426,18 +424,27 @@ fun IndicatorLibraryDialog(
                             ) {
                                 Text(
                                     text = when (selectedTab) {
-                                        LibraryTabFilter.ON_CHART -> if (isThai)
-                                            "ยังไม่มีอินดิเคเตอร์ที่เปิดใช้งานบนกราฟ"
-                                        else
-                                            "No active indicators on chart yet"
-                                        LibraryTabFilter.PINE -> if (isThai)
-                                            "ยังไม่มีไฟล์ Pine Script นำเข้า — กดปุ่ม \"นำเข้าไฟล์ .pine\" ด้านบนได้เลย"
-                                        else
-                                            "No custom Pine Scripts yet — tap \"Import .pine File\" above"
-                                        else -> if (isThai)
-                                            "ไม่พบอินดิเคเตอร์ที่ค้นหา"
-                                        else
-                                            "No matching indicators"
+                                        LibraryTabFilter.ON_CHART -> t5(
+                                            "ยังไม่มีอินดิเคเตอร์ที่เปิดใช้งานบนกราฟ",
+                                            "No active indicators on chart yet",
+                                            "图表上暂无启用的指标",
+                                            "Chưa có chỉ báo nào trên biểu đồ",
+                                            "Belum ada indikator aktif di grafik",
+                                        )
+                                        LibraryTabFilter.PINE -> t5(
+                                            "ยังไม่มีไฟล์ Pine Script นำเข้า — กดปุ่ม \"นำเข้าไฟล์ .pine\" ด้านบนได้เลย",
+                                            "No custom Pine Scripts yet — tap \"Import .pine File\" above",
+                                            "暂无导入的 Pine 脚本 — 点击上方“导入 .pine 文件”",
+                                            "Chưa có Pine Script nào — nhấn \"Nhập tệp .pine\" phía trên",
+                                            "Belum ada Pine Script — ketuk \"Impor File .pine\" di atas",
+                                        )
+                                        else -> t5(
+                                            "ไม่พบอินดิเคเตอร์ที่ค้นหา",
+                                            "No matching indicators",
+                                            "未找到匹配的指标",
+                                            "Không tìm thấy chỉ báo phù hợp",
+                                            "Tidak ada indikator yang cocok",
+                                        )
                                     },
                                     fontSize = 12.5.sp,
                                     color = VelaColors.TextMuted,
@@ -452,7 +459,7 @@ fun IndicatorLibraryDialog(
                                             .padding(horizontal = 14.dp, vertical = 7.dp),
                                     ) {
                                         Text(
-                                            text = if (isThai) "+ เลือกเพิ่มอินดิเคเตอร์" else "+ Browse All Indicators",
+                                            text = t5("+ เลือกเพิ่มอินดิเคเตอร์", "+ Browse All Indicators", "+ 浏览全部指标", "+ Duyệt tất cả chỉ báo", "+ Telusuri Semua Indikator"),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = VelaColors.AccentCyan,
@@ -531,7 +538,7 @@ fun IndicatorLibraryDialog(
                                     }
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        text = if (isThai) ind.descriptionTh else ind.descriptionEn,
+                                        text = if (lang == AppLang.TH) ind.descriptionTh else ind.descriptionEn,
                                         fontSize = 11.5.sp,
                                         lineHeight = 15.5.sp,
                                         color = VelaColors.TextSecondary,
@@ -596,8 +603,8 @@ fun IndicatorLibraryDialog(
                                         Text(
                                             text = when {
                                                 showRemovePill -> turnOffLabel
-                                                isActive -> (if (isThai) "เปิดอยู่" else "ON")
-                                                else -> (if (isThai) "เพิ่ม" else "Add")
+                                                isActive -> t5("เปิดอยู่", "ON", "已启用", "BẬT", "AKTIF")
+                                                else -> t5("เพิ่ม", "Add", "添加", "Thêm", "Tambah")
                                             },
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
@@ -634,7 +641,7 @@ fun IndicatorLibraryDialog(
                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                         ) {
                             Text(
-                                text = if (isThai) "ล้างทั้งหมด" else "Clear",
+                                text = t5("ล้างทั้งหมด", "Clear", "清空", "Xóa hết", "Hapus"),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = VelaColors.TextSecondary,
@@ -651,10 +658,13 @@ fun IndicatorLibraryDialog(
                         ),
                     ) {
                         Text(
-                            text = if (isThai)
-                                "ดูบนกราฟ (${activeIndicatorIds.size} ตัว)"
-                            else
+                            text = t5(
+                                "ดูบนกราฟ (${activeIndicatorIds.size} ตัว)",
                                 "View Chart (${activeIndicatorIds.size})",
+                                "查看图表 (${activeIndicatorIds.size})",
+                                "Xem biểu đồ (${activeIndicatorIds.size})",
+                                "Lihat Grafik (${activeIndicatorIds.size})",
+                            ),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -667,7 +677,7 @@ fun IndicatorLibraryDialog(
 
     if (showPastePineDialog) {
         PastePineCodeDialog(
-            isThai = isThai,
+            lang = lang,
             onImport = { name, code ->
                 showPastePineDialog = false
                 onImportPineText(name, code)
@@ -679,10 +689,17 @@ fun IndicatorLibraryDialog(
 
 @Composable
 private fun PastePineCodeDialog(
-    isThai: Boolean,
+    lang: AppLang,
     onImport: (fileName: String, source: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
     var nameInput by remember { mutableStateOf("custom-indicator.pine") }
     var codeInput by remember {
         mutableStateOf(
@@ -713,7 +730,7 @@ plot(slow, color=color.orange)""",
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isThai) "วางโค้ด Pine Script (v5 / v6)" else "Paste Pine Script (v5 / v6)",
+                        text = t5("วางโค้ด Pine Script (v5 / v6)", "Paste Pine Script (v5 / v6)", "粘贴 Pine Script (v5 / v6)", "Dán Pine Script (v5 / v6)", "Tempel Pine Script (v5 / v6)"),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = VelaColors.TextPrimary,
@@ -732,7 +749,7 @@ plot(slow, color=color.orange)""",
                     value = nameInput,
                     onValueChange = { nameInput = it },
                     singleLine = true,
-                    label = { Text(if (isThai) "ชื่อไฟล์ (.pine)" else "Filename (.pine)", fontSize = 11.sp) },
+                    label = { Text(t5("ชื่อไฟล์ (.pine)", "Filename (.pine)", "文件名 (.pine)", "Tên tệp (.pine)", "Nama file (.pine)"), fontSize = 11.sp) },
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = VelaColors.AccentCyan,
@@ -769,7 +786,7 @@ plot(slow, color=color.orange)""",
                     ),
                 ) {
                     Text(
-                        text = if (isThai) "นำเข้าและเพิ่มลงกราฟทันที" else "Import & Add to Chart",
+                        text = t5("นำเข้าและเพิ่มลงกราฟทันที", "Import & Add to Chart", "导入并添加到图表", "Nhập & thêm vào biểu đồ", "Impor & Tambah ke Grafik"),
                         fontWeight = FontWeight.Bold,
                     )
                 }
