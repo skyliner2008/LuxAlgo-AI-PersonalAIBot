@@ -51,6 +51,7 @@ import {
   formatTokensCompact,
 } from "../agentTokenEfficiency";
 import { computePulseCalibration } from "../agentPulseCalibration";
+import { auditAgentMemory } from "../agentMemoryAudit";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -350,6 +351,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const pulseCal = useMemo(
     () => computePulseCalibration(liveInsights, studio?.runs ?? []),
     [liveInsights, studio?.runs],
+  );
+  const memoryAudit = useMemo(
+    () => auditAgentMemory(studio?.memory ?? []),
+    [studio?.memory],
   );
   const toolAudit = useMemo(
     () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
@@ -1881,6 +1886,54 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                     </button>
                   </div>
                 </div>
+                {memoryAudit.total > 0 && (
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                      <span>
+                        {t("ag.maud.fresh")} <strong className="text-emerald-300">{memoryAudit.freshCount}</strong>
+                      </span>
+                      <span>
+                        {t("ag.maud.aging")} <strong className="text-amber-200">{memoryAudit.agingCount}</strong>
+                      </span>
+                      <span>
+                        {t("ag.maud.stale")}{" "}
+                        <strong className={memoryAudit.staleCount > 0 ? "text-rose-300" : "text-slate-300"}>
+                          {memoryAudit.staleCount}
+                        </strong>
+                      </span>
+                      {memoryAudit.duplicatePairs > 0 && (
+                        <span>
+                          {t("ag.maud.dups")} <strong className="text-rose-300">{memoryAudit.duplicatePairs}</strong>
+                        </span>
+                      )}
+                      {memoryAudit.skewedCategory && (
+                        <span>
+                          {t("ag.maud.skew")} <strong className="text-amber-200 uppercase">{memoryAudit.skewedCategory}</strong>
+                        </span>
+                      )}
+                      {memoryAudit.topSource && (
+                        <span className="text-slate-500">
+                          {memoryAudit.topSource} ({memoryAudit.uniqueSources}src)
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        memoryAudit.tier === "needs_prune"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : memoryAudit.tier === "skewed"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {memoryAudit.tier === "needs_prune"
+                        ? t("ag.maud.needsPrune")
+                        : memoryAudit.tier === "skewed"
+                          ? t("ag.maud.skewed")
+                          : t("ag.maud.healthy")}
+                    </span>
+                  </div>
+                )}
                 <div className="mb-2.5 flex gap-1.5 text-xs">
                   <select
                     value={memCategory}

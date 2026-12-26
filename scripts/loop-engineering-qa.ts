@@ -163,6 +163,7 @@ import {
   evaluatePineSignalFreshness,
   formatSignalAge,
 } from "../apps/terminal/web/src/pineSignalFreshness.js";
+import { auditAgentMemory } from "../apps/terminal/web/src/agentMemoryAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4845,6 +4846,60 @@ async function main() {
       );
     }
     return `fresh=2b(30m) aging=8b(trade-fb) stale=96b(1.0d) none=ok`;
+  });
+
+  await check("MemAuditUX", "Agents Studio Memory Staleness & Category Audit", async () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const prune = auditAgentMemory(
+      [
+        {
+          id: "m1",
+          createdAt: "2026-12-25T12:00:00.000Z", // 1d -> fresh
+          category: "playbook",
+          content: "Avoid chasing breakout candle without volume confirmation",
+          source: "coach",
+        },
+        {
+          id: "m2",
+          createdAt: "2026-12-25T11:00:00.000Z", // fresh + near-duplicate of m1
+          category: "playbook",
+          content: "Avoid chasing breakout candle without volume confirmation.",
+          source: "coach",
+        },
+        {
+          id: "m3",
+          createdAt: "2026-11-01T12:00:00.000Z", // >30d -> stale
+          category: "mistake",
+          content: "Moved stop loss wider during FOMC news spike",
+          source: "user",
+        },
+      ],
+      now,
+    );
+    const skewed = auditAgentMemory(
+      [
+        { id: "s1", createdAt: "2026-12-26T10:00:00.000Z", category: "playbook", content: "Unique rule alpha one", source: "user" },
+        { id: "s2", createdAt: "2026-12-26T10:00:00.000Z", category: "playbook", content: "Unique rule bravo two", source: "user" },
+        { id: "s3", createdAt: "2026-12-26T10:00:00.000Z", category: "playbook", content: "Unique rule charlie three", source: "user" },
+        { id: "s4", createdAt: "2026-12-26T10:00:00.000Z", category: "regime", content: "Range bound London session", source: "coach" },
+      ],
+      now,
+    );
+    const empty = auditAgentMemory([], now);
+    if (
+      prune.freshCount !== 2 ||
+      prune.staleCount !== 1 ||
+      prune.duplicatePairs !== 1 ||
+      prune.topSource !== "coach" ||
+      prune.uniqueSources !== 2 ||
+      prune.tier !== "needs_prune" ||
+      skewed.skewedCategory !== "playbook" ||
+      skewed.tier !== "skewed" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected MemAuditUX: prune=${JSON.stringify(prune)} skewed=${JSON.stringify(skewed)} empty=${JSON.stringify(empty)}`);
+    }
+    return `fresh=2 stale=1 dups=1(needs_prune) skewed=playbook empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
