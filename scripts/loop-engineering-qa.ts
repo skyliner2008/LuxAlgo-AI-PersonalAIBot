@@ -146,6 +146,7 @@ import {
   computeJournalDrawdownDuration,
   formatUnderwaterSpan,
 } from "../apps/terminal/web/src/journalDrawdownDuration.js";
+import { auditContractAwards } from "../apps/terminal/web/src/contractAwardAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4532,6 +4533,35 @@ async function main() {
       throw new Error(`Unexpected DdDurationUX: rec=${JSON.stringify(rec)} open=${JSON.stringify(openLoss)} empty=${JSON.stringify(empty)}`);
     }
     return `ep=2 cur=2t·2.0d(-$40,rec=60%,recovering) maxDD=$150 openLoss=ok`;
+  });
+
+  await check("ContractAuditUX", "Gov-Contract Award Concentration & Top Agency Strip", async () => {
+    const conc = auditContractAwards([
+      { agency: "DoD", amountUsd: 150_000_000, actionDate: "2026-12-20", recipient: { name: "Lockheed", tickers: ["LMT"] } },
+      { agency: "DoD", amountUsd: 50_000_000, actionDate: "2026-12-18", recipient: { name: "Raytheon", tickers: ["RTX"] } },
+      { agency: "NASA", amountUsd: 50_000_000, actionDate: "2026-12-15", recipient: { name: "SpaceX", tickers: [] } },
+      { agency: "DOE", amountUsd: null, actionDate: "2026-12-10", recipient: { name: "Lab", tickers: [] } },
+    ]);
+    const single = auditContractAwards([
+      { agency: "DoD", amountUsd: 120_000_000, recipient: { name: "LMT", tickers: ["LMT"] } },
+    ]);
+    const empty = auditContractAwards([]);
+    if (
+      conc.totalContracts !== 4 ||
+      conc.pricedContracts !== 3 ||
+      conc.skippedUnpriced !== 1 ||
+      conc.totalAwardUsd !== 250_000_000 ||
+      conc.megaAwardCount !== 1 ||
+      conc.topAgency?.agency !== "DoD" ||
+      Math.abs((conc.topAgency?.sharePct ?? 0) - 80) > 1e-6 ||
+      !conc.isConcentrated ||
+      conc.largestAward?.label !== "LMT" ||
+      single.isConcentrated ||
+      empty.topAgency !== null
+    ) {
+      throw new Error(`Unexpected ContractAuditUX: conc=${JSON.stringify(conc)} single=${JSON.stringify(single)} empty=${JSON.stringify(empty)}`);
+    }
+    return `total=$250M top=DoD(80%,concentrated) mega=1 largest=LMT singleSafe=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
