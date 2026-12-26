@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Award, BarChart3, BookOpen, CalendarDays, Clock, Download, FileSpreadsheet, Plus, Tag, Upload, X } from "lucide-react";
+import { Award, BarChart3, BookOpen, CalendarDays, Clock, Download, FileSpreadsheet, Plus, Tag, TrendingUp, Upload, X } from "lucide-react";
 import { api } from "../api";
 import { useI18n, type TranslationKey } from "../i18n";
 import { buildJournalEquitySvg, computeSymbolBreakdown } from "../journalAnalytics";
@@ -12,6 +12,11 @@ import {
 } from "../journalSessions";
 import { computeJournalStreaks } from "../journalStreaks";
 import { computeJournalMonthly } from "../journalMonthly";
+import {
+  computeJournalRollingEdge,
+  formatSignedDeltaPts,
+  formatSignedUsdCompact,
+} from "../journalRolling";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -113,6 +118,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
   const sessionStats = useMemo(() => computeJournalSessions(j.trades), [j.trades]);
   const monthlyStats = useMemo(() => computeJournalMonthly(j.trades, 6), [j.trades]);
+  const rollingEdge = useMemo(() => computeJournalRollingEdge(j.trades, 10), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -765,6 +771,120 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </div>
+
+        {/* Rolling-10 Edge Drift Indicator */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-cyan-400" />
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.roll.title")}</h3>
+              <span className="font-mono text-[10px] text-slate-500">
+                {t("jrn.roll.vsLifetime")} ({rollingEdge.rolling.trades}/{rollingEdge.baseline.trades})
+              </span>
+            </div>
+            <span
+              className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                rollingEdge.status === "improving"
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : rollingEdge.status === "fading"
+                    ? "bg-rose-500/15 text-rose-300"
+                    : rollingEdge.status === "steady"
+                      ? "bg-cyan-500/15 text-cyan-300"
+                      : "bg-slate-800 text-slate-400"
+              }`}
+            >
+              {rollingEdge.status === "improving"
+                ? t("jrn.roll.improving")
+                : rollingEdge.status === "fading"
+                  ? t("jrn.roll.fading")
+                  : rollingEdge.status === "steady"
+                    ? t("jrn.roll.steady")
+                    : t("jrn.roll.insufficient")}
+            </span>
+          </div>
+          {rollingEdge.status === "insufficient" ? (
+            <div className="text-xs text-slate-500">{t("jrn.roll.empty")}</div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 font-mono text-[11px] tabular-nums">
+              <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2.5">
+                <div className="text-[10px] text-slate-500">{t("jrn.roll.winRate")}</div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                  <span className="text-sm font-semibold text-slate-100">
+                    {rollingEdge.rolling.winRatePct !== null
+                      ? `${rollingEdge.rolling.winRatePct.toFixed(1)}%`
+                      : "—"}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                      (rollingEdge.winRateDeltaPts ?? 0) > 1e-9
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : (rollingEdge.winRateDeltaPts ?? 0) < -1e-9
+                          ? "bg-rose-500/15 text-rose-300"
+                          : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {formatSignedDeltaPts(rollingEdge.winRateDeltaPts)}
+                  </span>
+                </div>
+                <div className="mt-1 text-[10px] text-slate-500">
+                  {t("jrn.roll.baseline")}:{" "}
+                  {rollingEdge.baseline.winRatePct !== null
+                    ? `${rollingEdge.baseline.winRatePct.toFixed(1)}%`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2.5">
+                <div className="text-[10px] text-slate-500">{t("jrn.roll.expectancy")}</div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                  <span className="text-sm font-semibold text-slate-100">
+                    {formatSignedUsdCompact(rollingEdge.rolling.expectancyUsd)}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                      (rollingEdge.expectancyDeltaUsd ?? 0) > 1e-9
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : (rollingEdge.expectancyDeltaUsd ?? 0) < -1e-9
+                          ? "bg-rose-500/15 text-rose-300"
+                          : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {formatSignedUsdCompact(rollingEdge.expectancyDeltaUsd)}
+                  </span>
+                </div>
+                <div className="mt-1 text-[10px] text-slate-500">
+                  {t("jrn.roll.baseline")}: {formatSignedUsdCompact(rollingEdge.baseline.expectancyUsd)}
+                </div>
+              </div>
+              <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2.5">
+                <div className="text-[10px] text-slate-500">{t("jrn.roll.windowNet")}</div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                  <span
+                    className={`text-sm font-semibold ${
+                      rollingEdge.rolling.netPnl > 1e-9
+                        ? "text-emerald-300"
+                        : rollingEdge.rolling.netPnl < -1e-9
+                          ? "text-rose-300"
+                          : "text-slate-200"
+                    }`}
+                  >
+                    {formatSignedUsdCompact(rollingEdge.rolling.netPnl)}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    PF{" "}
+                    {rollingEdge.rolling.profitFactorInfinite
+                      ? "∞"
+                      : rollingEdge.rolling.profitFactor !== null
+                        ? rollingEdge.rolling.profitFactor.toFixed(2)
+                        : "—"}
+                  </span>
+                </div>
+                <div className="mt-1 text-[10px] text-slate-500">
+                  {rollingEdge.rolling.wins}W / {rollingEdge.rolling.losses}L / {rollingEdge.rolling.breakevens}BE
+                </div>
+              </div>
             </div>
           )}
         </div>

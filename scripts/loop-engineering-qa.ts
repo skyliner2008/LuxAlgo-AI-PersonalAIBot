@@ -107,6 +107,11 @@ import {
   type PineLatencySample,
 } from "../apps/terminal/web/src/pineLatencyHistory.js";
 import {
+  computeJournalRollingEdge,
+  formatSignedDeltaPts,
+  formatSignedUsdCompact,
+} from "../apps/terminal/web/src/journalRolling.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3573,6 +3578,38 @@ async function main() {
       throw new Error(`Unexpected PineLatUX: len=${afterBad.length} sum=${JSON.stringify(sum)}`);
     }
     return `cap=8 dropped=120/NaN avg=${formatLatencyMs(sum.avgMs)} p95=${formatLatencyMs(sum.p95Ms)} slow=1`;
+  });
+
+  await check("JournalRollUX", "Rolling-10 Edge Drift vs Lifetime Baseline & Guards", async () => {
+    const mk = (day: number, netPnl: number) => ({
+      status: "closed",
+      closedAt: `2026-12-${String(day).padStart(2, "0")}T12:00:00Z`,
+      netPnl,
+    });
+    const earlyWeak = Array.from({ length: 10 }, (_, i) => mk(i + 1, i < 4 ? 100 : -100));
+    const recentStrong = Array.from({ length: 10 }, (_, i) => mk(i + 11, i < 7 ? 100 : -100));
+    const improving = computeJournalRollingEdge([...earlyWeak, ...recentStrong], 10);
+
+    const earlyStrong = Array.from({ length: 10 }, (_, i) => mk(i + 1, i < 6 ? 100 : -100));
+    const recentWeak = Array.from({ length: 10 }, (_, i) => mk(i + 11, i < 3 ? 100 : -100));
+    const fading = computeJournalRollingEdge([...earlyStrong, ...recentWeak], 10);
+
+    const tiny = computeJournalRollingEdge([mk(1, 50), { status: "closed", netPnl: Number.NaN }, { status: "open", netPnl: 200 }], 10);
+    if (
+      improving.status !== "improving" ||
+      Math.abs((improving.winRateDeltaPts ?? 0) - 15) > 1e-6 ||
+      Math.abs((improving.expectancyDeltaUsd ?? 0) - 30) > 1e-6 ||
+      fading.status !== "fading" ||
+      tiny.status !== "insufficient" ||
+      tiny.baseline.trades !== 1 ||
+      formatSignedDeltaPts(15) !== "+15.0pp" ||
+      formatSignedUsdCompact(-30) !== "-$30.00"
+    ) {
+      throw new Error(
+        `Unexpected JournalRollUX: imp=${JSON.stringify(improving)} fade=${JSON.stringify(fading)} tiny=${JSON.stringify(tiny)}`,
+      );
+    }
+    return `improving=+15.0pp/+$30 fading=ok insufficient=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
