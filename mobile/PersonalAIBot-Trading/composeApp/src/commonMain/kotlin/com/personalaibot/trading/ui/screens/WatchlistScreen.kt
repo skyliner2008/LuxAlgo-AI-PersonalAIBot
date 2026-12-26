@@ -274,10 +274,12 @@ fun WatchlistScreen(
     }
     var editingNoteItem by remember { mutableStateOf<WatchlistItem?>(null) }
     var assetFilter by remember { mutableStateOf(WatchlistAssetFilter.ALL) }
+    var openNowOnly by remember { mutableStateOf(false) }
     val nowUtcMs = remember(state.lastWatchlistSyncMs, state.watchlist.size) { currentTimeMillis() }
 
     LaunchedEffect(state.activeCategory) {
         assetFilter = WatchlistAssetFilter.ALL
+        openNowOnly = false
     }
 
     val categories = listOf(
@@ -298,6 +300,12 @@ fun WatchlistScreen(
 
     val filteredItems = remember(categoryItems, assetFilter) {
         WatchlistFilterHelper.filterAndSort(categoryItems, assetFilter)
+    }
+    val visibleItems = remember(filteredItems, nowUtcMs, openNowOnly) {
+        WatchlistSpreadAuditHelper.filterOpenNow(filteredItems, nowUtcMs, openNowOnly)
+    }
+    val wideSpreadCount = remember(filteredItems) {
+        WatchlistSpreadAuditHelper.countWideSpreads(filteredItems)
     }
 
     val maxAbsMove = remember(filteredItems) {
@@ -556,12 +564,40 @@ fun WatchlistScreen(
                                 color = VelaColors.TextSecondary,
                             )
                         }
-                        Text(
-                            text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = VelaColors.AccentCyan,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (wideSpreadCount > 0) {
+                                Text(
+                                    text = WatchlistSpreadAuditHelper.wideCountLabel(wideSpreadCount, state.lang),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.BearBright,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (openNowOnly) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
+                                    .border(
+                                        0.7.dp,
+                                        if (openNowOnly) VelaColors.AccentCyan else VelaColors.BorderSubtle,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable { openNowOnly = !openNowOnly }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (openNowOnly) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (openNowOnly) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -708,14 +744,15 @@ fun WatchlistScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 18.dp),
             ) {
-                if (filteredItems.isEmpty()) {
+                if (visibleItems.isEmpty()) {
                     item(key = "wl_empty_filter") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 24.dp, vertical = 48.dp)
-                                .clickable(enabled = assetFilter != WatchlistAssetFilter.ALL) {
+                                .clickable(enabled = assetFilter != WatchlistAssetFilter.ALL || openNowOnly) {
                                     assetFilter = WatchlistAssetFilter.ALL
+                                    openNowOnly = false
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -727,9 +764,9 @@ fun WatchlistScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filteredItems, key = { _, item -> item.symbol }) { idx, item ->
-                        val prevSameGroup = idx > 0 && filteredItems[idx - 1].pinned == item.pinned
-                        val nextSameGroup = idx < filteredItems.lastIndex && filteredItems[idx + 1].pinned == item.pinned
+                    itemsIndexed(visibleItems, key = { _, item -> item.symbol }) { idx, item ->
+                        val prevSameGroup = idx > 0 && visibleItems[idx - 1].pinned == item.pinned
+                        val nextSameGroup = idx < visibleItems.lastIndex && visibleItems[idx + 1].pinned == item.pinned
                         WatchlistAssetRow(
                             item = item,
                             strings = strings,
@@ -1365,11 +1402,29 @@ private fun WatchlistAssetRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (spreadText != null) {
+                        val isWide = WatchlistSpreadAuditHelper.isWideSpread(item)
+                        if (isWide) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(VelaColors.BearPillBg)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = WatchlistSpreadAuditHelper.wideBadgeLabel(lang),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.BearBright,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         Text(
                             text = spreadText,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = VelaColors.TextMuted,
+                            color = if (isWide) VelaColors.BearBright else VelaColors.TextMuted,
                         )
                     }
                     Box(
