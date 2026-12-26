@@ -1639,6 +1639,12 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                     </div>
                     <div className="mt-0.5 text-[8.5px] text-slate-500">
                       exec: {tokenEff.tokenSource === "pulse" ? tokenEff.pulseExecutedCount : tokenEff.executedCount}
+                      {tokenEff.tokensPerActionableDecision !== null && (
+                        <>
+                          {" · "}
+                          {t("ag.teff.perAct")}: {formatTokensCompact(tokenEff.tokensPerActionableDecision)}
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="rounded border border-slate-800/80 bg-slate-950/60 px-2 py-1.5">

@@ -39,8 +39,11 @@ export interface AgentTokenEfficiencySummary {
   totalTrackedTokens: number;
   avgTokensPerRun: number | null;
   tokensPerExecutedSignal: number | null;
+  tokensPerActionableDecision: number | null;
   executedCount: number;
+  actionableRunCount: number;
   pulseExecutedCount: number;
+  actionablePulseCount: number;
   actionablePulsePct: number | null;
   estTurnsBeforeCompact: number | null;
   estTurnsBeforeThrottle: number | null;
@@ -95,9 +98,14 @@ export function computeAgentTokenEfficiency(
   let runTokenSum = 0;
   let runTokenCount = 0;
   let executedCount = 0;
+  let actionableRunCount = 0;
   for (const r of runs) {
-    if ((r.finalAction ?? "").trim().toLowerCase() === "executed") {
+    const act = (r.finalAction ?? "").trim().toLowerCase();
+    if (act === "executed") {
       executedCount += 1;
+      actionableRunCount += 1;
+    } else if (act === "proposed" || act === "blocked") {
+      actionableRunCount += 1;
     }
     const tok = finitePositive(r.tokensUsed);
     if (tok !== null) {
@@ -133,23 +141,29 @@ export function computeAgentTokenEfficiency(
   let totalTrackedTokens = 0;
   let avgTokensPerRun: number | null = null;
   let tokensPerExecutedSignal: number | null = null;
+  let tokensPerActionableDecision: number | null = null;
 
   if (runTokenCount > 0) {
     tokenSource = "runs";
     totalTrackedTokens = runTokenSum;
     avgTokensPerRun = runTokenSum / runTokenCount;
     tokensPerExecutedSignal = executedCount > 0 ? runTokenSum / executedCount : null;
+    tokensPerActionableDecision =
+      actionableRunCount > 0 ? runTokenSum / actionableRunCount : null;
   } else if (pulseTokenCount > 0) {
     tokenSource = "pulse";
     totalTrackedTokens = pulseTokenSum;
     avgTokensPerRun = pulseTokenSum / pulseTokenCount;
     tokensPerExecutedSignal =
       pulseExecutedCount > 0 ? pulseTokenSum / pulseExecutedCount : null;
+    tokensPerActionableDecision =
+      actionablePulseCount > 0 ? pulseTokenSum / actionablePulseCount : null;
   } else if (lifetimeTokens !== null && lifetimeTurns !== null) {
     tokenSource = "lifetime";
     totalTrackedTokens = lifetimeTokens;
     avgTokensPerRun = lifetimeTokens / lifetimeTurns;
     tokensPerExecutedSignal = null;
+    tokensPerActionableDecision = null;
   }
 
   const estTurnsBeforeCompact =
@@ -192,8 +206,11 @@ export function computeAgentTokenEfficiency(
     totalTrackedTokens,
     avgTokensPerRun,
     tokensPerExecutedSignal,
+    tokensPerActionableDecision,
     executedCount,
+    actionableRunCount,
     pulseExecutedCount,
+    actionablePulseCount,
     actionablePulsePct,
     estTurnsBeforeCompact,
     estTurnsBeforeThrottle,

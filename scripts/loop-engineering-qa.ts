@@ -5831,6 +5831,40 @@ async function main() {
     return `closed=4 skip=1 best$/h=lt15m($600/h) bestExp=gt1d($240/t)`;
   });
 
+  await check("TokEffUX", "Agents Studio Tokens-Per-Actionable-Decision Audit", async () => {
+    const res = computeAgentTokenEfficiency(
+      [
+        { id: "r1", startedAt: "2026-12-27T00:00:00Z", symbol: "BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "proposed", stages: [], tokensUsed: 1200 },
+        { id: "r2", startedAt: "2026-12-27T00:01:00Z", symbol: "BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "blocked", stages: [], tokensUsed: 800 },
+        { id: "r3", startedAt: "2026-12-27T00:02:00Z", symbol: "BTCUSDT", trigger: "manual", providerUsed: "local", modelUsed: "quant", finalAction: "hold", stages: [], tokensUsed: 0 },
+      ],
+      [],
+      { limitTpm: 65_000, usedTpm: 2_000 },
+    );
+    const pulse = computeAgentTokenEfficiency(
+      [],
+      [
+        { tokensUsed: 600, bias: "long" },
+        { tokensUsed: 400, bias: "neutral" },
+      ],
+      { limitTpm: 65_000, usedTpm: 1_000 },
+    );
+    if (
+      res.tokenSource !== "runs" ||
+      res.executedCount !== 0 ||
+      res.tokensPerExecutedSignal !== null ||
+      res.actionableRunCount !== 2 ||
+      res.tokensPerActionableDecision === null ||
+      Math.abs(res.tokensPerActionableDecision - 1000) > 1e-6 ||
+      pulse.tokenSource !== "pulse" ||
+      pulse.actionablePulseCount !== 1 ||
+      pulse.tokensPerActionableDecision !== 1000
+    ) {
+      throw new Error(`Unexpected TokEffUX: res=${JSON.stringify(res)} pulse=${JSON.stringify(pulse)}`);
+    }
+    return `runs=2act/1.0K-tok(exec=0) pulse=1act/1.0K-tok headroom=${res.headroomPct.toFixed(0)}%`;
+  });
+
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
     const d = await getJson<{ ok?: boolean; backup?: { version?: string } }>("/api/system/backup");
     const raw = JSON.stringify(d);
