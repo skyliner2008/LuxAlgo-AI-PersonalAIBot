@@ -174,6 +174,17 @@ fun AlertsScreen(
         )
     }
     val sideBalance = remember(state.alerts) { AlertSideBalanceHelper.summarize(state.alerts) }
+    val distanceBuckets = remember(
+        state.alerts,
+        state.activeSymbol,
+        state.activeDisplaySymbol,
+        state.activePrice,
+        state.watchlist,
+    ) {
+        AlertDistanceBucketHelper.summarize(state.alerts) { sym ->
+            AlertAuditHelper.resolveMatchedPrice(sym, state)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -630,6 +641,91 @@ fun AlertsScreen(
                                             color = biasColor,
                                             maxLines = 1,
                                         )
+                                    }
+                                }
+                            }
+                            if (distanceBuckets.totalActive > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertDistanceBucketHelper.sectionLabel(state.lang),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                    if (distanceBuckets.pricedTotal > 0) {
+                                        Row(
+                                            modifier = Modifier
+                                                .width(44.dp)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(VelaColors.SurfaceElevated),
+                                        ) {
+                                            if (distanceBuckets.crossedCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(distanceBuckets.crossedCount.toFloat())
+                                                        .height(4.dp)
+                                                        .background(VelaColors.BearBright),
+                                                )
+                                            }
+                                            if (distanceBuckets.nearCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(distanceBuckets.nearCount.toFloat())
+                                                        .height(4.dp)
+                                                        .background(VelaColors.WarnAmber),
+                                                )
+                                            }
+                                            if (distanceBuckets.midCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(distanceBuckets.midCount.toFloat())
+                                                        .height(4.dp)
+                                                        .background(VelaColors.AccentCyan),
+                                                )
+                                            }
+                                            if (distanceBuckets.farCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(distanceBuckets.farCount.toFloat())
+                                                        .height(4.dp)
+                                                        .background(VelaColors.TextSecondary.copy(alpha = 0.45f)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = AlertDistanceBucketHelper.compactCountsText(distanceBuckets, state.lang),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (distanceBuckets.isHotCluster) VelaColors.WarnAmber else VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (distanceBuckets.isHotCluster) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(VelaColors.WarnAmber.copy(alpha = 0.16f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(
+                                                text = AlertDistanceBucketHelper.hotBadgeLabel(state.lang),
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = VelaColors.WarnAmber,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }
