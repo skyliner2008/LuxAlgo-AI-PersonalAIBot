@@ -201,6 +201,7 @@ import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadt
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
+import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6098,6 +6099,45 @@ async function main() {
       throw new Error(`Unexpected TrigYieldUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `auto=80%(4/5) act=3 exec=1 best=pulse(100%) empty=ok`;
+  });
+
+  await check("PineRecovUX", "Terminal PineTS Equity-Curve Drawdown Recovery-Time Strip", async () => {
+    const recovered = computePineRecoveryTime([
+      { equity: 1000 },
+      { equity: 950 }, // ep1 len 1
+      { equity: 970 }, // ep1 len 2
+      { equity: 1020 }, // recovered ep1
+      { equity: 990 }, // ep2 len 1
+      { equity: 1050 }, // recovered ep2
+    ]);
+    const stillUnderwater = computePineRecoveryTime([
+      { equity: 1000 },
+      { equity: 980 },
+      { equity: 960 },
+    ]);
+    const atHigh = computePineRecoveryTime([
+      { equity: 1000 },
+      { equity: 1010 },
+      { equity: 1030 },
+    ]);
+    const empty = computePineRecoveryTime([{ equity: 1000 }]);
+    if (
+      recovered.episodeCount !== 2 ||
+      recovered.recoveredEpisodes !== 2 ||
+      recovered.maxUnderwaterTrades !== 2 ||
+      Math.abs((recovered.avgRecoveryTrades ?? 0) - 1.5) > 1e-6 ||
+      Math.abs(recovered.underwaterPct - 60) > 1e-6 ||
+      recovered.tier !== "moderate" ||
+      stillUnderwater.tier !== "recovering" ||
+      stillUnderwater.currentUnderwaterTrades !== 2 ||
+      atHigh.tier !== "at_high" ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(
+        `Unexpected PineRecovUX: rec=${JSON.stringify(recovered)} uw=${JSON.stringify(stillUnderwater)} hi=${JSON.stringify(atHigh)} e=${JSON.stringify(empty)}`,
+      );
+    }
+    return `ep=2 max=2t avg=1.5t uw=60% recov=ok atHigh=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

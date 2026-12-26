@@ -74,6 +74,7 @@ import {
   formatRegimePct,
   formatTradesPer100,
 } from "../pineRegimeDensity";
+import { computePineRecoveryTime } from "../pineRecoveryTime";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
@@ -702,6 +703,10 @@ export function TerminalTab({
   );
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineCalmar = useMemo(() => computePineCalmar(pineTearsheet), [pineTearsheet]);
+  const pineRecovery = useMemo(
+    () => computePineRecoveryTime(pineTearsheet?.equityPoints),
+    [pineTearsheet],
+  );
   const pineRegime = useMemo(() => {
     const res = state.pine.lastResult;
     const matchBars =
@@ -2788,6 +2793,58 @@ export function TerminalTab({
                             : pineRegime.tier === "low_vol"
                               ? t("term.regime.lowVol")
                               : t("term.regime.balanced")}
+                    </span>
+                  </div>
+                )}
+                {pineRecovery.tier !== "no_data" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] tabular-nums">
+                    <span className="flex flex-wrap items-center gap-x-2 text-slate-400">
+                      <span>{t("term.recov.title")}</span>
+                      <span>
+                        {t("term.recov.max")}{" "}
+                        <strong className="text-slate-200">{pineRecovery.maxUnderwaterTrades}t</strong>
+                      </span>
+                      {pineRecovery.avgRecoveryTrades !== null && (
+                        <span>
+                          {t("term.recov.avg")}{" "}
+                          <strong className="text-slate-200">
+                            {pineRecovery.avgRecoveryTrades.toFixed(1)}t
+                          </strong>
+                        </span>
+                      )}
+                      <span>
+                        {t("term.recov.uw")}{" "}
+                        <strong
+                          className={
+                            pineRecovery.underwaterPct >= 60
+                              ? "text-rose-300"
+                              : pineRecovery.underwaterPct >= 30
+                                ? "text-amber-300"
+                                : "text-emerald-300"
+                          }
+                        >
+                          {pineRecovery.underwaterPct.toFixed(0)}%
+                        </strong>
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        pineRecovery.tier === "at_high" || pineRecovery.tier === "fast"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : pineRecovery.tier === "recovering" || pineRecovery.tier === "prolonged"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-amber-500/20 text-amber-200"
+                      }`}
+                    >
+                      {pineRecovery.tier === "at_high"
+                        ? t("term.recov.atHigh")
+                        : pineRecovery.tier === "recovering"
+                          ? t("term.recov.recovering")
+                          : pineRecovery.tier === "fast"
+                            ? t("term.recov.fast")
+                            : pineRecovery.tier === "prolonged"
+                              ? t("term.recov.prolonged")
+                              : t("term.recov.moderate")}
                     </span>
                   </div>
                 )}
