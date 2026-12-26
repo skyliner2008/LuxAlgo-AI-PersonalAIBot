@@ -1164,10 +1164,10 @@ private fun QuantActiveChatView(
                 }
                 Box(
                     modifier = Modifier
-                        .height(30.dp)
+                        .size(30.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(VelaColors.SurfaceCard)
-                        .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
                         .clickable {
                             val brief = QuantBriefExportHelper.formatMarkdownBrief(
                                 messages = filteredMessages,
@@ -1183,34 +1183,6 @@ private fun QuantActiveChatView(
                                 lang = state.lang,
                             )
                             clipboard.setText(AnnotatedString(brief))
-                            onTranscriptCopied()
-                        }
-                        .padding(horizontal = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "MD",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = VelaColors.AccentCyan,
-                        maxLines = 1,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(VelaColors.SurfaceCard)
-                        .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable {
-                            val export = ChatTranscriptHelper.formatTranscriptExport(
-                                messages = filteredMessages,
-                                agentName = state.aiPersona.agentName,
-                                pinnedIds = state.pinnedChatMessageIds,
-                                symbol = state.activeDisplaySymbol,
-                            )
-                            clipboard.setText(AnnotatedString(export))
                             onTranscriptCopied()
                         },
                     contentAlignment = Alignment.Center,
