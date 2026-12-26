@@ -297,6 +297,53 @@ fun MenuScreen(
                             lang = state.lang,
                         )
                     }
+                    val wlCoverage = remember(state.watchlist, state.alerts) {
+                        MenuWatchlistCoverageHelper.summarize(state.watchlist, state.alerts)
+                    }
+                    if (wlCoverage.totalSymbols > 0) {
+                        val covColor = when (wlCoverage.tier) {
+                            WatchlistCoverageTier.SYNCED -> VelaColors.BullBright
+                            WatchlistCoverageTier.DEGRADED -> VelaColors.BearBright
+                            WatchlistCoverageTier.PARTIAL -> VelaColors.WarnAmber
+                            WatchlistCoverageTier.EMPTY -> VelaColors.TextSecondary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.6.dp, covColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = MenuWatchlistCoverageHelper.pillText(wlCoverage, state.lang),
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(covColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = MenuWatchlistCoverageHelper.badgeText(wlCoverage.tier, state.lang),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = covColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
