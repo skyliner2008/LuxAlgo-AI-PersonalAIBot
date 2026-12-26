@@ -882,26 +882,6 @@ fun ChartScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
-                        .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .clickable {
-                            openLibraryOnChartTab = true
-                            showIndicatorLibrary = true
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                ) {
-                    Text(
-                        text = ChartOverlaySummaryHelper.formatCompactPill(overlaySummary, state.lang),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = VelaColors.AccentCyan,
-                        maxLines = 1,
-                    )
-                }
                 activeChips.forEach { chip ->
                     val accent = Color(chip.accentHex)
                     Row(

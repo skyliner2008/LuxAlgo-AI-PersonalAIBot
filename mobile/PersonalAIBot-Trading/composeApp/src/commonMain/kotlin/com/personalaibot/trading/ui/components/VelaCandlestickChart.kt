@@ -289,6 +289,7 @@ fun VelaCandlestickChart(
     activePositions: List<PositionItem> = emptyList(),
     onQuickAlertAtPrice: ((Double) -> Unit)? = null,
     onOpenIndicators: () -> Unit = {},
+    showInlineLegendChips: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // Single stable State instances (NEVER recreated on timeframe switch so pointerInput never captures stale state!)
@@ -1083,7 +1084,7 @@ fun VelaCandlestickChart(
                             )
                         }
                     }
-                } else if (showOverlays && indicatorBundle.legendChips.isNotEmpty()) {
+                } else if (showInlineLegendChips && showOverlays && indicatorBundle.legendChips.isNotEmpty()) {
                     FlowRow(
                         modifier = Modifier
                             .align(Alignment.TopStart)
