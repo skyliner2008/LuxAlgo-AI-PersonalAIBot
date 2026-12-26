@@ -615,7 +615,10 @@ fun ChartScreen(
         val rangePosition = remember(state.bars, state.activePrice) {
             ChartRangePositionHelper.evaluate(state.bars, state.activePrice)
         }
-        if (bucketConfluence != null || rangePosition != null) {
+        val alertCluster = remember(activeSymbolAlerts) {
+            ChartAlertClusterHelper.detect(activeSymbolAlerts)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -707,6 +710,26 @@ fun ChartScreen(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = zoneColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (alertCluster.hasClusters) {
+                    val clColor = if (alertCluster.hasOverlapConflict) VelaColors.BearBright else VelaColors.WarnAmber
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(clColor.copy(alpha = 0.14f))
+                            .border(0.6.dp, clColor.copy(alpha = 0.48f), RoundedCornerShape(5.dp))
+                            .clickable { showQuickAlertDialog = true }
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    ) {
+                        Text(
+                            text = ChartAlertClusterHelper.badgeText(alertCluster, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = clColor,
                             maxLines = 1,
                         )
                     }
