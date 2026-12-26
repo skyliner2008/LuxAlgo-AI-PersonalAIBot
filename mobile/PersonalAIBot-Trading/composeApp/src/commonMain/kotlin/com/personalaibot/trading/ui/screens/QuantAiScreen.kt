@@ -1694,6 +1694,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-return-vol") {
+            AutoBotReturnVolCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -5416,6 +5423,76 @@ private fun AutoBotDrawdownContribCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoBotReturnVolCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotReturnVolHelper.summarize(trades) }
+    val badgeColor = when (summary.state) {
+        ReturnVolState.TAIL_RISK -> VelaColors.BearBright
+        ReturnVolState.SMOOTH -> VelaColors.BullBright
+        ReturnVolState.VOLATILE -> VelaColors.WarnAmber
+        ReturnVolState.INSUFFICIENT, ReturnVolState.EMPTY -> VelaColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotReturnVolHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeColor.copy(alpha = 0.14f))
+                    .border(0.6.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotReturnVolHelper.stateBadge(summary.state, lang),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = badgeColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (summary.state == ReturnVolState.EMPTY || summary.state == ReturnVolState.INSUFFICIENT) {
+            Text(
+                text = AutoBotReturnVolHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+        } else {
+            Text(
+                text = AutoBotReturnVolHelper.metricsText(summary, lang),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (summary.state == ReturnVolState.TAIL_RISK) VelaColors.BearBright else VelaColors.AccentCyan,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
