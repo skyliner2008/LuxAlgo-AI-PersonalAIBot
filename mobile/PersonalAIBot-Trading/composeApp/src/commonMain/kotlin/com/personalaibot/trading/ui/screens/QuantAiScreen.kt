@@ -97,6 +97,7 @@ import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.AgentRunItem
 import com.personalaibot.trading.model.ClosedTradeRecord
 import com.personalaibot.trading.model.LiveInsightItem
+import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.SignalOpportunityItem
@@ -1642,6 +1643,14 @@ private fun QuantAutoBotView(
 
         item(key = "autobot-streak-guard") {
             AutoBotStreakCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
+        item(key = "autobot-concentration-guard") {
+            AutoBotConcentrationCard(
+                positions = state.positions,
                 trades = state.journal.recentClosedTrades,
                 lang = state.lang,
             )
@@ -4424,6 +4433,98 @@ private fun AutoBotStreakCard(
                 value = if (summary.maxLossStreak > 0) "${summary.maxLossStreak}L" else "—",
                 sub = if (summary.maxLossStreak >= AutoBotStreakHelper.TILT_STOP_LOSS_COUNT) "≥4L" else "<4L",
                 valueColor = if (summary.maxLossStreak > 0) VelaColors.BearBright else VelaColors.TextMuted,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotConcentrationCard(
+    positions: List<PositionItem>,
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(positions, trades) {
+        AutoBotConcentrationHelper.analyze(positions = positions, closedTrades = trades)
+    }
+    val tierColor = when (summary.tier) {
+        ConcentrationTier.SINGLE_BET -> VelaColors.BearBright
+        ConcentrationTier.CONCENTRATED -> VelaColors.WarnAmber
+        ConcentrationTier.BALANCED -> VelaColors.BullBright
+        ConcentrationTier.EMPTY -> VelaColors.TextMuted
+    }
+    val borderCol = when (summary.tier) {
+        ConcentrationTier.SINGLE_BET -> VelaColors.BearBright.copy(alpha = 0.55f)
+        ConcentrationTier.CONCENTRATED -> VelaColors.WarnAmber.copy(alpha = 0.45f)
+        else -> VelaColors.BorderSubtle
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotConcentrationHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tierColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotConcentrationHelper.tierBadge(summary.tier, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tierColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotConcentrationHelper.topLeaderLabel(lang),
+                value = summary.topSymbol?.take(8) ?: "—",
+                sub = AutoBotConcentrationHelper.formatPct(summary.topSharePct),
+                valueColor = if (summary.topSymbol != null) tierColor else VelaColors.TextMuted,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotConcentrationHelper.basisLabel(summary.basis, lang),
+                value = if (summary.basis == ConcentrationBasis.OPEN_BOOK) {
+                    "$${OrderSpreadCostHelper.formatFixed(summary.openTotalNotionalUsd, 0)}"
+                } else {
+                    "${summary.closedTradeCount}t"
+                },
+                sub = if (summary.basis == ConcentrationBasis.OPEN_BOOK) "${summary.openSymbolCount} pos" else "${summary.closedUniqueSymbols} sym",
+                valueColor = VelaColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotConcentrationHelper.symbolsLabel(lang),
+                value = "${summary.uniqueSymbols}",
+                sub = if (summary.tier == ConcentrationTier.SINGLE_BET) "≥80%" else if (summary.tier == ConcentrationTier.CONCENTRATED) "≥50%" else "<50%",
+                valueColor = if (summary.uniqueSymbols >= 3) VelaColors.BullBright else VelaColors.TextSecondary,
                 modifier = Modifier.weight(1f),
             )
         }
