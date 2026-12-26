@@ -61,6 +61,7 @@ import {
   summarizeInsiderClusters,
 } from "../insiderCluster";
 import { summarizeCongressSkew } from "../congressSkew";
+import { summarizeMarketPulse } from "../intelMarketPulse";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -310,6 +311,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const congressSkew = useMemo(
     () => summarizeCongressSkew(filteredTrackers.congress),
     [filteredTrackers.congress],
+  );
+  const marketPulse = useMemo(
+    () => summarizeMarketPulse(tvRows),
+    [tvRows],
   );
   const confluence = useMemo(
     () =>
@@ -1469,6 +1474,60 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
               </div>
+
+              {!tvLoading && marketPulse.total > 0 && (
+                <div className="mb-3 rounded-md border border-slate-800/80 bg-[#090c13] px-3 py-2 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                        {t("intel.mp.title")} ({marketPulse.total})
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                          marketPulse.regime === "risk_on"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : marketPulse.regime === "risk_off"
+                              ? "bg-rose-500/15 text-rose-300"
+                              : "bg-amber-500/15 text-amber-200"
+                        }`}
+                      >
+                        {marketPulse.regime === "risk_on"
+                          ? t("intel.mp.riskOn")
+                          : marketPulse.regime === "risk_off"
+                            ? t("intel.mp.riskOff")
+                            : t("intel.mp.mixed")}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[9.5px] text-slate-400">
+                      <span className="text-emerald-300">
+                        {t("intel.mp.bull")} {marketPulse.bullPct.toFixed(0)}% ({marketPulse.bullCount})
+                      </span>
+                      <span className="text-slate-300">
+                        {t("intel.mp.neutral")} {marketPulse.neutralPct.toFixed(0)}% ({marketPulse.neutralCount})
+                      </span>
+                      <span className="text-rose-300">
+                        {t("intel.mp.bear")} {marketPulse.bearPct.toFixed(0)}% ({marketPulse.bearCount})
+                      </span>
+                      {marketPulse.avgRsi !== null && (
+                        <span className="text-cyan-300">
+                          {t("intel.mp.avgRsi")} {marketPulse.avgRsi.toFixed(1)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    {marketPulse.bullPct > 0 && (
+                      <div className="h-full bg-emerald-400" style={{ width: `${marketPulse.bullPct.toFixed(1)}%` }} />
+                    )}
+                    {marketPulse.neutralPct > 0 && (
+                      <div className="h-full bg-slate-500" style={{ width: `${marketPulse.neutralPct.toFixed(1)}%` }} />
+                    )}
+                    {marketPulse.bearPct > 0 && (
+                      <div className="h-full bg-rose-400" style={{ width: `${marketPulse.bearPct.toFixed(1)}%` }} />
+                    )}
+                  </div>
+                </div>
+              )}
 
               {tvLoading ? (
                 <div className="py-8 text-center font-mono text-xs text-slate-400">

@@ -141,6 +141,7 @@ import {
 import { computeExecFillQuality, formatSlippageBps } from "../apps/terminal/web/src/execFillQuality.js";
 import { summarizeCongressSkew } from "../apps/terminal/web/src/congressSkew.js";
 import { computePineDirtyState, formatPineDirtyDelta } from "../apps/terminal/web/src/pineDirtyGuard.js";
+import { summarizeMarketPulse } from "../apps/terminal/web/src/intelMarketPulse.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4455,6 +4456,39 @@ async function main() {
       throw new Error(`Unexpected PineDirtyUX: clean=${JSON.stringify(clean)} edited=${JSON.stringify(edited)} reord=${JSON.stringify(reordered)} noBase=${JSON.stringify(noBase)}`);
     }
     return `clean=crlfOk edit=+2/-1 reorder=~ noBase=clean`;
+  });
+
+  await check("MarketPulseUX", "Multi-Asset Sentiment Consensus Strip & Guards", async () => {
+    const bull = summarizeMarketPulse([
+      { symbol: "NVDA", rating: "STRONG_BUY", rsi: 68 },
+      { symbol: "MSFT", rating: "buy", rsi: 62 },
+      { symbol: "AAPL", rating: "NEUTRAL", rsi: 50 },
+      { symbol: "TSLA", rating: "SELL", rsi: 40 },
+      { symbol: "BAD", rating: "UNKNOWN", rsi: 999 },
+    ]);
+    const bear = summarizeMarketPulse([
+      { symbol: "BTCUSDT", rating: "STRONG_SELL", rsi: 28 },
+      { symbol: "ETHUSDT", rating: "Strong Sell", rsi: 32 },
+    ]);
+    const empty = summarizeMarketPulse([]);
+    if (
+      bull.total !== 4 ||
+      bull.skipped !== 1 ||
+      bull.strongBuyCount !== 1 ||
+      bull.bullCount !== 2 ||
+      bull.neutralCount !== 1 ||
+      bull.bearCount !== 1 ||
+      bull.regime !== "risk_on" ||
+      bull.avgRsi === null ||
+      Math.abs(bull.avgRsi - 55) > 1e-6 ||
+      bear.regime !== "risk_off" ||
+      bear.avgScore !== -2 ||
+      empty.regime !== "empty" ||
+      empty.avgRsi !== null
+    ) {
+      throw new Error(`Unexpected MarketPulseUX: bull=${JSON.stringify(bull)} bear=${JSON.stringify(bear)} empty=${JSON.stringify(empty)}`);
+    }
+    return `bull=risk_on(50B/25N/25S,rsi=55.0,skip=1) bear=risk_off(-2.0) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
