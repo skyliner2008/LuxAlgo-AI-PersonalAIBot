@@ -4660,6 +4660,50 @@ private fun AutoBotPayoffCard(
                 modifier = Modifier.weight(1f),
             )
         }
+        val expBridge = remember(trades) { AutoBotExpectancyHelper.evaluate(trades) }
+        if (expBridge.state != FeeExpectancyState.EMPTY) {
+            val expColor = when (expBridge.state) {
+                FeeExpectancyState.HEALTHY -> VelaColors.BullBright
+                FeeExpectancyState.HEAVY_DRAG -> VelaColors.WarnAmber
+                FeeExpectancyState.FEE_KILLED, FeeExpectancyState.NEGATIVE_GROSS -> VelaColors.BearBright
+                FeeExpectancyState.EMPTY -> VelaColors.TextMuted
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(VelaColors.SurfaceElevated)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = AutoBotExpectancyHelper.bridgeText(expBridge, lang),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(expColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = AutoBotExpectancyHelper.stateBadge(expBridge.state, lang),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = expColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
