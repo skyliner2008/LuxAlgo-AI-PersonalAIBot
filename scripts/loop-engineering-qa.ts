@@ -175,6 +175,10 @@ import {
 import { computeRiskTargetEta } from "../apps/terminal/web/src/riskTargetEta.js";
 import { auditPineOpenTrades } from "../apps/terminal/web/src/pineOpenTradeAudit.js";
 import {
+  evaluatePulseCadence,
+  formatSecondsCompact,
+} from "../apps/terminal/web/src/agentPulseCadence.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -5083,6 +5087,55 @@ async function main() {
       throw new Error(`Unexpected PineOpenUX: mixed=${JSON.stringify(mixed)} flat=${JSON.stringify(flat)}`);
     }
     return `open=2(hedged,+1.96%) closed=1 age=2.0h flat=ok`;
+  });
+
+  await check("PulseCadenceUX", "Agents Studio Live-Pulse Inter-Arrival Cadence & Stall Detector", async () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const healthy = evaluatePulseCadence(
+      [
+        { at: "2026-12-26T11:59:30.000Z" },
+        { at: "2026-12-26T11:59:45.000Z" },
+        { at: "2026-12-26T11:59:55.000Z" }, // age 5s, avg gap 12.5s vs target 15s
+      ],
+      15,
+      true,
+      now,
+    );
+    const slow = evaluatePulseCadence(
+      [
+        { at: "2026-12-26T11:58:50.000Z" },
+        { at: "2026-12-26T11:59:25.000Z" }, // age 35s (>= 2x15=30s) -> slow
+      ],
+      15,
+      true,
+      now,
+    );
+    const stalled = evaluatePulseCadence(
+      [{ at: "2026-12-26T11:58:00.000Z" }], // age 120s (>= 4x15=60s) -> stalled
+      15,
+      true,
+      now,
+    );
+    const paused = evaluatePulseCadence(
+      [{ at: "2026-12-26T11:50:00.000Z" }],
+      15,
+      false,
+      now,
+    );
+    if (
+      healthy.tier !== "healthy" ||
+      healthy.latestAgeSec !== 5 ||
+      formatSecondsCompact(healthy.latestAgeSec) !== "5s" ||
+      slow.tier !== "slow" ||
+      stalled.tier !== "stalled" ||
+      formatSecondsCompact(stalled.latestAgeSec) !== "2.0m" ||
+      paused.tier !== "paused"
+    ) {
+      throw new Error(
+        `Unexpected PulseCadenceUX: healthy=${JSON.stringify(healthy)} slow=${JSON.stringify(slow)} stalled=${JSON.stringify(stalled)} paused=${JSON.stringify(paused)}`,
+      );
+    }
+    return `healthy=5s(12.5s-gap) slow=35s stalled=2.0m paused=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

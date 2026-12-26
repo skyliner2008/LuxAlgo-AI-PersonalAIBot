@@ -51,6 +51,7 @@ import {
   formatTokensCompact,
 } from "../agentTokenEfficiency";
 import { computePulseCalibration } from "../agentPulseCalibration";
+import { evaluatePulseCadence, formatSecondsCompact } from "../agentPulseCadence";
 import { auditAgentMemory } from "../agentMemoryAudit";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
@@ -351,6 +352,15 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const pulseCal = useMemo(
     () => computePulseCalibration(liveInsights, studio?.runs ?? []),
     [liveInsights, studio?.runs],
+  );
+  const pulseCadence = useMemo(
+    () =>
+      evaluatePulseCadence(
+        liveInsights,
+        liveStatus?.realtimePulse.intervalSec ?? (Number(pulseIntervalSec) || 15),
+        liveStatus?.realtimePulse.enabled ?? false,
+      ),
+    [liveInsights, liveStatus?.realtimePulse.intervalSec, liveStatus?.realtimePulse.enabled, pulseIntervalSec],
   );
   const memoryAudit = useMemo(
     () => auditAgentMemory(studio?.memory ?? []),
@@ -1443,6 +1453,48 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   </div>
                 </div>
               </div>
+
+              {pulseCadence.sampleCount > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.pcad.title")} ({pulseCadence.sampleCount})
+                    </span>
+                    <span>
+                      {t("ag.pcad.last")}:{" "}
+                      <strong className={pulseCadence.tier === "stalled" ? "text-rose-300" : pulseCadence.tier === "slow" ? "text-amber-200" : "text-slate-100"}>
+                        {formatSecondsCompact(pulseCadence.latestAgeSec)}
+                      </strong>
+                    </span>
+                    <span>
+                      {t("ag.pcad.avgGap")}:{" "}
+                      <strong className="text-slate-200">{formatSecondsCompact(pulseCadence.avgGapSec)}</strong>
+                    </span>
+                    <span className="text-slate-500">
+                      {t("ag.pcad.target")} {pulseCadence.targetIntervalSec}s
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      pulseCadence.tier === "healthy"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : pulseCadence.tier === "slow"
+                          ? "bg-amber-500/20 text-amber-200"
+                          : pulseCadence.tier === "stalled"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {pulseCadence.tier === "healthy"
+                      ? t("ag.pcad.healthy")
+                      : pulseCadence.tier === "slow"
+                        ? t("ag.pcad.slow")
+                        : pulseCadence.tier === "stalled"
+                          ? t("ag.pcad.stalled")
+                          : t("ag.pcad.paused")}
+                  </span>
+                </div>
+              )}
 
               {pulseCal.pairedCount > 0 && (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
