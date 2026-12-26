@@ -26,6 +26,7 @@ import {
 import { rankSymbolsByExpectancy } from "../journalSymbolRank";
 import { computeJournalSideSplit, formatSideProfitFactor } from "../journalSideSplit";
 import { auditJournalOutliers } from "../journalOutlierAudit";
+import { evaluateJournalFeeDrag } from "../journalFeeDrag";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -133,6 +134,18 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const ddDuration = useMemo(() => computeJournalDrawdownDuration(j.equityCurve), [j.equityCurve]);
   const sideSplit = useMemo(() => computeJournalSideSplit(j.trades, 2), [j.trades]);
   const outlierAudit = useMemo(() => auditJournalOutliers(j.trades), [j.trades]);
+  const feeDrag = useMemo(
+    () =>
+      evaluateJournalFeeDrag({
+        closedTrades: j.metrics.closedTrades,
+        feesUsd: j.metrics.fees,
+        grossPnlUsd: j.metrics.grossPnl,
+        netPnlUsd: j.metrics.netPnl,
+        grossProfitUsd: outlierAudit.grossProfit,
+        dailyStats: j.dailyStats,
+      }),
+    [j.metrics.closedTrades, j.metrics.fees, j.metrics.grossPnl, j.metrics.netPnl, outlierAudit.grossProfit, j.dailyStats],
+  );
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -670,6 +683,54 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   : outlierAudit.tier === "outlier_dependent"
                     ? t("jrn.out.outlierDep")
                     : t("jrn.out.balanced")}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Fee-to-PnL Efficiency & Overtrading Pace Guard */}
+        {feeDrag.tier !== "empty" && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  {t("jrn.fee.title")}
+                </span>
+                <span>
+                  {t("jrn.fee.fees")}:{" "}
+                  <strong className={feeDrag.isHeavyFees ? "text-rose-300" : "text-amber-300"}>
+                    ${feeDrag.feesUsd.toFixed(2)}
+                  </strong>
+                  {feeDrag.feeShareOfGpPct !== null && (
+                    <span className="ml-1 text-slate-500">
+                      ({feeDrag.feeShareOfGpPct.toFixed(1)}% {t("jrn.out.vsGp")})
+                    </span>
+                  )}
+                </span>
+                <span>
+                  {t("jrn.fee.avgPerDay")}:{" "}
+                  <strong className={feeDrag.isOvertrading ? "text-rose-300" : "text-cyan-300"}>
+                    {feeDrag.avgTradesPerDay.toFixed(1)} {t("jrn.fee.perDayUnit")}
+                  </strong>
+                  <span className="ml-1 text-slate-500">
+                    ({t("jrn.fee.peakDay")} {feeDrag.peakDayTrades})
+                  </span>
+                </span>
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  feeDrag.tier === "overtrading"
+                    ? "bg-rose-500/20 text-rose-300"
+                    : feeDrag.tier === "heavy_fees"
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {feeDrag.tier === "overtrading"
+                  ? t("jrn.fee.overtrading")
+                  : feeDrag.tier === "heavy_fees"
+                    ? t("jrn.fee.heavyFees")
+                    : t("jrn.fee.efficient")}
               </span>
             </div>
           </div>

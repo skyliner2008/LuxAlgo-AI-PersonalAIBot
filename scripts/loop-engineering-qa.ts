@@ -187,6 +187,7 @@ import {
 import { evaluatePineDiagHealth } from "../apps/terminal/web/src/pineDiagHealth.js";
 import { evaluateToolReliability } from "../apps/terminal/web/src/agentToolReliability.js";
 import { computeRiskFloorCushion } from "../apps/terminal/web/src/riskFloorCushion.js";
+import { evaluateJournalFeeDrag } from "../apps/terminal/web/src/journalFeeDrag.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5372,6 +5373,54 @@ async function main() {
       );
     }
     return `safe=6.0R(buf$3K) watch=3.5R danger=1.5R breached=ok`;
+  });
+
+  await check("JrnFeeUX", "Journal Fee-to-PnL Efficiency & Overtrading Guard Strip", async () => {
+    const efficient = evaluateJournalFeeDrag({
+      closedTrades: 10,
+      feesUsd: 25,
+      grossPnlUsd: 500,
+      netPnlUsd: 475,
+      grossProfitUsd: 600, // 4.2%
+      dailyStats: [{ trades: 3 }, { trades: 4 }, { trades: 3 }],
+    });
+    const heavy = evaluateJournalFeeDrag({
+      closedTrades: 6,
+      feesUsd: 120,
+      grossPnlUsd: 80,
+      netPnlUsd: -40, // feeFlippedSign!
+      grossProfitUsd: 200,
+      dailyStats: [{ trades: 3 }, { trades: 3 }],
+    });
+    const overtrade = evaluateJournalFeeDrag({
+      closedTrades: 18,
+      feesUsd: 40,
+      grossPnlUsd: 400,
+      netPnlUsd: 360,
+      grossProfitUsd: 500,
+      dailyStats: [{ trades: 10 }, { trades: 8 }], // avg 9.0 t/d
+    });
+    const empty = evaluateJournalFeeDrag({
+      closedTrades: 0,
+      feesUsd: 0,
+      grossPnlUsd: 0,
+      netPnlUsd: 0,
+      grossProfitUsd: 0,
+      dailyStats: [],
+    });
+    if (
+      efficient.tier !== "efficient" ||
+      heavy.tier !== "heavy_fees" ||
+      !heavy.feeFlippedSign ||
+      overtrade.tier !== "overtrading" ||
+      Math.abs(overtrade.avgTradesPerDay - 9.0) > 1e-6 ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected JrnFeeUX: eff=${JSON.stringify(efficient)} heavy=${JSON.stringify(heavy)} over=${JSON.stringify(overtrade)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `efficient=4.2%(3.3t/d) heavyFees=flipped overtrade=9.0t/d empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

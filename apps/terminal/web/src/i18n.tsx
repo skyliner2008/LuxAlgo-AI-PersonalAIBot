@@ -995,6 +995,14 @@ export const TRANSLATIONS = {
     "jrn.out.outlierDep": "OUTLIER DEP",
     "jrn.out.tailRisk": "TAIL RISK",
     "jrn.out.vsGp": "of GP",
+    "jrn.fee.title": "Fee & Pace Guard",
+    "jrn.fee.fees": "Fees",
+    "jrn.fee.avgPerDay": "Pace",
+    "jrn.fee.perDayUnit": "t/d",
+    "jrn.fee.peakDay": "Peak",
+    "jrn.fee.efficient": "EFFICIENT",
+    "jrn.fee.heavyFees": "HEAVY FEES",
+    "jrn.fee.overtrading": "OVERTRADING",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2364,6 +2372,14 @@ export const TRANSLATIONS = {
     "jrn.out.outlierDep": "พึ่งไม้ใหญ่",
     "jrn.out.tailRisk": "เสี่ยงหางยาว",
     "jrn.out.vsGp": "ของกำไรรวม",
+    "jrn.fee.title": "ประสิทธิภาพค่าธรรมเนียม & ความถี่",
+    "jrn.fee.fees": "ค่าธรรมเนียม",
+    "jrn.fee.avgPerDay": "เฉลี่ย/วัน",
+    "jrn.fee.perDayUnit": "ไม้/วัน",
+    "jrn.fee.peakDay": "สูงสุด",
+    "jrn.fee.efficient": "คุ้มค่า",
+    "jrn.fee.heavyFees": "ค่าธรรมเนียมสูง",
+    "jrn.fee.overtrading": "เทรดถี่เกิน",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
