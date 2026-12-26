@@ -734,6 +734,66 @@ fun WatchlistScreen(
             )
         }
 
+        val allocation = remember(state.positions, state.watchlist) {
+            WatchlistAllocationHelper.summarize(state.positions, state.watchlist)
+        }
+        if (allocation.mode != AllocationSourceMode.EMPTY) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = WatchlistAllocationHelper.headerLabel(allocation, state.lang),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VelaColors.TextMuted,
+                    maxLines = 1,
+                )
+                allocation.slices.forEach { slice ->
+                    val isDomWarn = allocation.isConcentrated && slice.bucket == allocation.dominantBucket
+                    val chipColor = if (isDomWarn) VelaColors.WarnAmber else VelaColors.AccentCyan
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(chipColor.copy(alpha = if (isDomWarn) 0.14f else 0.10f))
+                            .border(0.6.dp, chipColor.copy(alpha = if (isDomWarn) 0.55f else 0.30f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = WatchlistAllocationHelper.chipLabel(slice, state.lang),
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (isDomWarn) FontWeight.Bold else FontWeight.Medium,
+                            color = chipColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (allocation.isConcentrated) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.BearPillBg)
+                            .border(0.6.dp, VelaColors.WarnAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = WatchlistAllocationHelper.concentrationBadge(state.lang),
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = VelaColors.WarnAmber,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
         // Watchlist Rows with native Pull-to-Refresh
         PullToRefreshBox(
             isRefreshing = state.refreshingWatchlist,
