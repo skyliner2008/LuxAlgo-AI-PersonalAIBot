@@ -133,6 +133,7 @@ import { computeChartExposureBanner } from "../apps/terminal/web/src/chartExposu
 import { auditExecutionBrackets } from "../apps/terminal/web/src/execBracketAudit.js";
 import { computeJournalHoldBuckets } from "../apps/terminal/web/src/journalHoldBuckets.js";
 import { computeRiskBurnRate } from "../apps/terminal/web/src/riskBurnRate.js";
+import { computeAgentStageLatency } from "../apps/terminal/web/src/agentStageLatency.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4207,6 +4208,67 @@ async function main() {
       throw new Error(`Unexpected RiskBurnUX: crit=${JSON.stringify(crit)} none=${JSON.stringify(none)} br=${JSON.stringify(br)}`);
     }
     return `crit=1left(avg=$1333,worst=$2000) noLoss=ok breach=0left`;
+  });
+
+  await check("StageLatUX", "4-Agent Stage-by-Stage Latency Bottleneck Strip", async () => {
+    const mkStage = (role: string, durations: number[], failed = false) => ({
+      role,
+      title: role,
+      status: "ok",
+      summary: "",
+      thoughts: [],
+      toolCalls: durations.map((d, i) => ({
+        id: `${role}-${i}`,
+        name: "tool",
+        durationMs: d,
+        ok: !(failed && i === 0),
+        resultPreview: "",
+      })),
+    });
+    const res = computeAgentStageLatency([
+      {
+        id: "r1",
+        startedAt: "2026-12-26T10:00:00.000Z",
+        symbol: "BTCUSDT",
+        trigger: "auto",
+        providerUsed: "gemini",
+        modelUsed: "gemini-2.5-flash",
+        finalAction: "hold",
+        stages: [
+          mkStage("analyst", [400, 600]), // 1000ms
+          mkStage("risk-officer", [50]), // 50ms
+          mkStage("execution", [200], true), // 200ms (1 fail)
+          mkStage("memory", [150]), // 150ms
+        ],
+      },
+      {
+        id: "r2",
+        startedAt: "2026-12-26T10:05:00.000Z",
+        symbol: "ETHUSDT",
+        trigger: "auto",
+        providerUsed: "gemini",
+        modelUsed: "gemini-2.5-flash",
+        finalAction: "hold",
+        stages: [
+          mkStage("analyst", [600]), // 600ms -> avg=800ms
+          mkStage("risk-officer", [50]), // 50ms -> avg=50ms
+        ],
+      },
+    ]);
+    const analyst = res.stages.find((s) => s.role === "analyst");
+    const exec = res.stages.find((s) => s.role === "execution");
+    if (
+      res.totalStageInstances !== 6 ||
+      res.totalMeasuredMs !== 2050 ||
+      res.bottleneckRole !== "analyst" ||
+      analyst?.avgStageMs !== 800 ||
+      analyst.p95StageMs !== 1000 ||
+      !analyst.isBottleneck ||
+      exec?.failedCalls !== 1
+    ) {
+      throw new Error(`Unexpected StageLatUX: ${JSON.stringify(res)}`);
+    }
+    return `bottleneck=analyst(avg=800ms,p95=1000ms,${res.bottleneckSharePct.toFixed(0)}%) fail=exec(1)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -45,6 +45,7 @@ import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
+import { computeAgentStageLatency } from "../agentStageLatency";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -330,6 +331,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const providerAudit = useMemo(
     () => computeAgentProviderAudit(studio?.runs ?? [], 5),
+    [studio?.runs],
+  );
+  const stageLatency = useMemo(
+    () => computeAgentStageLatency(studio?.runs ?? []),
     [studio?.runs],
   );
   const toolAudit = useMemo(
@@ -1267,6 +1272,62 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              )}
+
+              {stageLatency.totalStageInstances > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10px] tabular-nums">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.slat.title")}
+                    </span>
+                    {stageLatency.bottleneckRole && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-200">
+                        {t("ag.slat.slowest")}: {stageLatency.bottleneckRole} ({stageLatency.bottleneckSharePct.toFixed(0)}%)
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {stageLatency.stages.map((st) => {
+                      const label =
+                        st.role === "analyst"
+                          ? t("ag.slat.analyst")
+                          : st.role === "risk-officer"
+                            ? t("ag.slat.risk")
+                            : st.role === "execution"
+                              ? t("ag.slat.exec")
+                              : t("ag.slat.mem");
+                      return (
+                        <div
+                          key={st.role}
+                          className={`rounded border px-2 py-1.5 ${
+                            st.isBottleneck
+                              ? "border-amber-500/40 bg-amber-500/5"
+                              : "border-slate-800/80 bg-slate-950/60"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[9px] text-slate-400">
+                            <span className="truncate font-semibold">{label}</span>
+                            {st.isBottleneck && (
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+                            )}
+                          </div>
+                          <div className={`mt-0.5 text-[11px] font-bold ${st.isBottleneck ? "text-amber-200" : "text-cyan-300"}`}>
+                            {formatRunLatencyCompact(st.avgStageMs)}
+                          </div>
+                          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className={`h-full rounded-full ${st.isBottleneck ? "bg-amber-400" : "bg-cyan-500/70"}`}
+                              style={{ width: `${Math.min(100, st.sharePct).toFixed(0)}%` }}
+                            />
+                          </div>
+                          <div className="mt-0.5 text-[8.5px] text-slate-500">
+                            p95 {formatRunLatencyCompact(st.p95StageMs)} · {st.toolCalls}t
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
