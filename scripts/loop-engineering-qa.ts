@@ -132,6 +132,7 @@ import { evaluateRiskBreachGauge } from "../apps/terminal/web/src/riskBreachGaug
 import { computeChartExposureBanner } from "../apps/terminal/web/src/chartExposureBanner.js";
 import { auditExecutionBrackets } from "../apps/terminal/web/src/execBracketAudit.js";
 import { computeJournalHoldBuckets } from "../apps/terminal/web/src/journalHoldBuckets.js";
+import { computeRiskBurnRate } from "../apps/terminal/web/src/riskBurnRate.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4172,6 +4173,40 @@ async function main() {
       throw new Error(`Unexpected JournalHoldUX: ${JSON.stringify(res)}`);
     }
     return `total=5 best=15m-1h(+$300) worst=1h-4h(-$150) lt15m=50%WR skipped=2`;
+  });
+
+  await check("RiskBurnUX", "Intraday Drawdown Burn-Rate & Losses-Left Alert", async () => {
+    const mk = (day: number, netPnl: number, status = "closed") => ({
+      status,
+      netPnl,
+      closedAt: `2026-12-${String(day).padStart(2, "0")}T12:00:00.000Z`,
+    });
+    const crit = computeRiskBurnRate({
+      trades: [
+        mk(1, -1000),
+        mk(2, -1000),
+        mk(3, -2000), // worst recent
+        mk(4, 500), // win ignored
+        mk(5, -5000, "open"), // open ignored
+      ],
+      dailyHeadroomUsd: 2600,
+    });
+    // avg = (1000 + 1000 + 2000)/3 = 1333.33 -> floor(2600/1333.33)=1 (critical), worst=2000 -> floor=1
+    const none = computeRiskBurnRate({ trades: [mk(1, 300), mk(2, 0)], dailyHeadroomUsd: 5000 });
+    const br = computeRiskBurnRate({ trades: [mk(1, -200)], dailyHeadroomUsd: 5000, breached: "daily-loss" });
+    if (
+      crit.sampleCount !== 3 ||
+      crit.lossesLeftAvg !== 1 ||
+      crit.lossesLeftWorst !== 1 ||
+      crit.tier !== "critical" ||
+      none.tier !== "no_losses" ||
+      none.lossesLeftAvg !== null ||
+      br.tier !== "breached" ||
+      br.lossesLeftAvg !== 0
+    ) {
+      throw new Error(`Unexpected RiskBurnUX: crit=${JSON.stringify(crit)} none=${JSON.stringify(none)} br=${JSON.stringify(br)}`);
+    }
+    return `crit=1left(avg=$1333,worst=$2000) noLoss=ok breach=0left`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

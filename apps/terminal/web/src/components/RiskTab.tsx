@@ -16,6 +16,7 @@ import { evaluateRiskConsistencyGate } from "../riskConsistencyGate";
 import { evaluateChallengeTradingDays } from "../riskChallengeTimer";
 import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
 import { evaluateRiskBreachGauge } from "../riskBreachGauge";
+import { computeRiskBurnRate } from "../riskBurnRate";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -89,6 +90,15 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
     [hud.dailyLossPctUsed, hud.maxLossPctUsed],
   );
   const breachGauge = useMemo(() => evaluateRiskBreachGauge(hud), [hud]);
+  const burnRate = useMemo(
+    () =>
+      computeRiskBurnRate({
+        trades: state.journal.trades,
+        dailyHeadroomUsd: hud.dailyHeadroom,
+        breached: hud.breached,
+      }),
+    [state.journal.trades, hud.dailyHeadroom, hud.breached],
+  );
   const payoutTrack = useMemo(
     () =>
       computePayoutTracker({
@@ -356,6 +366,58 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   {t("risk.gauge.drop")}{" "}
                   {breachGauge.tightestDropPct !== null ? `-${breachGauge.tightestDropPct.toFixed(2)}%` : "—"} (
                   ${Math.round(breachGauge.tightestBufferUsd).toLocaleString()})
+                </span>
+              </div>
+
+              {/* Intraday Loss Burn-Rate & Trades-Left Estimate */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] ${
+                  burnRate.tier === "breached" || burnRate.tier === "critical"
+                    ? "border-rose-500/40 bg-rose-950/25 text-rose-200"
+                    : burnRate.tier === "caution"
+                      ? "border-amber-500/35 bg-amber-950/20 text-amber-200"
+                      : "border-slate-800/80 bg-[#090c13] text-slate-300"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      burnRate.tier === "breached" || burnRate.tier === "critical"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : burnRate.tier === "caution"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : burnRate.tier === "safe"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {burnRate.tier === "breached"
+                      ? t("risk.burn.breached")
+                      : burnRate.tier === "critical"
+                        ? t("risk.burn.critical")
+                        : burnRate.tier === "caution"
+                          ? t("risk.burn.caution")
+                          : burnRate.tier === "safe"
+                            ? t("risk.burn.safe")
+                            : t("risk.burn.noLosses")}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("risk.burn.title")}:{" "}
+                    <strong className="text-slate-100">
+                      {burnRate.avgLossUsd !== null
+                        ? `-$${Math.round(burnRate.avgLossUsd).toLocaleString()}`
+                        : "—"}
+                    </strong>
+                    {burnRate.sampleCount > 0 ? ` (${burnRate.sampleCount})` : ""}
+                  </span>
+                </div>
+                <span className="whitespace-nowrap font-semibold">
+                  {burnRate.lossesLeftAvg !== null
+                    ? `${burnRate.lossesLeftAvg} ${t("risk.burn.left")}`
+                    : "—"}
+                  {burnRate.lossesLeftWorst !== null && burnRate.lossesLeftWorst !== burnRate.lossesLeftAvg
+                    ? ` · ${t("risk.burn.worst")} ${burnRate.lossesLeftWorst}`
+                    : ""}
                 </span>
               </div>
 
