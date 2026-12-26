@@ -621,7 +621,10 @@ fun ChartScreen(
         val psychLevel = remember(state.activePrice) {
             ChartPsychLevelHelper.evaluate(state.activePrice)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null) {
+        val candlePattern = remember(state.bars) {
+            ChartCandlePatternHelper.evaluateLatest(state.bars)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -752,6 +755,30 @@ fun ChartScreen(
                             fontWeight = if (psychLevel.isNearMagnet) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             color = rnColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (candlePattern != null) {
+                    val patColor = when (candlePattern.pattern) {
+                        CandleMomentumPattern.IMPULSE_BULL, CandleMomentumPattern.PIN_BULL -> VelaColors.BullBright
+                        CandleMomentumPattern.IMPULSE_BEAR, CandleMomentumPattern.PIN_BEAR -> VelaColors.BearBright
+                        CandleMomentumPattern.DOJI -> VelaColors.WarnAmber
+                        CandleMomentumPattern.NORMAL -> VelaColors.TextSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(patColor.copy(alpha = if (candlePattern.pattern == CandleMomentumPattern.NORMAL) 0.08f else 0.14f))
+                            .border(0.6.dp, patColor.copy(alpha = 0.42f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartCandlePatternHelper.pillText(candlePattern, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (candlePattern.pattern == CandleMomentumPattern.NORMAL) FontWeight.Medium else FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = patColor,
                             maxLines = 1,
                         )
                     }
