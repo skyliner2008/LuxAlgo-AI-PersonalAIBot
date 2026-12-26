@@ -128,6 +128,7 @@ import { computeJournalHourBlocks } from "../apps/terminal/web/src/journalHours.
 import { canAcceptOrderWithinCap, computeExecCapBar } from "../apps/terminal/web/src/execCapBar.js";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../apps/terminal/web/src/agentProviderAudit.js";
 import { formatClusterUsdCompact, summarizeInsiderClusters } from "../apps/terminal/web/src/insiderCluster.js";
+import { evaluateRiskBreachGauge } from "../apps/terminal/web/src/riskBreachGauge.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3988,6 +3989,59 @@ async function main() {
       throw new Error(`Unexpected InsiderClusUX: ${JSON.stringify(sum)}`);
     }
     return `clusters=1 top=NVDA(2b,$300K) dedupe=AAPL(1b) sell=TSLA(-$100K) skipped=1`;
+  });
+
+  await check("RiskGaugeUX", "Dual Daily / Max-DD Breach-Proximity Gauge & Binding Limit", async () => {
+    const safe = evaluateRiskBreachGauge({
+      currentEquity: 100_000,
+      dailyFloor: 95_000,
+      dailyHeadroom: 5_000,
+      dailyLossLimit: 5_000,
+      dailyLossPctUsed: 20,
+      maxFloor: 90_000,
+      maxHeadroom: 10_000,
+      maxLossLimit: 10_000,
+      maxLossPctUsed: 10,
+      breached: null,
+    });
+    const crit = evaluateRiskBreachGauge({
+      currentEquity: 96_000,
+      dailyFloor: 95_000,
+      dailyHeadroom: 1_000,
+      dailyLossLimit: 5_000,
+      dailyLossPctUsed: 80,
+      maxFloor: 90_000,
+      maxHeadroom: 6_000,
+      maxLossLimit: 10_000,
+      maxLossPctUsed: 40,
+      breached: null,
+    });
+    const br = evaluateRiskBreachGauge({
+      currentEquity: 94_500,
+      dailyFloor: 95_000,
+      dailyHeadroom: -500,
+      dailyLossLimit: 5_000,
+      dailyLossPctUsed: Number.NaN,
+      maxFloor: 90_000,
+      maxHeadroom: 4_500,
+      maxLossLimit: 10_000,
+      maxLossPctUsed: 55,
+      breached: "daily-loss",
+    });
+    if (
+      safe.tier !== "safe" ||
+      safe.bindingConstraint !== "daily" ||
+      Math.abs((safe.tightestDropPct ?? 0) - 5.0) > 1e-6 ||
+      crit.tier !== "critical" ||
+      crit.dailyTier !== "critical" ||
+      crit.maxTier !== "safe" ||
+      br.tier !== "breached" ||
+      br.dailyBufferUsd !== 0 ||
+      br.dailyPctUsed !== 100
+    ) {
+      throw new Error(`Unexpected RiskGaugeUX: safe=${JSON.stringify(safe)} crit=${JSON.stringify(crit)} br=${JSON.stringify(br)}`);
+    }
+    return `safe=5.00%(daily) crit=80%(daily) breach=clamped(100%,$0)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

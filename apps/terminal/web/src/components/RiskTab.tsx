@@ -15,6 +15,7 @@ import { computeDailyResetBudget } from "../riskResetTimer";
 import { evaluateRiskConsistencyGate } from "../riskConsistencyGate";
 import { evaluateChallengeTradingDays } from "../riskChallengeTimer";
 import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
+import { evaluateRiskBreachGauge } from "../riskBreachGauge";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -87,6 +88,7 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
     () => evaluateDrawdownAlerts(hud.dailyLossPctUsed, hud.maxLossPctUsed),
     [hud.dailyLossPctUsed, hud.maxLossPctUsed],
   );
+  const breachGauge = useMemo(() => evaluateRiskBreachGauge(hud), [hud]);
   const payoutTrack = useMemo(
     () =>
       computePayoutTracker({
@@ -272,17 +274,19 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                     {t("risk.headroom")} ${hud.dailyHeadroom.toLocaleString()} ({hud.dailyLossPctUsed}% {t("risk.used")})
                   </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+                <div className="relative h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className={`h-full ${
-                      ddAlert.dailyLevel === "critical"
+                    className={`h-full transition-all ${
+                      breachGauge.dailyTier === "breached" || breachGauge.dailyTier === "critical"
                         ? "bg-rose-500"
-                        : ddAlert.dailyLevel === "warning"
+                        : breachGauge.dailyTier === "caution"
                           ? "bg-amber-400"
                           : "bg-emerald-500"
                     }`}
-                    style={{ width: `${Math.min(100, hud.dailyLossPctUsed)}%` }}
+                    style={{ width: `${breachGauge.dailyPctUsed}%` }}
                   />
+                  <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-slate-600/70" />
+                  <div className="pointer-events-none absolute inset-y-0 left-[80%] w-px bg-rose-400/50" />
                 </div>
               </div>
 
@@ -293,18 +297,66 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                     {t("risk.headroom")} ${hud.maxHeadroom.toLocaleString()} ({hud.maxLossPctUsed}% {t("risk.used")})
                   </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+                <div className="relative h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className={`h-full ${
-                      ddAlert.maxLevel === "critical"
+                    className={`h-full transition-all ${
+                      breachGauge.maxTier === "breached" || breachGauge.maxTier === "critical"
                         ? "bg-rose-500"
-                        : ddAlert.maxLevel === "warning"
+                        : breachGauge.maxTier === "caution"
                           ? "bg-amber-400"
                           : "bg-cyan-500"
                     }`}
-                    style={{ width: `${Math.min(100, hud.maxLossPctUsed)}%` }}
+                    style={{ width: `${breachGauge.maxPctUsed}%` }}
                   />
+                  <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-slate-600/70" />
+                  <div className="pointer-events-none absolute inset-y-0 left-[80%] w-px bg-rose-400/50" />
                 </div>
+              </div>
+
+              {/* Dual Daily / Max-DD Breach-Proximity Summary */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] ${
+                  breachGauge.tier === "breached" || breachGauge.tier === "critical"
+                    ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
+                    : breachGauge.tier === "caution"
+                      ? "border-amber-500/35 bg-amber-950/20 text-amber-200"
+                      : "border-emerald-500/25 bg-[#090c13] text-slate-300"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      breachGauge.tier === "breached" || breachGauge.tier === "critical"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : breachGauge.tier === "caution"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/20 text-emerald-300"
+                    }`}
+                  >
+                    {breachGauge.tier === "breached"
+                      ? t("risk.gauge.breached")
+                      : breachGauge.tier === "critical"
+                        ? t("risk.gauge.critical")
+                        : breachGauge.tier === "caution"
+                          ? t("risk.gauge.caution")
+                          : t("risk.gauge.safe")}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("risk.gauge.tightest")}:{" "}
+                    <strong className="text-slate-100">
+                      {breachGauge.bindingConstraint === "daily"
+                        ? t("risk.gauge.daily")
+                        : breachGauge.bindingConstraint === "max"
+                          ? t("risk.gauge.max")
+                          : t("risk.gauge.tie")}
+                    </strong>
+                  </span>
+                </div>
+                <span className="whitespace-nowrap font-semibold">
+                  {t("risk.gauge.drop")}{" "}
+                  {breachGauge.tightestDropPct !== null ? `-${breachGauge.tightestDropPct.toFixed(2)}%` : "—"} (
+                  ${Math.round(breachGauge.tightestBufferUsd).toLocaleString()})
+                </span>
               </div>
 
               <div className="border-t border-slate-800/80 pt-3">
