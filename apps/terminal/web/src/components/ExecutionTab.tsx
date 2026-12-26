@@ -40,6 +40,7 @@ import { analyzeExecPnlDrivers } from "../execPnlDriver";
 import { auditExecVenueCosts } from "../execVenueCostAudit";
 import { computeExecPositionAges } from "../execPositionAge";
 import { computeExecSideFillRatio } from "../execSideFillRatio";
+import { computeExecPartialFillAudit } from "../execPartialFillAudit";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -766,6 +767,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.execution.recentOrders,
             );
             const sideFill = computeExecSideFillRatio(state.execution.recentOrders);
+            const partialAudit = computeExecPartialFillAudit(state.execution.recentOrders);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1398,6 +1400,52 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                             : t("exec.sfill.balanced")}
                       </span>
                     </div>
+                  </div>
+                )}
+                {partialAudit.tier !== "none" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                      <span className="font-sans font-semibold text-slate-300">
+                        {t("exec.part.title")} ({partialAudit.activePartialCount}/{partialAudit.totalPartialCount})
+                      </span>
+                      <span>
+                        {t("exec.part.done")}{" "}
+                        <strong className="text-cyan-300">
+                          {partialAudit.avgCompletionPct.toFixed(0)}%
+                        </strong>
+                      </span>
+                      {partialAudit.residualNotionalUsd > 0 && (
+                        <span>
+                          {t("exec.part.resid")}{" "}
+                          <strong className="text-amber-200">
+                            ${Math.round(partialAudit.residualNotionalUsd).toLocaleString()}
+                          </strong>
+                        </span>
+                      )}
+                      {partialAudit.oldestAgeMs !== null && partialAudit.oldestSymbol && (
+                        <span>
+                          {t("exec.part.oldest")}{" "}
+                          <strong className={partialAudit.stalePartial ? "text-rose-300" : "text-slate-200"}>
+                            {partialAudit.oldestSymbol} {formatRestingAge(partialAudit.oldestAgeMs)}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        partialAudit.tier === "stale"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : partialAudit.tier === "active"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-slate-700/50 text-slate-300"
+                      }`}
+                    >
+                      {partialAudit.tier === "stale"
+                        ? t("exec.part.stale")
+                        : partialAudit.tier === "active"
+                          ? t("exec.part.active")
+                          : t("exec.part.abandoned")}
+                    </span>
                   </div>
                 )}
                 {state.execution.positions.length > 0 && (

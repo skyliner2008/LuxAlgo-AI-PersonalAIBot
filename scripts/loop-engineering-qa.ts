@@ -207,6 +207,7 @@ import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFoc
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computePineTradeClustering } from "../apps/terminal/web/src/pineTradeClustering.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
+import { computeExecPartialFillAudit } from "../apps/terminal/web/src/execPartialFillAudit.js";
 import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
@@ -6332,6 +6333,58 @@ async function main() {
       throw new Error(`Unexpected SideFillUX: res=${JSON.stringify(res)} bal=${JSON.stringify(balanced)} e=${JSON.stringify(empty)}`);
     }
     return `buySkew=75%(B:100%/S:0%,gapWarn=ok) skip=1 bal=ok empty=ok`;
+  });
+
+  await check("PartialFillUX", "Execution Partial-Fill Residual Exposure & Completion Audit Strip", async () => {
+    const now = Date.parse("2026-12-27T01:00:00Z");
+    const stale = computeExecPartialFillAudit(
+      [
+        {
+          symbol: "btcusdt",
+          status: "partially_filled",
+          quantity: 2,
+          filledQuantity: 0.5,
+          filledAvgPrice: 100_000,
+          submittedAt: "2026-12-27T00:15:00Z", // 45m -> stale
+        },
+        {
+          symbol: "ETHUSDT",
+          status: "canceled",
+          quantity: 10,
+          filledQuantity: 4,
+          limitPrice: 3_000,
+        },
+        {
+          symbol: "SOLUSDT",
+          status: "filled",
+          quantity: 5,
+          filledQuantity: 5, // ignored
+        },
+      ],
+      now,
+    );
+    const abandoned = computeExecPartialFillAudit(
+      [{ symbol: "ETHUSDT", status: "canceled", quantity: 10, filledQuantity: 2 }],
+      now,
+    );
+    const none = computeExecPartialFillAudit([], now);
+    if (
+      stale.tier !== "stale" ||
+      stale.activePartialCount !== 1 ||
+      stale.abandonedPartialCount !== 1 ||
+      stale.totalPartialCount !== 2 ||
+      Math.abs(stale.avgCompletionPct - 25) > 1e-6 ||
+      Math.abs(stale.residualNotionalUsd - 150_000) > 1e-6 ||
+      !stale.stalePartial ||
+      stale.oldestSymbol !== "BTCUSDT" ||
+      abandoned.tier !== "abandoned" ||
+      none.tier !== "none"
+    ) {
+      throw new Error(
+        `Unexpected PartialFillUX: stale=${JSON.stringify(stale)} ab=${JSON.stringify(abandoned)} none=${JSON.stringify(none)}`,
+      );
+    }
+    return `stale=1/2(25%,$150k,45m) abandoned=ok none=ok`;
   });
 
   await check("WhalePinUX", "Intelligence Whale Expiry Gamma-Pin Concentration Strip", async () => {
