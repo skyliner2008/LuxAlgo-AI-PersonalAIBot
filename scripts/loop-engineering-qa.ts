@@ -200,6 +200,7 @@ import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAg
 import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
+import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6072,6 +6073,31 @@ async function main() {
       throw new Error(`Unexpected JrnDowUX: conc=${JSON.stringify(conc)} empty=${JSON.stringify(empty)}`);
     }
     return `conc=tue(67%,$400/t) worst=fri(-$150/t) mid=$400 edge=$50 wknd=-$50 empty=ok`;
+  });
+
+  await check("TrigYieldUX", "Agents Studio Trigger-Source Yield & Manual-vs-Auto Ratio Strip", async () => {
+    const res = computeAgentTriggerYield([
+      { id: "r1", startedAt: "2026-12-27T00:00:00Z", symbol: "BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+      { id: "r2", startedAt: "2026-12-27T00:01:00Z", symbol: "BTCUSDT", trigger: "auto_loop", providerUsed: "gemini", modelUsed: "flash", finalAction: "executed", stages: [] },
+      { id: "r3", startedAt: "2026-12-27T00:02:00Z", symbol: "ETHUSDT", trigger: "pulse_live", providerUsed: "gemini", modelUsed: "flash", finalAction: "proposed", stages: [] },
+      { id: "r4", startedAt: "2026-12-27T00:03:00Z", symbol: "SOLUSDT", trigger: "webhook_pine", providerUsed: "gemini", modelUsed: "flash", finalAction: "blocked", stages: [] },
+      { id: "r5", startedAt: "2026-12-27T00:04:00Z", symbol: "XAUUSD", trigger: "cron_15m", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+    ]);
+    const empty = computeAgentTriggerYield([]);
+    if (
+      res.totalRuns !== 5 ||
+      res.manualRuns !== 1 ||
+      res.autoRuns !== 4 ||
+      Math.abs(res.autoSharePct - 80) > 1e-6 ||
+      res.tier !== "auto_led" ||
+      res.actionableTotal !== 3 ||
+      res.executedTotal !== 1 ||
+      res.bestYieldBucketId !== "pulse" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected TrigYieldUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `auto=80%(4/5) act=3 exec=1 best=pulse(100%) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

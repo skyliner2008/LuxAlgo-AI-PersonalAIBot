@@ -49,6 +49,7 @@ import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProv
 import { evaluateLatencyQuality } from "../agentLatencyQuality";
 import { computeConversionFunnel } from "../agentConversionFunnel";
 import { auditAgentConsensus } from "../agentConsensusAudit";
+import { computeAgentTriggerYield } from "../agentTriggerYield";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -355,6 +356,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const consensusAudit = useMemo(
     () => auditAgentConsensus(studio?.runs ?? []),
+    [studio?.runs],
+  );
+  const triggerYield = useMemo(
+    () => computeAgentTriggerYield(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1255,6 +1260,55 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                           : consensusAudit.tier === "high_dissent"
                             ? t("ag.cons.highDissent")
                             : t("ag.cons.mixed")}
+                      </span>
+                    </div>
+                  )}
+                  {triggerYield.tier !== "empty" && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 font-mono text-[10px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400">
+                        <span className="font-sans font-semibold text-slate-300">
+                          {t("ag.trig.title")}
+                        </span>
+                        {triggerYield.buckets.map((b) => (
+                          <span key={b.id}>
+                            {b.id === "manual"
+                              ? t("ag.trig.manual")
+                              : b.id === "schedule"
+                                ? t("ag.trig.schedule")
+                                : b.id === "pulse"
+                                  ? t("ag.trig.pulse")
+                                  : b.id === "webhook"
+                                    ? t("ag.trig.webhook")
+                                    : t("ag.trig.other")}{" "}
+                            <strong
+                              className={
+                                triggerYield.bestYieldBucketId === b.id
+                                  ? "text-emerald-300"
+                                  : "text-slate-200"
+                              }
+                            >
+                              {b.runs}r · {b.actionableYieldPct.toFixed(0)}%
+                            </strong>
+                            {b.executed > 0 && (
+                              <span className="ml-0.5 text-cyan-300">({b.executed}x)</span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          triggerYield.tier === "auto_led"
+                            ? "bg-cyan-500/15 text-cyan-300"
+                            : triggerYield.tier === "manual_led"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-emerald-500/15 text-emerald-300"
+                        }`}
+                      >
+                        {triggerYield.tier === "auto_led"
+                          ? `${t("ag.trig.autoLed")} ${triggerYield.autoSharePct.toFixed(0)}%`
+                          : triggerYield.tier === "manual_led"
+                            ? t("ag.trig.manualLed")
+                            : t("ag.trig.balanced")}
                       </span>
                     </div>
                   )}
