@@ -79,6 +79,11 @@ import { computeFillLatencyAudit } from "../apps/terminal/web/src/fillLatencyAud
 import { evaluateEntityDivergence } from "../apps/terminal/web/src/entityDivergence.js";
 import { buildAgentHealthMatrix } from "../apps/terminal/web/src/agentHealthMatrix.js";
 import {
+  analyzePineComplexity,
+  formatByteSize,
+  PINE_HEAVY_BYTES_THRESHOLD,
+} from "../apps/terminal/web/src/pineComplexity.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3242,6 +3247,40 @@ async function main() {
       throw new Error(`Unexpected AgentMatrixUX result: ${JSON.stringify(rows)}`);
     }
     return `syms=2 btc=2(1E/1B,70%,50%act) eur=1(1H,50%)`;
+  });
+
+  await check("PineComplexityUX", "PineTS Pre-Run Complexity & ≥100KB Heavy-Script Guard", async () => {
+    const empty = analyzePineComplexity("   \n ");
+    const sample = [
+      '//@version=5',
+      '// request.security("BTC", "1h", close) comment ignored',
+      'label.new(bar_index, high, "for while security(")',
+      'htf = request.security(syminfo.tickerid, "60", close)',
+      'arr = array.new_float(0)',
+      'for i = 0 to 10',
+      '    while false',
+      '        break',
+    ].join("\n");
+    const light = analyzePineComplexity(sample);
+    const heavySrc = `//@version=5\nplot(close)\n// ${"x".repeat(PINE_HEAVY_BYTES_THRESHOLD)}`;
+    const heavy = analyzePineComplexity(heavySrc);
+    if (
+      empty.tier !== "empty" ||
+      empty.score !== 0 ||
+      light.loops !== 2 ||
+      light.securityCalls !== 1 ||
+      light.arrayCalls !== 1 ||
+      light.heavyMutexActive ||
+      !heavy.heavyMutexActive ||
+      heavy.tier !== "heavy" ||
+      formatByteSize(512) !== "512 B" ||
+      formatByteSize(1536) !== "1.5 KB"
+    ) {
+      throw new Error(
+        `Unexpected PineComplexityUX: empty=${JSON.stringify(empty)} light=${JSON.stringify(light)} heavy=${JSON.stringify(heavy)}`,
+      );
+    }
+    return `light=${light.tier}(L=${light.loops},sec=${light.securityCalls},arr=${light.arrayCalls}) heavy=${formatByteSize(heavy.bytes)}(mutex=on)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

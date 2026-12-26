@@ -61,6 +61,7 @@ import {
   type PineRunSnapshot,
 } from "../pineCompare";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
+import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import {
   inferFeedMode,
   loadRecentSymbols,
@@ -592,6 +593,7 @@ export function TerminalTab({
   };
 
   const pineStats = state.pine.lastResult?.strategy;
+  const pineComplexity = useMemo(() => analyzePineComplexity(pineCode), [pineCode]);
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
@@ -1940,6 +1942,72 @@ export function TerminalTab({
                 pineError ? "border-rose-500/70 focus:border-rose-400" : "border-slate-800 focus:border-amber-500/60"
               }`}
             />
+
+            {/* Pre-Run Script Complexity & ≥100KB Heavy-Script Mutex Guard */}
+            {pineComplexity.tier !== "empty" && (
+              <div
+                className={`mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded border px-2 py-1 font-mono text-[9.5px] tabular-nums ${
+                  pineComplexity.heavyMutexActive || pineComplexity.tier === "heavy"
+                    ? "border-amber-500/45 bg-amber-950/25 text-amber-200"
+                    : pineComplexity.tier === "moderate"
+                      ? "border-cyan-500/30 bg-cyan-950/15 text-slate-300"
+                      : "border-slate-800 bg-[#0a0f18] text-slate-400"
+                }`}
+                title={
+                  pineComplexity.heavyMutexActive
+                    ? t("term.pineCx.mutexHint")
+                    : `${t("term.pineCx.score")} ${pineComplexity.score}/100`
+                }
+              >
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      pineComplexity.tier === "heavy"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : pineComplexity.tier === "moderate"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    {pineComplexity.tier === "heavy"
+                      ? t("term.pineCx.heavy")
+                      : pineComplexity.tier === "moderate"
+                        ? t("term.pineCx.moderate")
+                        : t("term.pineCx.light")}
+                  </span>
+                  <span className="text-slate-200">{formatByteSize(pineComplexity.bytes)}</span>
+                  <span>
+                    {pineComplexity.lines} {t("term.pineCx.lines")}
+                  </span>
+                  {pineComplexity.loops > 0 && (
+                    <span>
+                      {t("term.pineCx.loops")} <strong className="text-slate-200">{pineComplexity.loops}</strong>
+                    </span>
+                  )}
+                  {pineComplexity.securityCalls > 0 && (
+                    <span>
+                      {t("term.pineCx.security")}{" "}
+                      <strong className="text-amber-300">{pineComplexity.securityCalls}</strong>
+                    </span>
+                  )}
+                  {pineComplexity.arrayCalls > 0 && (
+                    <span>
+                      {t("term.pineCx.allocs")} <strong className="text-cyan-300">{pineComplexity.arrayCalls}</strong>
+                    </span>
+                  )}
+                </div>
+                {pineComplexity.heavyMutexActive ? (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    {t("term.pineCx.mutexBadge")}
+                  </span>
+                ) : (
+                  <span className="text-[9px] text-slate-400">
+                    {t("term.pineCx.score")} {pineComplexity.score}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Script Diagnostics & Execution Telemetry Bar */}
             {pineError && (

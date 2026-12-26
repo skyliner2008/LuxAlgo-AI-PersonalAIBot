@@ -199,6 +199,16 @@ export const TRANSLATIONS = {
     "term.pineCmp.colDd": "DD",
     "term.pineCmp.colDelta": "Δ vs Latest",
     "term.pineCmp.removeCd": "Remove run",
+    "term.pineCx.light": "Light",
+    "term.pineCx.moderate": "Moderate",
+    "term.pineCx.heavy": "Heavy",
+    "term.pineCx.lines": "lines",
+    "term.pineCx.loops": "loops",
+    "term.pineCx.security": "sec",
+    "term.pineCx.allocs": "alloc",
+    "term.pineCx.score": "Score",
+    "term.pineCx.mutexBadge": "≥100KB Mutex",
+    "term.pineCx.mutexHint": "Heavy script (≥100 KB): server serializes execution via mutex to protect ~1 GB V8 heap per run.",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -1195,6 +1205,16 @@ export const TRANSLATIONS = {
     "term.pineCmp.colDd": "DD",
     "term.pineCmp.colDelta": "Δ เทียบล่าสุด",
     "term.pineCmp.removeCd": "ลบรอบนี้",
+    "term.pineCx.light": "เบา",
+    "term.pineCx.moderate": "ปานกลาง",
+    "term.pineCx.heavy": "หนัก",
+    "term.pineCx.lines": "บรรทัด",
+    "term.pineCx.loops": "ลูป",
+    "term.pineCx.security": "sec",
+    "term.pineCx.allocs": "alloc",
+    "term.pineCx.score": "คะแนน",
+    "term.pineCx.mutexBadge": "≥100KB ล็อกคิว",
+    "term.pineCx.mutexHint": "สคริปต์ขนาดใหญ่ (≥100 KB): เซิร์ฟเวอร์จัดคิวรันทีละงานด้วย mutex เพื่อป้องกัน V8 heap เกิน (~1 GB/รอบ)",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",
