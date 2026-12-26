@@ -173,6 +173,7 @@ fun AlertsScreen(
             priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
         )
     }
+    val sideBalance = remember(state.alerts) { AlertSideBalanceHelper.summarize(state.alerts) }
 
     Column(
         modifier = Modifier
@@ -566,6 +567,70 @@ fun AlertsScreen(
                                         color = nearColor,
                                         maxLines = 1,
                                     )
+                                }
+                            }
+                            if (sideBalance.totalActive > 0) {
+                                val biasColor = when (sideBalance.bias) {
+                                    AlertSideBias.UPSIDE_HEAVY -> VelaColors.BullBright
+                                    AlertSideBias.DOWNSIDE_HEAVY -> VelaColors.BearBright
+                                    else -> VelaColors.TextSecondary
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertSideBalanceHelper.ratioText(sideBalance),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(VelaColors.SurfaceElevated),
+                                    ) {
+                                        if (sideBalance.aboveCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(sideBalance.aboveCount.toFloat())
+                                                    .height(4.dp)
+                                                    .background(VelaColors.BullBright),
+                                            )
+                                        }
+                                        if (sideBalance.belowCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(sideBalance.belowCount.toFloat())
+                                                    .height(4.dp)
+                                                    .background(VelaColors.BearBright),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(biasColor.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = if (sideBalance.isOneSided) {
+                                                "${AlertSideBalanceHelper.biasBadgeLabel(sideBalance.bias, state.lang)} · ${AlertSideBalanceHelper.oneSidedHint(state.lang)}"
+                                            } else {
+                                                AlertSideBalanceHelper.biasBadgeLabel(sideBalance.bias, state.lang)
+                                            },
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = biasColor,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                             if (rearmSummary.triggeredCount > 0) {
