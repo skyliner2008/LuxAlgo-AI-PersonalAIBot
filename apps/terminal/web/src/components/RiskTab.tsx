@@ -19,6 +19,7 @@ import { evaluateRiskBreachGauge } from "../riskBreachGauge";
 import { computeRiskBurnRate } from "../riskBurnRate";
 import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetryRatio";
 import { computeRiskFloorCushion } from "../riskFloorCushion";
+import { computeRiskKellySizing } from "../riskKellySizing";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -133,6 +134,32 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
       }),
     [state.execution.equity.equity, hud.maxFloor, state.execution.startingEquity, cfg.maxRiskPerTradePct, hud.breached],
   );
+  const kellyMeta = useMemo(() => {
+    const jWr = state.journal.metrics.winRate;
+    const jPayoff = state.journal.metrics.avgWinLossRatio;
+    const hasJournal =
+      typeof jWr === "number" &&
+      Number.isFinite(jWr) &&
+      jWr > 0 &&
+      typeof jPayoff === "number" &&
+      Number.isFinite(jPayoff) &&
+      jPayoff > 0;
+    const result = computeRiskKellySizing({
+      winRate: hasJournal ? jWr : Number(winRate),
+      avgWinLossRatio: hasJournal ? jPayoff : Number(avgWinR),
+      currentRiskPct: cfg.maxRiskPerTradePct,
+      closedTrades: hasJournal ? state.journal.metrics.closedTrades : null,
+    });
+    return { result, source: hasJournal ? ("journal" as const) : ("sim" as const) };
+  }, [
+    state.journal.metrics.winRate,
+    state.journal.metrics.avgWinLossRatio,
+    state.journal.metrics.closedTrades,
+    winRate,
+    avgWinR,
+    cfg.maxRiskPerTradePct,
+  ]);
+  const kellySizing = kellyMeta.result;
   const resetBudget = useMemo(
     () =>
       computeDailyResetBudget({
@@ -556,6 +583,75 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   </strong>
                   {" · "}
                   {t("risk.fcush.unitR")} ${Math.round(floorCushion.oneRiskUsd).toLocaleString()}
+                </span>
+              </div>
+
+              {/* Kelly-Fraction & Optimal Position-Risk Pill */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] tabular-nums ${
+                  kellySizing.tier === "aggressive" || kellySizing.tier === "negative_edge"
+                    ? "border-rose-500/40 bg-rose-950/20 text-rose-200"
+                    : kellySizing.tier === "optimal"
+                      ? "border-emerald-500/35 bg-emerald-950/15 text-emerald-200"
+                      : kellySizing.tier === "conservative"
+                        ? "border-cyan-500/25 bg-[#090c13] text-slate-300"
+                        : "border-slate-700/70 bg-[#090c13] text-slate-400"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      kellySizing.tier === "aggressive" || kellySizing.tier === "negative_edge"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : kellySizing.tier === "optimal"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : kellySizing.tier === "conservative"
+                            ? "bg-cyan-500/20 text-cyan-300"
+                            : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {kellySizing.tier === "aggressive"
+                      ? t("risk.kelly.aggressive")
+                      : kellySizing.tier === "negative_edge"
+                        ? t("risk.kelly.negativeEdge")
+                        : kellySizing.tier === "optimal"
+                          ? t("risk.kelly.optimal")
+                          : kellySizing.tier === "conservative"
+                            ? t("risk.kelly.conservative")
+                            : t("risk.kelly.insufficient")}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("risk.kelly.title")}
+                    <span className="ml-1 text-[9px] text-slate-500">
+                      ({kellyMeta.source === "journal" ? t("risk.kelly.srcJournal") : t("risk.kelly.srcSim")})
+                    </span>
+                  </span>
+                </div>
+                <span className="whitespace-nowrap text-[10px] text-slate-400">
+                  {kellySizing.quarterKellyPct !== null && kellySizing.halfKellyPct !== null ? (
+                    <>
+                      {t("risk.kelly.quarter")}{" "}
+                      <strong className="text-cyan-300">{kellySizing.quarterKellyPct.toFixed(1)}%</strong>
+                      {" · "}
+                      {t("risk.kelly.half")}{" "}
+                      <strong className="text-slate-100">{kellySizing.halfKellyPct.toFixed(1)}%</strong>
+                      {" · "}
+                      {t("risk.kelly.current")}{" "}
+                      <strong
+                        className={
+                          kellySizing.tier === "aggressive" || kellySizing.tier === "negative_edge"
+                            ? "text-rose-300"
+                            : kellySizing.tier === "optimal"
+                              ? "text-emerald-300"
+                              : "text-cyan-300"
+                        }
+                      >
+                        {kellySizing.currentRiskPct.toFixed(2)}%
+                      </strong>
+                    </>
+                  ) : (
+                    "—"
+                  )}
                 </span>
               </div>
 

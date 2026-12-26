@@ -192,6 +192,7 @@ import { evaluateLatencyQuality } from "../apps/terminal/web/src/agentLatencyQua
 import { analyzeExecPnlDrivers } from "../apps/terminal/web/src/execPnlDriver.js";
 import { gradeEdgeSampleQuality } from "../apps/terminal/web/src/edgeSampleQuality.js";
 import { computeConversionFunnel } from "../apps/terminal/web/src/agentConversionFunnel.js";
+import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5563,6 +5564,34 @@ async function main() {
       throw new Error(`Unexpected ConvFunnelUX: f=${JSON.stringify(f)} empty=${JSON.stringify(empty)}`);
     }
     return `5->4(80%)->2(50%)->1(20%) drop=guardrail empty=ok`;
+  });
+
+  await check("KellySizeUX", "Risk Tab Kelly-Fraction & Optimal Position-Risk Pill", async () => {
+    const cons = computeRiskKellySizing({ winRate: 0.55, avgWinLossRatio: 1.8, currentRiskPct: 1.0, closedTrades: 40 });
+    const opt = computeRiskKellySizing({ winRate: 0.45, avgWinLossRatio: 1.5, currentRiskPct: 2.5, closedTrades: 20 });
+    const aggr = computeRiskKellySizing({ winRate: 0.45, avgWinLossRatio: 1.5, currentRiskPct: 5.0, closedTrades: 10 });
+    const neg = computeRiskKellySizing({ winRate: 0.35, avgWinLossRatio: 1.5, currentRiskPct: 1.0 });
+    const miss = computeRiskKellySizing({ winRate: null, avgWinLossRatio: 1.5, currentRiskPct: 1.0 });
+    if (
+      cons.tier !== "conservative" ||
+      cons.quarterKellyPct === null ||
+      Math.abs(cons.quarterKellyPct - 7.5) > 1e-6 ||
+      cons.halfKellyPct === null ||
+      Math.abs(cons.halfKellyPct - 15.0) > 1e-6 ||
+      cons.isLowSample !== false ||
+      opt.tier !== "optimal" ||
+      aggr.tier !== "aggressive" ||
+      aggr.isLowSample !== true ||
+      neg.tier !== "negative_edge" ||
+      neg.quarterKellyPct !== 0 ||
+      miss.tier !== "insufficient" ||
+      miss.quarterKellyPct !== null
+    ) {
+      throw new Error(
+        `Unexpected KellySizeUX: cons=${JSON.stringify(cons)} opt=${JSON.stringify(opt)} aggr=${JSON.stringify(aggr)} neg=${JSON.stringify(neg)} miss=${JSON.stringify(miss)}`,
+      );
+    }
+    return `cons=1/4K:7.5% opt=2.5% aggr=5.0%(lowN) neg=ok miss=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
