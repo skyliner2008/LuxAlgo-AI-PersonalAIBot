@@ -100,6 +100,13 @@ import {
 } from "../apps/terminal/web/src/trackerRecency.js";
 import { evaluateChallengeTradingDays } from "../apps/terminal/web/src/riskChallengeTimer.js";
 import {
+  appendPineLatencySample,
+  formatLatencyMs,
+  parseStoredPineLatency,
+  summarizePineLatency,
+  type PineLatencySample,
+} from "../apps/terminal/web/src/pineLatencyHistory.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3523,6 +3530,49 @@ async function main() {
       );
     }
     return `inProg=3/4(rem=1d,today=ok) ready=4/4(challengeReady=ok) badMinFallback=4`;
+  });
+
+  await check("PineLatUX", "PineTS Last-8 Run Duration History, P95 & Slow-Run Flag", async () => {
+    let list: PineLatencySample[] = [];
+    const sampleDurations = [120, 200, 300, 400, 500, 600, 700, 800, 12800];
+    sampleDurations.forEach((ms, i) => {
+      list = appendPineLatencySample(list, {
+        id: `p-${i}`,
+        strategyId: i === 8 ? "smc-v15-6" : "ema-rsi",
+        symbol: "XAUUSD",
+        timeframe: "15m",
+        durationMs: ms,
+        bars: 250,
+        at: `2026-12-26T10:0${i}:00Z`,
+      });
+    });
+    const afterBad = appendPineLatencySample(list, {
+      strategyId: "bad",
+      symbol: "XAUUSD",
+      timeframe: "15m",
+      durationMs: Number.NaN,
+      bars: 0,
+    });
+    const sum = summarizePineLatency(afterBad);
+    const parsedBad = parseStoredPineLatency("{not-json");
+    const parsedValid = parseStoredPineLatency(JSON.stringify(afterBad));
+    if (
+      afterBad.length !== 8 ||
+      afterBad[0]?.durationMs !== 200 ||
+      sum.count !== 8 ||
+      sum.slowCount !== 1 ||
+      !sum.hasSlowRun ||
+      sum.p95Ms !== 12800 ||
+      sum.maxMs !== 12800 ||
+      Math.abs((sum.avgMs ?? 0) - 2037.5) > 1e-6 ||
+      formatLatencyMs(420) !== "420ms" ||
+      formatLatencyMs(12800) !== "12.8s" ||
+      parsedBad.length !== 0 ||
+      parsedValid.length !== 8
+    ) {
+      throw new Error(`Unexpected PineLatUX: len=${afterBad.length} sum=${JSON.stringify(sum)}`);
+    }
+    return `cap=8 dropped=120/NaN avg=${formatLatencyMs(sum.avgMs)} p95=${formatLatencyMs(sum.p95Ms)} slow=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

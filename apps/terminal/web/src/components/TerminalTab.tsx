@@ -63,6 +63,14 @@ import {
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import {
+  appendPineLatencySample,
+  formatLatencyMs,
+  loadPineLatencyHistory,
+  savePineLatencyHistory,
+  summarizePineLatency,
+  type PineLatencySample,
+} from "../pineLatencyHistory";
+import {
   getPineTemplateById,
   needsTemplateOverwriteConfirm,
   PINE_STARTER_TEMPLATES,
@@ -156,6 +164,27 @@ export function TerminalTab({
   const [pineCode, setPineCode] = useState<string>(state.pine.strategies[0]?.source ?? "");
   const [pineRunning, setPineRunning] = useState(false);
   const [pineError, setPineError] = useState<PineDiagnosticError | null>(null);
+  const [pineLatencyHistory, setPineLatencyHistory] = useState<PineLatencySample[]>(() => loadPineLatencyHistory());
+  const recordPineLatency = (
+    strategyId: string,
+    symbol: string,
+    timeframe: string,
+    durationMs: number | undefined,
+    bars: number | undefined,
+  ) => {
+    if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return;
+    setPineLatencyHistory((prev) => {
+      const next = appendPineLatencySample(prev, {
+        strategyId,
+        symbol,
+        timeframe,
+        durationMs,
+        bars: bars ?? 0,
+      });
+      savePineLatencyHistory(next);
+      return next;
+    });
+  };
   const [customScripts, setCustomScripts] = useState<CustomPineScript[]>(() => loadCustomPineLibrary());
   const [pineLibOpen, setPineLibOpen] = useState(false);
   const [pineLibName, setPineLibName] = useState("");
@@ -274,6 +303,13 @@ export function TerminalTab({
         onToast("err", msg);
       } else {
         setPineError(null);
+        recordPineLatency(
+          baseId,
+          activeSymbol,
+          state.market.activeTimeframe,
+          res.result?.durationMs,
+          res.result?.barsEvaluated,
+        );
         const boxes = res.result?.boxes?.length ?? 0;
         const lines = res.result?.lines?.length ?? 0;
         const labels = res.result?.labels?.length ?? 0;
@@ -489,6 +525,13 @@ export function TerminalTab({
         onToast("err", msg);
       } else {
         setPineError(null);
+        recordPineLatency(
+          selectedStrategyId,
+          reqSymbol,
+          reqTf,
+          res.result?.durationMs,
+          res.result?.barsEvaluated,
+        );
         const boxes = res.result?.boxes?.length ?? 0;
         const lines = res.result?.lines?.length ?? 0;
         const labels = res.result?.labels?.length ?? 0;
@@ -601,6 +644,7 @@ export function TerminalTab({
 
   const pineStats = state.pine.lastResult?.strategy;
   const pineComplexity = useMemo(() => analyzePineComplexity(pineCode), [pineCode]);
+  const pineLatencySummary = useMemo(() => summarizePineLatency(pineLatencyHistory), [pineLatencyHistory]);
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
@@ -2161,6 +2205,68 @@ export function TerminalTab({
                     </span>
                   )}
                 </div>
+                {pineLatencySummary.count > 0 && (
+                  <div className="mt-1.5 border-t border-slate-800/80 pt-1.5">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-slate-500">
+                          {t("term.pineLat.title")} ({pineLatencySummary.count}):
+                        </span>
+                        <span>
+                          {t("term.pineLat.avg")}{" "}
+                          <strong className="text-slate-200">{formatLatencyMs(pineLatencySummary.avgMs)}</strong>
+                        </span>
+                        <span>
+                          {t("term.pineLat.p95")}{" "}
+                          <strong className="text-cyan-300">{formatLatencyMs(pineLatencySummary.p95Ms)}</strong>
+                        </span>
+                        <span>
+                          {t("term.pineLat.max")}{" "}
+                          <strong className={pineLatencySummary.hasSlowRun ? "text-rose-300" : "text-slate-200"}>
+                            {formatLatencyMs(pineLatencySummary.maxMs)}
+                          </strong>
+                        </span>
+                        {pineLatencySummary.hasSlowRun && (
+                          <span className="rounded bg-rose-500/20 px-1 py-0.5 text-[8.5px] font-bold text-rose-300">
+                            {t("term.pineLat.slow")} {pineLatencySummary.slowCount}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPineLatencyHistory([]);
+                          savePineLatencyHistory([]);
+                        }}
+                        title={t("term.pineLat.clear")}
+                        aria-label={t("term.pineLat.clear")}
+                        className="rounded px-1 text-[9px] text-slate-500 transition hover:bg-slate-800 hover:text-slate-200"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div className="flex h-5 items-end gap-1">
+                      {pineLatencyHistory.map((sample) => {
+                        const denom = Math.max(pineLatencySummary.maxMs ?? 1, 100);
+                        const heightPct = Math.max(18, Math.min(100, (sample.durationMs / denom) * 100));
+                        const barColor =
+                          sample.durationMs >= pineLatencySummary.slowThresholdMs
+                            ? "bg-rose-400"
+                            : sample.durationMs >= 2000
+                              ? "bg-amber-400"
+                              : "bg-emerald-400";
+                        return (
+                          <div
+                            key={sample.id}
+                            title={`${sample.strategyId} · ${sample.symbol} ${sample.timeframe} · ${formatLatencyMs(sample.durationMs)} (${sample.bars}b)`}
+                            className={`flex-1 rounded-t-sm ${barColor} opacity-85 transition-all hover:opacity-100`}
+                            style={{ height: `${heightPct.toFixed(0)}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

@@ -214,6 +214,12 @@ export const TRANSLATIONS = {
     "term.pineTpl.confirmMsg": "Replace current custom script?",
     "term.pineTpl.replace": "Replace",
     "term.pineTpl.cancel": "Cancel",
+    "term.pineLat.title": "Last 8 Runs",
+    "term.pineLat.avg": "Avg",
+    "term.pineLat.p95": "P95",
+    "term.pineLat.max": "Max",
+    "term.pineLat.slow": "SLOW",
+    "term.pineLat.clear": "Clear latency history",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -1270,6 +1276,12 @@ export const TRANSLATIONS = {
     "term.pineTpl.confirmMsg": "แทนที่โค้ดที่แก้ไขอยู่หรือไม่?",
     "term.pineTpl.replace": "แทนที่",
     "term.pineTpl.cancel": "ยกเลิก",
+    "term.pineLat.title": "8 รอบล่าสุด",
+    "term.pineLat.avg": "เฉลี่ย",
+    "term.pineLat.p95": "P95",
+    "term.pineLat.max": "สูงสุด",
+    "term.pineLat.slow": "ช้า",
+    "term.pineLat.clear": "ล้างประวัติเวลา",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",
