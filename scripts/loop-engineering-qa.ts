@@ -76,6 +76,7 @@ import {
 } from "../apps/terminal/web/src/watchlistFilter.js";
 import { computeDailyResetBudget } from "../apps/terminal/web/src/riskResetTimer.js";
 import { computeFillLatencyAudit } from "../apps/terminal/web/src/fillLatencyAudit.js";
+import { evaluateEntityDivergence } from "../apps/terminal/web/src/entityDivergence.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3176,6 +3177,43 @@ async function main() {
       throw new Error(`Expected no_data on empty signals: ${JSON.stringify(empty)}`);
     }
     return `sigs=4 pass=25% p95=600ms(slow) topReject=duplicateSignal(2) P/R/S=3/2/1`;
+  });
+
+  await check("EntityDivUX", "Cross-Source Signal Confluence (Aligned / Divergent / Mixed)", async () => {
+    const bull = evaluateEntityDivergence({
+      symbol: "NASDAQ:NVDA",
+      whaleNetFlow: [{ underlying: "NVDA", netPremium: 1_500_000 }],
+      tvRating: "STRONG_BUY",
+      congress: [{ side: "Purchase" }],
+      insiders: [{ code: "P" }],
+    });
+    const div = evaluateEntityDivergence({
+      symbol: "TSLA",
+      whaleNetFlow: [{ underlying: "TSLA", netPremium: -2_000_000 }],
+      tvRating: "BUY",
+      congress: [{ side: "Sale" }],
+      insiders: [{ code: "S" }],
+    });
+    const mixed = evaluateEntityDivergence({
+      whaleNetFlow: [{ underlying: "SPY", netPremium: 0 }],
+      tvRating: "BUY",
+      congress: [],
+      insiders: [],
+    });
+    const low = evaluateEntityDivergence({ tvRating: "BUY" });
+    if (
+      bull.verdict !== "aligned_bull" ||
+      bull.bullSources !== 3 ||
+      bull.govBuyCount !== 2 ||
+      div.verdict !== "divergent" ||
+      div.bullSources !== 1 ||
+      div.bearSources !== 2 ||
+      mixed.verdict !== "mixed" ||
+      low.verdict !== "insufficient"
+    ) {
+      throw new Error(`Unexpected EntityDivUX result: ${JSON.stringify({ bull, div, mixed, low })}`);
+    }
+    return `bull=3/3 div=1B/2S mixed=ok low=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

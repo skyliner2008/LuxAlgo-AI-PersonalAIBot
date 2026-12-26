@@ -303,6 +303,16 @@ export const TRANSLATIONS = {
     "intel.trk.fed": "Fed",
     "intel.trk.reset": "Reset",
     "intel.trk.clearSearch": "Clear",
+    "intel.div.aligned_bull": "ALIGNED BULL",
+    "intel.div.aligned_bear": "ALIGNED BEAR",
+    "intel.div.divergent": "DIVERGENT",
+    "intel.div.mixed": "MIXED",
+    "intel.div.insufficient": "LOW DATA",
+    "intel.div.whale": "Whale",
+    "intel.div.ta": "TA",
+    "intel.div.gov": "Gov/Ins",
+    "intel.div.bull": "Bull",
+    "intel.div.bear": "Bear",
 
     // Risk Tab
     "risk.liveGateTitle": "Live Pre-Trade Hard Gate (RuleState)",
@@ -1281,6 +1291,16 @@ export const TRANSLATIONS = {
     "intel.trk.fed": "เฟด",
     "intel.trk.reset": "ล้างตัวกรอง",
     "intel.trk.clearSearch": "ล้าง",
+    "intel.div.aligned_bull": "สอดคล้องขาขึ้น",
+    "intel.div.aligned_bear": "สอดคล้องขาลง",
+    "intel.div.divergent": "ขัดแย้ง",
+    "intel.div.mixed": "ผสม",
+    "intel.div.insufficient": "ข้อมูลน้อย",
+    "intel.div.whale": "วาฬ",
+    "intel.div.ta": "เทคนิค",
+    "intel.div.gov": "รัฐ/อินไซเดอร์",
+    "intel.div.bull": "ขึ้น",
+    "intel.div.bear": "ลง",
 
     // Risk Tab
     "risk.liveGateTitle": "ด่านตรวจความเสี่ยงก่อนส่งคำสั่งแบบเรียลไทม์ (RuleState)",

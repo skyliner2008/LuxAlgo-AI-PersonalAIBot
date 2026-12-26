@@ -46,6 +46,7 @@ import {
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
 import { filterTrackers, type TrackerSourceFilter } from "../trackersFilter";
+import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
 interface IntelligenceTabProps {
@@ -283,6 +284,17 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
       }),
     [data?.trackers, searchQ, trackerSource],
   );
+  const confluence = useMemo(
+    () =>
+      evaluateEntityDivergence({
+        symbol: subTab === "whale" ? whaleSym : activeSymbol,
+        whaleNetFlow: whaleNetFlowRows,
+        tvRating: data?.tradingviewTa?.rating ?? null,
+        congress: data?.trackers.congress,
+        insiders: data?.trackers.insiders,
+      }),
+    [subTab, whaleSym, activeSymbol, whaleNetFlowRows, data?.tradingviewTa?.rating, data?.trackers.congress, data?.trackers.insiders],
+  );
 
   const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
     const r = raw as {
@@ -498,19 +510,42 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               ? new Date(data.fetchedAt).toLocaleTimeString([], { hour12: false })
               : "";
             return (
-              <span
-                className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[10px] sm:inline-flex ${
-                  degraded > 0
-                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                }`}
-              >
-                {degraded > 0 && <AlertTriangle className="h-3 w-3 shrink-0" />}
-                {degraded > 0
-                  ? `${entries.length - degraded}/${entries.length} ${t("intel.partialBadge")}`
-                  : `${entries.length}/${entries.length} ${t("intel.freshBadge")}`}
-                {timeLabel && <span className="text-slate-400">· {timeLabel}</span>}
-              </span>
+              <>
+                <span
+                  className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[10px] sm:inline-flex ${
+                    degraded > 0
+                      ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  }`}
+                >
+                  {degraded > 0 && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                  {degraded > 0
+                    ? `${entries.length - degraded}/${entries.length} ${t("intel.partialBadge")}`
+                    : `${entries.length}/${entries.length} ${t("intel.freshBadge")}`}
+                  {timeLabel && <span className="text-slate-400">· {timeLabel}</span>}
+                </span>
+                {confluence.activeSources >= 2 && (() => {
+                  const sLabel = (st: SignalStance) =>
+                    st === "bull" ? t("intel.div.bull") : st === "bear" ? t("intel.div.bear") : st === "neutral" ? "—" : "n/a";
+                  const tip = `${t("intel.div.whale")}: ${sLabel(confluence.whale)} · ${t("intel.div.ta")}: ${sLabel(confluence.tvTa)} · ${t("intel.div.gov")}: ${sLabel(confluence.gov)} (${confluence.govBuyCount}B/${confluence.govSellCount}S)`;
+                  const cls =
+                    confluence.verdict === "aligned_bull"
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : confluence.verdict === "aligned_bear"
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                        : confluence.verdict === "divergent"
+                          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                          : "border-slate-700 bg-slate-800/80 text-slate-300";
+                  return (
+                    <span
+                      title={tip}
+                      className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[9.5px] font-bold xl:inline-flex ${cls}`}
+                    >
+                      {t(`intel.div.${confluence.verdict}`)} ({confluence.bullSources}B/{confluence.bearSources}S)
+                    </span>
+                  );
+                })()}
+              </>
             );
           })()}
           <button
