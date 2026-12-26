@@ -96,6 +96,25 @@ object AppUpdateHelper {
         compareSemVer(latestVersion, currentVersion) > 0
 
     /**
+     * Download action is ONLY enabled when a strictly newer GitHub Release with an APK asset exists
+     * and no check/download is currently in progress. Same or older versions keep the button disabled.
+     */
+    fun canDownloadUpdate(state: AppUpdateState): Boolean {
+        val rel = state.latestRelease ?: return false
+        if (rel.apkDownloadUrl.isNullOrBlank()) return false
+        if (state.status == AppUpdateStatus.CHECKING || state.status == AppUpdateStatus.DOWNLOADING) return false
+        return isUpdateAvailable(state.currentVersion, rel.versionName)
+    }
+
+    /** Install-downloaded action is only valid if the downloaded APK belongs to a strictly newer release. */
+    fun canInstallDownloadedUpdate(state: AppUpdateState): Boolean {
+        if (state.status != AppUpdateStatus.READY_TO_INSTALL) return false
+        if (state.downloadedFilePath.isNullOrBlank()) return false
+        val rel = state.latestRelease ?: return false
+        return isUpdateAvailable(state.currentVersion, rel.versionName)
+    }
+
+    /**
      * Parses a GitHub `/releases/latest` JSON payload and selects the best `.apk` asset
      * (preferring `PersonalAIBot` / `release` APKs over debug/other APKs).
      */

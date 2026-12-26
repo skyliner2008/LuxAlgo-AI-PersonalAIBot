@@ -86,4 +86,48 @@ class AppUpdateHelperTest {
             assertEquals("NEW v1.2.0", AppUpdateHelper.badgeLabel(avail, lang))
         }
     }
+
+    @Test
+    fun downloadAndInstallActionsAreDisabledWhenVersionMatchesOrIsNewer() {
+        val rel110 = AppReleaseInfo(
+            tagName = "v1.1.0",
+            versionName = "1.1.0",
+            releaseName = "v1.1.0",
+            releaseNotes = "",
+            publishedAt = "",
+            htmlUrl = AppUpdateHelper.RELEASES_PAGE_URL,
+            apkName = "PersonalAIBot-Trading-v1.1.0.apk",
+            apkDownloadUrl = "https://github.com/example/PersonalAIBot-Trading-v1.1.0.apk",
+            apkSizeBytes = 32_000_000L,
+        )
+        // Same version -> both download and install-downloaded MUST be disabled
+        val sameVer = AppUpdateState(
+            currentVersion = "1.1.0",
+            status = AppUpdateStatus.UP_TO_DATE,
+            latestRelease = rel110,
+            downloadedFilePath = "/cache/updates/PersonalAIBot-Trading-v1.1.0.apk",
+        )
+        assertFalse(AppUpdateHelper.canDownloadUpdate(sameVer))
+        assertFalse(AppUpdateHelper.canInstallDownloadedUpdate(sameVer.copy(status = AppUpdateStatus.READY_TO_INSTALL)))
+
+        // Newer local version -> disabled
+        val newerLocal = sameVer.copy(currentVersion = "1.2.0")
+        assertFalse(AppUpdateHelper.canDownloadUpdate(newerLocal))
+
+        // Older local version -> enabled!
+        val olderLocal = AppUpdateState(
+            currentVersion = "1.0.0",
+            status = AppUpdateStatus.UPDATE_AVAILABLE,
+            latestRelease = rel110,
+        )
+        assertTrue(AppUpdateHelper.canDownloadUpdate(olderLocal))
+        assertTrue(
+            AppUpdateHelper.canInstallDownloadedUpdate(
+                olderLocal.copy(
+                    status = AppUpdateStatus.READY_TO_INSTALL,
+                    downloadedFilePath = "/cache/updates/PersonalAIBot-Trading-v1.1.0.apk",
+                ),
+            ),
+        )
+    }
 }

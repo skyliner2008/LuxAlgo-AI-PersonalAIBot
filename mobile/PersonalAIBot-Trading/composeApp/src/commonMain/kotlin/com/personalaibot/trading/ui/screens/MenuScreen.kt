@@ -3544,6 +3544,7 @@ private fun AppUpdateDialog(
                             fontSize = 11.sp,
                             color = VelaColors.TextSecondary,
                         )
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = "${rel.apkName} (${AppUpdateHelper.formatBytes(rel.apkSizeBytes)})",
                             fontSize = 10.5.sp,
@@ -3551,6 +3552,7 @@ private fun AppUpdateDialog(
                             color = VelaColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
@@ -3634,8 +3636,8 @@ private fun AppUpdateDialog(
                 }
             }
 
-            // Primary action: Download & Install APK or Install Again
-            if (upd.status == AppUpdateStatus.READY_TO_INSTALL && !upd.downloadedFilePath.isNullOrBlank()) {
+            // Primary action: Download & Install APK (disabled when already on same/newer version)
+            if (AppUpdateHelper.canInstallDownloadedUpdate(upd)) {
                 Button(
                     onClick = onInstallAgain,
                     colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
@@ -3652,31 +3654,37 @@ private fun AppUpdateDialog(
                     )
                 }
             } else if (rel?.apkDownloadUrl != null && upd.status != AppUpdateStatus.DOWNLOADING) {
-                val isNew = upd.status == AppUpdateStatus.UPDATE_AVAILABLE
+                val canDownload = AppUpdateHelper.canDownloadUpdate(upd)
                 Button(
                     onClick = onDownloadInstall,
+                    enabled = canDownload,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isNew) VelaColors.AccentCyan else Color(0xFF1F2B38),
+                        containerColor = VelaColors.AccentCyan,
+                        contentColor = Color(0xFF041317),
+                        disabledContainerColor = Color(0xFF171D26),
+                        disabledContentColor = VelaColors.TextMuted,
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(44.dp),
                 ) {
                     Icon(
-                        Icons.Rounded.Download,
+                        imageVector = if (canDownload) Icons.Rounded.Download else Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = if (isNew) Color(0xFF041317) else VelaColors.TextPrimary,
+                        tint = if (canDownload) Color(0xFF041317) else VelaColors.TextMuted,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isNew) {
+                        text = if (canDownload) {
                             t5("ดาวน์โหลดและติดตั้ง ${rel.tagName}", "Download & Install ${rel.tagName}", "下载并安装 ${rel.tagName}", "Tải & Cài đặt ${rel.tagName}", "Unduh & Pasang ${rel.tagName}")
                         } else {
-                            t5("ดาวน์โหลดติดตั้งซ้ำ (${rel.tagName})", "Re-download APK (${rel.tagName})", "重新下载 APK (${rel.tagName})", "Tải lại APK (${rel.tagName})", "Unduh Ulang APK (${rel.tagName})")
+                            t5("เป็นเวอร์ชันล่าสุดแล้ว (${rel.tagName})", "Already Up to Date (${rel.tagName})", "已是最新版本 (${rel.tagName})", "Đã là bản mới nhất (${rel.tagName})", "Sudah Versi Terbaru (${rel.tagName})")
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isNew) Color(0xFF041317) else VelaColors.TextPrimary,
+                        color = if (canDownload) Color(0xFF041317) else VelaColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -3689,6 +3697,7 @@ private fun AppUpdateDialog(
                     onClick = onCheckNow,
                     enabled = upd.status != AppUpdateStatus.CHECKING && upd.status != AppUpdateStatus.DOWNLOADING,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A222D)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f).height(40.dp),
                 ) {
@@ -3699,11 +3708,14 @@ private fun AppUpdateDialog(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = VelaColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Button(
                     onClick = onOpenReleasesPage,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A222D)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f).height(40.dp),
                 ) {
@@ -3714,6 +3726,7 @@ private fun AppUpdateDialog(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = VelaColors.TextPrimary,
+                        maxLines = 1,
                     )
                 }
             }

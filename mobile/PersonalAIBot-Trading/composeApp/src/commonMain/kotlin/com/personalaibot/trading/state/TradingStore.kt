@@ -2640,6 +2640,7 @@ class TradingStore {
                             currentVersionCode = curCode,
                             status = if (hasNewer) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.UP_TO_DATE,
                             latestRelease = rel,
+                            downloadedFilePath = if (hasNewer) it.appUpdate.downloadedFilePath else null,
                             errorMessage = null,
                             lastCheckedMs = now,
                         ),
@@ -2695,6 +2696,10 @@ class TradingStore {
         if (upd.status == AppUpdateStatus.DOWNLOADING) return
         val rel = upd.latestRelease ?: run {
             checkForAppUpdate(silent = false)
+            return
+        }
+        if (!AppUpdateHelper.isUpdateAvailable(upd.currentVersion, rel.versionName)) {
+            AppLog.i(LogTags.APP, "AppUpdate download skipped — already on latest version (${upd.currentVersion} >= ${rel.versionName})")
             return
         }
         val apkUrl = rel.apkDownloadUrl
