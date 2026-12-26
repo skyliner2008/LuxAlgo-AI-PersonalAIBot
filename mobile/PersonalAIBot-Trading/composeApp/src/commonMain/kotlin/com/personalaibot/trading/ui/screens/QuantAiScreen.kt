@@ -1530,6 +1530,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-session-breakdown") {
+            AutoBotSessionCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -3884,6 +3891,148 @@ private fun AutoBotCooldownBanner(
                 color = accent,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotSessionCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotSessionHelper.summarize(trades) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotSessionHelper.cardTitle(lang),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+            )
+            if (summary.bestSession != null) {
+                Text(
+                    text = "${AutoBotSessionHelper.bestTag(lang)} · ${AutoBotSessionHelper.sessionLabel(summary.bestSession, lang)}",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.BullBright,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (summary.validTrades == 0) {
+            Text(
+                text = AutoBotSessionHelper.emptyHint(lang),
+                fontSize = 10.5.sp,
+                color = VelaColors.TextSecondary,
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                summary.buckets.forEach { b ->
+                    val isBest = summary.bestSession == b.session
+                    val isPos = b.trades > 0 && b.netPnlUsd > 1e-9
+                    val isNeg = b.trades > 0 && b.netPnlUsd < -1e-9
+                    val barFrac = if (summary.maxAbsPnlUsd > 0.0) {
+                        (kotlin.math.abs(b.netPnlUsd) / summary.maxAbsPnlUsd).toFloat().coerceIn(0f, 1f)
+                    } else 0f
+                    val pnlColor = when {
+                        isPos -> VelaColors.BullBright
+                        isNeg -> VelaColors.BearBright
+                        else -> VelaColors.TextMuted
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(
+                                width = if (isBest) 1.dp else 0.7.dp,
+                                color = if (isBest) VelaColors.BullBright.copy(alpha = 0.65f) else VelaColors.BorderSubtle,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = AutoBotSessionHelper.sessionLabel(b.session, lang),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = b.session.hoursLabel,
+                                fontSize = 8.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextMuted,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = if (b.trades == 0) "—" else AutoBotSessionHelper.formatSignedUsd(b.netPnlUsd),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = pnlColor,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = if (b.trades == 0) {
+                                "0"
+                            } else {
+                                val wr = b.winRatePct?.let { "${kotlin.math.round(it).toInt()}%" } ?: "—"
+                                "${b.trades} · $wr · PF ${AutoBotSessionHelper.formatPf(b)}"
+                            },
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(VelaColors.BorderSubtle),
+                        ) {
+                            if (b.trades > 0 && barFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(barFrac)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (isPos) VelaColors.BullBright else VelaColors.BearBright),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
