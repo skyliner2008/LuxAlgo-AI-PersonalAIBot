@@ -172,6 +172,7 @@ import {
   computeWhalePcRatio,
   formatPcRatio,
 } from "../apps/terminal/web/src/whalePcRatio.js";
+import { computeRiskTargetEta } from "../apps/terminal/web/src/riskTargetEta.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4985,6 +4986,52 @@ async function main() {
       );
     }
     return `put=1.75(extreme_put,max=SPY) call=0.25(extreme_call) inf=∞ empty=ok`;
+  });
+
+  await check("RiskEtaUX", "Consistency-Adjusted Remaining Days Forecast", async () => {
+    const capped = computeRiskTargetEta({
+      remainingTargetUsd: 6000,
+      extraConsistencyProfitUsd: 0,
+      targetProfitUsd: 10000, // 30% cap -> $3000/day
+      consistencySharePct: 30,
+      dailyStats: [{ netPnl: 5000 }, { netPnl: -500 }], // avg green = $5000 -> capped at $3000/d => 2d
+    });
+    const consistBound = computeRiskTargetEta({
+      remainingTargetUsd: 1000,
+      extraConsistencyProfitUsd: 4000,
+      targetProfitUsd: 10000,
+      consistencySharePct: 30,
+      dailyStats: [{ netPnl: 1000 }], // need $4000 / $1000 = 4d (steady)
+    });
+    const ready = computeRiskTargetEta({
+      remainingTargetUsd: 0,
+      extraConsistencyProfitUsd: 0,
+      targetProfitUsd: 10000,
+      dailyStats: [{ netPnl: 500 }],
+    });
+    const noEdge = computeRiskTargetEta({
+      remainingTargetUsd: 3000,
+      extraConsistencyProfitUsd: 0,
+      targetProfitUsd: 10000,
+      dailyStats: [{ netPnl: -200 }],
+    });
+    if (
+      !capped.isCappedByConsistency ||
+      capped.estimatedDays !== 2 ||
+      capped.tier !== "fast" ||
+      consistBound.bindingDriver !== "consistency" ||
+      consistBound.estimatedDays !== 4 ||
+      consistBound.tier !== "steady" ||
+      ready.tier !== "ready" ||
+      ready.estimatedDays !== 0 ||
+      noEdge.tier !== "no_edge" ||
+      noEdge.estimatedDays !== null
+    ) {
+      throw new Error(
+        `Unexpected RiskEtaUX: capped=${JSON.stringify(capped)} cb=${JSON.stringify(consistBound)} ready=${JSON.stringify(ready)} noEdge=${JSON.stringify(noEdge)}`,
+      );
+    }
+    return `capped=2d(fast) consistBound=4d(steady) ready=0d noEdge=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

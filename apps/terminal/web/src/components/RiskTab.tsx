@@ -18,6 +18,7 @@ import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
 import { evaluateRiskBreachGauge } from "../riskBreachGauge";
 import { computeRiskBurnRate } from "../riskBurnRate";
 import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetryRatio";
+import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -134,6 +135,23 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const consistencyGate = useMemo(
     () => evaluateRiskConsistencyGate(state.journal.trades),
     [state.journal.trades],
+  );
+  const targetEta = useMemo(
+    () =>
+      computeRiskTargetEta({
+        remainingTargetUsd: payoutTrack.remainingToTargetUsd,
+        extraConsistencyProfitUsd: consistencyGate.extraProfitNeededUsd,
+        targetProfitUsd: payoutTrack.targetUsd,
+        consistencySharePct: consistencyGate.targetSharePct,
+        dailyStats: state.journal.dailyStats,
+      }),
+    [
+      payoutTrack.remainingToTargetUsd,
+      payoutTrack.targetUsd,
+      consistencyGate.extraProfitNeededUsd,
+      consistencyGate.targetSharePct,
+      state.journal.dailyStats,
+    ],
   );
   const challengeDays = useMemo(
     () =>
@@ -614,6 +632,43 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                     ) : (
                       <span>{t("risk.consist.empty")}</span>
                     )}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                    <span className="font-sans text-[10px] font-semibold text-slate-300">
+                      {t("risk.eta.title")}:
+                    </span>
+                    <strong className="text-slate-100">
+                      {targetEta.estimatedDays !== null ? `${targetEta.estimatedDays}d` : "—"}
+                    </strong>
+                    {targetEta.effectiveDailyPaceUsd !== null && (
+                      <span>
+                        +${Math.round(targetEta.effectiveDailyPaceUsd).toLocaleString()}/d
+                        {targetEta.isCappedByConsistency ? ` (${t("risk.eta.capped")})` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      targetEta.tier === "ready" || targetEta.tier === "fast"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : targetEta.tier === "steady"
+                          ? "bg-cyan-500/15 text-cyan-300"
+                          : targetEta.tier === "long"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {targetEta.tier === "ready"
+                      ? t("risk.eta.ready")
+                      : targetEta.tier === "fast"
+                        ? t("risk.eta.fast")
+                        : targetEta.tier === "steady"
+                          ? t("risk.eta.steady")
+                          : targetEta.tier === "long"
+                            ? t("risk.eta.long")
+                            : t("risk.eta.noEdge")}
                   </span>
                 </div>
               </div>
