@@ -56,6 +56,10 @@ import {
   formatAgeBadge,
   summarizeTrackerRecency,
 } from "../trackerRecency";
+import {
+  formatClusterUsdCompact,
+  summarizeInsiderClusters,
+} from "../insiderCluster";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -297,6 +301,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
         source: trackerSource,
       }),
     [data?.trackers, searchQ, trackerSource],
+  );
+  const insiderClusters = useMemo(
+    () => summarizeInsiderClusters(filteredTrackers.insiders),
+    [filteredTrackers.insiders],
   );
   const confluence = useMemo(
     () =>
@@ -1737,9 +1745,61 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               {/* SEC Form 4 Insiders */}
               {(trackerSource === "all" || trackerSource === "insiders") && (
               <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "insiders" ? "lg:col-span-2" : ""}`}>
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">
-                  {t("intel.insidersTitle")} ({filteredTrackers.insiders.length})
+                <h3 className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-100">
+                  <span>{t("intel.insidersTitle")} ({filteredTrackers.insiders.length})</span>
+                  {insiderClusters.clusterBuyCount > 0 && (
+                    <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                      {t("intel.icl.clusterBadge")} · {insiderClusters.clusterBuyCount}
+                    </span>
+                  )}
                 </h3>
+                {insiderClusters.rows.length > 0 && (
+                  <div className="mb-3 rounded border border-slate-800/80 bg-[#090c13] p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                      <span className="font-semibold text-slate-300">{t("intel.icl.title")}</span>
+                      {insiderClusters.clusterBuyCount === 0 && (
+                        <span>{t("intel.icl.none")}</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insiderClusters.rows.slice(0, 6).map((cl) => {
+                        const isActiveFilter = searchQ.trim().toUpperCase() === cl.ticker;
+                        return (
+                          <button
+                            key={cl.ticker}
+                            type="button"
+                            title={t("intel.icl.clickFilter")}
+                            onClick={() => setSearchQ(isActiveFilter ? "" : cl.ticker)}
+                            className={`flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                              cl.isClusterBuy
+                                ? isActiveFilter
+                                  ? "border-emerald-400 bg-emerald-500/30 text-emerald-100"
+                                  : "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                                : isActiveFilter
+                                  ? "border-sky-400 bg-sky-500/25 text-sky-100"
+                                  : "border-slate-700 bg-slate-800/60 text-slate-300 hover:border-slate-600"
+                            }`}
+                          >
+                            <span className="font-bold">{cl.ticker}</span>
+                            {cl.distinctBuyers > 0 && (
+                              <span className="text-emerald-300">
+                                {cl.distinctBuyers} {t("intel.icl.buyers")}
+                              </span>
+                            )}
+                            {cl.distinctBuyers === 0 && cl.distinctSellers > 0 && (
+                              <span className="text-rose-300">
+                                {cl.distinctSellers} {t("intel.icl.sellers")}
+                              </span>
+                            )}
+                            <span className={cl.netUsd >= 0 ? "text-emerald-200" : "text-rose-300"}>
+                              {formatClusterUsdCompact(cl.totalBuyUsd > 0 ? cl.totalBuyUsd : cl.netUsd)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="space-y-2 text-xs">
                   {filteredTrackers.insiders.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>

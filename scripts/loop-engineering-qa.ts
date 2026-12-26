@@ -127,6 +127,7 @@ import {
 import { computeJournalHourBlocks } from "../apps/terminal/web/src/journalHours.js";
 import { canAcceptOrderWithinCap, computeExecCapBar } from "../apps/terminal/web/src/execCapBar.js";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../apps/terminal/web/src/agentProviderAudit.js";
+import { formatClusterUsdCompact, summarizeInsiderClusters } from "../apps/terminal/web/src/insiderCluster.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3955,6 +3956,38 @@ async function main() {
       throw new Error(`Unexpected ProviderAuditUX: ${JSON.stringify(sum)}`);
     }
     return `fallback=50%(high) gemini=1.0s/blk50% local=200ms/blk50%`;
+  });
+
+  await check("InsiderClusUX", "Form 4 Insider Cluster-Buy Grouping & Distinct Buyer Count", async () => {
+    const sum = summarizeInsiderClusters([
+      { ticker: "nvda", code: "P", shares: 1000, pricePerShare: 120, filedAt: "2026-12-24", insider: { name: "Alice Chen" } },
+      { ticker: "NASDAQ:NVDA", code: "P", shares: 1500, pricePerShare: 120, filedAt: "2026-12-25", insider: { name: "Bob Patel" } },
+      { ticker: "AAPL", code: "P", shares: 500, pricePerShare: 200, filedAt: "2026-12-23", insider: { name: "Tim Cook" } },
+      { ticker: "AAPL", code: "P", shares: 250, pricePerShare: 200, filedAt: "2026-12-24", insider: { name: "  tim  cook " } },
+      { ticker: "TSLA", code: "S", shares: 400, pricePerShare: 250, filedAt: "2026-12-22", insider: { name: "Jane Doe" } },
+      { ticker: "  ", code: "P", shares: Number.NaN, pricePerShare: 10, filedAt: "2026-12-21", insider: { name: "Ghost" } },
+    ]);
+    const nvda = sum.rows[0];
+    const aapl = sum.rows.find((r) => r.ticker === "AAPL");
+    const tsla = sum.rows.find((r) => r.ticker === "TSLA");
+    if (
+      sum.clusterBuyCount !== 1 ||
+      sum.skippedTickers !== 1 ||
+      nvda?.ticker !== "NVDA" ||
+      !nvda.isClusterBuy ||
+      nvda.distinctBuyers !== 2 ||
+      nvda.totalBuyUsd !== 300_000 ||
+      nvda.latestFiledAt !== "2026-12-25" ||
+      aapl?.distinctBuyers !== 1 ||
+      aapl.isClusterBuy ||
+      tsla?.distinctSellers !== 1 ||
+      tsla.netUsd !== -100_000 ||
+      formatClusterUsdCompact(300_000) !== "$300K" ||
+      formatClusterUsdCompact(-100_000) !== "-$100K"
+    ) {
+      throw new Error(`Unexpected InsiderClusUX: ${JSON.stringify(sum)}`);
+    }
+    return `clusters=1 top=NVDA(2b,$300K) dedupe=AAPL(1b) sell=TSLA(-$100K) skipped=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
