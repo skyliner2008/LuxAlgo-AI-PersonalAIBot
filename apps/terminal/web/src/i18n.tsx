@@ -875,6 +875,15 @@ export const TRANSLATIONS = {
     "jrn.hold.hint": "closedAt − openedAt",
     "jrn.hold.avg": "avg",
     "jrn.hold.empty": "Close trades with valid open/close timestamps to view hold-duration buckets.",
+    "jrn.ddd.title": "Drawdown Duration",
+    "jrn.ddd.current": "Current",
+    "jrn.ddd.max": "Max Underwater",
+    "jrn.ddd.recovery": "Recovery",
+    "jrn.ddd.episodes": "Episodes",
+    "jrn.ddd.tierAtPeak": "AT PEAK",
+    "jrn.ddd.tierRecovering": "RECOVERING",
+    "jrn.ddd.tierUnderwater": "UNDERWATER",
+    "jrn.ddd.tierDeepDd": "DEEP DD",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2093,6 +2102,15 @@ export const TRANSLATIONS = {
     "jrn.hold.hint": "เวลาปิด − เวลาเปิด",
     "jrn.hold.avg": "เฉลี่ย",
     "jrn.hold.empty": "ปิดไม้ที่มีเวลาเปิด/ปิดครบถ้วนเพื่อดูสถิติตามระยะถือ",
+    "jrn.ddd.title": "ระยะเวลาติดลบ (Drawdown)",
+    "jrn.ddd.current": "ปัจจุบัน",
+    "jrn.ddd.max": "ติดลบนานสุด",
+    "jrn.ddd.recovery": "ฟื้นตัว",
+    "jrn.ddd.episodes": "รอบติดลบ",
+    "jrn.ddd.tierAtPeak": "ทำจุดสูงสุด",
+    "jrn.ddd.tierRecovering": "กำลังฟื้น",
+    "jrn.ddd.tierUnderwater": "ต่ำกว่ายอด",
+    "jrn.ddd.tierDeepDd": "ติดลบยาว",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

@@ -143,6 +143,10 @@ import { summarizeCongressSkew } from "../apps/terminal/web/src/congressSkew.js"
 import { computePineDirtyState, formatPineDirtyDelta } from "../apps/terminal/web/src/pineDirtyGuard.js";
 import { summarizeMarketPulse } from "../apps/terminal/web/src/intelMarketPulse.js";
 import {
+  computeJournalDrawdownDuration,
+  formatUnderwaterSpan,
+} from "../apps/terminal/web/src/journalDrawdownDuration.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4489,6 +4493,45 @@ async function main() {
       throw new Error(`Unexpected MarketPulseUX: bull=${JSON.stringify(bull)} bear=${JSON.stringify(bear)} empty=${JSON.stringify(empty)}`);
     }
     return `bull=risk_on(50B/25N/25S,rsi=55.0,skip=1) bear=risk_off(-2.0) empty=ok`;
+  });
+
+  await check("DdDurationUX", "Journal Underwater Drawdown Duration & Recovery Audit", async () => {
+    const day = (n: number, v: number) => ({
+      t: new Date(Date.parse("2026-12-01T00:00:00.000Z") + n * 86_400_000).toISOString(),
+      cumNetPnl: v,
+    });
+    // Episode 1: peak 200 (day 0) -> 50 (day 2) -> 250 (day 4, recovered!). Episode 2: peak 250 -> 150 (day 5) -> 210 (day 6, recovering 60%)
+    const rec = computeJournalDrawdownDuration([
+      day(0, 200),
+      day(1, 100),
+      day(2, 50),
+      day(4, 250),
+      day(5, 150),
+      day(6, 210),
+    ]);
+    // Opening loss from $0 baseline
+    const openLoss = computeJournalDrawdownDuration([day(0, -100)]);
+    const empty = computeJournalDrawdownDuration([]);
+    if (
+      rec.pointCount !== 6 ||
+      rec.episodeCount !== 2 ||
+      !rec.currentlyUnderwater ||
+      rec.currentDrawdownUsd !== 40 ||
+      rec.maxDrawdownUsd !== 150 ||
+      rec.currentUnderwaterTrades !== 2 ||
+      rec.currentUnderwaterDays !== 2 ||
+      rec.maxUnderwaterTrades !== 2 ||
+      rec.maxUnderwaterDays !== 2 ||
+      Math.abs(rec.recoveryProgressPct - 60) > 1e-6 ||
+      rec.tier !== "recovering" ||
+      !openLoss.currentlyUnderwater ||
+      openLoss.currentDrawdownUsd !== 100 ||
+      empty.tier !== "no_data" ||
+      formatUnderwaterSpan(2, 2.5) !== "2t · 2.5d"
+    ) {
+      throw new Error(`Unexpected DdDurationUX: rec=${JSON.stringify(rec)} open=${JSON.stringify(openLoss)} empty=${JSON.stringify(empty)}`);
+    }
+    return `ep=2 cur=2t·2.0d(-$40,rec=60%,recovering) maxDD=$150 openLoss=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

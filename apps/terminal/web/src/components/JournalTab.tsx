@@ -20,6 +20,10 @@ import {
 import { computeJournalHourBlocks } from "../journalHours";
 import { computeJournalHoldBuckets } from "../journalHoldBuckets";
 import {
+  computeJournalDrawdownDuration,
+  formatUnderwaterSpan,
+} from "../journalDrawdownDuration";
+import {
   PRESET_SETUP_TAGS,
   addCustomTag,
   computeTagPerformance,
@@ -123,6 +127,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const rollingEdge = useMemo(() => computeJournalRollingEdge(j.trades, 10), [j.trades]);
   const hourBlocks = useMemo(() => computeJournalHourBlocks(j.trades), [j.trades]);
   const holdBuckets = useMemo(() => computeJournalHoldBuckets(j.trades), [j.trades]);
+  const ddDuration = useMemo(() => computeJournalDrawdownDuration(j.equityCurve), [j.equityCurve]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -377,6 +382,57 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                     );
                   })}
                 </svg>
+              )}
+              {ddDuration.pointCount > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-sans text-[10px] font-semibold text-slate-300">
+                      {t("jrn.ddd.title")}
+                    </span>
+                    <span className="text-slate-400">
+                      {t("jrn.ddd.current")}:{" "}
+                      <strong className={ddDuration.currentlyUnderwater ? "text-amber-200" : "text-emerald-300"}>
+                        {ddDuration.currentlyUnderwater
+                          ? `${formatUnderwaterSpan(ddDuration.currentUnderwaterTrades, ddDuration.currentUnderwaterDays)} (-$${ddDuration.currentDrawdownUsd.toFixed(0)})`
+                          : "0t"}
+                      </strong>
+                    </span>
+                    <span className="text-slate-400">
+                      {t("jrn.ddd.max")}:{" "}
+                      <strong className="text-slate-200">
+                        {formatUnderwaterSpan(ddDuration.maxUnderwaterTrades, ddDuration.maxUnderwaterDays)}
+                      </strong>
+                    </span>
+                    <span className="text-slate-400">
+                      {t("jrn.ddd.recovery")}:{" "}
+                      <strong className={ddDuration.recoveryProgressPct >= 80 ? "text-emerald-300" : ddDuration.recoveryProgressPct >= 50 ? "text-cyan-300" : "text-rose-300"}>
+                        {ddDuration.recoveryProgressPct.toFixed(0)}%
+                      </strong>
+                    </span>
+                    <span className="text-slate-500">
+                      {t("jrn.ddd.episodes")}: {ddDuration.episodeCount}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      ddDuration.tier === "at_peak"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : ddDuration.tier === "recovering"
+                          ? "bg-cyan-500/15 text-cyan-300"
+                          : ddDuration.tier === "deep_dd"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-amber-500/15 text-amber-200"
+                    }`}
+                  >
+                    {ddDuration.tier === "at_peak"
+                      ? t("jrn.ddd.tierAtPeak")
+                      : ddDuration.tier === "recovering"
+                        ? t("jrn.ddd.tierRecovering")
+                        : ddDuration.tier === "deep_dd"
+                          ? t("jrn.ddd.tierDeepDd")
+                          : t("jrn.ddd.tierUnderwater")}
+                  </span>
+                </div>
               )}
             </div>
           </div>
