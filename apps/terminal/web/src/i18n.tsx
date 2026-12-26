@@ -209,6 +209,11 @@ export const TRANSLATIONS = {
     "term.pineCx.score": "Score",
     "term.pineCx.mutexBadge": "≥100KB Mutex",
     "term.pineCx.mutexHint": "Heavy script (≥100 KB): server serializes execution via mutex to protect ~1 GB V8 heap per run.",
+    "term.pineTpl.title": "Starters",
+    "term.pineTpl.loaded": "Loaded template",
+    "term.pineTpl.confirmMsg": "Replace current custom script?",
+    "term.pineTpl.replace": "Replace",
+    "term.pineTpl.cancel": "Cancel",
 
     // Intelligence 360 Tab
     "intel.title": "Intel 360°",
@@ -1238,6 +1243,11 @@ export const TRANSLATIONS = {
     "term.pineCx.score": "คะแนน",
     "term.pineCx.mutexBadge": "≥100KB ล็อกคิว",
     "term.pineCx.mutexHint": "สคริปต์ขนาดใหญ่ (≥100 KB): เซิร์ฟเวอร์จัดคิวรันทีละงานด้วย mutex เพื่อป้องกัน V8 heap เกิน (~1 GB/รอบ)",
+    "term.pineTpl.title": "เทมเพลตเริ่มต้น",
+    "term.pineTpl.loaded": "โหลดเทมเพลตแล้ว",
+    "term.pineTpl.confirmMsg": "แทนที่โค้ดที่แก้ไขอยู่หรือไม่?",
+    "term.pineTpl.replace": "แทนที่",
+    "term.pineTpl.cancel": "ยกเลิก",
 
     // Intelligence 360 Tab
     "intel.title": "วิเคราะห์ตลาด 360°",

@@ -86,6 +86,11 @@ import {
 import { classifyConsistency, computeJournalMonthly } from "../apps/terminal/web/src/journalMonthly.js";
 import { evaluateRiskConsistencyGate } from "../apps/terminal/web/src/riskConsistencyGate.js";
 import {
+  getPineTemplateById,
+  needsTemplateOverwriteConfirm,
+  PINE_STARTER_TEMPLATES,
+} from "../apps/terminal/web/src/pineTemplates.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3350,6 +3355,28 @@ async function main() {
       );
     }
     return `pass=25%(need=$0) breach=60%(need=+$1000) lossNet=-$200(need=+$1200)`;
+  });
+
+  await check("PineTplUX", "PineTS Starter Templates & Unsaved Overwrite Guard", async () => {
+    const ids = new Set(PINE_STARTER_TEMPLATES.map((tpl) => tpl.id));
+    const allV5 = PINE_STARTER_TEMPLATES.every(
+      (tpl) => tpl.source.includes("//@version=5") && tpl.source.includes("strategy("),
+    );
+    const ema = getPineTemplateById("ema_cross");
+    const rsi = getPineTemplateById("rsi_mean_rev");
+    if (
+      ids.size !== 4 ||
+      !allV5 ||
+      !ema ||
+      !rsi ||
+      getPineTemplateById("missing") !== null ||
+      needsTemplateOverwriteConfirm("", ema.source) ||
+      needsTemplateOverwriteConfirm(ema.source, rsi.source) ||
+      !needsTemplateOverwriteConfirm("//@version=5\nplot(open) // custom", rsi.source)
+    ) {
+      throw new Error("Unexpected PineTplUX template or overwrite-guard behavior");
+    }
+    return `templates=${ids.size} allV5=true overwriteGuard=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

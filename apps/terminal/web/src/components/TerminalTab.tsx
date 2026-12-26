@@ -63,6 +63,12 @@ import {
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import {
+  getPineTemplateById,
+  needsTemplateOverwriteConfirm,
+  PINE_STARTER_TEMPLATES,
+  type PineTemplateId,
+} from "../pineTemplates";
+import {
   inferFeedMode,
   loadRecentSymbols,
   pushRecentSymbol,
@@ -156,6 +162,7 @@ export function TerminalTab({
   const [pineLibError, setPineLibError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [pendingTemplateId, setPendingTemplateId] = useState<PineTemplateId | null>(null);
   const [pineSnapshots, setPineSnapshots] = useState<PineRunSnapshot[]>(() => loadPineSnapshots());
   const lastRecordedPineRef = useRef<unknown>(null);
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1932,6 +1939,69 @@ export function TerminalTab({
                   </span>
                 </div>
               )}
+
+            {/* 1-Click Starter Pine v5 Templates (with inline overwrite guard) */}
+            <div className="mb-1.5 flex flex-wrap items-center gap-1 font-mono text-[9.5px]">
+              <span className="mr-0.5 text-slate-500">{t("term.pineTpl.title")}:</span>
+              {PINE_STARTER_TEMPLATES.map((tpl) => {
+                const isSelected = pineCode.trim() === tpl.source.trim();
+                const isPending = pendingTemplateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      if (needsTemplateOverwriteConfirm(pineCode, tpl.source)) {
+                        setPendingTemplateId(tpl.id);
+                      } else {
+                        setPineCode(tpl.source);
+                        setPineError(null);
+                        setPendingTemplateId(null);
+                        onToast("ok", `${t("term.pineTpl.loaded")}: ${lang === "th" ? tpl.labelTh : tpl.labelEn}`);
+                      }
+                    }}
+                    className={`rounded border px-1.5 py-0.5 font-sans text-[9.5px] font-medium transition ${
+                      isPending
+                        ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
+                        : isSelected
+                          ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
+                          : "border-slate-800 bg-[#0a0f18] text-slate-300 hover:border-slate-600 hover:text-slate-100"
+                    }`}
+                  >
+                    {lang === "th" ? tpl.labelTh : tpl.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+            {pendingTemplateId && (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/45 bg-amber-950/30 px-2 py-1 text-[10px] text-amber-200">
+                <span>{t("term.pineTpl.confirmMsg")}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tpl = getPineTemplateById(pendingTemplateId);
+                      if (tpl) {
+                        setPineCode(tpl.source);
+                        setPineError(null);
+                        onToast("ok", `${t("term.pineTpl.loaded")}: ${lang === "th" ? tpl.labelTh : tpl.labelEn}`);
+                      }
+                      setPendingTemplateId(null);
+                    }}
+                    className="rounded bg-amber-500/25 px-1.5 py-0.5 font-semibold text-amber-100 ring-1 ring-amber-400/50 hover:bg-amber-500/40"
+                  >
+                    {t("term.pineTpl.replace")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingTemplateId(null)}
+                    className="rounded px-1.5 py-0.5 text-slate-300 hover:bg-slate-800"
+                  >
+                    {t("term.pineTpl.cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <textarea
               ref={pineTextareaRef}
