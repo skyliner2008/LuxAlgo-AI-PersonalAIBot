@@ -637,7 +637,10 @@ fun ChartScreen(
         val mtfDiv = remember(state.bars, mtfStates) {
             ChartMtfDivergenceHelper.evaluate(state.bars, mtfStates)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null) {
+        val historyDepth = remember(state.bars) {
+            ChartHistoryDepthHelper.evaluate(state.bars)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null || historyDepth != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -887,6 +890,31 @@ fun ChartScreen(
                             fontWeight = if (mtfEmphasized) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             color = mtfDivColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (historyDepth != null) {
+                    val depthColor = when (historyDepth.state) {
+                        ChartHistoryDepthState.CAPPED -> VelaColors.AccentCyan
+                        ChartHistoryDepthState.EXPANDED -> VelaColors.BullBright
+                        ChartHistoryDepthState.SHALLOW -> VelaColors.WarnAmber
+                        ChartHistoryDepthState.STANDARD -> VelaColors.TextSecondary
+                    }
+                    val depthEmphasized = historyDepth.state != ChartHistoryDepthState.STANDARD
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(depthColor.copy(alpha = if (depthEmphasized) 0.14f else 0.08f))
+                            .border(0.6.dp, depthColor.copy(alpha = if (depthEmphasized) 0.45f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartHistoryDepthHelper.pillText(historyDepth, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (depthEmphasized) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = depthColor,
                             maxLines = 1,
                         )
                     }
