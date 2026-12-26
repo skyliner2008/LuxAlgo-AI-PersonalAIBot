@@ -194,6 +194,7 @@ import { gradeEdgeSampleQuality } from "../apps/terminal/web/src/edgeSampleQuali
 import { computeConversionFunnel } from "../apps/terminal/web/src/agentConversionFunnel.js";
 import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing.js";
 import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
+import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5637,6 +5638,42 @@ async function main() {
       );
     }
     return `exp=1.00->2.00(+1.00) dec=2.00->0.80 st=1.50->1.60 inf=ok short=ok`;
+  });
+
+  await check("ConsSyncUX", "Agents Studio Consensus-Agreement & Dissent Rate Strip", async () => {
+    const highSync = auditAgentConsensus([
+      { finalAction: "executed", stages: [{ role: "researcher", data: { bias: "bull" } }, { role: "analyst", data: { bias: "long" } }, { role: "risk-officer", status: "ok" }] },
+      { finalAction: "executed", stages: [{ role: "researcher", data: { bias: "bear" } }, { role: "analyst", data: { bias: "short" } }] },
+      { finalAction: "hold", stages: [{ role: "researcher", data: { bias: "neutral" } }, { role: "analyst", data: { bias: "neutral" } }] },
+      { finalAction: "executed", stages: [{ role: "researcher", data: { bias: "long" } }, { role: "analyst", data: { bias: "long" } }] },
+      { finalAction: "blocked", stages: [{ role: "researcher", data: { bias: "long" } }, { role: "analyst", data: { bias: "long" } }, { role: "risk-officer", status: "blocked" }] },
+    ]); // 4/5 = 80% sync -> high_sync
+    const highDissent = auditAgentConsensus([
+      { finalAction: "executed", stages: [{ role: "researcher", data: { bias: "bear" } }, { role: "analyst", data: { bias: "long" } }] }, // pair conflict
+      { finalAction: "blocked", stages: [{ role: "analyst", data: { bias: "short" } }, { role: "risk-officer", status: "blocked" }] }, // risk override
+      { finalAction: "hold", stages: [{ role: "analyst", data: { bias: "long" } }, { role: "executor", status: "skipped" }] }, // exec override
+    ]); // 0/3 = 0% -> high_dissent
+    const mixed = auditAgentConsensus([
+      { finalAction: "executed", stages: [{ role: "researcher", data: { bias: "long" } }, { role: "analyst", data: { bias: "long" } }] },
+      { finalAction: "blocked", stages: [{ role: "analyst", data: { bias: "long" } }, { role: "risk-officer", status: "blocked" }] },
+    ]); // 1/2 = 50% -> mixed
+    const empty = auditAgentConsensus([]);
+    if (
+      highSync.tier !== "high_sync" ||
+      Math.abs(highSync.syncRatePct - 80) > 1e-6 ||
+      highSync.riskOverrideCount !== 1 ||
+      highDissent.tier !== "high_dissent" ||
+      highDissent.pairConflictCount !== 1 ||
+      highDissent.riskOverrideCount !== 1 ||
+      highDissent.execOverrideCount !== 1 ||
+      mixed.tier !== "mixed" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected ConsSyncUX: hi=${JSON.stringify(highSync)} dis=${JSON.stringify(highDissent)} mix=${JSON.stringify(mixed)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `hi=80%(4/5) dis=0%(R/A=1,risk=1,exec=1) mix=50% empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

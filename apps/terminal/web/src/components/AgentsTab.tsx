@@ -48,6 +48,7 @@ import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
 import { evaluateLatencyQuality } from "../agentLatencyQuality";
 import { computeConversionFunnel } from "../agentConversionFunnel";
+import { auditAgentConsensus } from "../agentConsensusAudit";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -350,6 +351,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const conversionFunnel = useMemo(
     () => computeConversionFunnel(studio?.runs ?? []),
+    [studio?.runs],
+  );
+  const consensusAudit = useMemo(
+    () => auditAgentConsensus(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1209,6 +1214,48 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                               : t("ag.fun.dropExec")}
                         </span>
                       )}
+                    </div>
+                  )}
+                  {consensusAudit.tier !== "empty" && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 font-mono text-[10px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400">
+                        <span className="font-sans font-semibold text-slate-300">
+                          {t("ag.cons.title")}
+                        </span>
+                        <span>
+                          {t("ag.cons.sync")}{" "}
+                          <strong className={consensusAudit.tier === "high_sync" ? "text-emerald-300" : consensusAudit.tier === "high_dissent" ? "text-rose-300" : "text-amber-300"}>
+                            {consensusAudit.syncRatePct.toFixed(0)}%
+                          </strong>
+                          <span className="ml-1 text-slate-500">
+                            ({consensusAudit.agreedRuns}/{consensusAudit.totalRuns})
+                          </span>
+                        </span>
+                        <span>
+                          {t("ag.cons.dissent")}{" "}
+                          <strong className="text-slate-200">{consensusAudit.dissentRatePct.toFixed(0)}%</strong>
+                        </span>
+                        {(consensusAudit.pairConflictCount > 0 || consensusAudit.riskOverrideCount > 0 || consensusAudit.execOverrideCount > 0) && (
+                          <span className="text-[9.5px] text-slate-500">
+                            {t("ag.cons.pair")} {consensusAudit.pairConflictCount} · {t("ag.cons.risk")} {consensusAudit.riskOverrideCount} · {t("ag.cons.exec")} {consensusAudit.execOverrideCount}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          consensusAudit.tier === "high_sync"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : consensusAudit.tier === "high_dissent"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-amber-500/20 text-amber-200"
+                        }`}
+                      >
+                        {consensusAudit.tier === "high_sync"
+                          ? t("ag.cons.highSync")
+                          : consensusAudit.tier === "high_dissent"
+                            ? t("ag.cons.highDissent")
+                            : t("ag.cons.mixed")}
+                      </span>
                     </div>
                   )}
                 </div>
