@@ -110,6 +110,45 @@ private class BandScratchBuffer(initialCapacity: Int = 256) {
 }
 
 /**
+ * Pure horizontal span projection & viewport culling for indicator boxes and lines.
+ * Prevents `IllegalArgumentException: Cannot coerce value to an empty range` when panning/zooming
+ * pushes `startIndex` near or past the right edge of the canvas (e.g. SMC V15.6 BOS/CHoCH & OB walls),
+ * and culls completely off-screen shapes instead of pinning slivers to canvas edges.
+ */
+object ChartViewportSpanHelper {
+    data class HorizontalSpan(val left: Float, val right: Float)
+
+    fun clipHorizontalSpan(
+        rawStartX: Float,
+        rawEndX: Float?,
+        canvasWidth: Float,
+        minWidth: Float = 4f,
+    ): HorizontalSpan? {
+        if (!canvasWidth.isFinite() || canvasWidth <= 0f) return null
+        if (!rawStartX.isFinite()) return null
+        if (rawEndX == null) {
+            if (rawStartX >= canvasWidth) return null
+            val clampedLeft = rawStartX.coerceIn(0f, canvasWidth)
+            val clampedRight = canvasWidth
+            if (clampedRight <= clampedLeft) return null
+            return HorizontalSpan(left = clampedLeft, right = clampedRight)
+        }
+        if (!rawEndX.isFinite()) return null
+        val lo = min(rawStartX, rawEndX)
+        val hi = max(rawStartX, rawEndX)
+        if (hi <= 0f || lo >= canvasWidth) return null
+        val clampedLeft = lo.coerceIn(0f, canvasWidth)
+        var clampedRight = hi.coerceIn(clampedLeft, canvasWidth)
+        val safeMinW = minWidth.coerceAtLeast(0f)
+        if (clampedRight - clampedLeft < safeMinW) {
+            clampedRight = (clampedLeft + safeMinW).coerceAtMost(canvasWidth)
+        }
+        if (clampedRight <= clampedLeft) return null
+        return HorizontalSpan(left = clampedLeft, right = clampedRight)
+    }
+}
+
+/**
  * Pure matching & condition-suggestion logic for price-alert lines overlaid on the chart.
  */
 object ChartAlertOverlayHelper {
@@ -346,15 +385,16 @@ fun VelaCandlestickChart(
                     .pointerInput(displaySymbol, timeframe) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val curTotal = latestTotal
-                            if (zoom != 1f) {
+                            if (zoom.isFinite() && zoom > 0.05f && zoom != 1f) {
                                 visibleCount = (visibleCount / zoom).coerceIn(12f, max(20f, curTotal.toFloat()))
+                                rightOffsetBars = rightOffsetBars.coerceIn(0f, max(0f, curTotal - visibleCount))
                             }
-                            if (pan.x != 0f) {
+                            if (pan.x.isFinite() && pan.x != 0f) {
                                 val candleW = max(3f, size.width / visibleCount)
                                 val deltaBars = pan.x / candleW
                                 rightOffsetBars = (rightOffsetBars + deltaBars).coerceIn(0f, max(0f, curTotal - visibleCount))
                             }
-                            if (pan.y != 0f && abs(priceZoomScale - 1f) > 0.03f) {
+                            if (pan.y.isFinite() && pan.y != 0f && abs(priceZoomScale - 1f) > 0.03f) {
                                 val deltaRatio = (pan.y / max(100f, size.height.toFloat())) * priceZoomScale
                                 pricePanRatio = (pricePanRatio + deltaRatio).coerceIn(-2.0f, 2.0f)
                             }
@@ -410,6 +450,7 @@ fun VelaCandlestickChart(
                     if (visibleBars.isEmpty() || w <= 0f || h <= 0f) return@Canvas
 
                     fun priceToY(p: Double): Float {
+                        if (!p.isFinite()) return h * 0.5f
                         val frac = ((priceHigh - p) / priceRange).toFloat().coerceIn(-0.4f, 1.4f)
                         return frac * h
                     }
@@ -531,23 +572,30 @@ fun VelaCandlestickChart(
 
                         // 3. Zone Boxes (Order Blocks, FVG, Premium/Discount, SMC MTF OB Walls V15.6)
                         for (box in indicatorBundle.boxes) {
-                            val leftX = barIdxToX(box.startIndex).coerceIn(0f, w)
-                            val rightX = if (box.endIndex < 0) w else barIdxToX(box.endIndex).coerceIn(leftX + 4f, w)
+                            if (!box.topPrice.isFinite() || !box.bottomPrice.isFinite()) continue
+                            val span = ChartViewportSpanHelper.clipHorizontalSpan(
+                                rawStartX = barIdxToX(box.startIndex),
+                                rawEndX = if (box.endIndex < 0) null else barIdxToX(box.endIndex),
+                                canvasWidth = w,
+                                minWidth = 6f,
+                            ) ?: continue
                             val topY = priceToY(box.topPrice)
                             val botY = priceToY(box.bottomPrice)
-                            if (botY < -10f || topY > h + 10f) continue
-                            val yStart = min(topY, botY).coerceIn(0f, h)
-                            val yEnd = max(topY, botY).coerceIn(0f, h)
+                            val minY = min(topY, botY)
+                            val maxY = max(topY, botY)
+                            if (maxY < -10f || minY > h + 10f) continue
+                            val yStart = minY.coerceIn(0f, h)
+                            val yEnd = maxY.coerceIn(0f, h)
                             val boxH = max(3f, yEnd - yStart)
-                            val boxW = max(6f, rightX - leftX)
+                            val boxW = max(1f, span.right - span.left)
                             drawRect(
                                 color = Color(box.fillHex),
-                                topLeft = Offset(leftX, yStart),
+                                topLeft = Offset(span.left, yStart),
                                 size = Size(boxW, boxH),
                             )
                             drawRect(
                                 color = Color(box.borderHex),
-                                topLeft = Offset(leftX, yStart),
+                                topLeft = Offset(span.left, yStart),
                                 size = Size(boxW, boxH),
                                 style = ChartDrawCache.STROKE_BOX_BORDER,
                             )
@@ -555,14 +603,19 @@ fun VelaCandlestickChart(
 
                         // 4. Horizontal Lines (BOS, CHoCH, Liquidity Walls, Pivots, Equilibrium)
                         for (hl in indicatorBundle.hLines) {
+                            if (!hl.price.isFinite()) continue
                             val y = priceToY(hl.price)
                             if (y < 0f || y > h) continue
-                            val x1 = barIdxToX(hl.startIndex).coerceIn(0f, w)
-                            val x2 = if (hl.endIndex < 0) w else barIdxToX(hl.endIndex).coerceIn(x1 + 4f, w)
+                            val span = ChartViewportSpanHelper.clipHorizontalSpan(
+                                rawStartX = barIdxToX(hl.startIndex),
+                                rawEndX = if (hl.endIndex < 0) null else barIdxToX(hl.endIndex),
+                                canvasWidth = w,
+                                minWidth = 4f,
+                            ) ?: continue
                             drawLine(
                                 color = Color(hl.colorHex),
-                                start = Offset(x1, y),
-                                end = Offset(x2, y),
+                                start = Offset(span.left, y),
+                                end = Offset(span.right, y),
                                 strokeWidth = hl.strokeWidthDp * 1.2f,
                                 pathEffect = if (hl.dashed) ChartDrawCache.DASH_HLINE else null,
                             )
@@ -1116,7 +1169,9 @@ fun VelaCandlestickChart(
                         detectVerticalDragGestures { change, dragAmount ->
                             change.consume()
                             val factor = 1f + (dragAmount / 180f)
-                            priceZoomScale = (priceZoomScale * factor).coerceIn(0.22f, 4.5f)
+                            if (factor.isFinite() && factor > 0.05f) {
+                                priceZoomScale = (priceZoomScale * factor).coerceIn(0.22f, 4.5f)
+                            }
                         }
                     }
                     .pointerInput(displaySymbol, timeframe) {
@@ -1272,7 +1327,10 @@ fun VelaCandlestickChart(
                         detectHorizontalDragGestures { change, dragAmount ->
                             change.consume()
                             val factor = 1f - (dragAmount / 240f)
-                            visibleCount = (visibleCount * factor).coerceIn(12f, max(20f, latestTotal.toFloat()))
+                            if (factor.isFinite() && factor > 0.05f) {
+                                visibleCount = (visibleCount * factor).coerceIn(12f, max(20f, latestTotal.toFloat()))
+                                rightOffsetBars = rightOffsetBars.coerceIn(0f, max(0f, latestTotal - visibleCount))
+                            }
                         }
                     }
                     .pointerInput(displaySymbol, timeframe) {
@@ -1387,6 +1445,7 @@ private fun SubPaneStrip(
                 if (visibleCount <= 0 || w <= 0f || h <= 0f) return@Canvas
 
                 fun valToY(v: Double): Float {
+                    if (!v.isFinite()) return h * 0.5f
                     val f = ((hi - v) / span).toFloat().coerceIn(0f, 1f)
                     return f * h
                 }
