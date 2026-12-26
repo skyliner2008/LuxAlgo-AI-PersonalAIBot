@@ -125,6 +125,7 @@ import {
   formatDeltaUsd,
 } from "../apps/terminal/web/src/pineCompareDelta.js";
 import { computeJournalHourBlocks } from "../apps/terminal/web/src/journalHours.js";
+import { canAcceptOrderWithinCap, computeExecCapBar } from "../apps/terminal/web/src/execCapBar.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3891,6 +3892,31 @@ async function main() {
       throw new Error(`Unexpected JournalHourUX: ${JSON.stringify(sum)}`);
     }
     return `best=12-17(+$400,100%WR) worst=06-11(-$200) total=4`;
+  });
+
+  await check("ExecCapUX", "Live Risk-Cap Headroom Bar & Order Pre-Check", async () => {
+    const safe = computeExecCapBar({ openNotionalUsd: 4000, maxPositionNotional: 10000 });
+    const near = computeExecCapBar({ openNotionalUsd: 8000, maxPositionNotional: 10000 });
+    const over = computeExecCapBar({ openNotionalUsd: 12500, maxPositionNotional: 10000 });
+    const unlim = computeExecCapBar({ openNotionalUsd: 12500, unlimitedPositionSize: true, maxPositionNotional: 10000 });
+    const killed = computeExecCapBar({ openNotionalUsd: 1000, maxPositionNotional: 10000, killSwitchOn: true });
+    if (
+      safe.tier !== "safe" ||
+      safe.remainingUsd !== 6000 ||
+      !canAcceptOrderWithinCap(safe, 5000) ||
+      canAcceptOrderWithinCap(safe, 6500) ||
+      near.tier !== "near_cap" ||
+      over.tier !== "over_cap" ||
+      over.overageUsd !== 2500 ||
+      unlim.tier !== "unlimited" ||
+      !canAcceptOrderWithinCap(unlim, 50000) ||
+      canAcceptOrderWithinCap(killed, 100)
+    ) {
+      throw new Error(
+        `Unexpected ExecCapUX: safe=${JSON.stringify(safe)} near=${JSON.stringify(near)} over=${JSON.stringify(over)} unlim=${JSON.stringify(unlim)}`,
+      );
+    }
+    return `safe=40%(rem=$6K) near=80% over=125%(+$2.5K) unlim=ok killBlock=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -31,6 +31,7 @@ import { formatLatencyCompact } from "../agentMetrics";
 import { computeFillLatencyAudit } from "../fillLatencyAudit";
 import { computePositionRiskAudit } from "../positionRiskAudit";
 import { computeOrderMixAudit } from "../orderMixAudit";
+import { computeExecCapBar } from "../execCapBar";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -703,6 +704,12 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
             const posSummary = summarizeFilteredPositions(filteredPositions);
             const posRisk = computePositionRiskAudit(state.execution.positions, state.execution.openOrders);
             const orderMix = computeOrderMixAudit(state.execution.positions, state.execution.openOrders);
+            const execCap = computeExecCapBar({
+              openNotionalUsd: posRisk.totalNotionalUsd,
+              maxPositionNotional: g.maxPositionSize?.notional,
+              unlimitedPositionSize: g.unlimitedPositionSize,
+              killSwitchOn: state.execution.status.killSwitch.on,
+            });
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -828,6 +835,80 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                     )}
                   </div>
                 )}
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-[10px] tabular-nums ${
+                    execCap.tier === "over_cap"
+                      ? "border-rose-500/40 bg-rose-500/5"
+                      : execCap.tier === "near_cap"
+                        ? "border-amber-500/35 bg-amber-500/5"
+                        : "border-slate-800/80 bg-[#0b1019]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                        {t("exec.cap.title")}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          execCap.tier === "over_cap"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : execCap.tier === "near_cap"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : execCap.tier === "safe"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {execCap.tier === "over_cap"
+                          ? t("exec.cap.over")
+                          : execCap.tier === "near_cap"
+                            ? t("exec.cap.near")
+                            : execCap.tier === "safe"
+                              ? t("exec.cap.safe")
+                              : t("exec.cap.unlimited")}
+                      </span>
+                    </div>
+                    {execCap.capped && execCap.capUsd !== null && execCap.utilizationPct !== null ? (
+                      <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                        <span className="text-slate-300">
+                          ${Math.round(execCap.openNotionalUsd).toLocaleString()} / ${Math.round(execCap.capUsd).toLocaleString()}{" "}
+                          <strong className="text-slate-100">({execCap.utilizationPct.toFixed(0)}%)</strong>
+                        </span>
+                        {execCap.overageUsd > 0 ? (
+                          <span className="font-bold text-rose-300">
+                            {t("exec.cap.overage")}: +${Math.round(execCap.overageUsd).toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            {t("exec.cap.remaining")}:{" "}
+                            <strong className="text-emerald-300">
+                              ${Math.round(execCap.remainingUsd ?? 0).toLocaleString()}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[10px] text-slate-400">
+                        ${Math.round(execCap.openNotionalUsd).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  {execCap.capped && (
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          execCap.tier === "over_cap"
+                            ? "bg-rose-400"
+                            : execCap.tier === "near_cap"
+                              ? "bg-amber-400"
+                              : "bg-emerald-400"
+                        }`}
+                        style={{ width: `${execCap.barPct.toFixed(1)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
                 {state.execution.positions.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 text-[10.5px]">
                     <div className="flex flex-wrap items-center gap-1.5">
