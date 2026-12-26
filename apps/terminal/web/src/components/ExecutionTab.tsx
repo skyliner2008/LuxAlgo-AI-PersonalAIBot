@@ -37,6 +37,7 @@ import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
 import { computeOpenOrderGaps, formatRestingAge } from "../execOpenOrderGap";
 import { computeLongShortExposure } from "../execLongShortExposure";
 import { analyzeExecPnlDrivers } from "../execPnlDriver";
+import { auditExecVenueCosts } from "../execVenueCostAudit";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -757,6 +758,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
             );
             const dirExposure = computeLongShortExposure(state.execution.positions);
             const pnlDrivers = analyzeExecPnlDrivers(state.execution.positions);
+            const venueCosts = auditExecVenueCosts(state.execution.recentOrders);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1208,6 +1210,63 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                           ? t("exec.drv.concentrated")
                           : t("exec.drv.balanced")}
                       </span>
+                    </div>
+                  </div>
+                )}
+                {venueCosts.totalFills > 0 && (
+                  <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10.5px] tabular-nums">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                        {t("exec.vcost.title")} ({venueCosts.totalPairs})
+                      </span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          venueCosts.tier === "high_cost"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : venueCosts.tier === "moderate"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-emerald-500/15 text-emerald-300"
+                        }`}
+                      >
+                        {venueCosts.tier === "high_cost"
+                          ? t("exec.vcost.highCost")
+                          : venueCosts.tier === "moderate"
+                            ? t("exec.vcost.moderate")
+                            : t("exec.vcost.efficient")}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {venueCosts.rows.map((row) => (
+                        <div
+                          key={`${row.symbol}:${row.venue}`}
+                          className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400"
+                        >
+                          <span>
+                            <strong className="text-slate-200">{row.symbol}</strong>{" "}
+                            <span className="text-slate-500">{row.venue}</span>{" "}
+                            <span className="text-slate-600">({row.fills} {t("exec.vcost.fills")})</span>
+                          </span>
+                          <span className="whitespace-nowrap">
+                            {t("exec.vcost.slip")}{" "}
+                            <strong
+                              className={
+                                (row.avgSlippageBps ?? 0) > 15
+                                  ? "text-rose-300"
+                                  : (row.avgSlippageBps ?? 0) > 5
+                                    ? "text-amber-300"
+                                    : "text-emerald-300"
+                              }
+                            >
+                              {formatSlippageBps(row.avgSlippageBps)}
+                            </strong>
+                            {row.avgFeeBps !== null && (
+                              <span className="ml-2 text-slate-500">
+                                {t("exec.vcost.fee")} {row.avgFeeBps.toFixed(1)} bp
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

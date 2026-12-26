@@ -195,6 +195,7 @@ import { computeConversionFunnel } from "../apps/terminal/web/src/agentConversio
 import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing.js";
 import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
 import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
+import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5674,6 +5675,35 @@ async function main() {
       );
     }
     return `hi=80%(4/5) dis=0%(R/A=1,risk=1,exec=1) mix=50% empty=ok`;
+  });
+
+  await check("VenueCostUX", "Execution Tab Symbol-Pair Fill-Slippage & Venue Cost Leaderboard", async () => {
+    const res = auditExecVenueCosts([
+      // BTC/alpaca buy filled 20 bps worse + 4 bps fee = 24 bps (high_cost, rank #1)
+      { symbol: "BTCUSDT", venue: "alpaca", side: "buy", type: "limit", status: "filled", limitPrice: 50_000, filledQuantity: 0.2, filledAvgPrice: 50_100, feeUsd: 4.008 },
+      // ETH/binance sell filled 2 bps better (price improvement) + 0 fee = -2 bps (efficient, best)
+      { symbol: "ETHUSDT", venue: "binance", side: "sell", type: "limit", status: "filled", limitPrice: 3_000, filledQuantity: 1.0, filledAvgPrice: 3_000.6 },
+      // Ignored non-filled order
+      { symbol: "SOLUSDT", venue: "sim", side: "buy", type: "limit", status: "canceled", limitPrice: 150, filledQuantity: 0 },
+    ]);
+    const empty = auditExecVenueCosts([]);
+    if (
+      res.totalFills !== 2 ||
+      res.totalPairs !== 2 ||
+      res.tier !== "high_cost" ||
+      res.worstRow?.symbol !== "BTCUSDT" ||
+      res.bestRow?.symbol !== "ETHUSDT" ||
+      res.worstRow.avgSlippageBps === null ||
+      Math.abs(res.worstRow.avgSlippageBps - 20.0) > 1e-4 ||
+      res.worstRow.avgFeeBps === null ||
+      Math.abs(res.worstRow.avgFeeBps - 4.0) > 1e-4 ||
+      res.bestRow.avgSlippageBps === null ||
+      Math.abs(res.bestRow.avgSlippageBps - (-2.0)) > 1e-4 ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(`Unexpected VenueCostUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `pairs=2 worst=BTC/alpaca(+20bp+4bp=high) best=ETH/binance(-2bp) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
