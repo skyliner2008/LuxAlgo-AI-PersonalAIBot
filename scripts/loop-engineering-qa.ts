@@ -197,6 +197,7 @@ import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfSt
 import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
+import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5743,6 +5744,34 @@ async function main() {
       );
     }
     return `strongBull=+100(4/4) singleGuard=lean_bull strongBear=-75 empty=ok`;
+  });
+
+  await check("PineCalmarUX", "Terminal PineTS Backtest Calmar & Recovery Factor Pill", async () => {
+    const strong = computePineCalmar({ netProfit: 3000, returnPct: 12, maxDrawdown: 1000, maxDrawdownPct: 4, closedTrades: 15 });
+    const moderate = computePineCalmar({ netProfit: 1500, returnPct: 6, maxDrawdown: 1200, maxDrawdownPct: 5, closedTrades: 10 });
+    const weak = computePineCalmar({ netProfit: 200, returnPct: 2, maxDrawdown: 1000, maxDrawdownPct: 5, closedTrades: 8 });
+    const neg = computePineCalmar({ netProfit: -500, returnPct: -5, maxDrawdown: 1000, maxDrawdownPct: 10, closedTrades: 6 });
+    const infZeroDd = computePineCalmar({ netProfit: 800, returnPct: 8, maxDrawdown: 0, maxDrawdownPct: 0, closedTrades: 4 });
+    const empty = computePineCalmar(null);
+    if (
+      strong.tier !== "strong" ||
+      strong.calmarRatio === null ||
+      Math.abs(strong.calmarRatio - 3.0) > 1e-6 ||
+      strong.recoveryFactor === null ||
+      Math.abs(strong.recoveryFactor - 3.0) > 1e-6 ||
+      moderate.tier !== "moderate" ||
+      weak.tier !== "weak" ||
+      neg.tier !== "negative" ||
+      infZeroDd.tier !== "strong" ||
+      infZeroDd.calmarIsInfinite !== true ||
+      formatCalmarValue(infZeroDd.calmarRatio, infZeroDd.calmarIsInfinite) !== "∞" ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(
+        `Unexpected PineCalmarUX: s=${JSON.stringify(strong)} m=${JSON.stringify(moderate)} w=${JSON.stringify(weak)} n=${JSON.stringify(neg)} inf=${JSON.stringify(infZeroDd)} e=${JSON.stringify(empty)}`,
+      );
+    }
+    return `strong=3.00x mod=1.20x weak=0.40x neg=-0.50x zeroDd=∞ empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

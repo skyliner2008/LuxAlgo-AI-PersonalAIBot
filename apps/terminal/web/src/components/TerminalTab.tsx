@@ -68,6 +68,7 @@ import {
   formatDeltaUsd,
 } from "../pineCompareDelta";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
+import { computePineCalmar, formatCalmarValue } from "../pineCalmarPill";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
@@ -695,6 +696,7 @@ export function TerminalTab({
     [state.pine.lastResult],
   );
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
+  const pineCalmar = useMemo(() => computePineCalmar(pineTearsheet), [pineTearsheet]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
     [pineTearsheet],
@@ -2665,6 +2667,53 @@ export function TerminalTab({
                       <span className="text-rose-300">
                         {pineTearsheet.avgLoss !== null ? `-$${Math.abs(pineTearsheet.avgLoss).toFixed(2)}` : "—"}
                       </span>
+                    </span>
+                  </div>
+                )}
+                {pineCalmar.tier !== "no_data" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] tabular-nums">
+                    <span className="flex flex-wrap items-center gap-x-2 text-slate-400">
+                      <span>
+                        {t("term.calmar.title")}{" "}
+                        <strong
+                          className={
+                            pineCalmar.tier === "strong"
+                              ? "text-emerald-300"
+                              : pineCalmar.tier === "moderate"
+                                ? "text-cyan-300"
+                                : pineCalmar.tier === "negative"
+                                  ? "text-rose-300"
+                                  : "text-amber-300"
+                          }
+                        >
+                          {formatCalmarValue(pineCalmar.calmarRatio, pineCalmar.calmarIsInfinite)}
+                        </strong>
+                      </span>
+                      <span>
+                        {t("term.calmar.recovery")}{" "}
+                        <strong className="text-slate-200">
+                          {formatCalmarValue(pineCalmar.recoveryFactor, pineCalmar.recoveryIsInfinite)}
+                        </strong>
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        pineCalmar.tier === "strong"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : pineCalmar.tier === "moderate"
+                            ? "bg-cyan-500/15 text-cyan-300"
+                            : pineCalmar.tier === "negative"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-amber-500/20 text-amber-200"
+                      }`}
+                    >
+                      {pineCalmar.tier === "strong"
+                        ? t("term.calmar.strong")
+                        : pineCalmar.tier === "moderate"
+                          ? t("term.calmar.moderate")
+                          : pineCalmar.tier === "negative"
+                            ? t("term.calmar.negative")
+                            : t("term.calmar.weak")}
                     </span>
                   </div>
                 )}
