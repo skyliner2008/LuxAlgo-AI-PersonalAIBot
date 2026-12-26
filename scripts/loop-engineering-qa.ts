@@ -201,6 +201,7 @@ import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadt
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
 import { computeRiskOptimalFrontier } from "../apps/terminal/web/src/riskOptimalFrontier.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
+import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journalSizingDiscipline.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
@@ -6130,6 +6131,42 @@ async function main() {
       throw new Error(`Unexpected JrnDowUX: conc=${JSON.stringify(conc)} empty=${JSON.stringify(empty)}`);
     }
     return `conc=tue(67%,$400/t) worst=fri(-$150/t) mid=$400 edge=$50 wknd=-$50 empty=ok`;
+  });
+
+  await check("JrnSizingUX", "Journal Position-Sizing Discipline & Tilt Audit Strip", async () => {
+    const tilted = computeJournalSizingDiscipline([
+      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
+      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 40 },
+      { status: "loss", quantity: 1, avgEntry: 1000, netPnl: -20 },
+      { status: "loss", quantity: 3, avgEntry: 1000, netPnl: -250 }, // 3x median -> tilted
+      { status: "open", quantity: 10, avgEntry: 1000, netPnl: -999 }, // ignored
+    ]);
+    const disc = computeJournalSizingDiscipline([
+      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
+      { status: "win", quantity: 1.05, avgEntry: 1000, netPnl: 40 },
+      { status: "loss", quantity: 0.95, avgEntry: 1000, netPnl: -20 },
+    ]);
+    const shortSample = computeJournalSizingDiscipline([
+      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
+    ]);
+    const empty = computeJournalSizingDiscipline([]);
+    if (
+      tilted.tier !== "tilted" ||
+      tilted.totalClosed !== 4 ||
+      tilted.medianNotional !== 1000 ||
+      tilted.oversized.count !== 1 ||
+      tilted.oversized.netPnl !== -250 ||
+      tilted.disciplined.count !== 3 ||
+      tilted.disciplined.netPnl !== 70 ||
+      disc.tier !== "disciplined" ||
+      shortSample.tier !== "insufficient" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected JrnSizingUX: tilted=${JSON.stringify(tilted)} disc=${JSON.stringify(disc)} short=${JSON.stringify(shortSample)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `tilted=1/4(-$250,cv=${(tilted.cv * 100).toFixed(0)}%) disc=ok short=ok empty=ok`;
   });
 
   await check("TrigYieldUX", "Agents Studio Trigger-Source Yield & Manual-vs-Auto Ratio Strip", async () => {

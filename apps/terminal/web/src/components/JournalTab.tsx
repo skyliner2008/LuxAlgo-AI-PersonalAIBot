@@ -30,6 +30,7 @@ import { evaluateJournalFeeDrag } from "../journalFeeDrag";
 import { evaluateJournalPfStability } from "../journalPfStability";
 import { computeJournalHoldEfficiency } from "../journalHoldEfficiency";
 import { computeJournalWeekdaySkew } from "../journalWeekdaySkew";
+import { computeJournalSizingDiscipline } from "../journalSizingDiscipline";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -141,6 +142,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const ddDuration = useMemo(() => computeJournalDrawdownDuration(j.equityCurve), [j.equityCurve]);
   const sideSplit = useMemo(() => computeJournalSideSplit(j.trades, 2), [j.trades]);
   const outlierAudit = useMemo(() => auditJournalOutliers(j.trades), [j.trades]);
+  const sizingAudit = useMemo(() => computeJournalSizingDiscipline(j.trades), [j.trades]);
   const feeDrag = useMemo(
     () =>
       evaluateJournalFeeDrag({
@@ -692,6 +694,64 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   : outlierAudit.tier === "outlier_dependent"
                     ? t("jrn.out.outlierDep")
                     : t("jrn.out.balanced")}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Position-Sizing Discipline & Oversized-Trade Tilt Audit */}
+        {sizingAudit.tier !== "empty" && sizingAudit.tier !== "insufficient" && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  {t("jrn.size.title")}
+                </span>
+                <span>
+                  {t("jrn.size.median")}:{" "}
+                  <strong className="text-slate-200">
+                    ${Math.round(sizingAudit.medianNotional).toLocaleString()}
+                  </strong>{" "}
+                  <span className="text-slate-500">
+                    ({t("jrn.size.cv")} {(sizingAudit.cv * 100).toFixed(0)}%)
+                  </span>
+                </span>
+                <span>
+                  {t("jrn.size.oversized")}:{" "}
+                  <strong className={sizingAudit.oversized.netPnl < 0 ? "text-rose-300" : sizingAudit.oversized.count > 0 ? "text-amber-200" : "text-slate-300"}>
+                    {sizingAudit.oversized.count}/{sizingAudit.totalClosed}
+                  </strong>
+                  {sizingAudit.oversized.count > 0 && (
+                    <span className="ml-1 text-slate-500">
+                      ({sizingAudit.oversized.winRatePct.toFixed(0)}% ·{" "}
+                      {formatSignedUsdCompact(sizingAudit.oversized.netPnl)})
+                    </span>
+                  )}
+                </span>
+                {sizingAudit.disciplined.count > 0 && (
+                  <span>
+                    {t("jrn.size.base")}:{" "}
+                    <strong className={sizingAudit.disciplined.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                      {sizingAudit.disciplined.winRatePct.toFixed(0)}% ·{" "}
+                      {formatSignedUsdCompact(sizingAudit.disciplined.netPnl)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  sizingAudit.tier === "tilted"
+                    ? "bg-rose-500/20 text-rose-300"
+                    : sizingAudit.tier === "erratic"
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {sizingAudit.tier === "tilted"
+                  ? t("jrn.size.tilted")
+                  : sizingAudit.tier === "erratic"
+                    ? t("jrn.size.erratic")
+                    : t("jrn.size.disciplined")}
               </span>
             </div>
           </div>

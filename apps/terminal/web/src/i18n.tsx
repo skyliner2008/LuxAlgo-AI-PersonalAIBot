@@ -1138,6 +1138,14 @@ export const TRANSLATIONS = {
     "jrn.dow.weekend": "Sat-Sun",
     "jrn.dow.conc": "CONC",
     "jrn.dow.broad": "BROAD",
+    "jrn.size.title": "Sizing Discipline & Tilt Audit",
+    "jrn.size.median": "Median",
+    "jrn.size.cv": "CV",
+    "jrn.size.oversized": "Oversized ≥1.5x",
+    "jrn.size.base": "Base",
+    "jrn.size.tilted": "TILTED",
+    "jrn.size.erratic": "ERRATIC",
+    "jrn.size.disciplined": "DISCIPLINED",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2686,6 +2694,14 @@ export const TRANSLATIONS = {
     "jrn.dow.weekend": "ส.-อา.",
     "jrn.dow.conc": "กระจุกตัว",
     "jrn.dow.broad": "กระจายดี",
+    "jrn.size.title": "วินัยขนาดไม้ & ตรวจจับ Tilt",
+    "jrn.size.median": "ค่ากลาง",
+    "jrn.size.cv": "CV",
+    "jrn.size.oversized": "ไม้ใหญ่ ≥1.5x",
+    "jrn.size.base": "ปกติ",
+    "jrn.size.tilted": "เสี่ยง TILT",
+    "jrn.size.erratic": "ขนาดแกว่ง",
+    "jrn.size.disciplined": "มีวินัย",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
