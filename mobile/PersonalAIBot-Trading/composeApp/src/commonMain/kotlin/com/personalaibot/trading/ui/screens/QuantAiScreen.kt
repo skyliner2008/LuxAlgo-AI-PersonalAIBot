@@ -1596,6 +1596,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-reason-stats") {
+            AutoBotReasonStatsCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4201,6 +4208,74 @@ private fun AutoBotRecoveryCard(
                 valueColor = VelaColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotReasonStatsCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val stats = remember(trades) { AutoBotReasonStatsHelper.summarize(trades) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotReasonStatsHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotReasonStatsHelper.leaderPillText(stats.topSymbol, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.AccentCyan,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            stats.rows.forEach { row ->
+                val color = when {
+                    row.count == 0 -> VelaColors.TextMuted
+                    row.netPnlUsd > 1e-9 -> VelaColors.BullBright
+                    row.netPnlUsd < -1e-9 -> VelaColors.BearBright
+                    else -> VelaColors.TextSecondary
+                }
+                AutoBotExtremeMiniBox(
+                    label = AutoBotReasonStatsHelper.bucketLabel(row.bucket, lang),
+                    value = if (row.count > 0) "${row.winRatePct.toInt()}%" else "—",
+                    sub = if (row.count > 0) "${row.count}t ${AutoBotSessionHelper.formatSignedUsd(row.netPnlUsd)}" else "0t",
+                    valueColor = color,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
