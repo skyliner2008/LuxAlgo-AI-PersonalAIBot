@@ -1677,6 +1677,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-rr-realization") {
+            AutoBotRrRealizationCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4845,6 +4852,95 @@ private fun AutoBotSizingDriftCard(
                     "—"
                 },
                 valueColor = if (summary.isLatestSpike) VelaColors.WarnAmber else VelaColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotRrRealizationCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotRrRealizationHelper.analyze(trades) }
+    val tierColor = when (summary.tier) {
+        RrRealizationTier.OUTPERFORM -> VelaColors.BullBright
+        RrRealizationTier.ON_TARGET -> VelaColors.AccentCyan
+        RrRealizationTier.EARLY_EXIT -> VelaColors.WarnAmber
+        RrRealizationTier.INSUFFICIENT -> VelaColors.TextMuted
+    }
+    val borderCol = when (summary.tier) {
+        RrRealizationTier.EARLY_EXIT -> VelaColors.WarnAmber.copy(alpha = 0.45f)
+        RrRealizationTier.OUTPERFORM -> VelaColors.BullBright.copy(alpha = 0.45f)
+        else -> VelaColors.BorderSubtle
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotRrRealizationHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tierColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotRrRealizationHelper.tierBadge(summary.tier, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tierColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotRrRealizationHelper.realizedLabel(lang),
+                value = AutoBotPayoffHelper.formatPayoff(summary.realizedR),
+                sub = "vs ${OrderSpreadCostHelper.formatFixed(summary.plannedR, 1)}R",
+                valueColor = tierColor,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotRrRealizationHelper.captureLabel(lang),
+                value = if (summary.captureRatio != null) {
+                    "${OrderSpreadCostHelper.formatFixed(summary.captureRatio * 100.0, 0)}%"
+                } else {
+                    "—"
+                },
+                sub = AutoBotRrRealizationHelper.formatSignedGapR(summary.gapR),
+                valueColor = VelaColors.AccentCyan,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotRrRealizationHelper.exitsLabel(lang),
+                value = "${summary.tpHitCount} / ${summary.manualExitCount}",
+                sub = "${summary.totalTrades}t",
+                valueColor = VelaColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
         }
