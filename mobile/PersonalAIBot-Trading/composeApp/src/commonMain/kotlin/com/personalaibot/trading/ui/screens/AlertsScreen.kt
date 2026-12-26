@@ -185,6 +185,20 @@ fun AlertsScreen(
             AlertAuditHelper.resolveMatchedPrice(sym, state)
         }
     }
+    val staleAge = remember(
+        state.alerts,
+        state.activeSymbol,
+        state.activeDisplaySymbol,
+        state.activePrice,
+        state.watchlist,
+        nowMs,
+    ) {
+        AlertStaleAgeHelper.summarize(
+            alerts = state.alerts,
+            nowMs = nowMs,
+            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -726,6 +740,39 @@ fun AlertsScreen(
                                                 maxLines = 1,
                                             )
                                         }
+                                    }
+                                }
+                            }
+                            if (staleAge.hasCleanupHints) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertStaleAgeHelper.bannerText(staleAge, state.lang),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.WarnAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(VelaColors.WarnAmber.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = AlertStaleAgeHelper.cleanupBadgeLabel(state.lang),
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.WarnAmber,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
