@@ -624,7 +624,10 @@ fun ChartScreen(
         val historyDepth = remember(state.bars) {
             ChartHistoryDepthHelper.evaluate(state.bars)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null || historyDepth != null) {
+        val emaStretch = remember(state.bars, state.activePrice) {
+            ChartEmaStretchHelper.evaluate(state.bars, state.activePrice)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null || historyDepth != null || emaStretch != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -899,6 +902,30 @@ fun ChartScreen(
                             fontWeight = if (depthEmphasized) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             color = depthColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (emaStretch != null) {
+                    val stretchColor = when (emaStretch.state) {
+                        ChartEmaStretchState.EXTENDED_HIGH -> VelaColors.WarnAmber
+                        ChartEmaStretchState.EXTENDED_LOW -> VelaColors.AccentCyan
+                        ChartEmaStretchState.BALANCED -> VelaColors.TextSecondary
+                    }
+                    val stretchEmphasized = emaStretch.state != ChartEmaStretchState.BALANCED
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(stretchColor.copy(alpha = if (stretchEmphasized) 0.14f else 0.08f))
+                            .border(0.6.dp, stretchColor.copy(alpha = if (stretchEmphasized) 0.45f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartEmaStretchHelper.pillText(emaStretch, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (stretchEmphasized) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = stretchColor,
                             maxLines = 1,
                         )
                     }
