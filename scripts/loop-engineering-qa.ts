@@ -130,6 +130,7 @@ import { computeAgentProviderAudit, formatRunLatencyCompact } from "../apps/term
 import { formatClusterUsdCompact, summarizeInsiderClusters } from "../apps/terminal/web/src/insiderCluster.js";
 import { evaluateRiskBreachGauge } from "../apps/terminal/web/src/riskBreachGauge.js";
 import { computeChartExposureBanner } from "../apps/terminal/web/src/chartExposureBanner.js";
+import { auditExecutionBrackets } from "../apps/terminal/web/src/execBracketAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4089,6 +4090,51 @@ async function main() {
       throw new Error(`Unexpected ChartExpUX: fx=${JSON.stringify(fx)} hedged=${JSON.stringify(hedged)}`);
     }
     return `eur=2pos(avg=1.09000,be=${fx.formattedBreakEven},pnl=+$30) hedged=ok empty=null`;
+  });
+
+  await check("BracketAuditUX", "Orphaned & Partial OCO Bracket Leg Audit", async () => {
+    const mkPos = (symbol: string, quantity: number) => ({
+      symbol,
+      quantity,
+      marketValue: Math.abs(quantity) * 100,
+      averageEntryPrice: 100,
+      currentPrice: 100,
+      unrealizedPnl: 0,
+      unrealizedPnlPct: 0,
+    });
+    const mkOrd = (id: string, symbol: string, type: string, clientOrderId: string, status = "open") => ({
+      id,
+      symbol,
+      side: "sell" as const,
+      type: type as "limit" | "stop" | "market",
+      quantity: 1,
+      status,
+      clientOrderId,
+      createdAt: "2026-12-26T10:00:00.000Z",
+    });
+    const res = auditExecutionBrackets(
+      [mkPos("FX:EURUSD", 1000), mkPos("BTCUSDT", 0.1), mkPos("NVDA", 10), mkPos("DUST", 0)],
+      [
+        mkOrd("1", "EURUSD", "limit", "oco-1:tp"),
+        mkOrd("2", "EURUSD", "stop", "oco-1:sl"),
+        mkOrd("3", "BTCUSDT", "limit", "oco-2:tp"), // tp_only
+        mkOrd("4", "SOLUSDT", "stop", "oco-3:sl"), // orphaned!
+        mkOrd("5", "AAPL", "limit", "entry-limit-1"), // standalone entry -> NOT orphaned
+        mkOrd("6", "XRPUSDT", "limit", "oco-4:tp", "canceled"), // non-working -> ignored
+      ],
+    );
+    if (
+      res.orphanedCount !== 1 ||
+      res.orphanedOrders[0]?.id !== "4" ||
+      res.completeCount !== 1 ||
+      res.tpOnlyCount !== 1 ||
+      res.slOnlyCount !== 0 ||
+      res.unbracketedCount !== 1 ||
+      !res.hasIssues
+    ) {
+      throw new Error(`Unexpected BracketAuditUX: ${JSON.stringify(res)}`);
+    }
+    return `orphans=1(SOLUSDT) complete=1 tpOnly=1 unbracketed=1 standaloneExcluded=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

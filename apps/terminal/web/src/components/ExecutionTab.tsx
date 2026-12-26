@@ -32,6 +32,7 @@ import { computeFillLatencyAudit } from "../fillLatencyAudit";
 import { computePositionRiskAudit } from "../positionRiskAudit";
 import { computeOrderMixAudit } from "../orderMixAudit";
 import { computeExecCapBar } from "../execCapBar";
+import { auditExecutionBrackets } from "../execBracketAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -121,6 +122,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const [editPriceText, setEditPriceText] = useState("");
   const [editQtyText, setEditQtyText] = useState("");
   const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
+  const [orphanBusy, setOrphanBusy] = useState(false);
   const [orderSymFilter, setOrderSymFilter] = useState<string | null>(null);
   const [confirmBulkCancelSym, setConfirmBulkCancelSym] = useState<string | null>(null);
   const [bulkCanceling, setBulkCanceling] = useState(false);
@@ -175,6 +177,30 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
       setOrderBusyId(null);
+    }
+  };
+
+  const handleCancelOrphanedLegs = async (orphans: readonly OrderView[]) => {
+    if (orphans.length === 0 || orphanBusy) return;
+    setOrphanBusy(true);
+    let canceled = 0;
+    try {
+      for (const ord of orphans) {
+        try {
+          await api.cancelOrder(ord.id);
+          canceled += 1;
+        } catch {
+          // continue canceling remaining orphan legs
+        }
+      }
+      if (canceled > 0) {
+        onToast("warn", `${t("exec.brk.canceledOrphans")} (${canceled}/${orphans.length})`);
+      } else {
+        onToast("err", t("exec.brk.cancelErr"));
+      }
+      await onRefresh();
+    } finally {
+      setOrphanBusy(false);
     }
   };
 
@@ -710,6 +736,10 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               unlimitedPositionSize: g.unlimitedPositionSize,
               killSwitchOn: state.execution.status.killSwitch.on,
             });
+            const bracketAudit = auditExecutionBrackets(
+              state.execution.positions,
+              state.execution.openOrders,
+            );
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -909,6 +939,61 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                     </div>
                   )}
                 </div>
+                {(bracketAudit.hasIssues || bracketAudit.positionAudits.length > 0) && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[10px] tabular-nums ${
+                      bracketAudit.orphanedCount > 0
+                        ? "border-rose-500/45 bg-rose-500/5 text-rose-200"
+                        : bracketAudit.hasIssues
+                          ? "border-amber-500/40 bg-amber-500/5 text-amber-100"
+                          : "border-emerald-500/25 bg-[#090c13] text-emerald-300"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                        {t("exec.brk.title")}
+                      </span>
+                      {!bracketAudit.hasIssues ? (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                          {t("exec.brk.allComplete")} ({bracketAudit.completeCount})
+                        </span>
+                      ) : (
+                        <>
+                          {bracketAudit.orphanedCount > 0 && (
+                            <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                              {t("exec.brk.orphaned")} {bracketAudit.orphanedCount}
+                            </span>
+                          )}
+                          {bracketAudit.tpOnlyCount > 0 && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                              {t("exec.brk.tpOnly")} {bracketAudit.tpOnlyCount}
+                            </span>
+                          )}
+                          {bracketAudit.slOnlyCount > 0 && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                              {t("exec.brk.slOnly")} {bracketAudit.slOnlyCount}
+                            </span>
+                          )}
+                          {bracketAudit.unbracketedCount > 0 && (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+                              {t("exec.brk.none")} {bracketAudit.unbracketedCount}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {bracketAudit.orphanedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={orphanBusy}
+                        onClick={() => void handleCancelOrphanedLegs(bracketAudit.orphanedOrders)}
+                        className="shrink-0 whitespace-nowrap rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[9.5px] font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                      >
+                        {orphanBusy ? "…" : `${t("exec.brk.cancelOrphans")} (${bracketAudit.orphanedCount})`}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {state.execution.positions.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 text-[10.5px]">
                     <div className="flex flex-wrap items-center gap-1.5">
