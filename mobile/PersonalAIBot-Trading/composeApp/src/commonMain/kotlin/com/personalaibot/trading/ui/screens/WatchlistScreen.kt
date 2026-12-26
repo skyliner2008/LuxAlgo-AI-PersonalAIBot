@@ -307,6 +307,9 @@ fun WatchlistScreen(
     val wideSpreadCount = remember(filteredItems) {
         WatchlistSpreadAuditHelper.countWideSpreads(filteredItems)
     }
+    val highFrictionCount = remember(filteredItems) {
+        WatchlistCostRatioHelper.countHighFriction(filteredItems)
+    }
 
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
@@ -575,6 +578,15 @@ fun WatchlistScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                     color = VelaColors.BearBright,
+                                )
+                            }
+                            if (highFrictionCount > 0) {
+                                Text(
+                                    text = WatchlistCostRatioHelper.highFrictionCountLabel(highFrictionCount, state.lang),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.WarnAmber,
                                 )
                             }
                             Box(
@@ -1463,6 +1475,9 @@ private fun WatchlistAssetRow(
                 ) {
                     if (spreadText != null) {
                         val isWide = WatchlistSpreadAuditHelper.isWideSpread(item)
+                        val costRatio = remember(item.bid, item.ask, item.changePct) {
+                            WatchlistCostRatioHelper.evaluate(item)
+                        }
                         if (isWide) {
                             Box(
                                 modifier = Modifier
@@ -1476,6 +1491,24 @@ private fun WatchlistAssetRow(
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                     color = VelaColors.BearBright,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (costRatio != null && costRatio.tier != WatchlistCostRatioTier.EFFICIENT) {
+                            val fricColor = if (costRatio.tier == WatchlistCostRatioTier.HIGH_FRICTION) VelaColors.BearBright else VelaColors.WarnAmber
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(fricColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = WatchlistCostRatioHelper.badgeText(costRatio, lang),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = fricColor,
                                     maxLines = 1,
                                 )
                             }
