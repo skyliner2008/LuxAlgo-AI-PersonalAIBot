@@ -169,6 +169,10 @@ import {
   formatRestingAge,
 } from "../apps/terminal/web/src/execOpenOrderGap.js";
 import {
+  computeWhalePcRatio,
+  formatPcRatio,
+} from "../apps/terminal/web/src/whalePcRatio.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4952,6 +4956,35 @@ async function main() {
       throw new Error(`Unexpected OrderGapUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `total=3 near=1(BTCUSDT -0.40%) crossed=1(ETHUSDT) oldest=3.0h noMark=1`;
+  });
+
+  await check("WhalePcrUX", "Cross-Market Whale Put/Call Ratio & Extreme Skew Gauge", async () => {
+    const putHeavy = computeWhalePcRatio([
+      { underlying: "SPY", events: 5, callBuyPremium: 100, callSellPremium: 0, putBuyPremium: 200, putSellPremium: 0 },
+      { underlying: "QQQ", events: 3, callBuyPremium: 100, callSellPremium: 0, putBuyPremium: 150, putSellPremium: 0 },
+    ]); // call=200 put=350 -> pcr=1.75 (extreme_put), mostExtreme=SPY (2.00)
+    const callHeavy = computeWhalePcRatio([
+      { underlying: "NVDA", events: 4, callBuyPremium: 400, callSellPremium: 0, putBuyPremium: 100, putSellPremium: 0 },
+    ]); // pcr=0.25 (extreme_call)
+    const inf = computeWhalePcRatio([
+      { underlying: "IWM", events: 1, callBuyPremium: 0, callSellPremium: 0, putBuyPremium: 50, putSellPremium: 0 },
+    ]);
+    const empty = computeWhalePcRatio([]);
+    if (
+      putHeavy.regime !== "extreme_put" ||
+      formatPcRatio(putHeavy.putCallRatio, putHeavy.ratioInfinite) !== "1.75" ||
+      putHeavy.mostExtreme?.underlying !== "SPY" ||
+      callHeavy.regime !== "extreme_call" ||
+      formatPcRatio(callHeavy.putCallRatio) !== "0.25" ||
+      !inf.ratioInfinite ||
+      formatPcRatio(inf.putCallRatio, inf.ratioInfinite) !== "∞" ||
+      empty.regime !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected WhalePcrUX: put=${JSON.stringify(putHeavy)} call=${JSON.stringify(callHeavy)} inf=${JSON.stringify(inf)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `put=1.75(extreme_put,max=SPY) call=0.25(extreme_call) inf=∞ empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

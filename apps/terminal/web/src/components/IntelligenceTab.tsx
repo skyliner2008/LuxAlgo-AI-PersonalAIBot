@@ -45,6 +45,7 @@ import {
   type NetFlowSortMode,
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
+import { computeWhalePcRatio, formatPcRatio } from "../whalePcRatio";
 import {
   clusterWhaleExpiries,
   formatPremiumCompact,
@@ -294,6 +295,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const whaleNetFlowRows = data?.whale.netFlow ?? [];
   const sortedNetFlow = useMemo(() => sortWhaleNetFlow(whaleNetFlowRows, netFlowSort), [whaleNetFlowRows, netFlowSort]);
   const netFlowTotals = useMemo(() => summarizeWhaleNetFlow(whaleNetFlowRows), [whaleNetFlowRows]);
+  const whalePcr = useMemo(() => computeWhalePcRatio(whaleNetFlowRows), [whaleNetFlowRows]);
   const whaleExpiryCluster = useMemo(
     () => clusterWhaleExpiries(data?.whale.topEvents ?? []),
     [data?.whale.topEvents],
@@ -1278,7 +1280,73 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                   {t("intel.netFlow.empty")}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                  {whalePcr.grossTotal > 0 && (
+                    <div className="mb-3 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                            {t("intel.pcr.title")}
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              whalePcr.regime === "extreme_put" || whalePcr.regime === "put_heavy"
+                                ? "text-rose-300"
+                                : whalePcr.regime === "extreme_call" || whalePcr.regime === "call_heavy"
+                                  ? "text-emerald-300"
+                                  : "text-cyan-300"
+                            }`}
+                          >
+                            {formatPcRatio(whalePcr.putCallRatio, whalePcr.ratioInfinite)}
+                          </span>
+                          <span className="text-slate-400">
+                            C {whalePcr.callSharePct.toFixed(0)}% / P {whalePcr.putSharePct.toFixed(0)}%
+                          </span>
+                          {whalePcr.mostExtreme && (
+                            <span className="text-slate-500">
+                              {t("intel.pcr.topSkew")}:{" "}
+                              <strong className="text-slate-200">{whalePcr.mostExtreme.underlying}</strong>{" "}
+                              ({formatPcRatio(whalePcr.mostExtreme.pcr, whalePcr.mostExtreme.ratioInfinite)})
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                            whalePcr.regime === "extreme_put"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : whalePcr.regime === "put_heavy"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : whalePcr.regime === "extreme_call"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : whalePcr.regime === "call_heavy"
+                                    ? "bg-cyan-500/15 text-cyan-300"
+                                    : "bg-slate-800 text-slate-300"
+                          }`}
+                        >
+                          {whalePcr.regime === "extreme_put"
+                            ? t("intel.pcr.extremePut")
+                            : whalePcr.regime === "put_heavy"
+                              ? t("intel.pcr.putHeavy")
+                              : whalePcr.regime === "extreme_call"
+                                ? t("intel.pcr.extremeCall")
+                                : whalePcr.regime === "call_heavy"
+                                  ? t("intel.pcr.callHeavy")
+                                  : t("intel.pcr.balanced")}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full bg-emerald-500"
+                          style={{ width: `${Math.min(100, Math.max(0, whalePcr.callSharePct))}%` }}
+                        />
+                        <div
+                          className="h-full bg-rose-500"
+                          style={{ width: `${Math.min(100, Math.max(0, whalePcr.putSharePct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className="overflow-x-auto">
                   <table className="w-full font-mono text-[11px] tabular-nums">
                     <thead>
                       <tr className="border-b border-slate-800 text-[10px] text-slate-400">
@@ -1369,6 +1437,7 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     </tfoot>
                   </table>
                 </div>
+                </>
               )}
             </div>
           </div>
