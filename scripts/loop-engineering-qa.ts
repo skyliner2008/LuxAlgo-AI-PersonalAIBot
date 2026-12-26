@@ -203,6 +203,7 @@ import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWe
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
+import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6168,6 +6169,33 @@ async function main() {
       throw new Error(`Unexpected SideFillUX: res=${JSON.stringify(res)} bal=${JSON.stringify(balanced)} e=${JSON.stringify(empty)}`);
     }
     return `buySkew=75%(B:100%/S:0%,gapWarn=ok) skip=1 bal=ok empty=ok`;
+  });
+
+  await check("WhalePinUX", "Intelligence Whale Expiry Gamma-Pin Concentration Strip", async () => {
+    const pin = computeWhalePinRisk(
+      [
+        { expiry: "2026-12-30", strike: 140, premium: 600_000 },
+        { contract: "NVDA261230C00140000", premium: 400_000 }, // same pair via OCC parse
+        { expiry: "2027-01-15", strike: 160, premium: 500_000 },
+        { expiry: "2027-02-20", strike: 180, premium: 500_000 },
+      ],
+      139,
+    );
+    const empty = computeWhalePinRisk([], 139);
+    if (
+      pin.totalEvents !== 4 ||
+      pin.distinctPairs !== 3 ||
+      pin.topStrike !== 140 ||
+      pin.topExpiry !== "2026-12-30" ||
+      pin.topPremiumUsd !== 1_000_000 ||
+      Math.abs(pin.pinSharePct - 50) > 1e-6 ||
+      Math.abs(pin.nearSpotSharePct - 50) > 1e-6 ||
+      pin.tier !== "high_pin" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected WhalePinUX: pin=${JSON.stringify(pin)} empty=${JSON.stringify(empty)}`);
+    }
+    return `highPin=$140(2026-12-30,50%,near=50%) pairs=3 empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -46,6 +46,7 @@ import {
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
 import { computeWhalePcRatio, formatPcRatio } from "../whalePcRatio";
+import { computeWhalePinRisk } from "../whalePinRisk";
 import {
   clusterWhaleExpiries,
   formatPremiumCompact,
@@ -303,6 +304,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const whaleExpiryCluster = useMemo(
     () => clusterWhaleExpiries(data?.whale.topEvents ?? []),
     [data?.whale.topEvents],
+  );
+  const whalePinRisk = useMemo(
+    () => computeWhalePinRisk(data?.whale.topEvents ?? [], data?.whale.gex?.spot ?? null),
+    [data?.whale.topEvents, data?.whale.gex?.spot],
   );
   const filteredTrackers = useMemo(
     () =>
@@ -1122,6 +1127,39 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                         </div>
                       ))}
                     </div>
+                    {whalePinRisk.tier !== "empty" && whalePinRisk.topStrike !== null && (
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] text-slate-400">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          <span>
+                            {t("intel.pin.title")}{" "}
+                            <strong className="text-slate-100">
+                              ${whalePinRisk.topStrike} {whalePinRisk.topExpiry}
+                            </strong>{" "}
+                            ({formatPremiumCompact(whalePinRisk.topPremiumUsd)} · {whalePinRisk.pinSharePct.toFixed(0)}%)
+                          </span>
+                          {whalePinRisk.nearSpotPremiumUsd > 0 && (
+                            <span className="text-cyan-300">
+                              {t("intel.pin.nearSpot")} {whalePinRisk.nearSpotSharePct.toFixed(0)}%
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                            whalePinRisk.tier === "high_pin"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : whalePinRisk.tier === "moderate"
+                                ? "bg-cyan-500/15 text-cyan-300"
+                                : "bg-slate-700/40 text-slate-300"
+                          }`}
+                        >
+                          {whalePinRisk.tier === "high_pin"
+                            ? t("intel.pin.high")
+                            : whalePinRisk.tier === "moderate"
+                              ? t("intel.pin.moderate")
+                              : t("intel.pin.dispersed")}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
