@@ -1684,6 +1684,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-hour-edge") {
+            AutoBotHourEdgeCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4982,6 +4989,107 @@ private fun AutoBotExtremeMiniBox(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotHourEdgeCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotHourEdgeHelper.summarize(trades) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotHourEdgeHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (summary.bestBlock != null || summary.worstBlock != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    summary.bestBlock?.let { best ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(VelaColors.BullBright.copy(alpha = 0.14f))
+                                .border(0.6.dp, VelaColors.BullBright.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "${AutoBotHourEdgeHelper.bestTag(lang)} ${best.hoursLabel}",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.BullBright,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    summary.worstBlock?.let { worst ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(VelaColors.BearBright.copy(alpha = 0.14f))
+                                .border(0.6.dp, VelaColors.BearBright.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "${AutoBotHourEdgeHelper.worstTag(lang)} ${worst.hoursLabel}",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.BearBright,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (summary.validTrades == 0) {
+            Text(
+                text = AutoBotHourEdgeHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (b in summary.buckets) {
+                    val col = when {
+                        b.trades == 0 -> VelaColors.TextMuted
+                        b.netPnlUsd > 1e-9 -> VelaColors.BullBright
+                        b.netPnlUsd < -1e-9 -> VelaColors.BearBright
+                        else -> VelaColors.TextSecondary
+                    }
+                    val wr = b.winRatePct?.let { "${it.toInt()}%" } ?: "—"
+                    AutoBotExtremeMiniBox(
+                        label = b.block.hoursLabel,
+                        value = if (b.trades == 0) "—" else AutoBotSessionHelper.formatSignedUsd(b.netPnlUsd),
+                        sub = "${b.trades}t · $wr",
+                        valueColor = col,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
