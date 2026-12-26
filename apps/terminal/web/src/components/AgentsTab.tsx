@@ -47,6 +47,7 @@ import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
 import { evaluateLatencyQuality } from "../agentLatencyQuality";
+import { computeConversionFunnel } from "../agentConversionFunnel";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -345,6 +346,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const latencyQuality = useMemo(
     () => evaluateLatencyQuality(studio?.runs ?? []),
+    [studio?.runs],
+  );
+  const conversionFunnel = useMemo(
+    () => computeConversionFunnel(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1156,6 +1161,54 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                           {b.reason} <strong className="text-rose-300">×{b.count}</strong>
                         </span>
                       ))}
+                    </div>
+                  )}
+                  {conversionFunnel.totalRuns > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-2 text-[10px]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-400">
+                        <span className="font-sans text-[10px] font-medium text-slate-300">
+                          {t("ag.fun.title")}:
+                        </span>
+                        <span>
+                          {t("ag.fun.runs")} <strong className="text-slate-100">{conversionFunnel.totalRuns}</strong>
+                        </span>
+                        <span className="text-slate-600">→</span>
+                        <span>
+                          {t("ag.fun.signal")}{" "}
+                          <strong className="text-cyan-300">{conversionFunnel.actionableCount}</strong>{" "}
+                          <span className="text-slate-500">({conversionFunnel.signalRatePct.toFixed(0)}%)</span>
+                        </span>
+                        <span className="text-slate-600">→</span>
+                        <span>
+                          {t("ag.fun.passed")}{" "}
+                          <strong className="text-amber-300">{conversionFunnel.guardrailPassedCount}</strong>{" "}
+                          <span className="text-slate-500">({conversionFunnel.passRatePct.toFixed(0)}%)</span>
+                        </span>
+                        <span className="text-slate-600">→</span>
+                        <span>
+                          {t("ag.fun.exec")}{" "}
+                          <strong className="text-emerald-300">{conversionFunnel.executedCount}</strong>{" "}
+                          <span className="text-slate-500">({conversionFunnel.overallExecPct.toFixed(0)}%)</span>
+                        </span>
+                      </div>
+                      {conversionFunnel.primaryDropStage !== "none" && (
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                            conversionFunnel.primaryDropStage === "guardrail"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : conversionFunnel.primaryDropStage === "signal_filter"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "bg-cyan-500/15 text-cyan-300"
+                          }`}
+                        >
+                          {t("ag.fun.dropLabel")}:{" "}
+                          {conversionFunnel.primaryDropStage === "guardrail"
+                            ? t("ag.fun.dropGuard")
+                            : conversionFunnel.primaryDropStage === "signal_filter"
+                              ? t("ag.fun.dropSignal")
+                              : t("ag.fun.dropExec")}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

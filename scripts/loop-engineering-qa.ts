@@ -191,6 +191,7 @@ import { evaluateJournalFeeDrag } from "../apps/terminal/web/src/journalFeeDrag.
 import { evaluateLatencyQuality } from "../apps/terminal/web/src/agentLatencyQuality.js";
 import { analyzeExecPnlDrivers } from "../apps/terminal/web/src/execPnlDriver.js";
 import { gradeEdgeSampleQuality } from "../apps/terminal/web/src/edgeSampleQuality.js";
+import { computeConversionFunnel } from "../apps/terminal/web/src/agentConversionFunnel.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5537,6 +5538,31 @@ async function main() {
       );
     }
     return `hiConf=150(16pp) mod=45(wide+drift) low=12 refused=ok empty=ok`;
+  });
+
+  await check("ConvFunnelUX", "Agents Studio Actionable-Signal Conversion Funnel Strip", async () => {
+    const f = computeConversionFunnel([
+      { finalAction: "executed", stages: [{ role: "analyst", data: { bias: "long" } }] },
+      { finalAction: "proposed", stages: [{ role: "analyst", data: { bias: "short" } }] },
+      { finalAction: "blocked", stages: [{ role: "analyst", data: { bias: "long" } }, { role: "risk-officer", status: "blocked" }] },
+      { finalAction: "blocked", stages: [{ role: "analyst", data: { bias: "short" } }, { role: "risk-officer", status: "blocked" }] },
+      { finalAction: "hold", stages: [{ role: "analyst", data: { bias: "neutral" } }] },
+    ]); // 5 -> 4 -> 2 -> 1, drops: signal=1, guardrail=2 (primary!), exec=1
+    const empty = computeConversionFunnel([]);
+    if (
+      f.totalRuns !== 5 ||
+      f.actionableCount !== 4 ||
+      f.guardrailPassedCount !== 2 ||
+      f.executedCount !== 1 ||
+      Math.abs(f.signalRatePct - 80) > 1e-6 ||
+      Math.abs(f.passRatePct - 50) > 1e-6 ||
+      Math.abs(f.overallExecPct - 20) > 1e-6 ||
+      f.primaryDropStage !== "guardrail" ||
+      empty.primaryDropStage !== "none"
+    ) {
+      throw new Error(`Unexpected ConvFunnelUX: f=${JSON.stringify(f)} empty=${JSON.stringify(empty)}`);
+    }
+    return `5->4(80%)->2(50%)->1(20%) drop=guardrail empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
