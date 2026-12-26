@@ -85,6 +85,7 @@ import com.personalaibot.trading.indicators.IndicatorEngine
 import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
 import kotlinx.coroutines.delay
@@ -452,6 +453,52 @@ fun MenuScreen(
                             subtitle = "L2:${state.memoryStats.workingCount} · L3:${state.memoryStats.archivalCount} · Graph:${state.memoryStats.graphNodesCount} · ${if (state.onnxLoaded) "Gemma2 Q4 768d" else state.memoryStats.activeVectorSpace}",
                             onClick = { showMemoryDialog = true },
                         )
+                        val memHealth = remember(state.memoryStats, state.onnxLoaded) {
+                            MenuMemoryHealthHelper.evaluate(
+                                stats = state.memoryStats,
+                                onnxLoaded = state.onnxLoaded,
+                                nowMs = currentTimeMillis(),
+                            )
+                        }
+                        val memColor = when (memHealth.tier) {
+                            MemoryHealthTier.READY -> VelaColors.BullBright
+                            MemoryHealthTier.PARTIAL -> VelaColors.WarnAmber
+                            MemoryHealthTier.OFFLINE -> VelaColors.WarnAmber
+                            MemoryHealthTier.EMPTY -> VelaColors.TextSecondary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showMemoryDialog = true }
+                                .padding(start = 52.dp, end = 16.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(memColor.copy(alpha = 0.14f))
+                                    .border(0.6.dp, memColor.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = MenuMemoryHealthHelper.badgeText(memHealth.tier, state.lang),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = memColor,
+                                    maxLines = 1,
+                                )
+                            }
+                            Text(
+                                text = MenuMemoryHealthHelper.pillText(memHealth, state.lang),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (memHealth.isSleepStale) VelaColors.WarnAmber else VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
                         MenuNavRow(
                             icon = Icons.Outlined.Notifications,
