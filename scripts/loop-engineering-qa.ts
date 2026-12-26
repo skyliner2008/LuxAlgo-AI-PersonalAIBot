@@ -126,6 +126,7 @@ import {
 } from "../apps/terminal/web/src/pineCompareDelta.js";
 import { computeJournalHourBlocks } from "../apps/terminal/web/src/journalHours.js";
 import { canAcceptOrderWithinCap, computeExecCapBar } from "../apps/terminal/web/src/execCapBar.js";
+import { computeAgentProviderAudit, formatRunLatencyCompact } from "../apps/terminal/web/src/agentProviderAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3917,6 +3918,43 @@ async function main() {
       );
     }
     return `safe=40%(rem=$6K) near=80% over=125%(+$2.5K) unlim=ok killBlock=ok`;
+  });
+
+  await check("ProviderAuditUX", "Per-Provider Latency, Fallback Rate & Block % Audit", async () => {
+    const mk = (id: string, provider: string, model: string, ms: number, action: string) => ({
+      id,
+      startedAt: "2026-12-26T10:00:00.000Z",
+      finishedAt: new Date(Date.parse("2026-12-26T10:00:00.000Z") + ms).toISOString(),
+      symbol: "BTCUSDT",
+      trigger: "auto",
+      providerUsed: provider,
+      modelUsed: model,
+      finalAction: action,
+      stages: [],
+    });
+    const sum = computeAgentProviderAudit([
+      mk("1", "gemini", "gemini-2.5-flash", 1200, "executed"),
+      mk("2", "gemini", "gemini-2.5-flash", 800, "blocked"),
+      mk("3", "local-quant", "deterministic-v1", 150, "blocked"),
+      mk("4", "local-quant", "deterministic-v1", 250, "hold"),
+    ]);
+    const gRow = sum.rows.find((r) => r.provider === "gemini");
+    const lRow = sum.rows.find((r) => r.provider === "local-quant");
+    if (
+      sum.totalRuns !== 4 ||
+      sum.fallbackRuns !== 2 ||
+      sum.fallbackRatePct !== 50 ||
+      !sum.hasHighFallback ||
+      gRow?.avgRunMs !== 1000 ||
+      gRow?.blockRatePct !== 50 ||
+      lRow?.avgRunMs !== 200 ||
+      !lRow?.fallback ||
+      formatRunLatencyCompact(1000) !== "1.0s" ||
+      formatRunLatencyCompact(200) !== "200ms"
+    ) {
+      throw new Error(`Unexpected ProviderAuditUX: ${JSON.stringify(sum)}`);
+    }
+    return `fallback=50%(high) gemini=1.0s/blk50% local=200ms/blk50%`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

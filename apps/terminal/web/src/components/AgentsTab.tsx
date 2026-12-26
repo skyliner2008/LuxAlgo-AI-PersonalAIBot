@@ -44,6 +44,7 @@ import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
+import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -325,6 +326,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const guardrailTrend = useMemo(
     () => computeGuardrailTrend(studio?.runs ?? [], 4),
+    [studio?.runs],
+  );
+  const providerAudit = useMemo(
+    () => computeAgentProviderAudit(studio?.runs ?? [], 5),
     [studio?.runs],
   );
   const toolAudit = useMemo(
@@ -1206,6 +1211,63 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {providerAudit.totalRuns > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.prov.title")} ({providerAudit.rows.length})
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                        providerAudit.hasHighFallback
+                          ? "bg-amber-500/20 text-amber-200"
+                          : "bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {t("ag.prov.fallbackRate")}: {providerAudit.fallbackRatePct.toFixed(0)}% ({providerAudit.fallbackRuns}/{providerAudit.totalRuns})
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[360px] text-left text-[10px]">
+                      <thead className="border-b border-slate-800 text-[9px] text-slate-500">
+                        <tr>
+                          <th className="py-1 pr-2 font-medium">{t("ag.prov.colProvider")}</th>
+                          <th className="px-1.5 py-1 text-right font-medium">{t("ag.prov.colShare")}</th>
+                          <th className="px-1.5 py-1 text-right font-medium">{t("ag.prov.colAvgMs")}</th>
+                          <th className="py-1 pl-1.5 text-right font-medium">{t("ag.prov.colBlock")}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/50">
+                        {providerAudit.rows.map((row) => (
+                          <tr key={row.key}>
+                            <td className="py-1 pr-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-slate-200">{row.provider}</span>
+                                <span className="text-[9px] text-slate-500">{row.model}</span>
+                                {row.fallback && (
+                                  <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[8px] font-bold text-amber-300">
+                                    {t("ag.prov.localTag")}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-1.5 py-1 text-right text-slate-300">
+                              {row.sharePct.toFixed(0)}% ({row.runs})
+                            </td>
+                            <td className="px-1.5 py-1 text-right text-cyan-300">
+                              {formatRunLatencyCompact(row.avgRunMs)}
+                            </td>
+                            <td className={`py-1 pl-1.5 text-right ${row.blockRatePct >= 50 ? "text-rose-300" : "text-slate-400"}`}>
+                              {row.blockRatePct.toFixed(0)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
