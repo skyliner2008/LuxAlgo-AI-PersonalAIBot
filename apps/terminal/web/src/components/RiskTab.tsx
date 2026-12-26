@@ -12,6 +12,7 @@ import {
 } from "../riskHistory";
 import { computePayoutTracker } from "../payoutTracker";
 import { computeDailyResetBudget } from "../riskResetTimer";
+import { evaluateRiskConsistencyGate } from "../riskConsistencyGate";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -103,6 +104,10 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         plannedTradesRemaining: 3,
       }),
     [nowMs, hud.dailyHeadroom, state.execution.equity.equity, cfg.maxRiskPerTradePct],
+  );
+  const consistencyGate = useMemo(
+    () => evaluateRiskConsistencyGate(state.journal.trades),
+    [state.journal.trades],
   );
   const rorResult = useMemo(
     () =>
@@ -343,6 +348,76 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   <span>{t("risk.reset.perTrade")}: <strong className="text-slate-200">${Math.round(resetBudget.oneRBudgetUsd).toLocaleString()}</strong></span>
                   <span>{t("risk.reset.tradesLeft")}: <strong className={resetBudget.tier === "locked" ? "text-rose-400" : resetBudget.tier === "caution" ? "text-amber-300" : "text-emerald-300"}>{resetBudget.remainingTradesAt1R}</strong></span>
                   <span>{t("risk.reset.avgBudget")}: <strong className="text-cyan-300">${Math.round(resetBudget.perTradeCapUsd).toLocaleString()}</strong></span>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-800/80 pt-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <span>{t("risk.consist.title")}</span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        consistencyGate.status === "pass"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : consistencyGate.status === "warn"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : consistencyGate.status === "breach"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {consistencyGate.status === "pass"
+                        ? t("risk.consist.pass")
+                        : consistencyGate.status === "warn"
+                          ? t("risk.consist.warn")
+                          : consistencyGate.status === "breach"
+                            ? t("risk.consist.breach")
+                            : t("risk.consist.noProfit")}
+                    </span>
+                  </span>
+                  <span className="text-slate-300">
+                    {t("risk.consist.share")}:{" "}
+                    <strong
+                      className={
+                        consistencyGate.status === "pass"
+                          ? "text-emerald-300"
+                          : consistencyGate.status === "warn"
+                            ? "text-amber-300"
+                            : consistencyGate.status === "breach"
+                              ? "text-rose-300"
+                              : "text-slate-400"
+                      }
+                    >
+                      {consistencyGate.bestDaySharePct !== null
+                        ? `${consistencyGate.bestDaySharePct.toFixed(1)}%`
+                        : "—"}
+                    </strong>
+                    <span className="text-slate-500"> / {consistencyGate.targetSharePct}%</span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                  <span>
+                    {t("risk.consist.bestDay")}:{" "}
+                    <strong className="text-slate-200">
+                      {consistencyGate.bestDayKey
+                        ? `${consistencyGate.bestDayKey.slice(5)} (${consistencyGate.bestDayPnl >= 0 ? "+" : "-"}$${Math.round(Math.abs(consistencyGate.bestDayPnl)).toLocaleString()})`
+                        : "—"}
+                    </strong>
+                  </span>
+                  <span>
+                    {consistencyGate.payoutEligible ? (
+                      <strong className="text-emerald-300">{t("risk.consist.eligible")}</strong>
+                    ) : consistencyGate.extraProfitNeededUsd > 0 ? (
+                      <>
+                        {t("risk.consist.needMore")}:{" "}
+                        <strong className="text-amber-300">
+                          +${Math.ceil(consistencyGate.extraProfitNeededUsd).toLocaleString()}
+                        </strong>
+                      </>
+                    ) : (
+                      <span>{t("risk.consist.empty")}</span>
+                    )}
+                  </span>
                 </div>
               </div>
             </div>

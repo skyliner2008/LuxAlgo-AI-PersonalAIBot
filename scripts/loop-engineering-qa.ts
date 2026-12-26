@@ -84,6 +84,7 @@ import {
   PINE_HEAVY_BYTES_THRESHOLD,
 } from "../apps/terminal/web/src/pineComplexity.js";
 import { classifyConsistency, computeJournalMonthly } from "../apps/terminal/web/src/journalMonthly.js";
+import { evaluateRiskConsistencyGate } from "../apps/terminal/web/src/riskConsistencyGate.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3317,6 +3318,38 @@ async function main() {
       throw new Error(`Unexpected JournalMonthlyUX: ${JSON.stringify(sum)}`);
     }
     return `months=${sum.months.length} dec=25%(pass) nov=62%(breach) warn35%=ok`;
+  });
+
+  await check("RiskConsistUX", "Prop-Firm Consistency Gate & Extra Profit Dilution Hint", async () => {
+    const passGate = evaluateRiskConsistencyGate([
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-03T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-04T10:00:00Z", netPnl: 250 },
+    ]);
+    const breachGate = evaluateRiskConsistencyGate([
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 600 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: 400 },
+    ]);
+    const lossGate = evaluateRiskConsistencyGate([
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 300 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: -500 },
+    ]);
+    if (
+      passGate.status !== "pass" ||
+      !passGate.payoutEligible ||
+      passGate.extraProfitNeededUsd !== 0 ||
+      breachGate.status !== "breach" ||
+      breachGate.payoutEligible ||
+      Math.abs(breachGate.extraProfitNeededUsd - 1000) > 1e-6 ||
+      lossGate.status !== "no_profit" ||
+      Math.abs(lossGate.extraProfitNeededUsd - 1200) > 1e-6
+    ) {
+      throw new Error(
+        `Unexpected RiskConsistUX: pass=${JSON.stringify(passGate)} breach=${JSON.stringify(breachGate)} loss=${JSON.stringify(lossGate)}`,
+      );
+    }
+    return `pass=25%(need=$0) breach=60%(need=+$1000) lossNet=-$200(need=+$1200)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
