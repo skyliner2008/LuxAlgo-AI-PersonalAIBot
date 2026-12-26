@@ -1691,6 +1691,16 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-cooldown-guard") {
+            AutoBotCooldownGuardCard(
+                equity = state.equity,
+                maxDrawdownUsd = state.journal.maxDrawdownUsd,
+                maxDrawdownPct = state.journal.maxDrawdownPct,
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4988,6 +4998,95 @@ private fun AutoBotExtremeMiniBox(
                 color = VelaColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotCooldownGuardCard(
+    equity: Double,
+    maxDrawdownUsd: Double,
+    maxDrawdownPct: Double,
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val guard = remember(equity, maxDrawdownUsd, maxDrawdownPct, trades) {
+        AutoBotCooldownGuardHelper.evaluate(
+            currentEquity = equity,
+            maxDrawdownUsd = maxDrawdownUsd,
+            maxDrawdownPct = maxDrawdownPct,
+            tradesNewestFirst = trades,
+        )
+    }
+    val tone = when (guard.action) {
+        AutoBotGuardAction.COOLDOWN -> VelaColors.BearBright
+        AutoBotGuardAction.REDUCE_SIZE -> VelaColors.WarnAmber
+        AutoBotGuardAction.ACTIVE -> VelaColors.BullBright
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, tone.copy(alpha = if (guard.action == AutoBotGuardAction.ACTIVE) 0.28f else 0.55f), RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotCooldownGuardHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(tone.copy(alpha = 0.14f))
+                    .border(0.6.dp, tone.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = AutoBotCooldownGuardHelper.actionLabel(guard.action, lang),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tone,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotCooldownGuardHelper.streakLabel(lang),
+                value = "${guard.consecutiveLosses}L",
+                sub = if (guard.recommendedPauseMin > 0) "${guard.recommendedPauseMin}m" else "OK",
+                valueColor = if (guard.triggeredByStreak) tone else VelaColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotCooldownGuardHelper.ddLabel(lang),
+                value = "${OrderSpreadCostHelper.formatFixed(guard.drawdownPct, 1)}%",
+                sub = "+${OrderSpreadCostHelper.formatFixed(guard.requiredReturnPct, 1)}%",
+                valueColor = if (guard.triggeredByDrawdown) tone else VelaColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotCooldownGuardHelper.sizeLabel(lang),
+                value = "${OrderSpreadCostHelper.formatFixed(guard.sizeMultiplier, 1)}x",
+                sub = if (guard.action == AutoBotGuardAction.ACTIVE) "FULL" else "CAP",
+                valueColor = tone,
+                modifier = Modifier.weight(1f),
             )
         }
     }
