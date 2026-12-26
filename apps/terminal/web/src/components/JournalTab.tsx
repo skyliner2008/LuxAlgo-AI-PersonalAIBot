@@ -24,6 +24,7 @@ import {
   formatUnderwaterSpan,
 } from "../journalDrawdownDuration";
 import { rankSymbolsByExpectancy } from "../journalSymbolRank";
+import { computeJournalSideSplit, formatSideProfitFactor } from "../journalSideSplit";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -129,6 +130,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const hourBlocks = useMemo(() => computeJournalHourBlocks(j.trades), [j.trades]);
   const holdBuckets = useMemo(() => computeJournalHoldBuckets(j.trades), [j.trades]);
   const ddDuration = useMemo(() => computeJournalDrawdownDuration(j.equityCurve), [j.equityCurve]);
+  const sideSplit = useMemo(() => computeJournalSideSplit(j.trades, 2), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -511,6 +513,109 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
             </div>
           </div>
         </div>
+
+        {/* Long vs Short Directional Edge Comparison Strip */}
+        {sideSplit.totalClosed > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.side.title")}</h3>
+              <span
+                className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-bold uppercase ring-1 ${
+                  sideSplit.dominantSide === "long"
+                    ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40"
+                    : sideSplit.dominantSide === "short"
+                      ? "bg-rose-500/15 text-rose-300 ring-rose-500/40"
+                      : sideSplit.dominantSide === "balanced"
+                        ? "bg-cyan-500/15 text-cyan-300 ring-cyan-500/40"
+                        : "bg-slate-800 text-slate-400 ring-slate-700"
+                }`}
+              >
+                {sideSplit.dominantSide === "long"
+                  ? t("jrn.side.longEdge")
+                  : sideSplit.dominantSide === "short"
+                    ? t("jrn.side.shortEdge")
+                    : sideSplit.dominantSide === "balanced"
+                      ? t("jrn.side.balanced")
+                      : t("jrn.side.insufficient")}
+              </span>
+            </div>
+            <div className="mb-3 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full bg-emerald-500"
+                style={{ width: `${Math.min(100, Math.max(0, sideSplit.long.sharePct))}%` }}
+              />
+              <div
+                className="h-full bg-rose-500"
+                style={{ width: `${Math.min(100, Math.max(0, sideSplit.short.sharePct))}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-2">
+              {([sideSplit.long, sideSplit.short] as const).map((bucket) => {
+                const isLong = bucket.side === "long";
+                const isDominant = sideSplit.dominantSide === bucket.side;
+                return (
+                  <div
+                    key={bucket.side}
+                    className={`rounded border px-3 py-2 ${
+                      isDominant
+                        ? isLong
+                          ? "border-emerald-500/40 bg-emerald-950/15"
+                          : "border-rose-500/40 bg-rose-950/15"
+                        : "border-slate-800/80 bg-[#090c13]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-[11px] font-bold uppercase ${
+                          isLong ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {isLong ? "LONG" : "SHORT"} ({bucket.trades} {t("jrn.side.trades")} · {bucket.sharePct.toFixed(0)}%)
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          bucket.netPnl > 1e-9
+                            ? "text-emerald-300"
+                            : bucket.netPnl < -1e-9
+                              ? "text-rose-300"
+                              : "text-slate-300"
+                        }`}
+                      >
+                        {bucket.trades > 0 ? formatSignedUsdCompact(bucket.netPnl) : "—"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-400">
+                      <span>
+                        {t("jrn.side.winRate")}:{" "}
+                        <strong className="text-slate-200">
+                          {bucket.winRatePct !== null ? `${bucket.winRatePct.toFixed(0)}%` : "—"}
+                        </strong>
+                      </span>
+                      <span>
+                        {t("jrn.side.pf")}:{" "}
+                        <strong className="text-slate-200">{formatSideProfitFactor(bucket)}</strong>
+                      </span>
+                      <span>
+                        {t("jrn.srank.expLabel")}:{" "}
+                        <strong
+                          className={
+                            bucket.expectancyUsd !== null && bucket.expectancyUsd > 1e-9
+                              ? "text-emerald-300"
+                              : bucket.expectancyUsd !== null && bucket.expectancyUsd < -1e-9
+                                ? "text-rose-300"
+                                : "text-slate-200"
+                          }
+                        >
+                          {bucket.expectancyUsd !== null ? formatSignedUsdCompact(bucket.expectancyUsd) : "—"}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Daily P&L Calendar Strip (UTC) */}
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">

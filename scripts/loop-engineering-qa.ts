@@ -156,6 +156,10 @@ import {
   formatAsymmetryRatio,
 } from "../apps/terminal/web/src/riskAsymmetryRatio.js";
 import {
+  computeJournalSideSplit,
+  formatSideProfitFactor,
+} from "../apps/terminal/web/src/journalSideSplit.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4750,6 +4754,34 @@ async function main() {
       );
     }
     return `fav=0.80:1 bal=1.67:1 tight=3.20:1 met=passed locked=breached`;
+  });
+
+  await check("JrnSideUX", "Journal Long-vs-Short Directional Edge Comparison Strip", async () => {
+    const split = computeJournalSideSplit([
+      { direction: "long", status: "win", netPnl: 300 },
+      { direction: "long", status: "loss", netPnl: -100 },
+      { direction: "short", status: "win", netPnl: 120 },
+      { direction: "short", status: "win", netPnl: 180 },
+      { direction: "long", status: "open", netPnl: 9999 }, // open ignored
+    ]);
+    const low = computeJournalSideSplit([{ direction: "long", status: "win", netPnl: 50 }]);
+    if (
+      split.totalClosed !== 4 ||
+      split.skippedOpen !== 1 ||
+      split.long.trades !== 2 ||
+      split.long.winRatePct !== 50 ||
+      split.long.profitFactor !== 3 ||
+      split.long.expectancyUsd !== 100 ||
+      split.short.trades !== 2 ||
+      split.short.profitFactorIsInfinite !== true ||
+      formatSideProfitFactor(split.short) !== "∞" ||
+      split.short.expectancyUsd !== 150 ||
+      split.dominantSide !== "short" ||
+      low.dominantSide !== "insufficient"
+    ) {
+      throw new Error(`Unexpected JrnSideUX: split=${JSON.stringify(split)} low=${JSON.stringify(low)}`);
+    }
+    return `long=50%WR(PF3.00,+$100/t) short=100%WR(PF∞,+$150/t) edge=short`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -915,6 +915,14 @@ export const TRANSLATIONS = {
     "jrn.srank.avoid": "AVOID",
     "jrn.srank.lowSample": "min 2 trades",
     "jrn.srank.expLabel": "exp",
+    "jrn.side.title": "Long vs Short Edge",
+    "jrn.side.longEdge": "LONG EDGE",
+    "jrn.side.shortEdge": "SHORT EDGE",
+    "jrn.side.balanced": "BALANCED",
+    "jrn.side.insufficient": "MIN 2 / SIDE",
+    "jrn.side.trades": "trades",
+    "jrn.side.winRate": "WR",
+    "jrn.side.pf": "PF",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2180,6 +2188,14 @@ export const TRANSLATIONS = {
     "jrn.srank.avoid": "เลี่ยง",
     "jrn.srank.lowSample": "รอ ≥2 ไม้",
     "jrn.srank.expLabel": "คาดหวัง",
+    "jrn.side.title": "เปรียบเทียบฝั่ง Long vs Short",
+    "jrn.side.longEdge": "ฝั่ง LONG เด่นกว่า",
+    "jrn.side.shortEdge": "ฝั่ง SHORT เด่นกว่า",
+    "jrn.side.balanced": "สมดุล",
+    "jrn.side.insufficient": "รอ ≥2 ไม้/ฝั่ง",
+    "jrn.side.trades": "ไม้",
+    "jrn.side.winRate": "ชนะ",
+    "jrn.side.pf": "PF",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
