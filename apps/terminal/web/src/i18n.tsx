@@ -1065,6 +1065,10 @@ export const TRANSLATIONS = {
     "jrn.pf.expanding": "EXPANDING",
     "jrn.pf.stable": "STABLE",
     "jrn.pf.decaying": "DECAYING",
+    "jrn.heff.title": "Hold-Time Efficiency",
+    "jrn.heff.bestEff": "Best $/h",
+    "jrn.heff.perHr": "/h",
+    "jrn.heff.perTr": "/t",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2530,6 +2534,10 @@ export const TRANSLATIONS = {
     "jrn.pf.expanding": "ดีขึ้น",
     "jrn.pf.stable": "ทรงตัว",
     "jrn.pf.decaying": "แผ่วลง",
+    "jrn.heff.title": "ประสิทธิภาพตามเวลาถือครอง",
+    "jrn.heff.bestEff": "คุ้มสุด $/ชม.",
+    "jrn.heff.perHr": "/ชม.",
+    "jrn.heff.perTr": "/ไม้",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

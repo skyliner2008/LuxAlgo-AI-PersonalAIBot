@@ -28,6 +28,7 @@ import { computeJournalSideSplit, formatSideProfitFactor } from "../journalSideS
 import { auditJournalOutliers } from "../journalOutlierAudit";
 import { evaluateJournalFeeDrag } from "../journalFeeDrag";
 import { evaluateJournalPfStability } from "../journalPfStability";
+import { computeJournalHoldEfficiency } from "../journalHoldEfficiency";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -148,6 +149,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
     [j.metrics.closedTrades, j.metrics.fees, j.metrics.grossPnl, j.metrics.netPnl, outlierAudit.grossProfit, j.dailyStats],
   );
   const pfStability = useMemo(() => evaluateJournalPfStability(j.trades), [j.trades]);
+  const holdEfficiency = useMemo(() => computeJournalHoldEfficiency(j.trades), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -813,6 +815,63 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                     ? t("jrn.pf.decaying")
                     : t("jrn.pf.stable")}
               </span>
+            </div>
+          </div>
+        )}
+
+        {/* Holding-Time vs Return Efficiency Strip */}
+        {holdEfficiency.totalClosed > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3 font-mono text-[10.5px] tabular-nums">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-sans text-xs font-semibold text-slate-200">
+                {t("jrn.heff.title")}
+              </span>
+              {holdEfficiency.bestEfficiencyId && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
+                  {t("jrn.heff.bestEff")}:{" "}
+                  {holdEfficiency.buckets.find((b) => b.id === holdEfficiency.bestEfficiencyId)?.label}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {holdEfficiency.buckets.map((b) => {
+                const isBest = holdEfficiency.bestEfficiencyId === b.id;
+                const col =
+                  b.trades === 0
+                    ? "text-slate-500"
+                    : b.netPnlUsd > 0
+                      ? "text-emerald-300"
+                      : b.netPnlUsd < 0
+                        ? "text-rose-300"
+                        : "text-slate-300";
+                return (
+                  <div
+                    key={b.id}
+                    className={`rounded border px-2.5 py-1.5 ${
+                      isBest
+                        ? "border-emerald-500/35 bg-emerald-950/15"
+                        : "border-slate-800/80 bg-[#090c13]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[9.5px] text-slate-400">
+                      <span className="font-semibold text-slate-200">{b.label}</span>
+                      <span>
+                        {b.trades}t{b.winRatePct !== null ? ` · ${b.winRatePct.toFixed(0)}%` : ""}
+                      </span>
+                    </div>
+                    <div className={`mt-0.5 font-bold ${col}`}>
+                      {b.pnlPerHourUsd !== null
+                        ? `${formatSignedUsdCompact(b.pnlPerHourUsd)}${t("jrn.heff.perHr")}`
+                        : "—"}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">
+                      {b.expectancyUsd !== null
+                        ? `${formatSignedUsdCompact(b.expectancyUsd)}${t("jrn.heff.perTr")}`
+                        : "—"}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

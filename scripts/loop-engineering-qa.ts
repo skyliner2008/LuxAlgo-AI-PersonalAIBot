@@ -199,6 +199,7 @@ import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import { buildRuinTailMatrix } from "../apps/terminal/web/src/riskRuinTailMatrix.js";
+import { computeJournalHoldEfficiency } from "../apps/terminal/web/src/journalHoldEfficiency.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5800,6 +5801,34 @@ async function main() {
       );
     }
     return `cells=9 safe=${pos.safeCellCount}/9 best=${pos.bestSafeCell.ddPct}%x${pos.bestSafeCell.riskPct}% negSafe=0 invalid=ok`;
+  });
+
+  await check("HoldEffUX", "Journal Tab Holding-Time vs Return Efficiency Bucket Strip", async () => {
+    const res = computeJournalHoldEfficiency([
+      // 10m scalp: +$100 -> $600/h (best $/h!)
+      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-01T00:10:00Z", netPnl: 100 },
+      // 1h intraday: +$150 -> $150/h
+      { status: "closed", openedAt: "2026-12-01T01:00:00Z", closedAt: "2026-12-01T02:00:00Z", netPnl: 150 },
+      // 10h swing: -$50 -> -$5/h
+      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-01T10:00:00Z", netPnl: -50 },
+      // 2d position: +$240 -> $5/h (best expectancy!)
+      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-03T00:00:00Z", netPnl: 240 },
+      // Ignored invalid/open trades
+      { status: "open", openedAt: "2026-12-04T00:00:00Z", netPnl: 99 },
+      { status: "closed", openedAt: "2026-12-05T02:00:00Z", closedAt: "2026-12-05T01:00:00Z", netPnl: 50 },
+    ]);
+    const scalp = res.buckets[0]!;
+    if (
+      res.totalClosed !== 4 ||
+      res.skippedCount !== 1 ||
+      res.bestEfficiencyId !== "lt15m" ||
+      res.bestExpectancyId !== "gt1d" ||
+      scalp.pnlPerHourUsd === null ||
+      Math.abs(scalp.pnlPerHourUsd - 600) > 1e-4
+    ) {
+      throw new Error(`Unexpected HoldEffUX: ${JSON.stringify(res)}`);
+    }
+    return `closed=4 skip=1 best$/h=lt15m($600/h) bestExp=gt1d($240/t)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
