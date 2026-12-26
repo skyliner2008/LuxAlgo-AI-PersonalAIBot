@@ -29,6 +29,7 @@ import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "../api";
 import { formatDistancePct, summarizeChartAlerts } from "../chartAlertsHelper";
+import { computeChartExposureBanner } from "../chartExposureBanner";
 import { evaluateCombinedExposure } from "../exposureGuard";
 import { useI18n } from "../i18n";
 import {
@@ -692,6 +693,10 @@ export function TerminalTab({
     state.market.activeTimeframe,
   ]);
   const activePositions = state.execution.positions;
+  const chartExposure = useMemo(
+    () => computeChartExposureBanner(activePositions, activeSymbol, livePrice),
+    [activePositions, activeSymbol, livePrice],
+  );
   const openOrders = state.execution.openOrders;
   const chartAlerts = useMemo(
     () => summarizeChartAlerts(state.alerts ?? [], activeSymbol, livePrice),
@@ -1102,6 +1107,56 @@ export function TerminalTab({
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Active-Symbol Net Exposure & Break-Even Banner */}
+        {chartExposure && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b1019] px-3 py-1 font-mono text-[10.5px] tabular-nums">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              <span
+                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                  chartExposure.direction === "long"
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : chartExposure.direction === "short"
+                      ? "bg-rose-500/20 text-rose-300"
+                      : "bg-amber-500/20 text-amber-300"
+                }`}
+              >
+                {chartExposure.direction === "long"
+                  ? t("term.exp.long")
+                  : chartExposure.direction === "short"
+                    ? t("term.exp.short")
+                    : t("term.exp.hedged")}{" "}
+                {chartExposure.direction === "hedged"
+                  ? chartExposure.grossQty.toFixed(4).replace(/\.?0+$/, "")
+                  : chartExposure.absNetQty.toFixed(4).replace(/\.?0+$/, "")}
+              </span>
+              <span className="shrink-0 whitespace-nowrap text-slate-400">
+                {chartExposure.positionCount} {t("term.exp.pos")}
+              </span>
+              <span className="shrink-0 whitespace-nowrap text-slate-300">
+                {t("term.exp.avg")} {chartExposure.formattedEntry}
+              </span>
+              {chartExposure.formattedBreakEven !== null && (
+                <span
+                  className={`shrink-0 whitespace-nowrap font-semibold ${
+                    chartExposure.isAboveBreakEven ? "text-emerald-300" : "text-amber-300"
+                  }`}
+                >
+                  {t("term.exp.be")} {chartExposure.formattedBreakEven}
+                  {chartExposure.distanceToBePct !== null &&
+                    ` (${chartExposure.distanceToBePct >= 0 ? "+" : ""}${chartExposure.distanceToBePct.toFixed(2)}%)`}
+                </span>
+              )}
+            </div>
+            <span
+              className={`shrink-0 whitespace-nowrap font-bold ${
+                chartExposure.totalUnrealizedPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {chartExposure.formattedPnl}
+            </span>
           </div>
         )}
 

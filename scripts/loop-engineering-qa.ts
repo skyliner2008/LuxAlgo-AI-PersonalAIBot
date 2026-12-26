@@ -129,6 +129,7 @@ import { canAcceptOrderWithinCap, computeExecCapBar } from "../apps/terminal/web
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../apps/terminal/web/src/agentProviderAudit.js";
 import { formatClusterUsdCompact, summarizeInsiderClusters } from "../apps/terminal/web/src/insiderCluster.js";
 import { evaluateRiskBreachGauge } from "../apps/terminal/web/src/riskBreachGauge.js";
+import { computeChartExposureBanner } from "../apps/terminal/web/src/chartExposureBanner.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4042,6 +4043,52 @@ async function main() {
       throw new Error(`Unexpected RiskGaugeUX: safe=${JSON.stringify(safe)} crit=${JSON.stringify(crit)} br=${JSON.stringify(br)}`);
     }
     return `safe=5.00%(daily) crit=80%(daily) breach=clamped(100%,$0)`;
+  });
+
+  await check("ChartExpUX", "Active-Symbol Net Break-Even & Exposure Banner", async () => {
+    const mkPos = (symbol: string, qty: number, entry: number, pnl: number) => ({
+      symbol,
+      quantity: qty,
+      averageEntryPrice: entry,
+      currentPrice: entry,
+      marketValue: Math.abs(qty) * entry,
+      unrealizedPnl: pnl,
+      unrealizedPnlPct: 0,
+    });
+    const fx = computeChartExposureBanner(
+      [
+        mkPos("FX:EURUSD", 1000, 1.08, 10),
+        mkPos("EURUSD", 1000, 1.10, 20),
+        mkPos("BTCUSDT", 0.5, 50_000, 100),
+      ],
+      "EURUSD",
+      1.10,
+    );
+    const hedged = computeChartExposureBanner(
+      [mkPos("BTCUSDT", 1, 50_000, 0), mkPos("BINANCE:BTCUSDT", -1, 51_000, 0)],
+      "BTCUSDT",
+      50_500,
+    );
+    const empty = computeChartExposureBanner([mkPos("BTCUSDT", 0, 50_000, 0)], "ETHUSDT", 3_000);
+    const expectedBe = (1.09 * 1.0004) / 0.9996;
+    if (
+      !fx ||
+      fx.positionCount !== 2 ||
+      fx.direction !== "long" ||
+      Math.abs(fx.weightedEntry - 1.09) > 1e-9 ||
+      fx.breakEvenPrice === null ||
+      Math.abs(fx.breakEvenPrice - expectedBe) > 1e-6 ||
+      !fx.isAboveBreakEven ||
+      fx.formattedEntry !== "1.09000" ||
+      fx.totalUnrealizedPnl !== 30 ||
+      !hedged ||
+      hedged.direction !== "hedged" ||
+      hedged.breakEvenPrice !== null ||
+      empty !== null
+    ) {
+      throw new Error(`Unexpected ChartExpUX: fx=${JSON.stringify(fx)} hedged=${JSON.stringify(hedged)}`);
+    }
+    return `eur=2pos(avg=1.09000,be=${fx.formattedBreakEven},pnl=+$30) hedged=ok empty=null`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
