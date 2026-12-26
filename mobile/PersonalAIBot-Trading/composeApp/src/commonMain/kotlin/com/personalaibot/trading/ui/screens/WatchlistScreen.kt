@@ -313,6 +313,9 @@ fun WatchlistScreen(
     val liquidityWindow = remember(nowUtcMs) {
         WatchlistLiquidityWindowHelper.evaluate(nowUtcMs)
     }
+    val ratingSkew = remember(filteredItems) {
+        WatchlistRatingSkewHelper.summarize(filteredItems)
+    }
 
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
@@ -593,6 +596,29 @@ fun WatchlistScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace,
                                         color = liqColor,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (ratingSkew.state != WatchlistRatingSkewState.EMPTY) {
+                                val rColor = when (ratingSkew.state) {
+                                    WatchlistRatingSkewState.BULLISH -> VelaColors.BullBright
+                                    WatchlistRatingSkewState.BEARISH -> VelaColors.BearBright
+                                    WatchlistRatingSkewState.MIXED, WatchlistRatingSkewState.EMPTY -> VelaColors.TextSecondary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(rColor.copy(alpha = 0.14f))
+                                        .border(0.6.dp, rColor.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = WatchlistRatingSkewHelper.pillText(ratingSkew, state.lang),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = rColor,
                                         maxLines = 1,
                                     )
                                 }
