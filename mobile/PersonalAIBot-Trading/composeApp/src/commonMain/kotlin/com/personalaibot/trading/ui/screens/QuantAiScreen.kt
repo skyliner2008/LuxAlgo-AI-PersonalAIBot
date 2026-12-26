@@ -1603,6 +1603,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-streak-guard") {
+            AutoBotStreakCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4276,6 +4283,96 @@ private fun AutoBotReasonStatsCard(
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoBotStreakCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotStreakHelper.analyze(trades) }
+    val tierColor = when (summary.tiltTier) {
+        StreakTiltTier.TILT_STOP -> VelaColors.BearBright
+        StreakTiltTier.COOL_DOWN -> VelaColors.WarnAmber
+        StreakTiltTier.HOT_RUN -> VelaColors.BullBright
+        StreakTiltTier.NEUTRAL -> VelaColors.TextSecondary
+    }
+    val curColor = when (summary.currentDirection) {
+        StreakDirection.WIN -> VelaColors.BullBright
+        StreakDirection.LOSS -> VelaColors.BearBright
+        StreakDirection.NONE -> VelaColors.TextMuted
+    }
+    val borderCol = when (summary.tiltTier) {
+        StreakTiltTier.TILT_STOP -> VelaColors.BearBright.copy(alpha = 0.55f)
+        StreakTiltTier.COOL_DOWN -> VelaColors.WarnAmber.copy(alpha = 0.45f)
+        else -> VelaColors.BorderSubtle
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotStreakHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tierColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotStreakHelper.tierBadge(summary.tiltTier, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tierColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotStreakHelper.currentLabel(lang),
+                value = AutoBotStreakHelper.formatCurrentCode(summary),
+                sub = if (summary.currentCount > 0) AutoBotSessionHelper.formatSignedUsd(summary.currentStreakPnlUsd) else "${summary.totalTrades}t",
+                valueColor = curColor,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotStreakHelper.maxWinLabel(lang),
+                value = if (summary.maxWinStreak > 0) "${summary.maxWinStreak}W" else "—",
+                sub = "${summary.totalTrades}t",
+                valueColor = if (summary.maxWinStreak > 0) VelaColors.BullBright else VelaColors.TextMuted,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotStreakHelper.maxLossLabel(lang),
+                value = if (summary.maxLossStreak > 0) "${summary.maxLossStreak}L" else "—",
+                sub = if (summary.maxLossStreak >= AutoBotStreakHelper.TILT_STOP_LOSS_COUNT) "≥4L" else "<4L",
+                valueColor = if (summary.maxLossStreak > 0) VelaColors.BearBright else VelaColors.TextMuted,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
