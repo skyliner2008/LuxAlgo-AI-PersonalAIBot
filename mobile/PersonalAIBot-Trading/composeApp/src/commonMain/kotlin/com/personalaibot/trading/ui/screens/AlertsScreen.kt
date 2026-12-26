@@ -433,9 +433,15 @@ fun AlertsScreen(
             if (selectedSegment in 0..3) {
                 if (state.alerts.isNotEmpty()) {
                     item(key = "alerts-health-banner") {
-                        val health = remember(state.alerts, state.activeSymbol, state.activePrice, state.watchlist) {
+                        val health = remember(
+                            state.alerts,
+                            state.activeSymbol,
+                            state.activeDisplaySymbol,
+                            state.activePrice,
+                            state.watchlist,
+                        ) {
                             AlertHealthHelper.summarize(state.alerts) { sym ->
-                                AlertSearchHelper.resolveReferencePrice(sym, state)
+                                AlertAuditHelper.resolveMatchedPrice(sym, state)
                             }
                         }
                         val near = health.nearest
@@ -753,7 +759,7 @@ fun AlertsScreen(
             defaultPrice = state.activePrice * 1.005,
             defaultNote = "",
             symbolEditable = true,
-            referencePrice = AlertSearchHelper.resolveReferencePrice(state.activeSymbol, state),
+            referencePrice = AlertAuditHelper.resolveMatchedPrice(state.activeSymbol, state) ?: 0.0,
             strings = strings,
             onSubmit = { sym, cond, target, note ->
                 showCreateDialog = false
@@ -772,7 +778,7 @@ fun AlertsScreen(
             defaultPrice = targetAlert.targetPrice,
             defaultNote = targetAlert.note,
             symbolEditable = false,
-            referencePrice = AlertSearchHelper.resolveReferencePrice(targetAlert.symbol, state),
+            referencePrice = AlertAuditHelper.resolveMatchedPrice(targetAlert.symbol, state) ?: 0.0,
             strings = strings,
             onSubmit = { _, cond, target, note ->
                 editingAlert = null
