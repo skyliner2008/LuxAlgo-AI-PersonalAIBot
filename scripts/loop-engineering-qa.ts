@@ -196,6 +196,7 @@ import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing
 import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
 import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
+import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -5920,6 +5921,47 @@ async function main() {
       );
     }
     return `chop=0.20%/12.0t(skip=2) volAct=2.50%/9.0t bal=0.80%/4.0t noBars=ok empty=ok`;
+  });
+
+  await check("PosAgeUX", "Execution Open-Position Aging & Overnight Carry Exposure Strip", async () => {
+    const now = Date.parse("2026-12-27T00:00:00Z");
+    const res = computeExecPositionAges(
+      [
+        { symbol: "BTCUSDT", quantity: 1, marketValue: 50_000 },
+        { symbol: "ETHUSDT", quantity: -2, marketValue: -20_000 },
+        { symbol: "SOLUSDT", quantity: 10, marketValue: 10_000, openedAt: "2026-12-26T20:00:00Z" },
+        { symbol: "XAUUSD", quantity: 1, marketValue: 20_000 }, // unmatched
+      ],
+      [
+        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 0.5, submittedAt: "2026-12-22T00:00:00Z" },
+        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 0.5, submittedAt: "2026-12-25T12:00:00Z" },
+        { symbol: "ETHUSDT", side: "sell", status: "filled", filledQuantity: 2, submittedAt: "2026-12-25T12:00:00Z" },
+        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 1, submittedAt: "2026-12-01T00:00:00Z" }, // older filled qty already covered
+      ],
+      now,
+    );
+    const empty = computeExecPositionAges([], [], now);
+    const multi = res.buckets.find((b) => b.bucket === "multi_day")!;
+    const over = res.buckets.find((b) => b.bucket === "overnight")!;
+    const intra = res.buckets.find((b) => b.bucket === "intraday")!;
+    const unk = res.buckets.find((b) => b.bucket === "unknown")!;
+    if (
+      res.tier !== "aged" ||
+      res.totalPositions !== 4 ||
+      res.knownCount !== 3 ||
+      res.unknownCount !== 1 ||
+      res.oldestSymbol !== "BTCUSDT" ||
+      Math.abs((res.oldestAgeMs ?? 0) - 5 * 86_400_000) > 1000 ||
+      Math.abs(res.overnightSharePct - 70) > 1e-6 ||
+      multi.count !== 1 ||
+      over.count !== 1 ||
+      intra.count !== 1 ||
+      unk.count !== 1 ||
+      empty.tier !== "no_positions"
+    ) {
+      throw new Error(`Unexpected PosAgeUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `aged=70%carry oldest=BTCUSDT(5.0d) buckets=1i/1o/1m/1u empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
