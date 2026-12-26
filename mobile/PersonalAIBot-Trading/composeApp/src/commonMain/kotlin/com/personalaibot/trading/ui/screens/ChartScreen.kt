@@ -624,7 +624,10 @@ fun ChartScreen(
         val candlePattern = remember(state.bars) {
             ChartCandlePatternHelper.evaluateLatest(state.bars)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null) {
+        val squeezeEval = remember(state.bars) {
+            ChartSqueezeHelper.evaluate(state.bars)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -779,6 +782,29 @@ fun ChartScreen(
                             fontWeight = if (candlePattern.pattern == CandleMomentumPattern.NORMAL) FontWeight.Medium else FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = patColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (squeezeEval != null) {
+                    val sqzColor = when (squeezeEval.state) {
+                        ChartSqueezeState.SQUEEZE -> VelaColors.AccentCyan
+                        ChartSqueezeState.EXPANSION -> VelaColors.WarnAmber
+                        ChartSqueezeState.NORMAL -> VelaColors.TextSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(sqzColor.copy(alpha = if (squeezeEval.state == ChartSqueezeState.NORMAL) 0.08f else 0.16f))
+                            .border(0.6.dp, sqzColor.copy(alpha = if (squeezeEval.state == ChartSqueezeState.NORMAL) 0.3f else 0.55f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartSqueezeHelper.pillText(squeezeEval, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (squeezeEval.state == ChartSqueezeState.NORMAL) FontWeight.Medium else FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = sqzColor,
                             maxLines = 1,
                         )
                     }
