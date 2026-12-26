@@ -148,6 +148,7 @@ fun MenuScreen(
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showLibraryDialog by remember { mutableStateOf(false) }
     var libraryInitialCategory by remember { mutableStateOf<IndicatorCategory?>(null) }
+    val journalStatus = remember(state.journal) { MenuJournalSummaryHelper.summarize(state.journal) }
 
     Column(
         modifier = Modifier
@@ -260,6 +261,11 @@ fun MenuScreen(
                         icon = Icons.Outlined.Person,
                         title = strings.menuJournalRisk,
                         subtitle = "Edge Score: ${state.journal.edgeScore?.let { formatPrice(it, 1) } ?: "—"} · Daily DD $${formatPrice(state.riskHud.dailyHeadroom, 0)}",
+                        onClick = { showJournalDialog = true },
+                    )
+                    MenuJournalStatusStrip(
+                        status = journalStatus,
+                        lang = state.lang,
                         onClick = { showJournalDialog = true },
                     )
                 }
@@ -784,6 +790,99 @@ private fun LocalDiagnosticsDialog(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MenuJournalStatusStrip(
+    status: MenuJournalStatus,
+    lang: AppLang,
+    onClick: () -> Unit,
+) {
+    val wrColor = when {
+        status.winRatePct == null -> VelaColors.TextMuted
+        status.winRatePct >= 50.0 -> VelaColors.BullBright
+        status.winRatePct < 45.0 -> VelaColors.BearBright
+        else -> VelaColors.WarnAmber
+    }
+    val consistencyColor = when (status.consistency.status) {
+        ConsistencyGateStatus.PASS -> VelaColors.BullBright
+        ConsistencyGateStatus.WARN -> VelaColors.WarnAmber
+        ConsistencyGateStatus.BREACH -> VelaColors.BearBright
+        ConsistencyGateStatus.NO_PROFIT -> VelaColors.TextMuted
+    }
+    val bestDirText = MenuJournalSummaryHelper.bestDirectionLabel(status.bestDirection, lang)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MenuJournalMiniPill(
+                text = MenuJournalSummaryHelper.tradesLabel(status.closedTrades, lang),
+                textColor = VelaColors.TextPrimary,
+                borderColor = VelaColors.BorderSubtle,
+            )
+            MenuJournalMiniPill(
+                text = MenuJournalSummaryHelper.winRateLabel(status.winRatePct),
+                textColor = wrColor,
+                borderColor = wrColor.copy(alpha = 0.35f),
+            )
+            MenuJournalMiniPill(
+                text = MenuJournalSummaryHelper.consistencyPillText(status.consistency, lang),
+                textColor = consistencyColor,
+                borderColor = consistencyColor.copy(alpha = 0.4f),
+            )
+            if (bestDirText != null) {
+                MenuJournalMiniPill(
+                    text = bestDirText,
+                    textColor = VelaColors.AccentCyan,
+                    borderColor = VelaColors.AccentCyan.copy(alpha = 0.35f),
+                )
+            }
+        }
+        if (
+            status.consistency.status == ConsistencyGateStatus.WARN ||
+            status.consistency.status == ConsistencyGateStatus.BREACH
+        ) {
+            Text(
+                text = AutoBotConsistencyHelper.footerHint(status.consistency, lang),
+                fontSize = 11.sp,
+                color = consistencyColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuJournalMiniPill(
+    text: String,
+    textColor: Color,
+    borderColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(VelaColors.SurfaceElevated)
+            .border(0.8.dp, borderColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
