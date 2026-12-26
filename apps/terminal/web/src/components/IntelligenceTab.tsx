@@ -45,6 +45,10 @@ import {
   type NetFlowSortMode,
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
+import {
+  clusterWhaleExpiries,
+  formatPremiumCompact,
+} from "../whaleExpiryCluster";
 import { filterTrackers, type TrackerSourceFilter } from "../trackersFilter";
 import {
   computeDisclosureLagDays,
@@ -282,6 +286,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const whaleNetFlowRows = data?.whale.netFlow ?? [];
   const sortedNetFlow = useMemo(() => sortWhaleNetFlow(whaleNetFlowRows, netFlowSort), [whaleNetFlowRows, netFlowSort]);
   const netFlowTotals = useMemo(() => summarizeWhaleNetFlow(whaleNetFlowRows), [whaleNetFlowRows]);
+  const whaleExpiryCluster = useMemo(
+    () => clusterWhaleExpiries(data?.whale.topEvents ?? []),
+    [data?.whale.topEvents],
+  );
   const filteredTrackers = useMemo(
     () =>
       filterTrackers(data?.trackers ?? {}, {
@@ -933,6 +941,69 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                       <div className="h-full bg-emerald-400" style={{ width: `${whaleCpSummary.callSharePct}%` }} />
                       <div className="h-full bg-rose-400" style={{ width: `${whaleCpSummary.putSharePct}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {whaleExpiryCluster.totalEvents > 0 && (
+                  <div className="mb-3 rounded border border-slate-800/80 bg-[#090d16] p-2 font-mono text-[10px] tabular-nums">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-sans text-[10px] font-semibold text-slate-300">
+                        {t("intel.exp.title")}
+                      </span>
+                      <span className="text-[9.5px] text-slate-400">
+                        {t("intel.exp.nearSkew")}:{" "}
+                        <strong
+                          className={
+                            whaleExpiryCluster.nearTermSkew === "call"
+                              ? "text-emerald-400"
+                              : whaleExpiryCluster.nearTermSkew === "put"
+                                ? "text-rose-400"
+                                : "text-slate-300"
+                          }
+                        >
+                          {whaleExpiryCluster.nearTermSkew === "call"
+                            ? t("intel.exp.calls")
+                            : whaleExpiryCluster.nearTermSkew === "put"
+                              ? t("intel.exp.puts")
+                              : whaleExpiryCluster.nearTermSkew === "balanced"
+                                ? t("intel.exp.balanced")
+                                : t("intel.exp.none")}
+                        </strong>
+                        {whaleExpiryCluster.nearTermSharePct > 0 && (
+                          <span className="ml-1 text-slate-500">
+                            ({whaleExpiryCluster.nearTermSharePct.toFixed(0)}%)
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {whaleExpiryCluster.buckets.map((row) => (
+                        <div
+                          key={row.bucket}
+                          className={`rounded border px-2 py-1 ${
+                            whaleExpiryCluster.dominantBucket === row.bucket && row.totalPremiumUsd > 0
+                              ? "border-cyan-500/40 bg-cyan-500/5"
+                              : "border-slate-800/80 bg-slate-950/50"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[9.5px]">
+                            <span className="font-bold text-slate-200">{row.label}</span>
+                            <span className="text-slate-500">
+                              {row.eventCount} {t("intel.exp.events")}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] font-semibold text-slate-100">
+                            {formatPremiumCompact(row.totalPremiumUsd)}
+                          </div>
+                          {row.callPremiumUsd + row.putPremiumUsd > 0 && (
+                            <div className="mt-1 flex h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div className="h-full bg-emerald-400" style={{ width: `${row.callSharePct}%` }} />
+                              <div className="h-full bg-rose-400" style={{ width: `${row.putSharePct}%` }} />
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

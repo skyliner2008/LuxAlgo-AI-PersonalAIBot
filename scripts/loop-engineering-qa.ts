@@ -114,6 +114,10 @@ import {
 import { computeOrderMixAudit } from "../apps/terminal/web/src/orderMixAudit.js";
 import { computeGuardrailTrend } from "../apps/terminal/web/src/guardrailTrend.js";
 import {
+  clusterWhaleExpiries,
+  formatPremiumCompact,
+} from "../apps/terminal/web/src/whaleExpiryCluster.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3727,6 +3731,36 @@ async function main() {
       );
     }
     return `tight=${Math.round(tightening.earlierBlockRatePct ?? 0)}%->${Math.round(tightening.recentBlockRatePct ?? 0)}% top=duplicateSignal(2),daily-loss(1) ease=ok tiny=insufficient`;
+  });
+
+  await check("WhaleExpUX", "Whale Options Expiry Clustering & Near-Term Skew", async () => {
+    const nowMs = Date.parse("2026-12-26T12:00:00Z");
+    const sum = clusterWhaleExpiries(
+      [
+        { expiry: "2026-12-29", right: "call", premium: 300_000 }, // 3d -> 0-7d
+        { expiry: "2026-12-31", contract: "SPY261231P00580000", premium: 100_000 }, // 5d -> 0-7d (OCC fallback)
+        { expiry: "2027-01-15", right: "put", premium: 500_000 }, // 20d -> 8-30d
+        { expiry: "2027-03-19", right: "call", premium: 200_000 }, // 83d -> 31d+
+        { expiry: "2026-12-01", right: "call", premium: 999_000 }, // expired -> unknown
+        { expiry: "invalid", right: "put", premium: 50_000 }, // invalid -> unknown
+      ],
+      nowMs,
+    );
+    if (
+      sum.totalEvents !== 4 ||
+      sum.unknownCount !== 2 ||
+      sum.dominantBucket !== "8-30d" ||
+      sum.nearTermSkew !== "call" ||
+      Math.abs(sum.totalPremiumUsd - 1_100_000) > 1e-6 ||
+      sum.buckets[0]?.eventCount !== 2 ||
+      sum.buckets[1]?.skew !== "put" ||
+      sum.buckets[2]?.totalPremiumUsd !== 200_000 ||
+      formatPremiumCompact(1_100_000) !== "$1.10M" ||
+      formatPremiumCompact(300_000) !== "$300K"
+    ) {
+      throw new Error(`Unexpected WhaleExpUX: ${JSON.stringify(sum)}`);
+    }
+    return `0-7d=$400K(call) 8-30d=$500K(put,dom) 31d+=$200K unknown=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
