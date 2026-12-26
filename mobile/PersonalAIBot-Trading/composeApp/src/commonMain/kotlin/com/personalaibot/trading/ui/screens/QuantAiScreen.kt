@@ -103,6 +103,7 @@ import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.state.QuantPaperEngine
 import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
@@ -2033,7 +2034,31 @@ private fun WatchlistScannerCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val gradeRes = remember(op) {
+                                OpportunityGradeHelper.grade(
+                                    op = op,
+                                    sessionOpen = OpportunityGradeHelper.isSessionOpenForOpportunity(op, currentTimeMillis()),
+                                )
+                            }
+                            val gradeColor = when (gradeRes.grade) {
+                                OpportunityGrade.A_PLUS -> VelaColors.BullBright
+                                OpportunityGrade.A -> VelaColors.AccentCyan
+                                OpportunityGrade.B -> VelaColors.WarnAmber
+                                OpportunityGrade.C -> VelaColors.TextMuted
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = gradeRes.grade.badge,
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = gradeColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(gradeColor.copy(alpha = 0.16f))
+                                        .border(0.6.dp, gradeColor.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                )
                                 Text(
                                     text = biasLabel,
                                     fontSize = 9.sp,
