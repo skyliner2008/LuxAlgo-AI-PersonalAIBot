@@ -174,6 +174,7 @@ fun AlertsScreen(
         )
     }
     val sideBalance = remember(state.alerts) { AlertSideBalanceHelper.summarize(state.alerts) }
+    val priorityMix = remember(state.alerts) { AlertPriorityMixHelper.summarize(state.alerts) }
     val distanceBuckets = remember(
         state.alerts,
         state.activeSymbol,
@@ -653,6 +654,42 @@ fun AlertsScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
                                             color = biasColor,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            if (priorityMix.totalActive > 0) {
+                                val mixColor = when (priorityMix.state) {
+                                    AlertPriorityState.CONCENTRATED -> VelaColors.WarnAmber
+                                    AlertPriorityState.SINGLE_SIDED -> VelaColors.AccentCyan
+                                    AlertPriorityState.DIVERSIFIED, AlertPriorityState.EMPTY -> VelaColors.TextSecondary
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertPriorityMixHelper.compactText(priorityMix, state.lang),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(mixColor.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = AlertPriorityMixHelper.badgeLabel(priorityMix.state, state.lang),
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = mixColor,
                                             maxLines = 1,
                                         )
                                     }
