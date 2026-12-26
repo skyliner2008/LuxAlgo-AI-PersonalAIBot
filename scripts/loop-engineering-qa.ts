@@ -93,6 +93,12 @@ import {
 import { computePositionRiskAudit } from "../apps/terminal/web/src/positionRiskAudit.js";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../apps/terminal/web/src/agentRunsExport.js";
 import {
+  computeDisclosureLagDays,
+  evaluateRecency,
+  formatAgeBadge,
+  summarizeTrackerRecency,
+} from "../apps/terminal/web/src/trackerRecency.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3440,6 +3446,38 @@ async function main() {
       throw new Error(`Unexpected AgentExportUX: ${csv} | ${file}`);
     }
     return `rows=1 conf=72.5% dur=1250ms csvGuard=ok file=${file}`;
+  });
+
+  await check("TrackerAgeUX", "Tracker Disclosure Recency Tiers & Avg Filing Lag", async () => {
+    const nowMs = Date.parse("2026-12-26T12:00:00Z");
+    const sum = summarizeTrackerRecency({
+      congress: [
+        { filedAt: "2026-12-25T12:00:00Z", transactedAt: "2026-12-20T12:00:00Z" }, // fresh 1d, lag 5d
+        { filedAt: "2026-12-10T12:00:00Z", transactedAt: "2026-11-25T12:00:00Z" }, // aged 16d, lag 15d
+      ],
+      insiders: [
+        { filedAt: "2026-12-22T12:00:00Z" }, // recent 4d
+        { filedAt: "invalid-date" },         // unknown
+      ],
+      nowMs,
+    });
+    const fresh = evaluateRecency("2026-12-25T12:00:00Z", nowMs);
+    const badLag = computeDisclosureLagDays("2026-12-01", "2026-12-05");
+    if (
+      sum.freshCount !== 1 ||
+      sum.recentCount !== 1 ||
+      sum.agedCount !== 1 ||
+      sum.unknownCount !== 1 ||
+      sum.lagSampleCount !== 2 ||
+      Math.abs((sum.avgDisclosureLagDays ?? 0) - 10) > 1e-6 ||
+      Math.abs((sum.maxDisclosureLagDays ?? 0) - 15) > 1e-6 ||
+      fresh.tier !== "fresh" ||
+      formatAgeBadge(fresh.ageDays) !== "1d" ||
+      badLag !== null
+    ) {
+      throw new Error(`Unexpected TrackerAgeUX: ${JSON.stringify(sum)}`);
+    }
+    return `fresh=1 recent=1 aged=1 avgLag=10d maxLag=15d`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -46,6 +46,12 @@ import {
   type WhaleNetFlowRow,
 } from "../whaleNetFlow";
 import { filterTrackers, type TrackerSourceFilter } from "../trackersFilter";
+import {
+  computeDisclosureLagDays,
+  evaluateRecency,
+  formatAgeBadge,
+  summarizeTrackerRecency,
+} from "../trackerRecency";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -1563,6 +1569,32 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 </span>
               </div>
             )}
+            {(() => {
+              const recSum = summarizeTrackerRecency({
+                congress: filteredTrackers.congress,
+                insiders: filteredTrackers.insiders,
+                nowMs: Date.now(),
+              });
+              if (recSum.freshCount + recSum.recentCount + recSum.agedCount === 0) return null;
+              return (
+                <div className="mb-3 flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-300">
+                    {t("intel.age.fresh")}: {recSum.freshCount}
+                  </span>
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-300">
+                    {t("intel.age.recent")}: {recSum.recentCount}
+                  </span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                    {t("intel.age.aged")}: {recSum.agedCount}
+                  </span>
+                  {recSum.avgDisclosureLagDays !== null && (
+                    <span className="rounded border border-slate-700/80 bg-[#090c13] px-1.5 py-0.5 text-cyan-300">
+                      {t("intel.age.avgLag")}: {recSum.avgDisclosureLagDays.toFixed(1)}d
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Congressional PTR Disclosures */}
               {(trackerSource === "all" || trackerSource === "congress") && (
@@ -1573,7 +1605,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 <div className="space-y-2 text-xs">
                   {filteredTrackers.congress.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : filteredTrackers.congress.map((c) => (
+                  ) : filteredTrackers.congress.map((c) => {
+                    const age = evaluateRecency(c.filedAt, Date.now());
+                    const lag = computeDisclosureLagDays(c.filedAt, c.transactedAt);
+                    return (
                     <div key={c.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -1591,19 +1626,39 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                         </div>
                         <span className="text-amber-300">{c.amountRange.text}</span>
                       </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                         <span>{c.assetDescription}</span>
-                        <a
-                          href={c.provenance.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
-                        >
-                          {c.filedAt} <ExternalLink className="h-3 w-3" />
-                        </a>
+                        <div className="flex items-center gap-1.5">
+                          {age.tier !== "unknown" && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                                age.tier === "fresh"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : age.tier === "recent"
+                                    ? "bg-amber-500/15 text-amber-300"
+                                    : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {formatAgeBadge(age.ageDays)}
+                            </span>
+                          )}
+                          {lag !== null && lag >= 1 && (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300">
+                              {t("intel.age.lag")} {Math.round(lag)}d
+                            </span>
+                          )}
+                          <a
+                            href={c.provenance.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
+                          >
+                            {c.filedAt} <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
               </div>
               )}
@@ -1617,7 +1672,9 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 <div className="space-y-2 text-xs">
                   {filteredTrackers.insiders.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
-                  ) : filteredTrackers.insiders.map((ins) => (
+                  ) : filteredTrackers.insiders.map((ins) => {
+                    const age = evaluateRecency(ins.filedAt, Date.now());
+                    return (
                     <div key={ins.id} className="rounded border border-slate-800/80 bg-[#090c13] p-2.5">
                       <div className="flex items-center justify-between font-mono">
                         <div className="flex items-center gap-2">
@@ -1635,12 +1692,27 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                           {ins.shares?.toLocaleString()} sh @ ${ins.pricePerShare?.toFixed(2) ?? "—"}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                         <span>{ins.insider.title ?? ins.issuerName}</span>
-                        <span>Filed {ins.filedAt}</span>
+                        <div className="flex items-center gap-1.5">
+                          {age.tier !== "unknown" && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                                age.tier === "fresh"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : age.tier === "recent"
+                                    ? "bg-amber-500/15 text-amber-300"
+                                    : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {formatAgeBadge(age.ageDays)}
+                            </span>
+                          )}
+                          <span>Filed {ins.filedAt}</span>
+                        </div>
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
               </div>
               )}
