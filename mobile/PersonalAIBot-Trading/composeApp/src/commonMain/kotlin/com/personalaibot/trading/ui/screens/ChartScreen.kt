@@ -618,7 +618,10 @@ fun ChartScreen(
         val alertCluster = remember(activeSymbolAlerts) {
             ChartAlertClusterHelper.detect(activeSymbolAlerts)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters) {
+        val psychLevel = remember(state.activePrice) {
+            ChartPsychLevelHelper.evaluate(state.activePrice)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -730,6 +733,25 @@ fun ChartScreen(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = clColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (psychLevel != null) {
+                    val rnColor = if (psychLevel.isNearMagnet) VelaColors.AccentCyan else VelaColors.TextSecondary
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (psychLevel.isNearMagnet) VelaColors.AccentCyan.copy(alpha = 0.14f) else VelaColors.SurfaceElevated)
+                            .border(0.6.dp, rnColor.copy(alpha = if (psychLevel.isNearMagnet) 0.55f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartPsychLevelHelper.pillText(psychLevel, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (psychLevel.isNearMagnet) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = rnColor,
                             maxLines = 1,
                         )
                     }
