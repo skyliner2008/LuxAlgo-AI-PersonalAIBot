@@ -117,6 +117,7 @@ import {
   clusterWhaleExpiries,
   formatPremiumCompact,
 } from "../apps/terminal/web/src/whaleExpiryCluster.js";
+import { buildRiskPayoutChecklist } from "../apps/terminal/web/src/riskPayoutChecklist.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3761,6 +3762,59 @@ async function main() {
       throw new Error(`Unexpected WhaleExpUX: ${JSON.stringify(sum)}`);
     }
     return `0-7d=$400K(call) 8-30d=$500K(put,dom) 31d+=$200K unknown=2`;
+  });
+
+  await check("RiskReadyUX", "Unified 3-Gate Payout Readiness Checklist", async () => {
+    const passPayout = computePayoutTracker({
+      startingEquity: 100_000,
+      currentEquity: 110_000,
+      profitTargetPct: 10,
+      maxHeadroomUsd: 10_000,
+    });
+    const pendingPayout = computePayoutTracker({
+      startingEquity: 100_000,
+      currentEquity: 105_000,
+      profitTargetPct: 10,
+      maxHeadroomUsd: 10_000,
+    });
+    const passConsist = evaluateRiskConsistencyGate([
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 2500 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: 2500 },
+      { status: "closed", closedAt: "2026-12-03T10:00:00Z", netPnl: 2500 },
+      { status: "closed", closedAt: "2026-12-04T10:00:00Z", netPnl: 2500 },
+    ]);
+    const breachConsist = evaluateRiskConsistencyGate([
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 6000 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: 4000 },
+    ]);
+    const metDays = evaluateChallengeTradingDays({
+      trades: [
+        { status: "closed", closedAt: "2026-12-01T10:00:00Z" },
+        { status: "closed", closedAt: "2026-12-02T10:00:00Z" },
+        { status: "closed", closedAt: "2026-12-03T10:00:00Z" },
+        { status: "closed", closedAt: "2026-12-04T10:00:00Z" },
+      ],
+      minTradingDays: 4,
+    });
+    const ready = buildRiskPayoutChecklist({ payout: passPayout, consistency: passConsist, tradingDays: metDays });
+    const pending = buildRiskPayoutChecklist({ payout: pendingPayout, consistency: passConsist, tradingDays: metDays });
+    const breachBlock = buildRiskPayoutChecklist({ payout: passPayout, consistency: breachConsist, tradingDays: metDays });
+    const killBlock = buildRiskPayoutChecklist({ payout: passPayout, consistency: passConsist, tradingDays: metDays, killSwitchArmed: true });
+    if (
+      !ready.payoutReady ||
+      ready.passedCount !== 3 ||
+      pending.overallStatus !== "in_progress" ||
+      pending.passedCount !== 2 ||
+      breachBlock.overallStatus !== "blocked" ||
+      breachBlock.blockerReason !== "consistency-breach" ||
+      killBlock.overallStatus !== "blocked" ||
+      killBlock.blockerReason !== "kill-switch"
+    ) {
+      throw new Error(
+        `Unexpected RiskReadyUX: ready=${JSON.stringify(ready)} pending=${JSON.stringify(pending)} breach=${JSON.stringify(breachBlock)} kill=${JSON.stringify(killBlock)}`,
+      );
+    }
+    return `ready=3/3 pending=2/3 breach=blocked kill=blocked`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

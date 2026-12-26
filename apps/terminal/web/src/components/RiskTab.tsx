@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Clock, History, Play, ShieldCheck, Sliders, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, History, Play, ShieldCheck, Sliders, X, XCircle } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import {
@@ -14,6 +14,7 @@ import { computePayoutTracker } from "../payoutTracker";
 import { computeDailyResetBudget } from "../riskResetTimer";
 import { evaluateRiskConsistencyGate } from "../riskConsistencyGate";
 import { evaluateChallengeTradingDays } from "../riskChallengeTimer";
+import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -121,6 +122,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         consistencyPassed: consistencyGate.payoutEligible,
       }),
     [state.journal.trades, minTradingDays, nowMs, payoutTrack.passed, consistencyGate.payoutEligible],
+  );
+  const payoutChecklist = useMemo(
+    () =>
+      buildRiskPayoutChecklist({
+        payout: payoutTrack,
+        consistency: consistencyGate,
+        tradingDays: challengeDays,
+        breached: hud.breached,
+        killSwitchArmed: state.execution.status.killSwitch.on,
+      }),
+    [payoutTrack, consistencyGate, challengeDays, hud.breached, state.execution.status.killSwitch.on],
   );
   const rorResult = useMemo(
     () =>
@@ -509,6 +521,74 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                       </>
                     )}
                   </span>
+                </div>
+              </div>
+
+              <div className="mt-2.5 rounded border border-slate-800/80 bg-slate-950/60 p-2 text-[10.5px]">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <span>
+                      {t("risk.ready.title")} ({payoutChecklist.passedCount}/{payoutChecklist.totalGates})
+                    </span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        payoutChecklist.overallStatus === "ready"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : payoutChecklist.overallStatus === "blocked"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      {payoutChecklist.overallStatus === "ready"
+                        ? t("risk.ready.ready")
+                        : payoutChecklist.overallStatus === "blocked"
+                          ? t("risk.ready.blocked")
+                          : t("risk.ready.inProgress")}
+                    </span>
+                  </span>
+                  {payoutChecklist.payoutReady && payoutChecklist.estimatedPayoutUsd > 0 ? (
+                    <span className="text-[10px] text-emerald-300">
+                      {t("risk.ready.estPayout")}:{" "}
+                      <strong>${Math.round(payoutChecklist.estimatedPayoutUsd).toLocaleString()}</strong>
+                    </span>
+                  ) : payoutChecklist.blockerReason ? (
+                    <span className="text-[9.5px] font-semibold text-rose-300">
+                      {payoutChecklist.blockerReason}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="space-y-1 text-[10px]">
+                  {payoutChecklist.gates.map((gate) => (
+                    <div key={gate.id} className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-slate-300">
+                        {gate.status === "pass" ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                        ) : gate.status === "blocked" ? (
+                          <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                        ) : (
+                          <Clock className="h-3 w-3 shrink-0 text-amber-400" />
+                        )}
+                        <span>
+                          {gate.id === "target"
+                            ? t("risk.ready.gateTarget")
+                            : gate.id === "consistency"
+                              ? t("risk.ready.gateConsistency")
+                              : t("risk.ready.gateDays")}
+                        </span>
+                      </span>
+                      <span
+                        className={
+                          gate.status === "pass"
+                            ? "font-semibold text-emerald-300"
+                            : gate.status === "blocked"
+                              ? "font-semibold text-rose-300"
+                              : "text-slate-400"
+                        }
+                      >
+                        {gate.detail}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
