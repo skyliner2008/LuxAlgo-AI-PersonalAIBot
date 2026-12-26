@@ -34,6 +34,7 @@ import { computeOrderMixAudit } from "../orderMixAudit";
 import { computeExecCapBar } from "../execCapBar";
 import { auditExecutionBrackets } from "../execBracketAudit";
 import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
+import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -254,6 +255,10 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
   const venueMatrix = useMemo(() => buildVenueCapabilityMatrix(venues), [venues]);
   const fillAudit = useMemo(
     () => computeFillLatencyAudit(state.execution.signals),
+    [state.execution.signals],
+  );
+  const endpointAudit = useMemo(
+    () => computeEndpointAudit(state.execution.signals, 6),
     [state.execution.signals],
   );
   const graduation = useMemo(
@@ -2272,6 +2277,67 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {endpointAudit.totalEndpoints > 0 && (
+            <div className="mb-3 rounded border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10px] tabular-nums">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                  {t("exec.ep.title")} ({endpointAudit.totalEndpoints})
+                </span>
+                {endpointAudit.degradedCount > 0 && (
+                  <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                    {endpointAudit.degradedCount} {t("exec.ep.degraded")}
+                  </span>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[380px] text-left text-[10px]">
+                  <thead className="border-b border-slate-800 text-[9px] uppercase text-slate-500">
+                    <tr>
+                      <th className="py-1 pr-2 font-medium">{t("exec.ep.colEndpoint")}</th>
+                      <th className="px-1.5 py-1 text-right font-medium">{t("exec.ep.colPass")}</th>
+                      <th className="px-1.5 py-1 text-right font-medium">{t("exec.ep.colRej")}</th>
+                      <th className="px-1.5 py-1 text-right font-medium">{t("exec.ep.colLat")}</th>
+                      <th className="py-1 pl-1.5 text-right font-medium">{t("exec.ep.colRule")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/50">
+                    {endpointAudit.rows.map((row) => (
+                      <tr key={row.endpointId}>
+                        <td className="py-1 pr-2 text-slate-200">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                row.tier === "degraded"
+                                  ? "bg-rose-400"
+                                  : row.tier === "caution"
+                                    ? "bg-amber-400"
+                                    : "bg-emerald-400"
+                              }`}
+                            />
+                            <span>{row.endpointId}</span>
+                            <span className="text-[9px] text-slate-500">({row.totalSignals})</span>
+                          </span>
+                        </td>
+                        <td className={`px-1.5 py-1 text-right font-semibold ${row.passRatePct >= 75 ? "text-emerald-400" : row.passRatePct >= 50 ? "text-amber-200" : "text-rose-300"}`}>
+                          {row.passRatePct.toFixed(0)}%
+                        </td>
+                        <td className="px-1.5 py-1 text-right text-slate-400">
+                          {row.rejectedCount}/{row.errorCount}
+                        </td>
+                        <td className="px-1.5 py-1 text-right text-cyan-300">
+                          {formatLatencyCompact(row.avgLatencyMs)}
+                        </td>
+                        <td className="py-1 pl-1.5 text-right text-rose-200">
+                          {row.topRejectRule ? `${row.topRejectRule} ×${row.topRejectCount}` : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

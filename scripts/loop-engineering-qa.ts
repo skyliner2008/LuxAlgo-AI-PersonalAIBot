@@ -147,6 +147,7 @@ import {
   formatUnderwaterSpan,
 } from "../apps/terminal/web/src/journalDrawdownDuration.js";
 import { auditContractAwards } from "../apps/terminal/web/src/contractAwardAudit.js";
+import { computeEndpointAudit } from "../apps/terminal/web/src/execEndpointAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4562,6 +4563,35 @@ async function main() {
       throw new Error(`Unexpected ContractAuditUX: conc=${JSON.stringify(conc)} single=${JSON.stringify(single)} empty=${JSON.stringify(empty)}`);
     }
     return `total=$250M top=DoD(80%,concentrated) mega=1 largest=LMT singleSafe=ok`;
+  });
+
+  await check("EndpointAuditUX", "Per-Endpoint Webhook Health & Reject Audit", async () => {
+    const res = computeEndpointAudit([
+      { endpointId: "tv-btc", status: "executed", latencyMs: 100, decisions: [{ rule: "killSwitch", outcome: "pass" }] },
+      { endpointId: "tv-btc", status: "executed", latencyMs: 200, decisions: [{ rule: "killSwitch", outcome: "pass" }] },
+      { endpointId: "tv-fx", status: "rejected", latencyMs: 50, decisions: [{ rule: "duplicateSignal", outcome: "reject" }] },
+      { endpointId: "tv-fx", status: "rejected", latencyMs: 150, decisions: [{ rule: "duplicateSignal", outcome: "reject" }] },
+      { endpointId: "", status: "error", latencyMs: 300 },
+    ]);
+    const btc = res.rows.find((r) => r.endpointId === "tv-btc");
+    const fx = res.rows.find((r) => r.endpointId === "tv-fx");
+    const def = res.rows.find((r) => r.endpointId === "default");
+    if (
+      res.totalEndpoints !== 3 ||
+      res.totalSignals !== 5 ||
+      res.degradedCount !== 2 ||
+      btc?.tier !== "healthy" ||
+      btc.passRatePct !== 100 ||
+      btc.avgLatencyMs !== 150 ||
+      fx?.tier !== "degraded" ||
+      fx.topRejectRule !== "duplicateSignal" ||
+      fx.topRejectCount !== 2 ||
+      def?.tier !== "degraded" ||
+      def.errorCount !== 1
+    ) {
+      throw new Error(`Unexpected EndpointAuditUX: ${JSON.stringify(res)}`);
+    }
+    return `endpoints=3 degraded=2 btc=100%/150ms fx=dup×2 def=err1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
