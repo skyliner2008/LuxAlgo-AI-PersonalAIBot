@@ -202,6 +202,7 @@ import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensit
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
+import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6138,6 +6139,35 @@ async function main() {
       );
     }
     return `ep=2 max=2t avg=1.5t uw=60% recov=ok atHigh=ok empty=ok`;
+  });
+
+  await check("SideFillUX", "Execution Order-Side Imbalance & Fill-Ratio Audit Strip", async () => {
+    const res = computeExecSideFillRatio([
+      { side: "buy", status: "filled", filledQuantity: 1 },
+      { side: "buy", status: "filled", filledQuantity: 1 },
+      { side: "buy", status: "filled", filledQuantity: 1 },
+      { side: "sell", status: "canceled", filledQuantity: 0 },
+      { side: "invalid", status: "filled", filledQuantity: 1 }, // skipped
+    ]);
+    const balanced = computeExecSideFillRatio([
+      { side: "buy", status: "filled", filledQuantity: 1 },
+      { side: "sell", status: "filled", filledQuantity: 1 },
+    ]);
+    const empty = computeExecSideFillRatio([]);
+    if (
+      res.totalOrders !== 4 ||
+      res.skippedOrders !== 1 ||
+      res.imbalanceTier !== "buy_skew" ||
+      Math.abs(res.buy.fillRatePct - 100) > 1e-6 ||
+      Math.abs(res.sell.fillRatePct - 0) > 1e-6 ||
+      !res.fillGapAlert ||
+      balanced.imbalanceTier !== "balanced" ||
+      balanced.fillGapAlert ||
+      empty.imbalanceTier !== "empty"
+    ) {
+      throw new Error(`Unexpected SideFillUX: res=${JSON.stringify(res)} bal=${JSON.stringify(balanced)} e=${JSON.stringify(empty)}`);
+    }
+    return `buySkew=75%(B:100%/S:0%,gapWarn=ok) skip=1 bal=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

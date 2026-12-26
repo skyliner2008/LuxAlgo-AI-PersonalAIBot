@@ -39,6 +39,7 @@ import { computeLongShortExposure } from "../execLongShortExposure";
 import { analyzeExecPnlDrivers } from "../execPnlDriver";
 import { auditExecVenueCosts } from "../execVenueCostAudit";
 import { computeExecPositionAges } from "../execPositionAge";
+import { computeExecSideFillRatio } from "../execSideFillRatio";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -764,6 +765,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.execution.positions,
               state.execution.recentOrders,
             );
+            const sideFill = computeExecSideFillRatio(state.execution.recentOrders);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1353,6 +1355,48 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                             </span>
                           </span>
                         ))}
+                    </div>
+                  </div>
+                )}
+                {sideFill.totalOrders > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                      <span className="font-sans text-[10px] font-semibold text-slate-200">
+                        {t("exec.sfill.title")} ({sideFill.totalOrders})
+                      </span>
+                      <span>
+                        <strong className="text-emerald-300">{t("exec.sfill.buy")}</strong>{" "}
+                        {sideFill.buy.total} ({sideFill.buy.fillRatePct.toFixed(0)}%{sideFill.buy.canceled + sideFill.buy.rejected > 0 ? ` · ${sideFill.buy.canceled}c/${sideFill.buy.rejected}r` : ""})
+                      </span>
+                      <span>
+                        <strong className="text-rose-300">{t("exec.sfill.sell")}</strong>{" "}
+                        {sideFill.sell.total} ({sideFill.sell.fillRatePct.toFixed(0)}%{sideFill.sell.canceled + sideFill.sell.rejected > 0 ? ` · ${sideFill.sell.canceled}c/${sideFill.sell.rejected}r` : ""})
+                      </span>
+                      <span className="text-slate-500">
+                        {t("exec.sfill.fill")} {sideFill.overallFillRatePct.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {sideFill.fillGapAlert && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[8.5px] font-bold uppercase text-amber-200">
+                          {t("exec.sfill.gapWarn")}
+                        </span>
+                      )}
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                          sideFill.imbalanceTier === "buy_skew"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : sideFill.imbalanceTier === "sell_skew"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-cyan-500/15 text-cyan-300"
+                        }`}
+                      >
+                        {sideFill.imbalanceTier === "buy_skew"
+                          ? t("exec.sfill.buySkew")
+                          : sideFill.imbalanceTier === "sell_skew"
+                            ? t("exec.sfill.sellSkew")
+                            : t("exec.sfill.balanced")}
+                      </span>
                     </div>
                   </div>
                 )}
