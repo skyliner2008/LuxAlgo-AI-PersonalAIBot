@@ -193,6 +193,7 @@ import { analyzeExecPnlDrivers } from "../apps/terminal/web/src/execPnlDriver.js
 import { gradeEdgeSampleQuality } from "../apps/terminal/web/src/edgeSampleQuality.js";
 import { computeConversionFunnel } from "../apps/terminal/web/src/agentConversionFunnel.js";
 import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing.js";
+import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5592,6 +5593,50 @@ async function main() {
       );
     }
     return `cons=1/4K:7.5% opt=2.5% aggr=5.0%(lowN) neg=ok miss=ok`;
+  });
+
+  await check("JrnPfStabUX", "Journal Tab Profit-Factor Stability & Win-Loss Asymmetry Strip", async () => {
+    // Reversed timestamps confirm chronological sorting before splitting H1 vs H2.
+    const expanding = evaluateJournalPfStability([
+      { status: "closed", closedAt: "2026-12-08T00:00:00Z", netPnl: -100 },
+      { status: "closed", closedAt: "2026-12-07T00:00:00Z", netPnl: 200 },
+      { status: "closed", closedAt: "2026-12-06T00:00:00Z", netPnl: -100 },
+      { status: "closed", closedAt: "2026-12-05T00:00:00Z", netPnl: 200 },
+      { status: "closed", closedAt: "2026-12-04T00:00:00Z", netPnl: -100 },
+      { status: "closed", closedAt: "2026-12-03T00:00:00Z", netPnl: 100 },
+      { status: "closed", closedAt: "2026-12-02T00:00:00Z", netPnl: -100 },
+      { status: "closed", closedAt: "2026-12-01T00:00:00Z", netPnl: 100 },
+    ]);
+    const decaying = evaluateJournalPfStability([
+      { netPnl: 200 }, { netPnl: -100 }, { netPnl: 200 }, { netPnl: -100 },
+      { netPnl: 80 }, { netPnl: -100 }, { netPnl: 80 }, { netPnl: -100 },
+    ]);
+    const stable = evaluateJournalPfStability([
+      { netPnl: 150 }, { netPnl: -100 }, { netPnl: 150 }, { netPnl: -100 },
+      { netPnl: 160 }, { netPnl: -100 }, { netPnl: 160 }, { netPnl: -100 },
+    ]);
+    const infUp = evaluateJournalPfStability([
+      { netPnl: 100 }, { netPnl: -100 }, { netPnl: 100 },
+      { netPnl: 100 }, { netPnl: 100 }, { netPnl: 100 },
+    ]);
+    const shortList = evaluateJournalPfStability([{ netPnl: 100 }, { netPnl: -50 }]);
+    if (
+      expanding.tier !== "expanding" ||
+      expanding.pfDelta === null ||
+      Math.abs(expanding.pfDelta - 1.0) > 1e-6 ||
+      expanding.asymmetryDelta === null ||
+      Math.abs(expanding.asymmetryDelta - 1.0) > 1e-6 ||
+      decaying.tier !== "decaying" ||
+      stable.tier !== "stable" ||
+      infUp.tier !== "expanding" ||
+      infUp.secondHalf.profitFactorIsInfinite !== true ||
+      shortList.tier !== "insufficient"
+    ) {
+      throw new Error(
+        `Unexpected JrnPfStabUX: exp=${JSON.stringify(expanding)} dec=${JSON.stringify(decaying)} st=${JSON.stringify(stable)} inf=${JSON.stringify(infUp)} sh=${JSON.stringify(shortList)}`,
+      );
+    }
+    return `exp=1.00->2.00(+1.00) dec=2.00->0.80 st=1.50->1.60 inf=ok short=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

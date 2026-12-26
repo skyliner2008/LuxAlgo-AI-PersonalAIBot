@@ -27,6 +27,7 @@ import { rankSymbolsByExpectancy } from "../journalSymbolRank";
 import { computeJournalSideSplit, formatSideProfitFactor } from "../journalSideSplit";
 import { auditJournalOutliers } from "../journalOutlierAudit";
 import { evaluateJournalFeeDrag } from "../journalFeeDrag";
+import { evaluateJournalPfStability } from "../journalPfStability";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -146,6 +147,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
       }),
     [j.metrics.closedTrades, j.metrics.fees, j.metrics.grossPnl, j.metrics.netPnl, outlierAudit.grossProfit, j.dailyStats],
   );
+  const pfStability = useMemo(() => evaluateJournalPfStability(j.trades), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -731,6 +733,85 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   : feeDrag.tier === "heavy_fees"
                     ? t("jrn.fee.heavyFees")
                     : t("jrn.fee.efficient")}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Profit-Factor Stability & Win-Loss Asymmetry Strip */}
+        {pfStability.tier !== "insufficient" && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  {t("jrn.pf.title")}
+                </span>
+                <span>
+                  {t("jrn.pf.pf")}:{" "}
+                  <strong className="text-slate-300">
+                    {pfStability.firstHalf.profitFactorIsInfinite
+                      ? "∞"
+                      : pfStability.firstHalf.profitFactor !== null
+                        ? pfStability.firstHalf.profitFactor.toFixed(2)
+                        : "—"}
+                  </strong>
+                  <span className="mx-1 text-slate-600">→</span>
+                  <strong
+                    className={
+                      pfStability.tier === "expanding"
+                        ? "text-emerald-300"
+                        : pfStability.tier === "decaying"
+                          ? "text-rose-300"
+                          : "text-cyan-300"
+                    }
+                  >
+                    {pfStability.secondHalf.profitFactorIsInfinite
+                      ? "∞"
+                      : pfStability.secondHalf.profitFactor !== null
+                        ? pfStability.secondHalf.profitFactor.toFixed(2)
+                        : "—"}
+                  </strong>
+                  {pfStability.pfDelta !== null && (
+                    <span className="ml-1 text-slate-500">
+                      ({pfStability.pfDelta >= 0 ? "+" : ""}
+                      {pfStability.pfDelta.toFixed(2)})
+                    </span>
+                  )}
+                </span>
+                <span>
+                  {t("jrn.pf.wlRatio")}:{" "}
+                  <strong className="text-slate-300">
+                    {pfStability.firstHalf.winLossRatio !== null ? `${pfStability.firstHalf.winLossRatio.toFixed(2)}x` : "—"}
+                  </strong>
+                  <span className="mx-1 text-slate-600">→</span>
+                  <strong className="text-slate-100">
+                    {pfStability.secondHalf.winLossRatio !== null ? `${pfStability.secondHalf.winLossRatio.toFixed(2)}x` : "—"}
+                  </strong>
+                  {pfStability.asymmetryDelta !== null && (
+                    <span className="ml-1 text-slate-500">
+                      ({pfStability.asymmetryDelta >= 0 ? "+" : ""}
+                      {pfStability.asymmetryDelta.toFixed(2)}x)
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] text-slate-500">
+                  {t("jrn.pf.h1")} {pfStability.firstHalf.trades} · {t("jrn.pf.h2")} {pfStability.secondHalf.trades}
+                </span>
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  pfStability.tier === "expanding"
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : pfStability.tier === "decaying"
+                      ? "bg-rose-500/20 text-rose-300"
+                      : "bg-cyan-500/15 text-cyan-300"
+                }`}
+              >
+                {pfStability.tier === "expanding"
+                  ? t("jrn.pf.expanding")
+                  : pfStability.tier === "decaying"
+                    ? t("jrn.pf.decaying")
+                    : t("jrn.pf.stable")}
               </span>
             </div>
           </div>

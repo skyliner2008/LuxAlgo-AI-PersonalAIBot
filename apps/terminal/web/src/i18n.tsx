@@ -1029,6 +1029,14 @@ export const TRANSLATIONS = {
     "jrn.fee.efficient": "EFFICIENT",
     "jrn.fee.heavyFees": "HEAVY FEES",
     "jrn.fee.overtrading": "OVERTRADING",
+    "jrn.pf.title": "PF Stability & Asymmetry",
+    "jrn.pf.h1": "H1",
+    "jrn.pf.h2": "H2",
+    "jrn.pf.pf": "PF",
+    "jrn.pf.wlRatio": "W/L",
+    "jrn.pf.expanding": "EXPANDING",
+    "jrn.pf.stable": "STABLE",
+    "jrn.pf.decaying": "DECAYING",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2449,6 +2457,14 @@ export const TRANSLATIONS = {
     "jrn.fee.efficient": "คุ้มค่า",
     "jrn.fee.heavyFees": "ค่าธรรมเนียมสูง",
     "jrn.fee.overtrading": "เทรดถี่เกิน",
+    "jrn.pf.title": "เสถียรภาพ PF & อัตราได้/เสีย",
+    "jrn.pf.h1": "ครึ่งแรก",
+    "jrn.pf.h2": "ครึ่งหลัง",
+    "jrn.pf.pf": "PF",
+    "jrn.pf.wlRatio": "ได้/เสีย",
+    "jrn.pf.expanding": "ดีขึ้น",
+    "jrn.pf.stable": "ทรงตัว",
+    "jrn.pf.decaying": "แผ่วลง",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
