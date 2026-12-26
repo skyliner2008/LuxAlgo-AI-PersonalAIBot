@@ -173,6 +173,7 @@ import {
   formatPcRatio,
 } from "../apps/terminal/web/src/whalePcRatio.js";
 import { computeRiskTargetEta } from "../apps/terminal/web/src/riskTargetEta.js";
+import { auditPineOpenTrades } from "../apps/terminal/web/src/pineOpenTradeAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5032,6 +5033,56 @@ async function main() {
       );
     }
     return `capped=2d(fast) consistBound=4d(steady) ready=0d noEdge=ok`;
+  });
+
+  await check("PineOpenUX", "PineTS Strategy Open-vs-Closed Trade Risk Strip", async () => {
+    const refSec = 1_766_750_400;
+    const mixed = auditPineOpenTrades(
+      [
+        {
+          id: 1,
+          entryId: "L1",
+          entryPrice: 100,
+          entryTime: refSec - 7200, // 2h ago
+          size: 1,
+          status: "open",
+        },
+        {
+          id: 2,
+          entryId: "S1",
+          entryPrice: 104,
+          entryTime: refSec - 3600, // 1h ago
+          size: -1,
+          status: "open",
+        },
+        {
+          id: 3,
+          entryId: "L0",
+          entryPrice: 95,
+          entryTime: refSec - 14400,
+          exitPrice: 98,
+          exitTime: refSec - 10800,
+          size: 1,
+          status: "closed",
+        },
+      ],
+      102, // long +2%, short +1.923% -> avg +1.96%
+      refSec * 1000,
+    );
+    const flat = auditPineOpenTrades([], 102, refSec * 1000);
+    if (
+      mixed.totalTrades !== 3 ||
+      mixed.openCount !== 2 ||
+      mixed.closedCount !== 1 ||
+      mixed.netOpenBias !== "hedged" ||
+      mixed.avgOpenDriftPct === null ||
+      Math.abs(mixed.avgOpenDriftPct - 1.9615) > 0.01 ||
+      mixed.oldestOpenAgeMs !== 7_200_000 ||
+      flat.netOpenBias !== "flat"
+    ) {
+      throw new Error(`Unexpected PineOpenUX: mixed=${JSON.stringify(mixed)} flat=${JSON.stringify(flat)}`);
+    }
+    return `open=2(hedged,+1.96%) closed=1 age=2.0h flat=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

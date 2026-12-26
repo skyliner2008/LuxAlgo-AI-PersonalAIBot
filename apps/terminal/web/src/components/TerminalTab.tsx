@@ -71,6 +71,7 @@ import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTears
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
+import { auditPineOpenTrades } from "../pineOpenTradeAudit";
 import {
   appendPineLatencySample,
   formatLatencyMs,
@@ -675,6 +676,16 @@ export function TerminalTab({
       ),
     [state.pine.lastResult, latestTick?.time],
   );
+  const pineOpenAudit = useMemo(() => {
+    const res = state.pine.lastResult;
+    const symMatch =
+      !!res && res.symbol.toUpperCase() === activeSymbol.toUpperCase();
+    return auditPineOpenTrades(
+      res?.trades,
+      symMatch ? latestTick?.price ?? null : null,
+      latestTick?.time ?? Date.now(),
+    );
+  }, [state.pine.lastResult, activeSymbol, latestTick?.price, latestTick?.time]);
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
@@ -2338,6 +2349,52 @@ export function TerminalTab({
                     </span>
                   )}
                 </div>
+                {pineOpenAudit.totalTrades > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-1 text-[9.5px] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                      <span>
+                        {t("term.pineOpen.open")}{" "}
+                        <strong className={pineOpenAudit.openCount > 0 ? "text-cyan-300" : "text-slate-300"}>
+                          {pineOpenAudit.openCount}
+                        </strong>{" "}
+                        / {t("term.pineOpen.closed")}{" "}
+                        <strong className="text-slate-200">{pineOpenAudit.closedCount}</strong>
+                      </span>
+                      {pineOpenAudit.avgOpenDriftPct !== null && (
+                        <span>
+                          {t("term.pineOpen.drift")}{" "}
+                          <strong className={pineOpenAudit.avgOpenDriftPct >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                            {pineOpenAudit.avgOpenDriftPct >= 0 ? "+" : ""}
+                            {pineOpenAudit.avgOpenDriftPct.toFixed(2)}%
+                          </strong>
+                        </span>
+                      )}
+                      {pineOpenAudit.oldestOpenAgeMs !== null && (
+                        <span>
+                          {t("term.pineOpen.age")}{" "}
+                          <strong className="text-slate-200">{formatSignalAge(pineOpenAudit.oldestOpenAgeMs)}</strong>
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        pineOpenAudit.netOpenBias === "long"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : pineOpenAudit.netOpenBias === "short"
+                            ? "bg-rose-500/15 text-rose-300"
+                            : pineOpenAudit.netOpenBias === "hedged"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {pineOpenAudit.netOpenBias === "flat"
+                        ? t("term.pineOpen.flat")
+                        : pineOpenAudit.netOpenBias === "hedged"
+                          ? t("term.pineOpen.hedged")
+                          : pineOpenAudit.netOpenBias.toUpperCase()}
+                    </span>
+                  </div>
+                )}
                 {pineLatencySummary.count > 0 && (
                   <div className="mt-1.5 border-t border-slate-800/80 pt-1.5">
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-slate-400">
