@@ -199,6 +199,7 @@ import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit
 import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
 import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
+import { computeRiskOptimalFrontier } from "../apps/terminal/web/src/riskOptimalFrontier.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
@@ -6046,6 +6047,59 @@ async function main() {
       );
     }
     return `steep=${steep.tier}(+${steep.upDeltaRuinPp.toFixed(1)}pp) flat=${flat.upDeltaRuinPp.toFixed(2)}pp negEv=ok inv=ok`;
+  });
+
+  await check("RiskFrontierUX", "Risk Tab Optimal-Risk Frontier (<5% Ruin) Strip", async () => {
+    const within = computeRiskOptimalFrontier({
+      winRate: 0.55,
+      avgWinR: 1.8,
+      riskPerTradePct: 0.5,
+      maxDrawdownPct: 10,
+    });
+    const over = computeRiskOptimalFrontier({
+      winRate: 0.50,
+      avgWinR: 1.5,
+      riskPerTradePct: 2.0,
+      maxDrawdownPct: 8,
+    });
+    const noSafe = computeRiskOptimalFrontier({
+      winRate: 0.42,
+      avgWinR: 1.5,
+      riskPerTradePct: 1.0,
+      maxDrawdownPct: 4,
+    });
+    const neg = computeRiskOptimalFrontier({
+      winRate: 0.35,
+      avgWinR: 1.0,
+      riskPerTradePct: 1.0,
+      maxDrawdownPct: 8,
+    });
+    const invalid = computeRiskOptimalFrontier({
+      winRate: Number.NaN,
+      avgWinR: 1.5,
+      riskPerTradePct: 1.0,
+      maxDrawdownPct: 8,
+    });
+    if (
+      !within.valid ||
+      within.points.length !== 5 ||
+      within.status !== "within_cap" ||
+      within.maxSafeRiskPct === null ||
+      within.bestRatioRiskPct === null ||
+      !over.valid ||
+      over.status !== "over_cap" ||
+      !noSafe.valid ||
+      noSafe.status !== "no_safe" ||
+      noSafe.maxSafeRiskPct !== null ||
+      neg.status !== "negative_ev" ||
+      invalid.valid ||
+      invalid.status !== "invalid"
+    ) {
+      throw new Error(
+        `Unexpected RiskFrontierUX: within=${JSON.stringify(within)} over=${JSON.stringify(over)} noSafe=${JSON.stringify(noSafe)} neg=${JSON.stringify(neg)} inv=${JSON.stringify(invalid)}`,
+      );
+    }
+    return `maxSafe=${within.maxSafeRiskPct.toFixed(2)}% best=${within.bestRatioRiskPct.toFixed(2)}%(${within.bestRatioValue.toFixed(2)}x) over=${over.status} noSafe=${noSafe.status} neg=ok inv=ok`;
   });
 
   await check("JrnDowUX", "Journal Day-Of-Week Expectancy & Concentration Skew Strip", async () => {

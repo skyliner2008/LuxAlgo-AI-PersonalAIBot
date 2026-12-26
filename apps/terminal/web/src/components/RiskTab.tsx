@@ -22,6 +22,7 @@ import { computeRiskFloorCushion } from "../riskFloorCushion";
 import { computeRiskKellySizing } from "../riskKellySizing";
 import { buildRuinTailMatrix } from "../riskRuinTailMatrix";
 import { computeRiskSensitivitySlope } from "../riskSensitivitySlope";
+import { computeRiskOptimalFrontier } from "../riskOptimalFrontier";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -239,6 +240,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const riskSlope = useMemo(
     () =>
       computeRiskSensitivitySlope({
+        winRate: Number(winRate),
+        avgWinR: Number(avgWinR),
+        avgLossR: 1,
+        riskPerTradePct: Number(riskPct),
+        maxDrawdownPct: Number(maxLossPct),
+      }),
+    [winRate, avgWinR, riskPct, maxLossPct],
+  );
+  const riskFrontier = useMemo(
+    () =>
+      computeRiskOptimalFrontier({
         winRate: Number(winRate),
         avgWinR: Number(avgWinR),
         avgLossR: 1,
@@ -1433,6 +1445,75 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                             ? t("risk.slope.negEv")
                             : t("risk.slope.flat")}
                     </span>
+                  </div>
+                </div>
+              )}
+              {riskFrontier.valid && (
+                <div className="mt-1.5 space-y-1 border-t border-slate-800/60 pt-1.5 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-sans text-[10px] font-semibold text-slate-300">
+                      {t("risk.front.title")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                      <span>
+                        {t("risk.front.maxSafe")}{" "}
+                        <strong
+                          className={
+                            riskFrontier.maxSafeRiskPct !== null
+                              ? "text-emerald-300"
+                              : "text-rose-300"
+                          }
+                        >
+                          {riskFrontier.maxSafeRiskPct !== null
+                            ? `${riskFrontier.maxSafeRiskPct.toFixed(2)}%`
+                            : t("risk.front.none")}
+                        </strong>
+                      </span>
+                      {riskFrontier.bestRatioRiskPct !== null && (
+                        <span>
+                          {t("risk.front.bestRatio")}{" "}
+                          <strong className="text-cyan-300">
+                            {riskFrontier.bestRatioRiskPct.toFixed(2)}% (
+                            {riskFrontier.bestRatioValue.toFixed(2)}x)
+                          </strong>
+                        </span>
+                      )}
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                          riskFrontier.status === "within_cap"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : riskFrontier.status === "over_cap"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {riskFrontier.status === "within_cap"
+                          ? t("risk.front.withinCap")
+                          : riskFrontier.status === "over_cap"
+                            ? t("risk.front.overCap")
+                            : riskFrontier.status === "negative_ev"
+                              ? t("risk.front.negEv")
+                              : t("risk.front.noSafe")}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {riskFrontier.points.map((pt) => (
+                      <span
+                        key={pt.riskPct}
+                        className={`rounded border px-1.5 py-0.5 text-[9px] ${
+                          pt.isMaxSafe
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-200"
+                            : pt.isBestRatio
+                              ? "border-cyan-500/50 bg-cyan-500/10 text-cyan-200"
+                              : pt.safeUnderCap
+                                ? "border-slate-700/80 bg-slate-900/60 text-slate-300"
+                                : "border-rose-500/35 bg-rose-950/30 text-rose-300"
+                        }`}
+                      >
+                        {pt.riskPct.toFixed(2)}%: {pt.ruinPct.toFixed(1)}%
+                      </span>
+                    ))}
                   </div>
                 </div>
               )}
