@@ -639,7 +639,43 @@ private fun QuantChatHubView(
                 ),
             )
         }
-        Spacer(Modifier.height(10.dp))
+        val fitTarget = if (input.isNotBlank()) {
+            input
+        } else {
+            templates.maxByOrNull { it.length }?.let { PromptTemplatesHelper.resolveTemplate(it, sym, tf) } ?: ""
+        }
+        val fitCheck = remember(fitTarget, state.liveSession.tpm) {
+            QuantPromptBudgetHelper.check(fitTarget, state.liveSession.tpm)
+        }
+        val fitColor = when (fitCheck.tier) {
+            PromptBudgetFitTier.FIT -> VelaColors.BullBright
+            PromptBudgetFitTier.TIGHT -> VelaColors.WarnAmber
+            PromptBudgetFitTier.OVER -> VelaColors.BearBright
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(fitColor.copy(alpha = 0.12f))
+                    .border(0.6.dp, fitColor.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = QuantPromptBudgetHelper.badgeText(fitCheck, state.lang),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = fitColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -690,6 +726,7 @@ private fun QuantChatHubView(
             PromptTemplatesDialog(
                 lang = aiLang,
                 templates = templates,
+                tpm = state.liveSession.tpm,
                 onSave = { next ->
                     templates = next
                     LocalPrefs.putString(
@@ -3733,6 +3770,7 @@ private fun AutoBotStatusBanner(
 private fun PromptTemplatesDialog(
     lang: AppLang,
     templates: List<String>,
+    tpm: com.personalaibot.trading.model.TpmGovernorSnapshot = com.personalaibot.trading.model.TpmGovernorSnapshot(),
     onSave: (List<String>) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
@@ -3818,6 +3856,21 @@ private fun PromptTemplatesDialog(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (draft.isNotBlank()) {
+                    val draftCheck = remember(draft, tpm) { QuantPromptBudgetHelper.check(draft, tpm) }
+                    val draftColor = when (draftCheck.tier) {
+                        PromptBudgetFitTier.FIT -> VelaColors.BullBright
+                        PromptBudgetFitTier.TIGHT -> VelaColors.WarnAmber
+                        PromptBudgetFitTier.OVER -> VelaColors.BearBright
+                    }
+                    Text(
+                        text = QuantPromptBudgetHelper.badgeText(draftCheck, lang),
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = draftColor,
+                    )
+                }
                 errCode?.let { code ->
                     val errMsg = when (code) {
                         "EMPTY" -> t5("กรุณากรอกข้อความ", "Enter a prompt first.", "请输入内容。", "Vui lòng nhập nội dung.", "Masukkan teks terlebih dahulu.")
