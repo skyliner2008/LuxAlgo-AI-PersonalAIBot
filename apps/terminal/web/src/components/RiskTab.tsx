@@ -18,6 +18,7 @@ import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
 import { evaluateRiskBreachGauge } from "../riskBreachGauge";
 import { computeRiskBurnRate } from "../riskBurnRate";
 import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetryRatio";
+import { computeRiskFloorCushion } from "../riskFloorCushion";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -120,6 +121,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         breached: hud.breached,
       }),
     [payoutTrack.remainingToTargetUsd, hud.dailyHeadroom, hud.maxHeadroom, hud.breached],
+  );
+  const floorCushion = useMemo(
+    () =>
+      computeRiskFloorCushion({
+        equityUsd: state.execution.equity.equity,
+        floorUsd: hud.maxFloor,
+        startingEquityUsd: state.execution.startingEquity,
+        riskPerTradePct: cfg.maxRiskPerTradePct,
+        breached: hud.breached,
+      }),
+    [state.execution.equity.equity, hud.maxFloor, state.execution.startingEquity, cfg.maxRiskPerTradePct, hud.breached],
   );
   const resetBudget = useMemo(
     () =>
@@ -494,6 +506,56 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                 <span className="whitespace-nowrap font-semibold">
                   {t("risk.asym.daily")} {formatAsymmetryRatio(asymmetryRatio.dailyRequiredRR)} · {t("risk.asym.max")}{" "}
                   {formatAsymmetryRatio(asymmetryRatio.maxRequiredRR)}
+                </span>
+              </div>
+
+              {/* Profit-Buffer vs Trailing Floor Cushion Strip */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] tabular-nums ${
+                  floorCushion.tier === "breached" || floorCushion.tier === "danger"
+                    ? "border-rose-500/40 bg-rose-950/25 text-rose-200"
+                    : floorCushion.tier === "watch"
+                      ? "border-amber-500/35 bg-amber-950/20 text-amber-200"
+                      : "border-cyan-500/25 bg-[#090c13] text-slate-300"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      floorCushion.tier === "breached" || floorCushion.tier === "danger"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : floorCushion.tier === "watch"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/20 text-emerald-300"
+                    }`}
+                  >
+                    {floorCushion.tier === "breached"
+                      ? t("risk.fcush.breached")
+                      : floorCushion.tier === "danger"
+                        ? t("risk.fcush.danger")
+                        : floorCushion.tier === "watch"
+                          ? t("risk.fcush.watch")
+                          : t("risk.fcush.safe")}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("risk.fcush.title")}:{" "}
+                    <strong className="text-slate-100">
+                      ${Math.round(floorCushion.cushionUsd).toLocaleString()}
+                    </strong>
+                    {floorCushion.cushionR !== null && (
+                      <strong className="ml-1 text-cyan-300">
+                        ({floorCushion.cushionR.toFixed(1)}R)
+                      </strong>
+                    )}
+                  </span>
+                </div>
+                <span className="whitespace-nowrap text-[10px] text-slate-400">
+                  {t("risk.fcush.buf")}{" "}
+                  <strong className={floorCushion.profitBufferUsd > 0 ? "text-emerald-300" : "text-slate-300"}>
+                    ${Math.round(floorCushion.profitBufferUsd).toLocaleString()}
+                  </strong>
+                  {" · "}
+                  {t("risk.fcush.unitR")} ${Math.round(floorCushion.oneRiskUsd).toLocaleString()}
                 </span>
               </div>
 

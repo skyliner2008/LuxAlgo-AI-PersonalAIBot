@@ -186,6 +186,7 @@ import {
 } from "../apps/terminal/web/src/insiderRoleMix.js";
 import { evaluatePineDiagHealth } from "../apps/terminal/web/src/pineDiagHealth.js";
 import { evaluateToolReliability } from "../apps/terminal/web/src/agentToolReliability.js";
+import { computeRiskFloorCushion } from "../apps/terminal/web/src/riskFloorCushion.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5331,6 +5332,46 @@ async function main() {
       throw new Error(`Unexpected ToolRelUX: rel=${JSON.stringify(rel)} crit=${JSON.stringify(crit)} empty=${JSON.stringify(empty)}`);
     }
     return `degraded=90%(retry=1/1rec,worst=market_get_bars) critical=33.3%(0rec) empty=ok`;
+  });
+
+  await check("FloorCushUX", "Risk Tab Profit-Buffer vs Trailing Floor Cushion Strip", async () => {
+    const safe = computeRiskFloorCushion({
+      equityUsd: 103_000,
+      floorUsd: 97_000,
+      startingEquityUsd: 100_000,
+      riskPerTradePct: 1.0, // 1R = $1,000, cushion = $6,000 = 6.0R -> SAFE
+    });
+    const watch = computeRiskFloorCushion({
+      equityUsd: 99_500,
+      floorUsd: 96_000,
+      startingEquityUsd: 100_000,
+      riskPerTradePct: 1.0, // cushion = $3,500 = 3.5R -> WATCH
+    });
+    const danger = computeRiskFloorCushion({
+      equityUsd: 97_500,
+      floorUsd: 96_000,
+      startingEquityUsd: 100_000,
+      riskPerTradePct: 1.0, // cushion = $1,500 = 1.5R -> DANGER
+    });
+    const breached = computeRiskFloorCushion({
+      equityUsd: 95_000,
+      floorUsd: 96_000,
+      startingEquityUsd: 100_000,
+      riskPerTradePct: 1.0,
+    });
+    if (
+      safe.tier !== "safe" ||
+      Math.abs((safe.cushionR ?? 0) - 6.0) > 1e-6 ||
+      safe.profitBufferUsd !== 3000 ||
+      watch.tier !== "watch" ||
+      danger.tier !== "danger" ||
+      breached.tier !== "breached"
+    ) {
+      throw new Error(
+        `Unexpected FloorCushUX: safe=${JSON.stringify(safe)} watch=${JSON.stringify(watch)} danger=${JSON.stringify(danger)} breached=${JSON.stringify(breached)}`,
+      );
+    }
+    return `safe=6.0R(buf$3K) watch=3.5R danger=1.5R breached=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
