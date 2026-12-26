@@ -935,7 +935,7 @@ object IndicatorEngine {
             descriptionId = "Arus volume kumulatif terarah untuk membaca divergensi akumulasi/distribusi",
             accentHex = 0xFF818CF8,
         ),
-    )
+    ) + VelaClassicCatalog.definitions
 
     fun computeBundle(
         bars: List<MarketBar>,
@@ -1203,6 +1203,17 @@ object IndicatorEngine {
             )
             legend += "OBV" to 0xFF818CF8
         }
+
+        // ── FULL VELA CLASSIC INDICATOR LIBRARY (+93 VERIFIED STUDIES -> 120 TOTAL) ──
+        VelaClassicCatalog.computeInto(
+            bars = bars,
+            activeIds = activeIds,
+            lines = lines,
+            bands = bands,
+            markers = markers,
+            subPanes = subPanes,
+            legend = legend,
+        )
 
         // ── CUSTOM IMPORTED PINE SCRIPTS (.pine) ──
         for (script in customPineScripts) {

@@ -87,7 +87,7 @@ class I18nParityTest {
 
     @Test
     fun allBuiltInIndicatorsHaveDistinct5LanguageDescriptions() {
-        assertTrue(IndicatorEngine.catalog.size >= 27, "Expected >=27 built-in indicators")
+        assertTrue(IndicatorEngine.catalog.size >= 107, "Expected >=107 built-in indicators (Vela parity)")
         for (ind in IndicatorEngine.catalog) {
             for (lang in AppLang.entries) {
                 val desc = ind.descriptionFor(lang)
