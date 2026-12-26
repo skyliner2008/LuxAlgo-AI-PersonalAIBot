@@ -111,6 +111,7 @@ import {
   formatSignedDeltaPts,
   formatSignedUsdCompact,
 } from "../apps/terminal/web/src/journalRolling.js";
+import { computeOrderMixAudit } from "../apps/terminal/web/src/orderMixAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3610,6 +3611,64 @@ async function main() {
       );
     }
     return `improving=+15.0pp/+$30 fading=ok insufficient=1`;
+  });
+
+  await check("OrderMixUX", "Order-Type Mix & ≥40% Symbol Concentration Audit", async () => {
+    const baseOrd = (id: string, symbol: string, type: "market" | "limit" | "stop", cid: string, status: string, qty: number, px: number) => ({
+      id,
+      symbol,
+      side: "sell" as const,
+      type,
+      status: status as "new" | "filled",
+      quantity: qty,
+      filledQuantity: 0,
+      limitPrice: type === "limit" ? px : undefined,
+      stopPrice: type === "stop" ? px : undefined,
+      clientOrderId: cid,
+      submittedAt: "2026-12-26T10:00:00Z",
+      updatedAt: "2026-12-26T10:00:00Z",
+    });
+    const heavy = computeOrderMixAudit(
+      [
+        { symbol: "BTCUSDT", quantity: 0.15, averageEntryPrice: 50000, currentPrice: 50000 }, // $7500 (75%)
+        { symbol: "ETHUSDT", quantity: 1.0, averageEntryPrice: 2500, currentPrice: 2500 },    // $2500 (25%)
+        { symbol: "DUST", quantity: 1e-10, averageEntryPrice: 100, currentPrice: 100 },       // ignored
+      ],
+      [
+        baseOrd("1", "BTCUSDT", "market", "m1", "new", 0.01, 50000),
+        baseOrd("2", "SOLUSDT", "limit", "l1", "new", 10, 100), // extra non-position symbol? No, let's check combined!
+        baseOrd("3", "ETHUSDT", "stop", "s1", "new", 0.5, 2400),
+        baseOrd("4", "BTCUSDT", "limit", "b1:tp", "new", 0.15, 55000),
+        baseOrd("5", "BTCUSDT", "stop", "b1:sl", "new", 0.15, 48000),
+        baseOrd("6", "BTCUSDT", "limit", "old:tp", "filled", 1, 50000), // excluded
+      ],
+    );
+    const balanced = computeOrderMixAudit(
+      [
+        { symbol: "A", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
+        { symbol: "B", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
+        { symbol: "C", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
+      ],
+      [],
+    );
+    if (
+      heavy.kindMix.total !== 5 ||
+      heavy.kindMix.market !== 1 ||
+      heavy.kindMix.limit !== 1 ||
+      heavy.kindMix.stop !== 1 ||
+      heavy.kindMix.tp !== 1 ||
+      heavy.kindMix.sl !== 1 ||
+      !heavy.hasOverweightWarning ||
+      heavy.topSymbol !== "BTCUSDT" ||
+      heavy.overweightCount !== 1 ||
+      balanced.hasOverweightWarning ||
+      balanced.symbolShares.length !== 3
+    ) {
+      throw new Error(
+        `Unexpected OrderMixUX: heavy=${JSON.stringify(heavy)} balanced=${JSON.stringify(balanced)}`,
+      );
+    }
+    return `mix=M1/L1/S1/TP1/SL1 top=BTCUSDT(${heavy.topSharePct.toFixed(1)}%) overweight=1 balanced=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
