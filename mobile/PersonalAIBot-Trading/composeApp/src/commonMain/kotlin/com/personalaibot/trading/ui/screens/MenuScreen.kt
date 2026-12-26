@@ -793,6 +793,78 @@ private fun LocalDiagnosticsDialog(
                     }
                 }
 
+                // Local Storage & Preferences Footprint Audit
+                val storageAudit = remember(state) { LocalStorageAuditHelper.summarize(state) }
+                val storageTierColor = when (storageAudit.tier) {
+                    StorageFootprintTier.LEAN -> VelaColors.BullBright
+                    StorageFootprintTier.NORMAL -> VelaColors.AccentCyan
+                    StorageFootprintTier.HEAVY -> VelaColors.WarnAmber
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VelaColors.SurfaceElevated)
+                        .border(0.7.dp, storageTierColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = LocalStorageAuditHelper.headerLabel(state.lang),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = LocalStorageAuditHelper.formatBytes(storageAudit.estTotalBytes),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                            )
+                            MenuJournalMiniPill(
+                                text = LocalStorageAuditHelper.tierLabel(storageAudit.tier, state.lang),
+                                textColor = storageTierColor,
+                                borderColor = storageTierColor.copy(alpha = 0.5f),
+                            )
+                        }
+                    }
+                    storageAudit.rows.forEach { stRow ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = LocalStorageAuditHelper.rowLabel(stRow.id, state.lang),
+                                fontSize = 10.sp,
+                                color = VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${stRow.count} · ${LocalStorageAuditHelper.formatBytes(stRow.estBytes)}",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (stRow.id == storageAudit.heaviestId) storageTierColor else VelaColors.TextMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
