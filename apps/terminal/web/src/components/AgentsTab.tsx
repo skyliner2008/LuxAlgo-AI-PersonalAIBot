@@ -43,6 +43,7 @@ import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
+import { computeGuardrailTrend } from "../guardrailTrend";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -320,6 +321,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const symbolHealth = useMemo(
     () => buildAgentHealthMatrix(studio?.runs ?? [], 8),
+    [studio?.runs],
+  );
+  const guardrailTrend = useMemo(
+    () => computeGuardrailTrend(studio?.runs ?? [], 4),
     [studio?.runs],
   );
   const toolAudit = useMemo(
@@ -1201,6 +1206,83 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {guardrailTrend.totalRuns > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                        {t("ag.gtrend.title")}
+                      </span>
+                      <span
+                        className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          guardrailTrend.direction === "tightening"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : guardrailTrend.direction === "easing"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : guardrailTrend.direction === "steady"
+                                ? "bg-cyan-500/15 text-cyan-300"
+                                : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {guardrailTrend.direction === "tightening"
+                          ? t("ag.gtrend.tightening")
+                          : guardrailTrend.direction === "easing"
+                            ? t("ag.gtrend.easing")
+                            : guardrailTrend.direction === "steady"
+                              ? t("ag.gtrend.steady")
+                              : t("ag.gtrend.insufficient")}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                      <span>
+                        {t("ag.gtrend.rate")}:{" "}
+                        <strong className="text-slate-200">{guardrailTrend.overallBlockRatePct.toFixed(0)}%</strong>{" "}
+                        ({guardrailTrend.blockedRuns}/{guardrailTrend.totalRuns})
+                      </span>
+                      {guardrailTrend.earlierBlockRatePct !== null &&
+                        guardrailTrend.recentBlockRatePct !== null &&
+                        guardrailTrend.deltaPts !== null && (
+                          <span>
+                            {t("ag.gtrend.halfCmp")}:{" "}
+                            <strong className="text-slate-300">{guardrailTrend.earlierBlockRatePct.toFixed(0)}%</strong>
+                            {" → "}
+                            <strong
+                              className={
+                                guardrailTrend.direction === "tightening"
+                                  ? "text-rose-300"
+                                  : guardrailTrend.direction === "easing"
+                                    ? "text-emerald-300"
+                                    : "text-cyan-300"
+                              }
+                            >
+                              {guardrailTrend.recentBlockRatePct.toFixed(0)}%
+                            </strong>{" "}
+                            <span className="text-slate-500">
+                              ({guardrailTrend.deltaPts > 0 ? "+" : ""}
+                              {guardrailTrend.deltaPts.toFixed(0)}pp)
+                            </span>
+                          </span>
+                        )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[9.5px]">
+                    <span className="text-slate-500">{t("ag.gtrend.topRules")}:</span>
+                    {guardrailTrend.topRules.length === 0 ? (
+                      <span className="text-emerald-400/80">{t("ag.gtrend.none")}</span>
+                    ) : (
+                      guardrailTrend.topRules.map((item) => (
+                        <span
+                          key={item.rule}
+                          className="rounded bg-rose-500/10 px-1.5 py-0.5 text-rose-300 ring-1 ring-rose-500/25"
+                        >
+                          {item.rule} <strong>{item.count}</strong> ({item.sharePct.toFixed(0)}%)
+                        </span>
+                      ))
+                    )}
+                  </div>
                 </div>
               )}
 

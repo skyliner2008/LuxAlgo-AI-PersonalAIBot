@@ -112,6 +112,7 @@ import {
   formatSignedUsdCompact,
 } from "../apps/terminal/web/src/journalRolling.js";
 import { computeOrderMixAudit } from "../apps/terminal/web/src/orderMixAudit.js";
+import { computeGuardrailTrend } from "../apps/terminal/web/src/guardrailTrend.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3669,6 +3670,63 @@ async function main() {
       );
     }
     return `mix=M1/L1/S1/TP1/SL1 top=BTCUSDT(${heavy.topSharePct.toFixed(1)}%) overweight=1 balanced=ok`;
+  });
+
+  await check("GuardTrendUX", "Guardrail Block-Rate Trend & Top Blocking Rules", async () => {
+    const mkRun = (id: string, hour: number, action: string, rule?: string, role: "execution" | "risk-officer" = "execution") => ({
+      id,
+      startedAt: `2026-12-26T${String(hour).padStart(2, "0")}:00:00Z`,
+      symbol: "BTCUSDT",
+      trigger: "auto",
+      providerUsed: "gemini",
+      modelUsed: "gemini-2.5-flash",
+      finalAction: action,
+      stages: rule
+        ? [
+            {
+              role,
+              title: role,
+              status: "blocked",
+              summary: rule,
+              thoughts: [],
+              toolCalls: [],
+              data:
+                role === "execution"
+                  ? { ok: false, signalRecord: { guardrailFailed: rule } }
+                  : { reasons: [`${rule}: limit reached`] },
+            },
+          ]
+        : [],
+    });
+    const tightening = computeGuardrailTrend([
+      mkRun("1", 1, "executed"),
+      mkRun("2", 2, "executed"),
+      mkRun("3", 3, "blocked", "duplicateSignal"),
+      mkRun("4", 4, "blocked", "duplicateSignal"),
+      mkRun("5", 5, "blocked", "daily-loss", "risk-officer"),
+      mkRun("6", 6, "hold"),
+    ]);
+    const easing = computeGuardrailTrend([
+      mkRun("1", 1, "blocked", "maxPositionSize"),
+      mkRun("2", 2, "blocked", "maxPositionSize"),
+      mkRun("3", 3, "executed"),
+      mkRun("4", 4, "executed"),
+    ]);
+    const tiny = computeGuardrailTrend([mkRun("1", 1, "blocked", "killSwitch")]);
+    if (
+      tightening.direction !== "tightening" ||
+      tightening.topRules[0]?.rule !== "duplicateSignal" ||
+      tightening.topRules[0]?.count !== 2 ||
+      tightening.topRules[1]?.rule !== "daily-loss" ||
+      easing.direction !== "easing" ||
+      tiny.direction !== "insufficient" ||
+      tiny.blockedRuns !== 1
+    ) {
+      throw new Error(
+        `Unexpected GuardTrendUX: tight=${JSON.stringify(tightening)} ease=${JSON.stringify(easing)} tiny=${JSON.stringify(tiny)}`,
+      );
+    }
+    return `tight=${Math.round(tightening.earlierBlockRatePct ?? 0)}%->${Math.round(tightening.recentBlockRatePct ?? 0)}% top=duplicateSignal(2),daily-loss(1) ease=ok tiny=insufficient`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
