@@ -55,6 +55,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -518,9 +519,10 @@ fun AlertsScreen(
                                 }
                             }
                             if (audit.hasIssues) {
+                                val crossedPauseIds = AlertBatchAuditHelper.crossedIdsToPause(state.alerts, audit)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
@@ -530,21 +532,48 @@ fun AlertsScreen(
                                         fontFamily = FontFamily.Monospace,
                                         color = if (audit.crossedCount > 0) VelaColors.BearBright else VelaColors.WarnAmber,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    if (audit.staleTriggeredCount > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(VelaColors.BearPillBg)
-                                                .clickable { showClearConfirm = true }
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(
-                                                text = AlertAuditHelper.clearStaleLabel(state.lang),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = VelaColors.BearBright,
-                                            )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (crossedPauseIds.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0x28F59E0B))
+                                                    .clickable {
+                                                        crossedPauseIds.forEach { onToggleAlert(it) }
+                                                    }
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = AlertBatchAuditHelper.pauseCrossedLabel(crossedPauseIds.size, state.lang),
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = VelaColors.WarnAmber,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                        if (audit.staleTriggeredCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(VelaColors.BearPillBg)
+                                                    .clickable { showClearConfirm = true }
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = AlertAuditHelper.clearStaleLabel(state.lang),
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = VelaColors.BearBright,
+                                                    maxLines = 1,
+                                                )
+                                            }
                                         }
                                     }
                                 }
