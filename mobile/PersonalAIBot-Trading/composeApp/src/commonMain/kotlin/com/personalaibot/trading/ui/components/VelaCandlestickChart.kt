@@ -4,10 +4,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,7 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,7 +72,9 @@ import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.theme.formatSignedMoney
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -146,6 +155,97 @@ object ChartViewportSpanHelper {
         if (clampedRight <= clampedLeft) return null
         return HorizontalSpan(left = clampedLeft, right = clampedRight)
     }
+}
+
+/**
+ * Pure KMP touch-to-crosshair projection & full date-time axis badge formatting
+ * for Vela/TradingView-style long-press X/Y crosshair scrub mode.
+ */
+object ChartCrosshairHelper {
+    const val LONG_PRESS_ACTIVATE_MS = 260L
+
+    data class CrosshairProjection(
+        val barIndex: Int,
+        val price: Double,
+        val xFraction: Float,
+        val yFraction: Float,
+    )
+
+    fun projectTouch(
+        touchX: Float,
+        touchY: Float,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        startIdx: Int,
+        visibleBarCount: Int,
+        priceHigh: Double,
+        priceRange: Double,
+    ): CrosshairProjection? {
+        if (visibleBarCount <= 0) return null
+        if (!touchX.isFinite() || !touchY.isFinite()) return null
+        if (!canvasWidth.isFinite() || canvasWidth <= 0f) return null
+        if (!canvasHeight.isFinite() || canvasHeight <= 0f) return null
+        if (!priceHigh.isFinite() || !priceRange.isFinite() || priceRange <= 0.0) return null
+
+        val plotW = canvasWidth * 0.92f
+        val stepX = plotW / visibleBarCount.toFloat()
+        if (stepX <= 0f) return null
+
+        val slot = (touchX / stepX).toInt().coerceIn(0, visibleBarCount - 1)
+        val barIndex = (startIdx + slot).coerceAtLeast(0)
+        val barCenterX = slot * stepX + stepX * 0.5f
+        val xFrac = (barCenterX / canvasWidth).coerceIn(0.02f, 0.98f)
+        val yFrac = (touchY / canvasHeight).coerceIn(0f, 1f)
+        val price = priceHigh - (yFrac.toDouble() * priceRange)
+        if (!price.isFinite()) return null
+
+        return CrosshairProjection(
+            barIndex = barIndex,
+            price = price,
+            xFraction = xFrac,
+            yFraction = yFrac,
+        )
+    }
+
+    /** Formats epoch ms into Bangkok (UTC+7) full crosshair date-time tag (e.g. "พฤหัส 24 ธ.ค. 26 09:00"). */
+    fun formatCrosshairDateTime(epochMs: Long, dateOnly: Boolean = false): String {
+        if (epochMs <= 0L) return "--:--"
+        val localSec = (epochMs / 1000L) + (7L * 3600L)
+        val daySec = ((localSec % 86400L) + 86400L) % 86400L
+        val hh = (daySec / 3600L).toString().padStart(2, '0')
+        val mm = ((daySec % 3600L) / 60L).toString().padStart(2, '0')
+
+        val daysSinceEpoch = if (localSec >= 0L) localSec / 86400L else (localSec - 86399L) / 86400L
+        // 1970-01-01 was Thursday (index 4 where 0=Sun..6=Sat)
+        val dow = (((daysSinceEpoch + 4L) % 7L) + 7L) % 7L
+        val dowTh = listOf("อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.")
+        val dStr = dowTh.getOrNull(dow.toInt()) ?: ""
+
+        val z = daysSinceEpoch + 719468L
+        val era = (if (z >= 0L) z else z - 146096L) / 146097L
+        val doe = z - era * 146097L
+        val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+        val year = yoe + era * 400L
+        val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+        val mp = (5L * doy + 2L) / 153L
+        val day = doy - (153L * mp + 2L) / 5L + 1L
+        val month = mp + (if (mp < 10L) 3L else -9L)
+        val adjYear = if (month <= 2L) year + 1L else year
+        val yy = ((adjYear % 100L) + 100L) % 100L
+        val monthsTh = listOf("ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.")
+        val mStr = monthsTh.getOrNull((month - 1L).toInt()) ?: "$month"
+        return if (dateOnly) {
+            "$dStr $day $mStr ${yy.toString().padStart(2, '0')}"
+        } else {
+            "$dStr $day $mStr ${yy.toString().padStart(2, '0')} $hh:$mm"
+        }
+    }
+}
+
+private enum class ChartGestureMode {
+    PENDING,
+    PAN_ZOOM,
+    CROSSHAIR_SCRUB,
 }
 
 /**
@@ -298,7 +398,10 @@ fun VelaCandlestickChart(
     var priceZoomScale by remember { mutableFloatStateOf(1f) }
     var pricePanRatio by remember { mutableFloatStateOf(0f) }
     var crosshairIndex by remember { mutableStateOf<Int?>(null) }
+    var crosshairPrice by remember { mutableStateOf<Double?>(null) }
+    var crosshairActive by remember { mutableStateOf(false) }
     var countdownSec by remember { mutableIntStateOf(computeRealBarCountdownSec(timeframe)) }
+    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(displaySymbol, timeframe) {
         visibleCount = 52f
@@ -306,6 +409,8 @@ fun VelaCandlestickChart(
         priceZoomScale = 1f
         pricePanRatio = 0f
         crosshairIndex = null
+        crosshairPrice = null
+        crosshairActive = false
         countdownSec = computeRealBarCountdownSec(timeframe)
     }
 
@@ -337,6 +442,12 @@ fun VelaCandlestickChart(
     val priceHigh = midPrice + scaledSpan / 2.0
     val priceLow = midPrice - scaledSpan / 2.0
     val priceRange = max(1e-6, priceHigh - priceLow)
+
+    // Latest viewport metrics for unified gesture state machine (never stale across recompositions)
+    val latestStartIdx by rememberUpdatedState(startIdx)
+    val latestVisibleCountInt by rememberUpdatedState(visibleBars.size)
+    val latestPriceHigh by rememberUpdatedState(priceHigh)
+    val latestPriceRange by rememberUpdatedState(priceRange)
 
     val liveBar = bars.lastOrNull()
     val livePrice = liveBar?.close ?: 0.0
@@ -384,7 +495,9 @@ fun VelaCandlestickChart(
                     .fillMaxHeight()
                     .clipToBounds()
                     .pointerInput(displaySymbol, timeframe) {
-                        detectTransformGestures { _, pan, zoom, _ ->
+                        var lastTapTimeMs = 0L
+
+                        fun applyPanZoom(pan: Offset, zoom: Float) {
                             val curTotal = latestTotal
                             if (zoom.isFinite() && zoom > 0.05f && zoom != 1f) {
                                 visibleCount = (visibleCount / zoom).coerceIn(12f, max(20f, curTotal.toFloat()))
@@ -400,27 +513,133 @@ fun VelaCandlestickChart(
                                 pricePanRatio = (pricePanRatio + deltaRatio).coerceIn(-2.0f, 2.0f)
                             }
                         }
-                    }
-                    .pointerInput(startIdx, endIdx) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                priceZoomScale = 1f
-                                pricePanRatio = 0f
-                                visibleCount = 52f
-                                rightOffsetBars = 0f
-                                crosshairIndex = null
-                            },
-                            onTap = { offset ->
-                                val plotW = size.width * 0.92f
-                                if (plotW > 0f && visibleBars.isNotEmpty()) {
-                                    val slot = (offset.x / (plotW / visibleBars.size)).toInt().coerceIn(0, visibleBars.lastIndex)
-                                    val globalIdx = startIdx + slot
-                                    crosshairIndex = if (crosshairIndex == globalIdx) null else globalIdx
+
+                        fun scrubCrosshairAt(pos: Offset) {
+                            val hit = ChartCrosshairHelper.projectTouch(
+                                touchX = pos.x,
+                                touchY = pos.y,
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                startIdx = latestStartIdx,
+                                visibleBarCount = latestVisibleCountInt,
+                                priceHigh = latestPriceHigh,
+                                priceRange = latestPriceRange,
+                            ) ?: return
+                            crosshairIndex = hit.barIndex
+                            crosshairPrice = hit.price
+                        }
+
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = firstDown.position
+                            val downTime = currentTimeMillis()
+                            val touchSlop = viewConfiguration.touchSlop
+                            val wasCrosshairActive = crosshairActive
+
+                            var mode = if (wasCrosshairActive) ChartGestureMode.CROSSHAIR_SCRUB else ChartGestureMode.PENDING
+                            var moved = false
+                            var multiTouchSeen = false
+                            var prevCentroid = downPos
+                            var prevSpan = 0f
+
+                            if (mode == ChartGestureMode.CROSSHAIR_SCRUB) {
+                                scrubCrosshairAt(downPos)
+                            }
+
+                            while (true) {
+                                val event = if (mode == ChartGestureMode.PENDING) {
+                                    val remaining = (ChartCrosshairHelper.LONG_PRESS_ACTIVATE_MS - (currentTimeMillis() - downTime))
+                                        .coerceAtLeast(1L)
+                                    withTimeoutOrNull(remaining) { awaitPointerEvent() }
                                 } else {
-                                    crosshairIndex = null
+                                    awaitPointerEvent()
                                 }
-                            },
-                        )
+
+                                if (event == null) {
+                                    // Long-press fired while finger held still -> switch to X/Y Crosshair Scrub Mode!
+                                    mode = ChartGestureMode.CROSSHAIR_SCRUB
+                                    crosshairActive = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    scrubCrosshairAt(downPos)
+                                    continue
+                                }
+
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    if (!moved && !multiTouchSeen) {
+                                        val now = currentTimeMillis()
+                                        if (wasCrosshairActive) {
+                                            // Quick tap while Crosshair Mode was already active -> exit Crosshair Mode
+                                            crosshairActive = false
+                                            crosshairIndex = null
+                                            crosshairPrice = null
+                                        } else if (mode == ChartGestureMode.PENDING) {
+                                            if (now - lastTapTimeMs <= 300L) {
+                                                // Double-tap -> Auto-reset chart scale & offset
+                                                priceZoomScale = 1f
+                                                pricePanRatio = 0f
+                                                visibleCount = 52f
+                                                rightOffsetBars = 0f
+                                                crosshairActive = false
+                                                crosshairIndex = null
+                                                crosshairPrice = null
+                                                lastTapTimeMs = 0L
+                                            } else {
+                                                lastTapTimeMs = now
+                                                scrubCrosshairAt(downPos)
+                                                crosshairActive = crosshairIndex != null
+                                            }
+                                        }
+                                    }
+                                    break
+                                }
+
+                                if (pressed.size >= 2) {
+                                    val p0 = pressed[0].position
+                                    val p1 = pressed[1].position
+                                    val centroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                                    val span = hypot(p1.x - p0.x, p1.y - p0.y)
+                                    if (!multiTouchSeen) {
+                                        multiTouchSeen = true
+                                        mode = ChartGestureMode.PAN_ZOOM
+                                        prevCentroid = centroid
+                                        prevSpan = span
+                                    } else {
+                                        val zoom = if (prevSpan > 10f && span > 10f) span / prevSpan else 1f
+                                        applyPanZoom(centroid - prevCentroid, zoom)
+                                        prevCentroid = centroid
+                                        prevSpan = span
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+
+                                val cur = pressed[0]
+                                val pos = cur.position
+                                if (!moved && hypot(pos.x - downPos.x, pos.y - downPos.y) > touchSlop) {
+                                    moved = true
+                                    if (mode == ChartGestureMode.PENDING) {
+                                        mode = ChartGestureMode.PAN_ZOOM
+                                        prevCentroid = pos
+                                    }
+                                }
+
+                                when (mode) {
+                                    ChartGestureMode.CROSSHAIR_SCRUB -> {
+                                        scrubCrosshairAt(pos)
+                                        cur.consume()
+                                    }
+                                    ChartGestureMode.PAN_ZOOM -> {
+                                        if (!multiTouchSeen) {
+                                            applyPanZoom(pos - prevCentroid, 1f)
+                                            prevCentroid = pos
+                                        }
+                                        cur.consume()
+                                    }
+                                    ChartGestureMode.PENDING -> Unit
+                                }
+                            }
+                        }
                     },
             ) {
                 val plotPxHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -845,16 +1064,18 @@ fun VelaCandlestickChart(
                         )
                     }
 
-                    // Crosshair lines
+                    // Crosshair X/Y lines (X snapped to hovered candle, Y tracks exact finger price)
                     crosshairIndex?.let { gIdx ->
                         val localIdx = gIdx - startIdx
                         if (localIdx in visibleBars.indices) {
                             val bar = visibleBars[localIdx]
                             val cx = localIdx * stepX + stepX * 0.5f
-                            val cy = priceToY(bar.close)
+                            val closeY = priceToY(bar.close)
+                            val cy = priceToY(crosshairPrice ?: bar.close).coerceIn(0f, h)
                             drawLine(ChartDrawCache.CROSSHAIR_COLOR, Offset(cx, 0f), Offset(cx, h), strokeWidth = 1.2f, pathEffect = ChartDrawCache.DASH_CROSSHAIR)
                             drawLine(ChartDrawCache.CROSSHAIR_COLOR, Offset(0f, cy), Offset(w, cy), strokeWidth = 1.2f, pathEffect = ChartDrawCache.DASH_CROSSHAIR)
-                            drawCircle(VelaColors.AccentCyan, radius = 5f, center = Offset(cx, cy))
+                            drawCircle(VelaColors.AccentCyan.copy(alpha = 0.7f), radius = 4f, center = Offset(cx, closeY))
+                            drawCircle(Color.White, radius = 3.5f, center = Offset(cx, cy))
                         }
                     }
                 }
@@ -1055,7 +1276,7 @@ fun VelaCandlestickChart(
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(VelaColors.WarnAmber.copy(alpha = 0.18f))
                                             .border(0.7.dp, VelaColors.WarnAmber.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                                            .clickable { onQuickAlertAtPrice(b.close) }
+                                            .clickable { onQuickAlertAtPrice(crosshairPrice ?: b.close) }
                                             .padding(horizontal = 5.dp, vertical = 1.dp),
                                     ) {
                                         Text(
@@ -1128,6 +1349,32 @@ fun VelaCandlestickChart(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Top-Right Circular Close Button to exit Crosshair Scrub Mode (Vela-style)
+                if (crosshairActive && crosshairIndex != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 8.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xE6141923))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                            .clickable {
+                                crosshairActive = false
+                                crosshairIndex = null
+                                crosshairPrice = null
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close crosshair",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
 
@@ -1297,6 +1544,35 @@ fun VelaCandlestickChart(
                         )
                     }
                 }
+                // Crosshair Exact Y-Price Badge on Right Price Axis ("+ 3585.920" Vela-style; tap to quick-add alert!)
+                if (crosshairActive && crosshairIndex != null) {
+                    val chPrice = crosshairPrice ?: bars.getOrNull(crosshairIndex!!)?.close
+                    if (chPrice != null && chPrice.isFinite()) {
+                        val cFrac = ((priceHigh - chPrice) / priceRange).toFloat().coerceIn(0.02f, 0.91f)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = axisHeight * cFrac)
+                                .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                                .background(Color(0xFF333C4B))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                                .clickable(enabled = onQuickAlertAtPrice != null) {
+                                    onQuickAlertAtPrice?.invoke(chPrice)
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                text = "+ ${formatPrice(chPrice, decimals)}",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1311,7 +1587,7 @@ fun VelaCandlestickChart(
             )
         }
 
-        // BOTTOM TIME AXIS (Dedicated Horizontal Drag Zone to Zoom/Scale Candles Horizontally!)
+        // BOTTOM TIME AXIS (Dedicated Horizontal Drag Zone to Zoom/Scale Candles Horizontally + Crosshair Date-Time Tag!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1320,7 +1596,7 @@ fun VelaCandlestickChart(
                 .border(0.5.dp, Color(0xFF1A1F2B)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -1341,22 +1617,65 @@ fun VelaCandlestickChart(
                                 rightOffsetBars = 0f
                             },
                         )
-                    }
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    },
             ) {
-                val labels = remember(startIdx, endIdx, visibleBars.size, timeframe) {
-                    computeTimeAxisLabels(visibleBars, timeframe)
+                val timeAxisPxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val labels = remember(startIdx, endIdx, visibleBars.size, timeframe) {
+                        computeTimeAxisLabels(visibleBars, timeframe)
+                    }
+                    labels.forEach { lbl ->
+                        Text(
+                            text = lbl,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextMuted,
+                            maxLines = 1,
+                        )
+                    }
                 }
-                labels.forEach { lbl ->
-                    Text(
-                        text = lbl,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = VelaColors.TextMuted,
-                        maxLines = 1,
-                    )
+
+                // Crosshair Full Date-Time Pill aligned to hovered bar X (Vela-style)
+                if (crosshairActive && crosshairIndex != null) {
+                    val gIdx = crosshairIndex!!
+                    val localIdx = gIdx - startIdx
+                    val hoveredBar = bars.getOrNull(gIdx)
+                    if (hoveredBar != null && localIdx in visibleBars.indices) {
+                        val plotW = timeAxisPxW * 0.92f
+                        val stepX = plotW / max(1, visibleBars.size)
+                        val cx = localIdx * stepX + stepX * 0.5f
+                        val pillHalfEstPx = 115f
+                        val offsetX = (cx - pillHalfEstPx).coerceIn(4f, max(4f, timeAxisPxW - pillHalfEstPx * 2f - 4f))
+                        val dtText = ChartCrosshairHelper.formatCrosshairDateTime(
+                            hoveredBar.time,
+                            dateOnly = timeframe == "1d" || timeframe == "1w",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset { IntOffset(offsetX.roundToInt(), 0) }
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF333C4B))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = dtText,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
 
