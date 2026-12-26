@@ -141,6 +141,26 @@ fun AlertsScreen(
             priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
         )
     }
+    val filterHealth = remember(
+        state.alerts,
+        filteredAlerts,
+        selectedSegment,
+        effectiveSymbolGroup,
+        searchQuery,
+        state.activeSymbol,
+        state.activeDisplaySymbol,
+        state.activePrice,
+        state.watchlist,
+    ) {
+        AlertFilterHealthHelper.summarize(
+            allAlerts = state.alerts,
+            filteredAlerts = filteredAlerts,
+            selectedSegment = selectedSegment,
+            effectiveSymbolGroup = effectiveSymbolGroup,
+            searchQuery = searchQuery,
+            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -513,6 +533,15 @@ fun AlertsScreen(
                                             color = VelaColors.BearBright,
                                         )
                                     }
+                                    if (filterHealth.totalNearCount > 0) {
+                                        Text(
+                                            text = AlertFilterHealthHelper.nearPillText(filterHealth.totalNearCount, state.lang),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.AccentCyan,
+                                        )
+                                    }
                                 }
                                 if (near != null) {
                                     val arrow = if (near.condition == "ABOVE") "▲" else "▼"
@@ -699,6 +728,73 @@ fun AlertsScreen(
                                         maxLines = 1,
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+                if (filterHealth.hasActiveFilter) {
+                    item(key = "alerts-active-filter-bar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VelaColors.AccentCyan.copy(alpha = 0.08f))
+                                .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = AlertFilterHealthHelper.filterBadgeText(filterHealth, state.lang),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (filterHealth.filteredNearCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(VelaColors.AccentCyan.copy(alpha = 0.16f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = AlertFilterHealthHelper.nearPillText(filterHealth.filteredNearCount, state.lang),
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.AccentCyan,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(VelaColors.SurfaceElevated)
+                                    .border(0.8.dp, VelaColors.BorderStrong, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        selectedSegment = 0
+                                        selectedSymbolGroup = null
+                                        searchQuery = ""
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = AlertFilterHealthHelper.resetLabel(state.lang),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.AccentCyan,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
