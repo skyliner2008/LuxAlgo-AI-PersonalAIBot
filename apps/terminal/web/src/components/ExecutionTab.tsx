@@ -29,6 +29,7 @@ import { api } from "../api";
 import { evaluateBrokerGraduation } from "../brokerGraduation";
 import { formatLatencyCompact } from "../agentMetrics";
 import { computeFillLatencyAudit } from "../fillLatencyAudit";
+import { computePositionRiskAudit } from "../positionRiskAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -699,8 +700,51 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               posSortMode,
             );
             const posSummary = summarizeFilteredPositions(filteredPositions);
+            const posRisk = computePositionRiskAudit(state.execution.positions, state.execution.openOrders);
             return (
               <div className="space-y-2.5">
+                {posRisk.positionCount > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[10.5px] tabular-nums ${
+                      posRisk.unprotectedCount > 0
+                        ? "border-amber-500/45 bg-amber-950/20 text-amber-100"
+                        : "border-slate-800/80 bg-[#090c13] text-slate-300"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                        {t("exec.posRisk.title")} ({posRisk.positionCount})
+                      </span>
+                      <span>
+                        <span className="text-slate-500">{t("exec.posRisk.exposure")}: </span>
+                        <strong className="text-slate-100">${Math.round(posRisk.totalNotionalUsd).toLocaleString()}</strong>
+                      </span>
+                      <span>
+                        <span className="text-slate-500">{t("exec.posRisk.slRisk")}: </span>
+                        <strong className="text-cyan-300">${Math.round(posRisk.totalRiskToSlUsd).toLocaleString()}</strong>
+                      </span>
+                      <span>
+                        <span className="text-slate-500">{t("exec.posRisk.rr")}: </span>
+                        <strong className="text-emerald-300">
+                          {posRisk.weightedRewardRiskRatio !== null ? `1:${posRisk.weightedRewardRiskRatio.toFixed(1)}` : "—"}
+                        </strong>
+                      </span>
+                    </div>
+                    {posRisk.unprotectedCount > 0 ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-300"
+                        title={posRisk.unprotectedSymbols.join(", ")}
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        {t("exec.posRisk.noSl")} ({posRisk.unprotectedCount})
+                      </span>
+                    ) : (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-300">
+                        {t("exec.posRisk.allProtected")}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {state.execution.positions.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 text-[10.5px]">
                     <div className="flex flex-wrap items-center gap-1.5">

@@ -90,6 +90,7 @@ import {
   needsTemplateOverwriteConfirm,
   PINE_STARTER_TEMPLATES,
 } from "../apps/terminal/web/src/pineTemplates.js";
+import { computePositionRiskAudit } from "../apps/terminal/web/src/positionRiskAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3377,6 +3378,39 @@ async function main() {
       throw new Error("Unexpected PineTplUX template or overwrite-guard behavior");
     }
     return `templates=${ids.size} allV5=true overwriteGuard=ok`;
+  });
+
+  await check("PosRiskUX", "Open-Positions Exposure, Risk-to-SL, R:R & Unprotected Guard", async () => {
+    const positions = [
+      { symbol: "BTCUSDT", quantity: 0.1, averageEntryPrice: 50000, currentPrice: 50500, unrealizedPnl: 50 },
+      { symbol: "SOLUSDT", quantity: -10, averageEntryPrice: 150, currentPrice: 148, unrealizedPnl: 20 },
+      { symbol: "ETHUSDT", quantity: 2, averageEntryPrice: 2500, currentPrice: 2500, unrealizedPnl: -10 },
+      { symbol: "BTCUSDT", quantity: 1e-10, averageEntryPrice: 50000, currentPrice: 50000, unrealizedPnl: 0 },
+    ];
+    const orders = [
+      { symbol: "BTCUSDT", side: "sell", type: "stop" as const, clientOrderId: "b:sl", stopPrice: 49000, status: "new" },
+      { symbol: "BTCUSDT", side: "sell", type: "limit" as const, clientOrderId: "b:tp", limitPrice: 52000, status: "new" },
+      { symbol: "SOLUSDT", side: "buy", type: "stop" as const, clientOrderId: "s:sl", stopPrice: 155, status: "new" },
+      { symbol: "SOLUSDT", side: "buy", type: "limit" as const, clientOrderId: "s:tp", limitPrice: 140, status: "new" },
+      // Same-side buy limit on ETH must NOT count as protective SL/TP
+      { symbol: "ETHUSDT", side: "buy", type: "stop" as const, stopPrice: 2400, status: "new" },
+      // Canceled SL leg must NOT count
+      { symbol: "ETHUSDT", side: "sell", type: "stop" as const, stopPrice: 2400, status: "canceled" },
+    ];
+    const res = computePositionRiskAudit(positions, orders);
+    if (
+      res.positionCount !== 3 ||
+      Math.abs(res.totalNotionalUsd - 11530) > 1e-4 ||
+      Math.abs(res.totalRiskToSlUsd - 150) > 1e-4 ||
+      Math.abs(res.totalUnrealizedPnlUsd - 60) > 1e-4 ||
+      res.unprotectedCount !== 1 ||
+      res.unprotectedSymbols[0] !== "ETHUSDT" ||
+      res.weightedRewardRiskRatio === null ||
+      Math.abs(res.weightedRewardRiskRatio - 2.0) > 1e-4
+    ) {
+      throw new Error(`Unexpected PosRiskUX: ${JSON.stringify(res)}`);
+    }
+    return `pos=${res.positionCount} exp=$${Math.round(res.totalNotionalUsd)} slRisk=$${res.totalRiskToSlUsd} rr=1:${res.weightedRewardRiskRatio.toFixed(1)} noSl=${res.unprotectedCount}(ETHUSDT)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
