@@ -633,7 +633,10 @@ fun ChartScreen(
         val gapImpulse = remember(state.bars) {
             ChartGapImpulseHelper.evaluate(state.bars)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null || historyDepth != null || emaStretch != null || wickPressure != null || gapImpulse != null) {
+        val bodyMomentum = remember(state.bars) {
+            ChartBodyMomentumHelper.evaluate(state.bars)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null || historyDepth != null || emaStretch != null || wickPressure != null || gapImpulse != null || bodyMomentum != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -981,6 +984,31 @@ fun ChartScreen(
                             fontWeight = if (gapEmphasized) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             color = gapColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (bodyMomentum != null) {
+                    val momColor = when (bodyMomentum.state) {
+                        ChartBodyMomentumState.BULL_IMPULSE -> VelaColors.BullBright
+                        ChartBodyMomentumState.BEAR_IMPULSE -> VelaColors.BearBright
+                        ChartBodyMomentumState.CHOPPY -> VelaColors.WarnAmber
+                        ChartBodyMomentumState.NEUTRAL -> VelaColors.TextSecondary
+                    }
+                    val momEmphasized = bodyMomentum.state != ChartBodyMomentumState.NEUTRAL
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(momColor.copy(alpha = if (momEmphasized) 0.14f else 0.08f))
+                            .border(0.6.dp, momColor.copy(alpha = if (momEmphasized) 0.45f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartBodyMomentumHelper.pillText(bodyMomentum, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (momEmphasized) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = momColor,
                             maxLines = 1,
                         )
                     }
