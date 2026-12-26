@@ -21,6 +21,7 @@ import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetr
 import { computeRiskFloorCushion } from "../riskFloorCushion";
 import { computeRiskKellySizing } from "../riskKellySizing";
 import { buildRuinTailMatrix } from "../riskRuinTailMatrix";
+import { computeRiskSensitivitySlope } from "../riskSensitivitySlope";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -234,6 +235,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         avgLossR: 1,
       }),
     [winRate, avgWinR],
+  );
+  const riskSlope = useMemo(
+    () =>
+      computeRiskSensitivitySlope({
+        winRate: Number(winRate),
+        avgWinR: Number(avgWinR),
+        avgLossR: 1,
+        riskPerTradePct: Number(riskPct),
+        maxDrawdownPct: Number(maxLossPct),
+      }),
+    [winRate, avgWinR, riskPct, maxLossPct],
   );
 
   const handleApplyPreset = (preset: PropScenarioPreset) => {
@@ -1377,6 +1389,53 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   </tbody>
                 </table>
               </div>
+              {riskSlope.valid && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 font-mono text-[10px] tabular-nums">
+                  <span className="font-sans text-[10px] font-semibold text-slate-300">
+                    {t("risk.slope.title")}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                    <span>
+                      {t("risk.slope.up")}{" "}
+                      <strong
+                        className={
+                          riskSlope.upDeltaRuinPp >= 5
+                            ? "text-rose-300"
+                            : riskSlope.upDeltaRuinPp >= 1.5
+                              ? "text-amber-300"
+                              : "text-emerald-300"
+                        }
+                      >
+                        {riskSlope.upDeltaRuinPp >= 0 ? "+" : ""}
+                        {riskSlope.upDeltaRuinPp.toFixed(1)}pp
+                      </strong>
+                    </span>
+                    <span>
+                      {t("risk.slope.down")}{" "}
+                      <strong className="text-emerald-300">
+                        -{Math.max(0, riskSlope.downSaveRuinPp).toFixed(1)}pp
+                      </strong>
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        riskSlope.tier === "steep" || riskSlope.tier === "negative_ev"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : riskSlope.tier === "moderate"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {riskSlope.tier === "steep"
+                        ? t("risk.slope.steep")
+                        : riskSlope.tier === "moderate"
+                          ? t("risk.slope.moderate")
+                          : riskSlope.tier === "negative_ev"
+                            ? t("risk.slope.negEv")
+                            : t("risk.slope.flat")}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

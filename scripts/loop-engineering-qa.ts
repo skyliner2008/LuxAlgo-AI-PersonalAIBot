@@ -198,6 +198,7 @@ import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudi
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
 import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
+import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -5997,6 +5998,49 @@ async function main() {
       throw new Error(`Unexpected RatingBreadthUX: conc=${JSON.stringify(conc)} div=${JSON.stringify(div)} empty=${JSON.stringify(empty)}`);
     }
     return `conc=NASDAQ(75%,2/2AD,strong=50%,spr=6.5%) sectorDiv=ok empty=ok`;
+  });
+
+  await check("RiskSlopeUX", "Risk Tab Pass/Ruin Sensitivity Slope Pill (±0.25%)", async () => {
+    const steep = computeRiskSensitivitySlope({
+      winRate: 0.48,
+      avgWinR: 1.5,
+      riskPerTradePct: 1.5,
+      maxDrawdownPct: 8,
+    });
+    const flat = computeRiskSensitivitySlope({
+      winRate: 0.65,
+      avgWinR: 2.0,
+      riskPerTradePct: 0.5,
+      maxDrawdownPct: 10,
+    });
+    const neg = computeRiskSensitivitySlope({
+      winRate: 0.35,
+      avgWinR: 1.0,
+      riskPerTradePct: 1.0,
+      maxDrawdownPct: 8,
+    });
+    const invalid = computeRiskSensitivitySlope({
+      winRate: Number.NaN,
+      avgWinR: 1.5,
+      riskPerTradePct: 1.0,
+      maxDrawdownPct: 8,
+    });
+    if (
+      !steep.valid ||
+      steep.upDeltaRuinPp <= 0 ||
+      steep.downSaveRuinPp < 0 ||
+      (steep.tier !== "steep" && steep.tier !== "moderate") ||
+      !flat.valid ||
+      flat.tier !== "flat" ||
+      neg.tier !== "negative_ev" ||
+      invalid.valid ||
+      invalid.tier !== "invalid"
+    ) {
+      throw new Error(
+        `Unexpected RiskSlopeUX: steep=${JSON.stringify(steep)} flat=${JSON.stringify(flat)} neg=${JSON.stringify(neg)} inv=${JSON.stringify(invalid)}`,
+      );
+    }
+    return `steep=${steep.tier}(+${steep.upDeltaRuinPp.toFixed(1)}pp) flat=${flat.upDeltaRuinPp.toFixed(2)}pp negEv=ok inv=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
