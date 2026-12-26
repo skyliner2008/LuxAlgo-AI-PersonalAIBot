@@ -190,6 +190,7 @@ import { computeRiskFloorCushion } from "../apps/terminal/web/src/riskFloorCushi
 import { evaluateJournalFeeDrag } from "../apps/terminal/web/src/journalFeeDrag.js";
 import { evaluateLatencyQuality } from "../apps/terminal/web/src/agentLatencyQuality.js";
 import { analyzeExecPnlDrivers } from "../apps/terminal/web/src/execPnlDriver.js";
+import { gradeEdgeSampleQuality } from "../apps/terminal/web/src/edgeSampleQuality.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5500,6 +5501,42 @@ async function main() {
       );
     }
     return `conc=80%(BTC+$800/ETH-$200) bal=55% singleSafe=ok flat=ok`;
+  });
+
+  await check("EdgeQualUX", "Intelligence Edge-Stats Sample-Size Confidence Grading Strip", async () => {
+    const hi = gradeEdgeSampleQuality({
+      n: 150,
+      estimate: 0.62,
+      ci95: [0.54, 0.70], // 16pp <= 25pp
+      firstHalfEstimate: 0.60,
+      secondHalfEstimate: 0.64, // 4pp <= 15pp
+    });
+    const mod = gradeEdgeSampleQuality({
+      n: 45,
+      estimate: 0.55,
+      ci95: [0.40, 0.70], // 30pp > 25pp -> wide CI
+      firstHalfEstimate: 0.45,
+      secondHalfEstimate: 0.65, // 20pp > 15pp -> drift
+    });
+    const low = gradeEdgeSampleQuality({ n: 12, estimate: 0.5 });
+    const refused = gradeEdgeSampleQuality({ n: 2, refused: true });
+    const empty = gradeEdgeSampleQuality(null);
+    if (
+      hi.tier !== "high_conf" ||
+      !hi.isActionable ||
+      mod.tier !== "moderate" ||
+      !mod.isWideCi ||
+      !mod.isHalfSplitDrift ||
+      mod.isActionable ||
+      low.tier !== "low_sample" ||
+      refused.tier !== "refused" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected EdgeQualUX: hi=${JSON.stringify(hi)} mod=${JSON.stringify(mod)} low=${JSON.stringify(low)} ref=${JSON.stringify(refused)}`,
+      );
+    }
+    return `hiConf=150(16pp) mod=45(wide+drift) low=12 refused=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

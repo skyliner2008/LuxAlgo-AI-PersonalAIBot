@@ -62,6 +62,7 @@ import {
   summarizeInsiderClusters,
 } from "../insiderCluster";
 import { computeInsiderRoleMix } from "../insiderRoleMix";
+import { gradeEdgeSampleQuality } from "../edgeSampleQuality";
 import { summarizeCongressSkew } from "../congressSkew";
 import { summarizeMarketPulse } from "../intelMarketPulse";
 import { auditContractAwards } from "../contractAwardAudit";
@@ -754,13 +755,43 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               </div>
             </div>
 
-            {eqResult && (
+            {eqResult && (() => {
+              const eqGrade = gradeEdgeSampleQuality({
+                n: eqResult.n,
+                estimate: eqResult.estimate,
+                ci95: eqResult.ci95,
+                refused: eqResult.guards?.refused,
+                firstHalfEstimate: eqResult.stability?.firstHalf?.estimate,
+                secondHalfEstimate: eqResult.stability?.secondHalf?.estimate,
+              });
+              return (
               <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-4 font-mono text-xs tabular-nums">
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="font-semibold text-emerald-300">{String(eqResult.query?.dsl ?? "")}</span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-300">
-                    {t("intel.sample")} {eqResult.guards?.refused ? "refused" : eqResult.guards?.lowSample ? "low-sample" : "ok"}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        eqGrade.tier === "high_conf"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : eqGrade.tier === "moderate"
+                            ? "bg-cyan-500/20 text-cyan-300"
+                            : eqGrade.tier === "refused"
+                              ? "bg-rose-500/25 text-rose-300"
+                              : "bg-amber-500/20 text-amber-200"
+                      }`}
+                    >
+                      {eqGrade.tier === "high_conf"
+                        ? t("intel.eq.highConf")
+                        : eqGrade.tier === "moderate"
+                          ? t("intel.eq.moderate")
+                          : eqGrade.tier === "refused"
+                            ? t("intel.eq.refused")
+                            : t("intel.eq.lowSample")}
+                    </span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-300">
+                      {t("intel.sample")} {eqResult.guards?.refused ? "refused" : eqResult.guards?.lowSample ? "low-sample" : "ok"}
+                    </span>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
@@ -791,8 +822,39 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     </div>
                   </div>
                 </div>
+                {(eqGrade.ciWidthPp !== null || eqGrade.halfSplitDriftPp !== null) && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-emerald-500/20 pt-2 text-[10px] text-slate-400">
+                    {eqGrade.ciWidthPp !== null && (
+                      <span>
+                        {t("intel.eq.ciWidth")}:{" "}
+                        <strong className={eqGrade.isWideCi ? "text-amber-300" : "text-slate-200"}>
+                          {eqGrade.ciWidthPp.toFixed(1)}pp
+                        </strong>
+                        {eqGrade.isWideCi && (
+                          <span className="ml-1 rounded bg-amber-500/20 px-1 py-0.5 text-[8.5px] font-bold text-amber-200">
+                            {t("intel.eq.wideCi")}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {eqGrade.halfSplitDriftPp !== null && (
+                      <span>
+                        {t("intel.eq.halfDrift")}:{" "}
+                        <strong className={eqGrade.isHalfSplitDrift ? "text-rose-300" : "text-slate-200"}>
+                          {eqGrade.halfSplitDriftPp.toFixed(1)}pp
+                        </strong>
+                        {eqGrade.isHalfSplitDrift && (
+                          <span className="ml-1 rounded bg-rose-500/20 px-1 py-0.5 text-[8.5px] font-bold text-rose-300">
+                            {t("intel.eq.drift")}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+              );
+            })()}
 
             {/* Side-by-Side Edge-Stats Preset & DSL Comparison Card */}
             <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
