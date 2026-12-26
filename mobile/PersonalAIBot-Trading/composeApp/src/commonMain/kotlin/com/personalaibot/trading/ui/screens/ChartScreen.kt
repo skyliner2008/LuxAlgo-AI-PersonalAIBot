@@ -269,6 +269,7 @@ fun ChartScreen(
     onClosePosition: (posId: String) -> Unit = {},
     onRearmAlert: (alertId: String) -> Unit = {},
     onDeleteAlert: (alertId: String) -> Unit = {},
+    onLoadMoreHistory: () -> Unit = {},
 ) {
     var showOverlays by remember { mutableStateOf(true) }
     var showTfDialog by remember { mutableStateOf(false) }
@@ -957,6 +958,7 @@ fun ChartScreen(
                 openLibraryOnChartTab = true
                 showIndicatorLibrary = true
             },
+            onRequestMoreHistory = onLoadMoreHistory,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),

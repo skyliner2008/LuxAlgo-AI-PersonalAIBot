@@ -210,7 +210,7 @@ class StandaloneMarketClient {
     private fun isLiveWsModel(model: String): Boolean = model == "gemini-4-live" || model == "gemini-live-1"
 
     /** Fetch live OHLCV candles directly from Binance (crypto) or Yahoo Finance (Forex, Gold, US, SET). */
-    suspend fun fetchLiveBars(symbol: String, timeframe: String, limit: Int = 120): Pair<List<MarketBar>, String>? {
+    suspend fun fetchLiveBars(symbol: String, timeframe: String, limit: Int = 800): Pair<List<MarketBar>, String>? {
         val t0 = currentTimeMillis()
         val upper = symbol.uppercase().trim()
         val bare = upper.substringAfter(":")
@@ -248,6 +248,51 @@ class StandaloneMarketClient {
         return null
     }
 
+    /**
+     * Fetch older historical OHLCV bars strictly before [beforeTimeMs] for seamless left-edge scrollback.
+     * Supports both Binance (`endTime`) and Yahoo Finance (`period1`/`period2`).
+     */
+    suspend fun fetchOlderLiveBars(
+        symbol: String,
+        timeframe: String,
+        beforeTimeMs: Long,
+        limit: Int = 500,
+    ): List<MarketBar> {
+        if (beforeTimeMs <= 0L) return emptyList()
+        val t0 = currentTimeMillis()
+        val upper = symbol.uppercase().trim()
+        val bare = upper.substringAfter(":")
+        val isCrypto = upper.startsWith("BINANCE:") ||
+            bare.endsWith("USDT") ||
+            bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
+        if (isCrypto) {
+            val binanceSym = bare.replace("-", "").let {
+                if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
+            }
+            val older = runCatching {
+                fetchBinanceKlines(binanceSym, timeframe, limit, endTimeMs = beforeTimeMs - 1L)
+            }.onFailure {
+                AppLog.w(LogTags.MARKET, "Binance older klines failed ($binanceSym $timeframe): ${it.message}")
+            }.getOrNull().orEmpty().filter { it.time < beforeTimeMs }
+            AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [BINANCE] | $binanceSym $timeframe added=${older.size} (${currentTimeMillis() - t0}ms)")
+            return older
+        }
+
+        val yahooTicker = mapToYahooTicker(upper)
+        val window = ChartHistoryPaginationHelper.computeYahooBackfillWindow(
+            timeframe = timeframe,
+            beforeTimeMs = beforeTimeMs,
+            nowMs = currentTimeMillis(),
+        ) ?: return emptyList()
+        val older = runCatching {
+            fetchYahooBarsPeriod(yahooTicker, timeframe, window.first, window.second)
+        }.onFailure {
+            AppLog.w(LogTags.MARKET, "Yahoo older bars failed ($yahooTicker $timeframe): ${it.message}")
+        }.getOrNull().orEmpty().filter { it.time < beforeTimeMs }
+        AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [Yahoo] | $yahooTicker $timeframe added=${older.size} (${currentTimeMillis() - t0}ms)")
+        return older.takeLast(limit)
+    }
+
     private fun mapToYahooTicker(upper: String): String {
         val exch = if (upper.contains(":")) upper.substringBefore(":") else ""
         val bare = upper.substringAfter(":")
@@ -269,7 +314,12 @@ class StandaloneMarketClient {
         }
     }
 
-    private suspend fun fetchBinanceKlines(binanceSym: String, timeframe: String, limit: Int): List<MarketBar> {
+    private suspend fun fetchBinanceKlines(
+        binanceSym: String,
+        timeframe: String,
+        limit: Int,
+        endTimeMs: Long? = null,
+    ): List<MarketBar> {
         val interval = when (timeframe) {
             "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w" -> timeframe
             else -> "15m"
@@ -277,7 +327,10 @@ class StandaloneMarketClient {
         val raw = client.get("https://api.binance.com/api/v3/klines") {
             parameter("symbol", binanceSym)
             parameter("interval", interval)
-            parameter("limit", limit.coerceIn(30, 200))
+            parameter("limit", limit.coerceIn(30, 1000))
+            if (endTimeMs != null && endTimeMs > 0L) {
+                parameter("endTime", endTimeMs)
+            }
         }.bodyAsText()
         val arr = json.parseToJsonElement(raw).jsonArray
         val parsed = arr.mapNotNull { rowEl ->
@@ -295,23 +348,55 @@ class StandaloneMarketClient {
         return MarketBarNormalizer.sanitize(parsed)
     }
 
+    private fun yahooIntervalFor(timeframe: String): String = when (timeframe) {
+        "1m" -> "1m"
+        "3m", "5m" -> "5m"
+        "15m" -> "15m"
+        "30m" -> "30m"
+        "1h", "2h", "4h" -> "60m"
+        "1d" -> "1d"
+        "1w" -> "1wk"
+        else -> "15m"
+    }
+
     private suspend fun fetchYahooBars(yahooSym: String, timeframe: String): List<MarketBar> {
-        val (interval, range) = when (timeframe) {
-            "1m" -> "1m" to "1d"
-            "3m", "5m" -> "5m" to "5d"
-            "15m" -> "15m" to "5d"
-            "30m" -> "30m" to "1mo"
-            "1h", "2h" -> "60m" to "1mo"
-            "4h" -> "60m" to "3mo"
-            "1d" -> "1d" to "1y"
-            "1w" -> "1wk" to "5y"
-            else -> "15m" to "5d"
+        val interval = yahooIntervalFor(timeframe)
+        val range = when (timeframe) {
+            "1m" -> "5d"
+            "3m", "5m" -> "1mo"
+            "15m" -> "1mo"
+            "30m" -> "1mo"
+            "1h", "2h" -> "6mo"
+            "4h" -> "1y"
+            "1d" -> "5y"
+            "1w" -> "10y"
+            else -> "1mo"
         }
         val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
             parameter("interval", interval)
             parameter("range", range)
             header("User-Agent", "Mozilla/5.0")
         }.bodyAsText()
+        return parseYahooChartBars(raw, timeframe)
+    }
+
+    private suspend fun fetchYahooBarsPeriod(
+        yahooSym: String,
+        timeframe: String,
+        period1Sec: Long,
+        period2Sec: Long,
+    ): List<MarketBar> {
+        val interval = yahooIntervalFor(timeframe)
+        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
+            parameter("interval", interval)
+            parameter("period1", period1Sec)
+            parameter("period2", period2Sec)
+            header("User-Agent", "Mozilla/5.0")
+        }.bodyAsText()
+        return parseYahooChartBars(raw, timeframe)
+    }
+
+    private fun parseYahooChartBars(raw: String, timeframe: String): List<MarketBar> {
         val root = json.parseToJsonElement(raw).jsonObject
         val result = (root["chart"] as? JsonObject)?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
             ?: return emptyList()

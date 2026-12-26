@@ -67,6 +67,7 @@ import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.SeedMarketData
+import com.personalaibot.trading.network.ChartHistoryPaginationHelper
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
@@ -389,6 +390,7 @@ fun VelaCandlestickChart(
     activePositions: List<PositionItem> = emptyList(),
     onQuickAlertAtPrice: ((Double) -> Unit)? = null,
     onOpenIndicators: () -> Unit = {},
+    onRequestMoreHistory: (() -> Unit)? = null,
     showInlineLegendChips: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -427,12 +429,19 @@ fun VelaCandlestickChart(
 
     val total = renderBars.size
     val latestTotal by rememberUpdatedState(total)
-    val safeVisible = visibleCount.roundToInt().coerceIn(12, max(12, min(160, total)))
+    val safeVisible = visibleCount.roundToInt().coerceIn(12, max(12, min(240, total)))
     val maxRightOffset = max(0, total - safeVisible)
     val clampedRightOffset = rightOffsetBars.roundToInt().coerceIn(0, maxRightOffset)
     val endIdx = (total - clampedRightOffset).coerceIn(0, total)
     val startIdx = (endIdx - safeVisible).coerceAtLeast(0)
     val visibleBars = if (startIdx < endIdx) renderBars.subList(startIdx, endIdx) else renderBars
+
+    val nearLeftEdge = ChartHistoryPaginationHelper.shouldPrefetchOlder(total, clampedRightOffset, maxRightOffset)
+    LaunchedEffect(displaySymbol, timeframe, total, nearLeftEdge) {
+        if (nearLeftEdge) {
+            onRequestMoreHistory?.invoke()
+        }
+    }
 
     val rawMax = visibleBars.maxOfOrNull { it.high } ?: 100.0
     val rawMin = visibleBars.minOfOrNull { it.low } ?: 90.0
@@ -500,7 +509,8 @@ fun VelaCandlestickChart(
                         fun applyPanZoom(pan: Offset, zoom: Float) {
                             val curTotal = latestTotal
                             if (zoom.isFinite() && zoom > 0.05f && zoom != 1f) {
-                                visibleCount = (visibleCount / zoom).coerceIn(12f, max(20f, curTotal.toFloat()))
+                                val maxVis = min(240f, max(20f, curTotal.toFloat()))
+                                visibleCount = (visibleCount / zoom).coerceIn(12f, maxVis)
                                 rightOffsetBars = rightOffsetBars.coerceIn(0f, max(0f, curTotal - visibleCount))
                             }
                             if (pan.x.isFinite() && pan.x != 0f) {
@@ -1605,7 +1615,8 @@ fun VelaCandlestickChart(
                             change.consume()
                             val factor = 1f - (dragAmount / 240f)
                             if (factor.isFinite() && factor > 0.05f) {
-                                visibleCount = (visibleCount * factor).coerceIn(12f, max(20f, latestTotal.toFloat()))
+                                val maxVis = min(240f, max(20f, latestTotal.toFloat()))
+                                visibleCount = (visibleCount * factor).coerceIn(12f, maxVis)
                                 rightOffsetBars = rightOffsetBars.coerceIn(0f, max(0f, latestTotal - visibleCount))
                             }
                         }

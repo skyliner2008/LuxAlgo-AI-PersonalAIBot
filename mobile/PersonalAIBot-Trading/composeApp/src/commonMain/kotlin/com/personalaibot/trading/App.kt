@@ -91,6 +91,7 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onClosePosition = { posId -> store.closePosition(posId, "MANUAL") },
                             onRearmAlert = store::rearmAlert,
                             onDeleteAlert = store::deleteAlert,
+                            onLoadMoreHistory = store::loadMoreHistoricalBars,
                         )
 
                         BottomTab.QUANT -> QuantAiScreen(

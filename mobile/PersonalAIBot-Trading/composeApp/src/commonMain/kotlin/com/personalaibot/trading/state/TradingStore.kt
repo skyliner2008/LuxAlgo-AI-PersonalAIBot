@@ -48,6 +48,7 @@ import com.personalaibot.trading.ui.screens.WatchlistScannerHelper
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import com.personalaibot.trading.network.ChartHistoryPaginationHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
@@ -157,6 +158,8 @@ class TradingStore {
     private var searchJob: Job? = null
     private var barLoadSeq: Long = 0L
     private var mtfLoadSeq: Long = 0L
+    private var loadingOlderBars: Boolean = false
+    private var historyExhaustedKey: String? = null
     private var memorySearchSeq: Long = 0L
     private var alertIdSeq: Long = 0L
     private var realizedWins = 0
@@ -720,9 +723,13 @@ class TradingStore {
 
     private fun loadActiveSymbolLiveBars(symbol: String, timeframe: String) {
         val requestSeq = ++barLoadSeq
+        loadingOlderBars = false
+        historyExhaustedKey = null
         _state.update { it.copy(loadingBars = true) }
         scope.launch {
-            val fetched = runCatching { market.fetchLiveBars(symbol, timeframe, 120) }.getOrNull()
+            val fetched = runCatching {
+                market.fetchLiveBars(symbol, timeframe, ChartHistoryPaginationHelper.INITIAL_CHART_BARS)
+            }.getOrNull()
             // Ignore stale in-flight bar responses when user rapidly switches symbol/timeframe (incl. A->B->A)
             if (requestSeq != barLoadSeq) return@launch
             if (fetched != null && fetched.first.size >= 8) {
@@ -752,6 +759,63 @@ class TradingStore {
                     else cur.copy(loadingBars = false)
                 }
                 refreshIntelForActiveSymbol()
+            }
+        }
+    }
+
+    /**
+     * Seamless left-edge historical pagination: when the user pans near the oldest loaded candle,
+     * fetch the previous page (+500 bars, up to 3,000 total) and prepend while keeping the current
+     * viewport anchored at the exact same candles (rightOffset is measured from the right edge).
+     */
+    fun loadMoreHistoricalBars() {
+        val cur = _state.value
+        val key = "${cur.activeSymbol}|${cur.activeTimeframe}"
+        if (loadingOlderBars || cur.loadingBars || historyExhaustedKey == key) return
+        if (cur.bars.size >= ChartHistoryPaginationHelper.MAX_HISTORY_BARS) return
+        val oldestTimeMs = cur.bars.firstOrNull()?.time ?: return
+        val requestSeq = barLoadSeq
+        val symbol = cur.activeSymbol
+        val timeframe = cur.activeTimeframe
+        loadingOlderBars = true
+        scope.launch {
+            try {
+                val older = runCatching {
+                    market.fetchOlderLiveBars(
+                        symbol = symbol,
+                        timeframe = timeframe,
+                        beforeTimeMs = oldestTimeMs,
+                        limit = ChartHistoryPaginationHelper.PAGE_BACKFILL_BARS,
+                    )
+                }.getOrNull()
+                if (requestSeq != barLoadSeq) return@launch
+                if (older.isNullOrEmpty()) {
+                    historyExhaustedKey = key
+                    return@launch
+                }
+                val merged = ChartHistoryPaginationHelper.mergeOlderBars(
+                    existingBars = _state.value.bars,
+                    olderBars = older,
+                    maxBars = ChartHistoryPaginationHelper.MAX_HISTORY_BARS,
+                )
+                if (merged.size <= _state.value.bars.size) {
+                    historyExhaustedKey = key
+                    return@launch
+                }
+                val added = merged.size - _state.value.bars.size
+                AppLog.i(LogTags.MARKET, "Backfilled +$added older bars for $symbol $timeframe (total=${merged.size})")
+                _state.update { latest ->
+                    if (requestSeq != barLoadSeq || latest.activeSymbol != symbol || latest.activeTimeframe != timeframe) latest
+                    else latest.copy(
+                        bars = merged,
+                        ema20 = SeedMarketData.computeEma(merged, 20),
+                        ema50 = SeedMarketData.computeEma(merged, 50),
+                    )
+                }
+            } finally {
+                if (requestSeq == barLoadSeq) {
+                    loadingOlderBars = false
+                }
             }
         }
     }
