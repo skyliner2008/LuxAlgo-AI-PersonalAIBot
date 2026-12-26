@@ -140,6 +140,7 @@ import {
 } from "../apps/terminal/web/src/agentTokenEfficiency.js";
 import { computeExecFillQuality, formatSlippageBps } from "../apps/terminal/web/src/execFillQuality.js";
 import { summarizeCongressSkew } from "../apps/terminal/web/src/congressSkew.js";
+import { computePineDirtyState, formatPineDirtyDelta } from "../apps/terminal/web/src/pineDirtyGuard.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4432,6 +4433,28 @@ async function main() {
       throw new Error(`Unexpected CongSkewUX: skewed=${JSON.stringify(skewed)} bal=${JSON.stringify(balanced)} empty=${JSON.stringify(empty)}`);
     }
     return `skew=buy(3B/1S,bipartisan=ok,D=2,R=1,I=1,U=1) bal=ok empty=none`;
+  });
+
+  await check("PineDirtyUX", "PineTS Script-Diff & Unsaved-Changes Guard", async () => {
+    const clean = computePineDirtyState("a = 1\r\nb = 2", "a = 1\nb = 2");
+    const edited = computePineDirtyState("a = 1\nb = 2\nc = 3", "a = 1\nb = 99\nc = 3\nd = 4");
+    const reordered = computePineDirtyState("line1\nline2", "line2\nline1");
+    const noBase = computePineDirtyState(null, "a = 1");
+    if (
+      clean.isDirty ||
+      clean.changedLines !== 0 ||
+      !edited.isDirty ||
+      edited.addedLines !== 2 ||
+      edited.removedLines !== 1 ||
+      formatPineDirtyDelta(edited) !== "+2 / -1" ||
+      !reordered.isDirty ||
+      !reordered.reorderedOrWhitespaceOnly ||
+      formatPineDirtyDelta(reordered) !== "~" ||
+      noBase.isDirty
+    ) {
+      throw new Error(`Unexpected PineDirtyUX: clean=${JSON.stringify(clean)} edited=${JSON.stringify(edited)} reord=${JSON.stringify(reordered)} noBase=${JSON.stringify(noBase)}`);
+    }
+    return `clean=crlfOk edit=+2/-1 reorder=~ noBase=clean`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

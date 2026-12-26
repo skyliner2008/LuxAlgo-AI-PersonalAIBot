@@ -69,6 +69,7 @@ import {
 } from "../pineCompareDelta";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
+import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import {
   appendPineLatencySample,
   formatLatencyMs,
@@ -169,6 +170,9 @@ export function TerminalTab({
     state.pine.strategies[0]?.id ?? "ema-rsi-momentum",
   );
   const [pineCode, setPineCode] = useState<string>(state.pine.strategies[0]?.source ?? "");
+  const [pineBaselineSource, setPineBaselineSource] = useState<string | null>(
+    state.pine.strategies[0]?.source ?? null,
+  );
   const [pineRunning, setPineRunning] = useState(false);
   const [pineError, setPineError] = useState<PineDiagnosticError | null>(null);
   const [pineLatencyHistory, setPineLatencyHistory] = useState<PineLatencySample[]>(() => loadPineLatencyHistory());
@@ -289,6 +293,7 @@ export function TerminalTab({
 
       setSelectedStrategyId(baseId);
       setPineCode(source);
+      setPineBaselineSource(source);
       setRightPane("pine");
       await api.savePineStrategy({ id: baseId, source, enabledForLiveScan: false });
       onToast("ok", `Imported ${file.name} (${(source.length / 1024).toFixed(1)} KB) — running PineTS...`);
@@ -436,6 +441,7 @@ export function TerminalTab({
     const strat = state.pine.strategies.find((s) => s.id === selectedStrategyId);
     if (strat && !pineCode) {
       setPineCode(strat.source);
+      setPineBaselineSource(strat.source);
     }
   }, [state.pine.strategies, selectedStrategyId, pineCode]);
 
@@ -446,11 +452,13 @@ export function TerminalTab({
     const serverFound = state.pine.strategies.find((s) => s.id === id);
     if (serverFound) {
       setPineCode(serverFound.source);
+      setPineBaselineSource(serverFound.source);
       return;
     }
     const localFound = customScripts.find((s) => s.id === id);
     if (localFound) {
       setPineCode(localFound.source);
+      setPineBaselineSource(localFound.source);
       setPineLibName(localFound.name);
     }
   };
@@ -473,6 +481,7 @@ export function TerminalTab({
     setCustomScripts(res.scripts);
     saveCustomPineLibrary(res.scripts);
     setSelectedStrategyId(res.saved.id);
+    setPineBaselineSource(res.saved.source);
     setPineLibName(res.saved.name);
     onToast("ok", `${t("term.pineLib.savedToast")} ${res.saved.name}`);
   };
@@ -506,6 +515,7 @@ export function TerminalTab({
       if (fallback) {
         setSelectedStrategyId(fallback.id);
         setPineCode(fallback.source);
+        setPineBaselineSource(fallback.source);
       }
       setPineLibName("");
     }
@@ -651,6 +661,10 @@ export function TerminalTab({
 
   const pineStats = state.pine.lastResult?.strategy;
   const pineComplexity = useMemo(() => analyzePineComplexity(pineCode), [pineCode]);
+  const pineDirty = useMemo(
+    () => computePineDirtyState(pineBaselineSource, pineCode),
+    [pineBaselineSource, pineCode],
+  );
   const pineLatencySummary = useMemo(() => summarizePineLatency(pineLatencyHistory), [pineLatencyHistory]);
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
@@ -1892,10 +1906,36 @@ export function TerminalTab({
                   {customScripts.length}
                 </span>
               </button>
-              {activeLocalScript && (
-                <span className="min-w-0 truncate font-mono text-[10px] text-amber-300/90">
-                  ★ {activeLocalScript.name}
-                </span>
+              {pineDirty.isDirty && pineBaselineSource !== null ? (
+                <div className="flex min-w-0 items-center gap-1.5 font-mono text-[9.5px] tabular-nums">
+                  <span
+                    className="shrink-0 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 font-bold text-amber-200"
+                    title={
+                      pineDirty.reorderedOrWhitespaceOnly
+                        ? t("term.pineDirty.reorder")
+                        : `${t("term.pineDirty.badge")} (${formatPineDirtyDelta(pineDirty)})`
+                    }
+                  >
+                    ● {t("term.pineDirty.badge")} {formatPineDirtyDelta(pineDirty)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPineCode(pineBaselineSource);
+                      setPineError(null);
+                      onToast("ok", t("term.pineDirty.resetToast"));
+                    }}
+                    className="shrink-0 whitespace-nowrap rounded border border-slate-700 bg-[#0b0f17] px-1.5 py-0.5 text-slate-300 transition hover:border-amber-500/50 hover:text-amber-200"
+                  >
+                    {t("term.pineDirty.reset")}
+                  </button>
+                </div>
+              ) : (
+                activeLocalScript && (
+                  <span className="min-w-0 truncate font-mono text-[10px] text-amber-300/90">
+                    ★ {activeLocalScript.name}
+                  </span>
+                )
               )}
             </div>
 
@@ -2060,6 +2100,7 @@ export function TerminalTab({
                         setPendingTemplateId(tpl.id);
                       } else {
                         setPineCode(tpl.source);
+                        setPineBaselineSource(tpl.source);
                         setPineError(null);
                         setPendingTemplateId(null);
                         onToast("ok", `${t("term.pineTpl.loaded")}: ${lang === "th" ? tpl.labelTh : tpl.labelEn}`);
@@ -2088,6 +2129,7 @@ export function TerminalTab({
                       const tpl = getPineTemplateById(pendingTemplateId);
                       if (tpl) {
                         setPineCode(tpl.source);
+                        setPineBaselineSource(tpl.source);
                         setPineError(null);
                         onToast("ok", `${t("term.pineTpl.loaded")}: ${lang === "th" ? tpl.labelTh : tpl.labelEn}`);
                       }
