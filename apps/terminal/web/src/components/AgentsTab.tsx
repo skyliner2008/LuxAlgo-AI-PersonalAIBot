@@ -50,6 +50,7 @@ import { evaluateLatencyQuality } from "../agentLatencyQuality";
 import { computeConversionFunnel } from "../agentConversionFunnel";
 import { auditAgentConsensus } from "../agentConsensusAudit";
 import { computeAgentTriggerYield } from "../agentTriggerYield";
+import { computeAgentSymbolFocus } from "../agentSymbolFocus";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -360,6 +361,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const triggerYield = useMemo(
     () => computeAgentTriggerYield(studio?.runs ?? []),
+    [studio?.runs],
+  );
+  const symbolFocus = useMemo(
+    () => computeAgentSymbolFocus(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1309,6 +1314,52 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                           : triggerYield.tier === "manual_led"
                             ? t("ag.trig.manualLed")
                             : t("ag.trig.balanced")}
+                      </span>
+                    </div>
+                  )}
+                  {symbolFocus.tier !== "empty" && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 font-mono text-[10px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                        <span className="font-sans font-semibold text-slate-300">
+                          {t("ag.sym.title")}
+                        </span>
+                        {symbolFocus.rows.map((r) => (
+                          <span key={r.symbol}>
+                            <strong
+                              className={
+                                symbolFocus.bestYieldSymbol === r.symbol
+                                  ? "text-emerald-300"
+                                  : symbolFocus.topSymbol === r.symbol &&
+                                      symbolFocus.tier === "concentrated"
+                                    ? "text-amber-200"
+                                    : "text-slate-200"
+                              }
+                            >
+                              {r.symbol}
+                            </strong>{" "}
+                            {r.runs}r ({r.sharePct.toFixed(0)}% · {r.actionableYieldPct.toFixed(0)}%)
+                          </span>
+                        ))}
+                        {symbolFocus.unmappedRuns > 0 && (
+                          <span className="text-slate-500">
+                            {t("ag.sym.unmapped")} {symbolFocus.unmappedRuns}r
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          symbolFocus.tier === "concentrated"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : symbolFocus.tier === "unmapped"
+                              ? "bg-slate-700/50 text-slate-300"
+                              : "bg-emerald-500/15 text-emerald-300"
+                        }`}
+                      >
+                        {symbolFocus.tier === "concentrated"
+                          ? `${t("ag.sym.conc")} ${symbolFocus.topSharePct.toFixed(0)}%`
+                          : symbolFocus.tier === "unmapped"
+                            ? t("ag.sym.global")
+                            : `${t("ag.sym.broad")} ${symbolFocus.distinctSymbols}`}
                       </span>
                     </div>
                   )}

@@ -203,6 +203,7 @@ import { computeRiskOptimalFrontier } from "../apps/terminal/web/src/riskOptimal
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journalSizingDiscipline.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
+import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFocus.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
 import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
@@ -6192,6 +6193,36 @@ async function main() {
       throw new Error(`Unexpected TrigYieldUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `auto=80%(4/5) act=3 exec=1 best=pulse(100%) empty=ok`;
+  });
+
+  await check("SymFocusUX", "Agents Studio Symbol-Focus Concentration & Yield Strip", async () => {
+    const conc = computeAgentSymbolFocus([
+      { id: "s1", startedAt: "2026-12-27T00:00:00Z", symbol: "BINANCE:BTCUSDT", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+      { id: "s2", startedAt: "2026-12-27T00:01:00Z", symbol: "btcusdt", trigger: "auto", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+      { id: "s3", startedAt: "2026-12-27T00:02:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "gemini", modelUsed: "flash", finalAction: "executed", stages: [] },
+      { id: "s4", startedAt: "2026-12-27T00:03:00Z", symbol: "ETHUSDT", trigger: "pulse", providerUsed: "gemini", modelUsed: "flash", finalAction: "proposed", stages: [] },
+      { id: "s5", startedAt: "2026-12-27T00:04:00Z", symbol: "GLOBAL", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+    ]);
+    const unmapped = computeAgentSymbolFocus([
+      { id: "u1", startedAt: "2026-12-27T00:05:00Z", symbol: "", trigger: "manual", providerUsed: "gemini", modelUsed: "flash", finalAction: "hold", stages: [] },
+    ]);
+    const empty = computeAgentSymbolFocus([]);
+    if (
+      conc.tier !== "concentrated" ||
+      conc.topSymbol !== "BTCUSDT" ||
+      Math.abs(conc.topSharePct - 60) > 1e-6 ||
+      conc.distinctSymbols !== 2 ||
+      conc.unmappedRuns !== 1 ||
+      conc.bestYieldSymbol !== "ETHUSDT" ||
+      Math.abs(conc.bestYieldPct - 100) > 1e-6 ||
+      unmapped.tier !== "unmapped" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected SymFocusUX: conc=${JSON.stringify(conc)} unmapped=${JSON.stringify(unmapped)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `conc=BTCUSDT(60%,2sym,1glob) best=ETHUSDT(100%) unmapped=ok empty=ok`;
   });
 
   await check("PineRecovUX", "Terminal PineTS Equity-Curve Drawdown Recovery-Time Strip", async () => {
