@@ -793,6 +793,11 @@ export const TRANSLATIONS = {
     "jrn.roll.expectancy": "Last-10 Expectancy",
     "jrn.roll.windowNet": "Last-10 Net & PF",
     "jrn.roll.baseline": "Lifetime",
+    "jrn.hr.title": "UTC Hour-Block Heatmap",
+    "jrn.hr.hint": "6h windows · closedAt ?? openedAt",
+    "jrn.hr.best": "BEST",
+    "jrn.hr.worst": "WEAK",
+    "jrn.hr.empty": "Close trades with valid timestamps to view UTC hour-block P&L.",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -1901,6 +1906,11 @@ export const TRANSLATIONS = {
     "jrn.roll.expectancy": "Expectancy 10 ไม้ล่าสุด",
     "jrn.roll.windowNet": "กำไรสุทธิ & PF (10 ไม้)",
     "jrn.roll.baseline": "เฉลี่ยทั้งพอร์ต",
+    "jrn.hr.title": "ผลการเทรดตามช่วงชั่วโมง (UTC)",
+    "jrn.hr.hint": "ช่วงละ 6 ชม. · เวลาปิด/เปิด",
+    "jrn.hr.best": "เด่นสุด",
+    "jrn.hr.worst": "อ่อนสุด",
+    "jrn.hr.empty": "ปิดไม้ที่มีเวลาบันทึกเพื่อดู P&L ตามช่วงชั่วโมง UTC",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

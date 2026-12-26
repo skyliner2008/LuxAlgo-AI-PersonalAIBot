@@ -124,6 +124,7 @@ import {
   formatDeltaPp,
   formatDeltaUsd,
 } from "../apps/terminal/web/src/pineCompareDelta.js";
+import { computeJournalHourBlocks } from "../apps/terminal/web/src/journalHours.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3867,6 +3868,29 @@ async function main() {
       );
     }
     return `better=+$800/+10.0pp/+0.70/-1.5pp worse=ok infPf=ok even=ok`;
+  });
+
+  await check("JournalHourUX", "UTC 6-Hour Block Performance Heatmap & Guards", async () => {
+    const sum = computeJournalHourBlocks([
+      { status: "closed", closedAt: "2026-12-26T02:15:00Z", netPnl: 120 },  // 00-05
+      { status: "closed", closedAt: "2026-12-26T08:30:00Z", netPnl: -200 }, // 06-11
+      { status: "closed", closedAt: "2026-12-26T14:00:00Z", netPnl: 300 },  // 12-17
+      { status: "closed", closedAt: "2026-12-26T16:45:00Z", netPnl: 100 },  // 12-17
+      { status: "closed", closedAt: "invalid", netPnl: 999 },               // ignored
+      { status: "open", openedAt: "2026-12-26T20:00:00Z", netPnl: 500 },    // ignored
+    ]);
+    if (
+      sum.totalClosed !== 4 ||
+      sum.bestBlock !== "12-17" ||
+      sum.worstBlock !== "06-11" ||
+      sum.blocks[2]?.trades !== 2 ||
+      sum.blocks[2]?.netPnlUsd !== 400 ||
+      sum.blocks[2]?.intensityPct !== 100 ||
+      sum.blocks[3]?.trades !== 0
+    ) {
+      throw new Error(`Unexpected JournalHourUX: ${JSON.stringify(sum)}`);
+    }
+    return `best=12-17(+$400,100%WR) worst=06-11(-$200) total=4`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
