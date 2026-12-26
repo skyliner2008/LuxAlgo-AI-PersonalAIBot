@@ -70,6 +70,7 @@ import {
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
+import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
 import {
   appendPineLatencySample,
   formatLatencyMs,
@@ -666,6 +667,14 @@ export function TerminalTab({
     [pineBaselineSource, pineCode],
   );
   const pineLatencySummary = useMemo(() => summarizePineLatency(pineLatencyHistory), [pineLatencyHistory]);
+  const pineFreshness = useMemo(
+    () =>
+      evaluatePineSignalFreshness(
+        state.pine.lastResult,
+        latestTick?.time ?? Date.now(),
+      ),
+    [state.pine.lastResult, latestTick?.time],
+  );
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
@@ -2283,6 +2292,27 @@ export function TerminalTab({
                       {t("term.pineDiagStale")}
                     </span>
                   )}
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                      pineFreshness.tier === "fresh"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : pineFreshness.tier === "aging"
+                          ? "bg-amber-500/15 text-amber-200"
+                          : pineFreshness.tier === "stale"
+                            ? "bg-rose-500/15 text-rose-300"
+                            : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {pineFreshness.tier === "none"
+                      ? t("term.pineFresh.none")
+                      : `${t("term.pineFresh.label")} ${pineFreshness.action === "sell" ? "S" : "B"} · ${
+                          pineFreshness.tier === "fresh"
+                            ? t("term.pineFresh.fresh")
+                            : pineFreshness.tier === "aging"
+                              ? t("term.pineFresh.aging")
+                              : t("term.pineFresh.stale")
+                        } (${pineFreshness.barsAgo}${t("term.pineFresh.barsAgo")} · ${formatSignalAge(pineFreshness.elapsedMs)})`}
+                  </span>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[9.5px] text-slate-400">
                   <span>

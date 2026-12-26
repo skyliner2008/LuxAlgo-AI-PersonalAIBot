@@ -160,6 +160,10 @@ import {
   formatSideProfitFactor,
 } from "../apps/terminal/web/src/journalSideSplit.js";
 import {
+  evaluatePineSignalFreshness,
+  formatSignalAge,
+} from "../apps/terminal/web/src/pineSignalFreshness.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4782,6 +4786,65 @@ async function main() {
       throw new Error(`Unexpected JrnSideUX: split=${JSON.stringify(split)} low=${JSON.stringify(low)}`);
     }
     return `long=50%WR(PF3.00,+$100/t) short=100%WR(PF∞,+$150/t) edge=short`;
+  });
+
+  await check("PineFreshUX", "PineTS Strategy Signal-Freshness Badge", async () => {
+    const refSec = 1_766_750_400; // exact unix seconds
+    const fresh = evaluatePineSignalFreshness(
+      {
+        timeframe: "15m",
+        latestSignal: { action: "buy", price: 2650, time: refSec - 1800 }, // 2 bars ago (30m)
+        trades: [],
+      },
+      refSec * 1000,
+    );
+    const aging = evaluatePineSignalFreshness(
+      {
+        timeframe: "15m",
+        latestSignal: null,
+        trades: [
+          {
+            id: 1,
+            entryId: "S1",
+            entryPrice: 2660,
+            entryTime: (refSec - 7200) * 1000, // 8 bars ago (2.0h) in ms
+            size: -1,
+            status: "open",
+          },
+        ],
+      },
+      refSec * 1000,
+    );
+    const stale = evaluatePineSignalFreshness(
+      {
+        timeframe: "15m",
+        latestSignal: { action: "sell", price: 2640, time: refSec - 86_400 }, // 96 bars ago (1.0d)
+        trades: [],
+      },
+      refSec * 1000,
+    );
+    const none = evaluatePineSignalFreshness(
+      { timeframe: "15m", latestSignal: null, trades: [] },
+      refSec * 1000,
+    );
+    if (
+      fresh.tier !== "fresh" ||
+      fresh.barsAgo !== 2 ||
+      formatSignalAge(fresh.elapsedMs) !== "30m" ||
+      aging.tier !== "aging" ||
+      aging.action !== "sell" ||
+      aging.source !== "trade" ||
+      aging.barsAgo !== 8 ||
+      stale.tier !== "stale" ||
+      stale.barsAgo !== 96 ||
+      formatSignalAge(stale.elapsedMs) !== "1.0d" ||
+      none.tier !== "none"
+    ) {
+      throw new Error(
+        `Unexpected PineFreshUX: fresh=${JSON.stringify(fresh)} aging=${JSON.stringify(aging)} stale=${JSON.stringify(stale)} none=${JSON.stringify(none)}`,
+      );
+    }
+    return `fresh=2b(30m) aging=8b(trade-fb) stale=96b(1.0d) none=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
