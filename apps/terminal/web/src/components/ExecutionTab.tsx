@@ -34,6 +34,7 @@ import { computeOrderMixAudit } from "../orderMixAudit";
 import { computeExecCapBar } from "../execCapBar";
 import { auditExecutionBrackets } from "../execBracketAudit";
 import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
+import { computeOpenOrderGaps, formatRestingAge } from "../execOpenOrderGap";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -747,6 +748,11 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.execution.openOrders,
             );
             const fillQuality = computeExecFillQuality(state.execution.recentOrders);
+            const openOrderGaps = computeOpenOrderGaps(
+              state.execution.openOrders,
+              state.market.ticks,
+              state.execution.positions,
+            );
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1053,6 +1059,53 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                         : fillQuality.tier === "caution"
                           ? t("exec.fq.tierCaution")
                           : t("exec.fq.tierHealthy")}
+                    </span>
+                  </div>
+                )}
+                {openOrderGaps.totalOrders > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[10px] tabular-nums ${
+                      openOrderGaps.crossedCount > 0
+                        ? "border-rose-500/45 bg-rose-500/5 text-rose-200"
+                        : openOrderGaps.nearCount > 0
+                          ? "border-cyan-500/40 bg-cyan-500/5 text-cyan-100"
+                          : "border-slate-800/80 bg-[#090c13] text-slate-300"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                        {t("exec.gap.title")} ({openOrderGaps.totalOrders})
+                      </span>
+                      {openOrderGaps.crossedCount > 0 && (
+                        <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                          {t("exec.gap.crossed")} {openOrderGaps.crossedCount}
+                        </span>
+                      )}
+                      {openOrderGaps.nearCount > 0 && (
+                        <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-300">
+                          {t("exec.gap.near")} ({openOrderGaps.nearCount})
+                        </span>
+                      )}
+                      {openOrderGaps.closestOrder && (
+                        <span className="text-slate-300">
+                          {t("exec.gap.closest")}:{" "}
+                          <strong className="text-slate-100">
+                            {openOrderGaps.closestOrder.symbol} {openOrderGaps.closestOrder.side.toUpperCase()}{" "}
+                            {openOrderGaps.closestOrder.gapPct !== null
+                              ? `${openOrderGaps.closestOrder.gapPct >= 0 ? "+" : ""}${openOrderGaps.closestOrder.gapPct.toFixed(2)}%`
+                              : "—"}
+                          </strong>
+                        </span>
+                      )}
+                      {openOrderGaps.noMarkCount > 0 && (
+                        <span className="text-slate-500">
+                          {t("exec.gap.noMark")} {openOrderGaps.noMarkCount}
+                        </span>
+                      )}
+                    </div>
+                    <span className="whitespace-nowrap text-slate-400">
+                      {t("exec.gap.oldest")}:{" "}
+                      <strong className="text-slate-200">{formatRestingAge(openOrderGaps.oldestAgeMs)}</strong>
                     </span>
                   </div>
                 )}

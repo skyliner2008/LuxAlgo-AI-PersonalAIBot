@@ -165,6 +165,10 @@ import {
 } from "../apps/terminal/web/src/pineSignalFreshness.js";
 import { auditAgentMemory } from "../apps/terminal/web/src/agentMemoryAudit.js";
 import {
+  computeOpenOrderGaps,
+  formatRestingAge,
+} from "../apps/terminal/web/src/execOpenOrderGap.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4900,6 +4904,54 @@ async function main() {
       throw new Error(`Unexpected MemAuditUX: prune=${JSON.stringify(prune)} skewed=${JSON.stringify(skewed)} empty=${JSON.stringify(empty)}`);
     }
     return `fresh=2 stale=1 dups=1(needs_prune) skewed=playbook empty=ok`;
+  });
+
+  await check("OrderGapUX", "Execution Open-Order Distance-To-Fill Ladder Strip", async () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const res = computeOpenOrderGaps(
+      [
+        {
+          id: "o1",
+          symbol: "BINANCE:BTCUSDT",
+          side: "buy",
+          type: "limit",
+          limitPrice: 99_600,
+          submittedAt: "2026-12-26T11:30:00.000Z", // 30m
+        },
+        {
+          id: "o2",
+          symbol: "ETHUSDT",
+          side: "sell",
+          type: "limit",
+          limitPrice: 3_900, // mark 4000 -> crossed!
+          submittedAt: "2026-12-26T09:00:00.000Z", // 3.0h
+        },
+        {
+          id: "o3",
+          symbol: "NVDA",
+          side: "buy",
+          type: "stop",
+          stopPrice: 150, // no mark
+        },
+      ],
+      [{ symbol: "BTCUSDT", price: 100_000 }],
+      [{ symbol: "ETHUSDT", currentPrice: 4_000 }],
+      now,
+    );
+    const empty = computeOpenOrderGaps([], [], [], now);
+    if (
+      res.totalOrders !== 3 ||
+      res.pricedOrders !== 2 ||
+      res.nearCount !== 1 ||
+      res.crossedCount !== 1 ||
+      res.noMarkCount !== 1 ||
+      res.closestOrder?.id !== "o2" ||
+      formatRestingAge(res.oldestAgeMs) !== "3.0h" ||
+      empty.totalOrders !== 0
+    ) {
+      throw new Error(`Unexpected OrderGapUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `total=3 near=1(BTCUSDT -0.40%) crossed=1(ETHUSDT) oldest=3.0h noMark=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
