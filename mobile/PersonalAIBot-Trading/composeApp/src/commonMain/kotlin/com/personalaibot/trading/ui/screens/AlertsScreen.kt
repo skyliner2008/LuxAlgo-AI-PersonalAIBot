@@ -62,6 +62,7 @@ import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.theme.formatPrice
@@ -114,6 +115,21 @@ fun AlertsScreen(
             else -> emptyList()
         }
         AlertSearchHelper.filterByQuery(byStatus, searchQuery)
+    }
+    val nowMs = remember(state.alerts, state.activePrice) { currentTimeMillis() }
+    val audit = remember(
+        state.alerts,
+        state.activeSymbol,
+        state.activeDisplaySymbol,
+        state.activePrice,
+        state.watchlist,
+        nowMs,
+    ) {
+        AlertAuditHelper.audit(
+            alerts = state.alerts,
+            nowMs = nowMs,
+            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
+        )
     }
 
     Column(
@@ -423,72 +439,109 @@ fun AlertsScreen(
                             }
                         }
                         val near = health.nearest
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(VelaColors.SurfaceCard)
-                                .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .border(0.8.dp, if (audit.hasIssues) VelaColors.WarnAmber.copy(alpha = 0.45f) else VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 11.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "${when (state.lang) {
-                                        AppLang.TH -> "ใช้งาน"
-                                        AppLang.EN -> "ACT"
-                                        AppLang.ZH -> "生效"
-                                        AppLang.VI -> "BẬT"
-                                        AppLang.ID -> "AKT"
-                                    }} ${health.active}",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = VelaColors.BullBright,
-                                )
-                                Text(
-                                    text = "${when (state.lang) {
-                                        AppLang.TH -> "ถึงเป้า"
-                                        AppLang.EN -> "HIT"
-                                        AppLang.ZH -> "触发"
-                                        AppLang.VI -> "CHẠM"
-                                        AppLang.ID -> "PICU"
-                                    }} ${health.triggered}",
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = VelaColors.WarnAmber,
-                                )
-                                if (health.duplicateTargetCount > 0) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
                                         text = "${when (state.lang) {
-                                            AppLang.TH -> "ซ้ำ"
-                                            AppLang.EN -> "DUP"
-                                            AppLang.ZH -> "重复"
-                                            AppLang.VI -> "TRÙNG"
-                                            AppLang.ID -> "DUP"
-                                        }} ${health.duplicateTargetCount}",
+                                            AppLang.TH -> "ใช้งาน"
+                                            AppLang.EN -> "ACT"
+                                            AppLang.ZH -> "生效"
+                                            AppLang.VI -> "BẬT"
+                                            AppLang.ID -> "AKT"
+                                        }} ${health.active}",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.BearBright,
+                                        color = VelaColors.BullBright,
+                                    )
+                                    Text(
+                                        text = "${when (state.lang) {
+                                            AppLang.TH -> "ถึงเป้า"
+                                            AppLang.EN -> "HIT"
+                                            AppLang.ZH -> "触发"
+                                            AppLang.VI -> "CHẠM"
+                                            AppLang.ID -> "PICU"
+                                        }} ${health.triggered}",
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.WarnAmber,
+                                    )
+                                    if (health.duplicateTargetCount > 0) {
+                                        Text(
+                                            text = "${when (state.lang) {
+                                                AppLang.TH -> "ซ้ำ"
+                                                AppLang.EN -> "DUP"
+                                                AppLang.ZH -> "重复"
+                                                AppLang.VI -> "TRÙNG"
+                                                AppLang.ID -> "DUP"
+                                            }} ${health.duplicateTargetCount}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = VelaColors.BearBright,
+                                        )
+                                    }
+                                }
+                                if (near != null) {
+                                    val arrow = if (near.condition == "ABOVE") "▲" else "▼"
+                                    val nearColor = if (near.condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
+                                    Text(
+                                        text = "$arrow ${near.symbol.take(8)} ${AlertHealthHelper.formatDistancePct(near.distancePct)}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = nearColor,
+                                        maxLines = 1,
                                     )
                                 }
                             }
-                            if (near != null) {
-                                val arrow = if (near.condition == "ABOVE") "▲" else "▼"
-                                val nearColor = if (near.condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
-                                Text(
-                                    text = "$arrow ${near.symbol.take(8)} ${AlertHealthHelper.formatDistancePct(near.distancePct)}",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = nearColor,
-                                    maxLines = 1,
-                                )
+                            if (audit.hasIssues) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertAuditHelper.bannerText(audit, state.lang),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (audit.crossedCount > 0) VelaColors.BearBright else VelaColors.WarnAmber,
+                                        maxLines = 1,
+                                    )
+                                    if (audit.staleTriggeredCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(VelaColors.BearPillBg)
+                                                .clickable { showClearConfirm = true }
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = AlertAuditHelper.clearStaleLabel(state.lang),
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = VelaColors.BearBright,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -616,6 +669,14 @@ fun AlertsScreen(
                             alert.condition.equals("ABOVE", ignoreCase = true) -> VelaColors.BullPillBg
                             else -> VelaColors.BearPillBg
                         }
+                        val auditFlag = AlertAuditHelper.flagFor(alert.id, audit)
+                        val auditBadge = when (auditFlag) {
+                            AlertAuditFlag.CROSSED -> AlertAuditHelper.crossedBadgeLabel(state.lang)
+                            AlertAuditFlag.STALE_TRIGGERED -> AlertAuditHelper.staleBadgeLabel(state.lang)
+                            null -> null
+                        }
+                        val auditColor = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearBright else VelaColors.WarnAmber
+                        val auditBg = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearPillBg else Color(0x28F59E0B)
                         AlertRowCard(
                             symbol = alert.symbol,
                             badge = statusBadge,
@@ -623,6 +684,9 @@ fun AlertsScreen(
                             badgeBg = badgeBg,
                             subtitle = alert.note,
                             isTriggered = alert.triggered,
+                            auditBadge = auditBadge,
+                            auditBadgeColor = auditColor,
+                            auditBadgeBg = auditBg,
                             rearmLabel = strings.alertsRearmBtn,
                             editCd = strings.alertsEditTitle,
                             onToggle = { onToggleAlert(alert.id) },
@@ -817,6 +881,9 @@ private fun AlertRowCard(
     badgeBg: Color,
     subtitle: String,
     isTriggered: Boolean,
+    auditBadge: String? = null,
+    auditBadgeColor: Color = VelaColors.WarnAmber,
+    auditBadgeBg: Color = Color(0x28F59E0B),
     rearmLabel: String,
     editCd: String,
     onToggle: () -> Unit,
@@ -852,6 +919,25 @@ private fun AlertRowCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     ) {
                         Text(badge, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = badgeColor)
+                    }
+                }
+                if (auditBadge != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(auditBadgeBg)
+                            .border(0.6.dp, auditBadgeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = auditBadge,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = auditBadgeColor,
+                            maxLines = 1,
+                        )
                     }
                 }
                 if (subtitle.isNotBlank()) {
