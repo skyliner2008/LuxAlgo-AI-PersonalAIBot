@@ -189,6 +189,7 @@ import { evaluateToolReliability } from "../apps/terminal/web/src/agentToolRelia
 import { computeRiskFloorCushion } from "../apps/terminal/web/src/riskFloorCushion.js";
 import { evaluateJournalFeeDrag } from "../apps/terminal/web/src/journalFeeDrag.js";
 import { evaluateLatencyQuality } from "../apps/terminal/web/src/agentLatencyQuality.js";
+import { analyzeExecPnlDrivers } from "../apps/terminal/web/src/execPnlDriver.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5469,6 +5470,36 @@ async function main() {
       );
     }
     return `fastDecisive=6.0s(75%,100%act) thorough=18.0s slowHesitant=22.0s(35%) empty=ok`;
+  });
+
+  await check("PnlDriverUX", "Execution Unrealized-PnL Concentration & Top Driver Strip", async () => {
+    const conc = analyzeExecPnlDrivers([
+      { symbol: "BTCUSDT", quantity: 1, unrealizedPnl: 800 },
+      { symbol: "ETHUSDT", quantity: 1, unrealizedPnl: -200 },
+      { symbol: "DUST", quantity: 1e-10, unrealizedPnl: 500 }, // dust skipped
+    ]); // grossAbs=1000, BTC=80% -> concentrated
+    const bal = analyzeExecPnlDrivers([
+      { symbol: "SPY", quantity: 1, unrealizedPnl: 300 },
+      { symbol: "QQQ", quantity: 1, unrealizedPnl: -250 },
+    ]); // max share=54.5% -> balanced
+    const single = analyzeExecPnlDrivers([
+      { symbol: "NVDA", quantity: 1, unrealizedPnl: 500 },
+    ]); // single position -> balanced (no false concentrated noise)
+    const flat = analyzeExecPnlDrivers([]);
+    if (
+      conc.tier !== "concentrated" ||
+      conc.topContributor?.symbol !== "BTCUSDT" ||
+      conc.topDrag?.symbol !== "ETHUSDT" ||
+      Math.abs(conc.topContributor.absSharePct - 80) > 1e-6 ||
+      bal.tier !== "balanced" ||
+      single.tier !== "balanced" ||
+      flat.tier !== "flat"
+    ) {
+      throw new Error(
+        `Unexpected PnlDriverUX: conc=${JSON.stringify(conc)} bal=${JSON.stringify(bal)} single=${JSON.stringify(single)} flat=${JSON.stringify(flat)}`,
+      );
+    }
+    return `conc=80%(BTC+$800/ETH-$200) bal=55% singleSafe=ok flat=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

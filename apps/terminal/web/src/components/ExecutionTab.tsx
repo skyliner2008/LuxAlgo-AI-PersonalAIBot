@@ -36,6 +36,7 @@ import { auditExecutionBrackets } from "../execBracketAudit";
 import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
 import { computeOpenOrderGaps, formatRestingAge } from "../execOpenOrderGap";
 import { computeLongShortExposure } from "../execLongShortExposure";
+import { analyzeExecPnlDrivers } from "../execPnlDriver";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -755,6 +756,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.execution.positions,
             );
             const dirExposure = computeLongShortExposure(state.execution.positions);
+            const pnlDrivers = analyzeExecPnlDrivers(state.execution.positions);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1160,6 +1162,52 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                         className="h-full bg-rose-500"
                         style={{ width: `${Math.min(100, Math.max(0, dirExposure.shortSharePct))}%` }}
                       />
+                    </div>
+                  </div>
+                )}
+                {pnlDrivers.tier !== "flat" && (
+                  <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10.5px] tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                        <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                          {t("exec.drv.title")}
+                        </span>
+                        {pnlDrivers.topContributor && (
+                          <span>
+                            {t("exec.drv.topWin")}:{" "}
+                            <strong className="text-emerald-300">
+                              {pnlDrivers.topContributor.symbol} +$
+                              {Math.round(pnlDrivers.topContributor.pnlUsd).toLocaleString()}
+                            </strong>{" "}
+                            <span className="text-slate-500">
+                              ({pnlDrivers.topContributor.absSharePct.toFixed(0)}%)
+                            </span>
+                          </span>
+                        )}
+                        {pnlDrivers.topDrag && (
+                          <span>
+                            {t("exec.drv.topDrag")}:{" "}
+                            <strong className="text-rose-300">
+                              {pnlDrivers.topDrag.symbol} -$
+                              {Math.round(Math.abs(pnlDrivers.topDrag.pnlUsd)).toLocaleString()}
+                            </strong>{" "}
+                            <span className="text-slate-500">
+                              ({pnlDrivers.topDrag.absSharePct.toFixed(0)}%)
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          pnlDrivers.tier === "concentrated"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                        }`}
+                      >
+                        {pnlDrivers.tier === "concentrated"
+                          ? t("exec.drv.concentrated")
+                          : t("exec.drv.balanced")}
+                      </span>
                     </div>
                   </div>
                 )}
