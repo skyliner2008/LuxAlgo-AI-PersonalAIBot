@@ -181,6 +181,10 @@ import {
 import { auditJournalOutliers } from "../apps/terminal/web/src/journalOutlierAudit.js";
 import { computeLongShortExposure } from "../apps/terminal/web/src/execLongShortExposure.js";
 import {
+  classifyInsiderRole,
+  computeInsiderRoleMix,
+} from "../apps/terminal/web/src/insiderRoleMix.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -5193,6 +5197,44 @@ async function main() {
       );
     }
     return `hedged=80%(L6K/S4K) shortBiased=net-$4K flat=ok`;
+  });
+
+  await check("InsiderRoleUX", "Intelligence Insider Role Mix Conviction Strip", async () => {
+    const vpNotC = classifyInsiderRole("Executive Vice President");
+    const cfoVp = classifyInsiderRole("EVP & CFO");
+    const owner = classifyInsiderRole("10% Owner");
+    const dir = classifyInsiderRole("Independent Director");
+    const cSuiteBuy = computeInsiderRoleMix([
+      { code: "P", shares: 1000, pricePerShare: 100, insider: { title: "CEO" } },
+      { code: "S", shares: 500, pricePerShare: 100, insider: { title: "Director" } },
+      { code: "P", shares: 200, pricePerShare: 50, insider: { title: "10% Owner" } },
+      { code: "M", shares: 900, pricePerShare: 10, insider: { title: "CFO" } }, // non-open-market ignored
+    ]);
+    const mixed = computeInsiderRoleMix([
+      { code: "P", shares: 100, pricePerShare: 100, insider: { title: "Chief Financial Officer" } },
+      { code: "S", shares: 100, pricePerShare: 100, insider: { title: "President" } },
+    ]);
+    const nonExec = computeInsiderRoleMix([
+      { code: "S", shares: 100, pricePerShare: 20, insider: { title: "Vice President" } },
+    ]);
+    const empty = computeInsiderRoleMix([]);
+    if (
+      vpNotC !== "other" ||
+      cfoVp !== "c_suite" ||
+      owner !== "owner_10pct" ||
+      dir !== "director" ||
+      cSuiteBuy.totalFilings !== 3 ||
+      cSuiteBuy.convictionTier !== "c_suite_buy" ||
+      cSuiteBuy.cSuiteNetUsd !== 100_000 ||
+      mixed.convictionTier !== "mixed" ||
+      nonExec.convictionTier !== "non_exec" ||
+      empty.convictionTier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected InsiderRoleUX: buy=${JSON.stringify(cSuiteBuy)} mixed=${JSON.stringify(mixed)} nonExec=${JSON.stringify(nonExec)}`,
+      );
+    }
+    return `cSuiteBuy=ok(net$100K) vpGuard=ok mixed=ok nonExec=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

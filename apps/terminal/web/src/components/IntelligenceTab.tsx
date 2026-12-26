@@ -61,6 +61,7 @@ import {
   formatClusterUsdCompact,
   summarizeInsiderClusters,
 } from "../insiderCluster";
+import { computeInsiderRoleMix } from "../insiderRoleMix";
 import { summarizeCongressSkew } from "../congressSkew";
 import { summarizeMarketPulse } from "../intelMarketPulse";
 import { auditContractAwards } from "../contractAwardAudit";
@@ -310,6 +311,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   );
   const insiderClusters = useMemo(
     () => summarizeInsiderClusters(filteredTrackers.insiders),
+    [filteredTrackers.insiders],
+  );
+  const insiderRoleMix = useMemo(
+    () => computeInsiderRoleMix(filteredTrackers.insiders),
     [filteredTrackers.insiders],
   );
   const congressSkew = useMemo(
@@ -1978,6 +1983,71 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                     </span>
                   )}
                 </h3>
+                {insiderRoleMix.totalFilings > 0 && (
+                  <div className="mb-3 rounded border border-slate-800/80 bg-[#090c13] p-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-semibold text-slate-300">{t("intel.irole.title")}</span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                          insiderRoleMix.convictionTier === "c_suite_buy"
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : insiderRoleMix.convictionTier === "c_suite_sell"
+                              ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                              : insiderRoleMix.convictionTier === "mixed"
+                                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                                : "border-slate-700 bg-slate-800/60 text-slate-400"
+                        }`}
+                      >
+                        {insiderRoleMix.convictionTier === "c_suite_buy"
+                          ? t("intel.irole.cSuiteBuy")
+                          : insiderRoleMix.convictionTier === "c_suite_sell"
+                            ? t("intel.irole.cSuiteSell")
+                            : insiderRoleMix.convictionTier === "mixed"
+                              ? t("intel.irole.mixed")
+                              : t("intel.irole.nonExec")}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {insiderRoleMix.rows.map((r) => (
+                        <div
+                          key={r.role}
+                          className={`rounded border px-2 py-1 font-mono text-[10px] ${
+                            r.totalCount === 0
+                              ? "border-slate-800/50 bg-slate-900/30 text-slate-500"
+                              : insiderRoleMix.dominantRole === r.role
+                                ? "border-sky-500/40 bg-sky-500/10 text-slate-200"
+                                : "border-slate-800/80 bg-[#0d121c] text-slate-300"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[9.5px] text-slate-400">
+                              {r.role === "c_suite"
+                                ? t("intel.irole.c_suite")
+                                : r.role === "director"
+                                  ? t("intel.irole.director")
+                                  : r.role === "owner_10pct"
+                                    ? t("intel.irole.owner_10pct")
+                                    : t("intel.irole.other")}
+                            </span>
+                            <span className="font-bold">{r.totalCount}</span>
+                          </div>
+                          {r.totalCount > 0 && (
+                            <div className="mt-0.5 flex items-center justify-between gap-1 text-[9.5px]">
+                              <span>
+                                <span className="text-emerald-300">P{r.buyCount}</span>
+                                <span className="text-slate-600">/</span>
+                                <span className="text-rose-300">S{r.sellCount}</span>
+                              </span>
+                              <span className={r.netUsd >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                                {formatClusterUsdCompact(r.netUsd)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {insiderClusters.rows.length > 0 && (
                   <div className="mb-3 rounded border border-slate-800/80 bg-[#090c13] p-2">
                     <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-400">
