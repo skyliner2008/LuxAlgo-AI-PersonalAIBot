@@ -188,6 +188,7 @@ import { evaluatePineDiagHealth } from "../apps/terminal/web/src/pineDiagHealth.
 import { evaluateToolReliability } from "../apps/terminal/web/src/agentToolReliability.js";
 import { computeRiskFloorCushion } from "../apps/terminal/web/src/riskFloorCushion.js";
 import { evaluateJournalFeeDrag } from "../apps/terminal/web/src/journalFeeDrag.js";
+import { evaluateLatencyQuality } from "../apps/terminal/web/src/agentLatencyQuality.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5421,6 +5422,53 @@ async function main() {
       );
     }
     return `efficient=4.2%(3.3t/d) heavyFees=flipped overtrade=9.0t/d empty=ok`;
+  });
+
+  await check("LatQualUX", "Agents Studio Decision-Latency vs Confidence Quality Strip", async () => {
+    const fast = evaluateLatencyQuality([
+      {
+        startedAt: "2026-12-26T10:00:00.000Z",
+        finishedAt: "2026-12-26T10:00:05.000Z",
+        finalAction: "executed",
+        stages: [{ role: "analyst", status: "ok", data: { confidence: 80 } }],
+      },
+      {
+        startedAt: "2026-12-26T10:01:00.000Z",
+        finishedAt: "2026-12-26T10:01:07.000Z",
+        finalAction: "proposed",
+        stages: [{ role: "analyst", status: "ok", data: { confidence: 0.7 } }], // fraction 0..1 normalized
+      },
+    ]);
+    const thorough = evaluateLatencyQuality([
+      {
+        startedAt: "2026-12-26T10:00:00.000Z",
+        finishedAt: "2026-12-26T10:00:18.000Z",
+        finalAction: "executed",
+        stages: [{ role: "analyst", status: "ok", data: { confidence: 75 } }],
+      },
+    ]);
+    const slowHesitant = evaluateLatencyQuality([
+      {
+        startedAt: "2026-12-26T10:00:00.000Z",
+        finishedAt: "2026-12-26T10:00:22.000Z",
+        finalAction: "hold",
+        stages: [{ role: "analyst", status: "ok", data: { confidence: 35 } }],
+      },
+    ]);
+    const empty = evaluateLatencyQuality([]);
+    if (
+      fast.tier !== "fast_decisive" ||
+      fast.actionableRatePct !== 100 ||
+      Math.abs((fast.avgConfidencePct ?? 0) - 75) > 1e-6 ||
+      thorough.tier !== "thorough" ||
+      slowHesitant.tier !== "slow_hesitant" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected LatQualUX: fast=${JSON.stringify(fast)} thorough=${JSON.stringify(thorough)} slow=${JSON.stringify(slowHesitant)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `fastDecisive=6.0s(75%,100%act) thorough=18.0s slowHesitant=22.0s(35%) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

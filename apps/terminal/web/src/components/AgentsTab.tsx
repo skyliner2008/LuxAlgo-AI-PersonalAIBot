@@ -46,6 +46,7 @@ import { evaluateToolReliability } from "../agentToolReliability";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
+import { evaluateLatencyQuality } from "../agentLatencyQuality";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -340,6 +341,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const providerAudit = useMemo(
     () => computeAgentProviderAudit(studio?.runs ?? [], 5),
+    [studio?.runs],
+  );
+  const latencyQuality = useMemo(
+    () => evaluateLatencyQuality(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1329,6 +1334,56 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       {t("ag.prov.fallbackRate")}: {providerAudit.fallbackRatePct.toFixed(0)}% ({providerAudit.fallbackRuns}/{providerAudit.totalRuns})
                     </span>
                   </div>
+                  {latencyQuality.tier !== "empty" && (
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/70 bg-[#0d121c] px-2 py-1 text-[10px]">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                        <span className="font-sans text-[10px] font-medium text-slate-300">
+                          {t("ag.lqual.title")}
+                        </span>
+                        <span>
+                          {t("ag.lqual.avgDur")}{" "}
+                          <strong className="text-slate-100">
+                            {formatRunLatencyCompact(latencyQuality.avgDurationMs)}
+                          </strong>
+                        </span>
+                        {latencyQuality.avgConfidencePct !== null && (
+                          <span>
+                            {t("ag.lqual.conf")}{" "}
+                            <strong className="text-cyan-300">
+                              {latencyQuality.avgConfidencePct.toFixed(0)}%
+                            </strong>
+                          </span>
+                        )}
+                        {latencyQuality.actionableRatePct !== null && (
+                          <span>
+                            {t("ag.lqual.actRate")}{" "}
+                            <strong className="text-slate-200">
+                              {latencyQuality.actionableRatePct.toFixed(0)}%
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          latencyQuality.tier === "fast_decisive"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : latencyQuality.tier === "slow_hesitant"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : latencyQuality.tier === "thorough"
+                                ? "bg-cyan-500/15 text-cyan-300"
+                                : "bg-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {latencyQuality.tier === "fast_decisive"
+                          ? t("ag.lqual.fastDecisive")
+                          : latencyQuality.tier === "slow_hesitant"
+                            ? t("ag.lqual.slowHesitant")
+                            : latencyQuality.tier === "thorough"
+                              ? t("ag.lqual.thorough")
+                              : t("ag.lqual.balanced")}
+                      </span>
+                    </div>
+                  )}
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[360px] text-left text-[10px]">
                       <thead className="border-b border-slate-800 text-[9px] text-slate-500">
