@@ -96,7 +96,15 @@ fun AlertsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var editingAlert by remember { mutableStateOf<PriceAlertItem?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedSymbolGroup by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
+
+    val symbolGroups = remember(state.alerts) { AlertGroupHelper.groupBySymbol(state.alerts) }
+    val effectiveSymbolGroup = if (selectedSymbolGroup != null && symbolGroups.any { it.bareSymbol == selectedSymbolGroup }) {
+        selectedSymbolGroup
+    } else {
+        null
+    }
 
     val counts = remember(state.alerts) { AlertsHelper.countByStatus(state.alerts) }
     val segments = listOf(
@@ -107,7 +115,7 @@ fun AlertsScreen(
         "${strings.alertsTabAiPine} (${state.liveInsights.size})",
     )
 
-    val filteredAlerts = remember(state.alerts, selectedSegment, searchQuery) {
+    val filteredAlerts = remember(state.alerts, selectedSegment, searchQuery, effectiveSymbolGroup) {
         val byStatus = when (selectedSegment) {
             0 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.ALL)
             1 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.ACTIVE)
@@ -115,7 +123,8 @@ fun AlertsScreen(
             3 -> AlertsHelper.filterAlerts(state.alerts, AlertStatusFilter.PAUSED)
             else -> emptyList()
         }
-        AlertSearchHelper.filterByQuery(byStatus, searchQuery)
+        val bySymbol = AlertGroupHelper.filterBySymbol(byStatus, effectiveSymbolGroup)
+        AlertSearchHelper.filterByQuery(bySymbol, searchQuery)
     }
     val nowMs = remember(state.alerts, state.activePrice) { currentTimeMillis() }
     val audit = remember(
@@ -628,6 +637,71 @@ fun AlertsScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                if (symbolGroups.size >= 2) {
+                    item(key = "alerts-symbol-groups") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val allSelected = effectiveSymbolGroup == null
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (allSelected) VelaColors.AccentCyan.copy(alpha = 0.18f) else VelaColors.SurfaceCard)
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (allSelected) VelaColors.AccentCyan else VelaColors.BorderSubtle,
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable { selectedSymbolGroup = null }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = AlertGroupHelper.allChipLabel(state.alerts.size, state.lang),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (allSelected) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            symbolGroups.forEach { group ->
+                                val selected = effectiveSymbolGroup == group.bareSymbol
+                                val borderCol = when {
+                                    selected -> VelaColors.AccentCyan
+                                    group.triggeredCount > 0 -> VelaColors.WarnAmber.copy(alpha = 0.55f)
+                                    else -> VelaColors.BorderSubtle
+                                }
+                                val txtCol = when {
+                                    selected -> VelaColors.AccentCyan
+                                    group.triggeredCount > 0 -> VelaColors.WarnAmber
+                                    else -> VelaColors.TextPrimary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) VelaColors.AccentCyan.copy(alpha = 0.16f) else VelaColors.SurfaceCard)
+                                        .border(0.8.dp, borderCol, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            selectedSymbolGroup = if (selected) null else group.bareSymbol
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = AlertGroupHelper.chipLabel(group),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = txtCol,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 if (filteredAlerts.isEmpty()) {
                     if (searchQuery.isNotBlank()) {
