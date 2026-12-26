@@ -198,6 +198,7 @@ import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudi
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
+import { buildRuinTailMatrix } from "../apps/terminal/web/src/riskRuinTailMatrix.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5772,6 +5773,33 @@ async function main() {
       );
     }
     return `strong=3.00x mod=1.20x weak=0.40x neg=-0.50x zeroDd=∞ empty=ok`;
+  });
+
+  await check("RuinTailUX", "Risk Tab Monte Carlo Payout-Target & Tail-Risk Ruin Matrix Strip", async () => {
+    const pos = buildRuinTailMatrix({ winRate: 0.55, avgWinR: 1.8, avgLossR: 1.0 });
+    const neg = buildRuinTailMatrix({ winRate: 0.30, avgWinR: 1.2, avgLossR: 1.0 });
+    const bad = buildRuinTailMatrix({ winRate: -0.1, avgWinR: 1.5 });
+    const row5 = pos.rows[0];
+    const row10 = pos.rows[2];
+    if (
+      !pos.valid ||
+      pos.totalCells !== 9 ||
+      pos.rows.length !== 3 ||
+      !row5 ||
+      !row10 ||
+      // Ruin rises with risk-per-trade and falls with wider drawdown budget.
+      row5.cells[2]!.riskOfRuinPct <= row5.cells[0]!.riskOfRuinPct ||
+      row10.cells[1]!.riskOfRuinPct >= row5.cells[1]!.riskOfRuinPct ||
+      pos.bestSafeCell === null ||
+      neg.safeCellCount !== 0 ||
+      neg.bestSafeCell !== null ||
+      bad.valid !== false
+    ) {
+      throw new Error(
+        `Unexpected RuinTailUX: posSafe=${pos.safeCellCount} best=${JSON.stringify(pos.bestSafeCell)} negSafe=${neg.safeCellCount} bad=${bad.valid}`,
+      );
+    }
+    return `cells=9 safe=${pos.safeCellCount}/9 best=${pos.bestSafeCell.ddPct}%x${pos.bestSafeCell.riskPct}% negSafe=0 invalid=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

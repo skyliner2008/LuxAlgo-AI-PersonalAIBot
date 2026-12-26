@@ -20,6 +20,7 @@ import { computeRiskBurnRate } from "../riskBurnRate";
 import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetryRatio";
 import { computeRiskFloorCushion } from "../riskFloorCushion";
 import { computeRiskKellySizing } from "../riskKellySizing";
+import { buildRuinTailMatrix } from "../riskRuinTailMatrix";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -224,6 +225,15 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         maxDrawdownPct: Number(maxLossPct),
       }),
     [winRate, avgWinR, riskPct, maxLossPct],
+  );
+  const ruinTailMatrix = useMemo(
+    () =>
+      buildRuinTailMatrix({
+        winRate: Number(winRate),
+        avgWinR: Number(avgWinR),
+        avgLossR: 1,
+      }),
+    [winRate, avgWinR],
   );
 
   const handleApplyPreset = (preset: PropScenarioPreset) => {
@@ -1305,6 +1315,67 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   <div className="text-[9.5px] text-slate-500">{t("risk.ror.units")}</div>
                   <div className="mt-0.5 font-bold text-slate-200">{rorResult.unitsToRuin.toFixed(1)}R</div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {ruinTailMatrix.valid && (
+            <div className="mt-2.5 rounded border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10px] tabular-nums">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                  {t("risk.rtail.title")}
+                </span>
+                <span className="flex flex-wrap items-center gap-2 text-[9.5px] text-slate-400">
+                  <span>
+                    {t("risk.rtail.safe")} {ruinTailMatrix.safeCellCount}/{ruinTailMatrix.totalCells}
+                  </span>
+                  {ruinTailMatrix.bestSafeCell ? (
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-bold text-emerald-300">
+                      {t("risk.rtail.best")} {ruinTailMatrix.bestSafeCell.ddPct}%×{ruinTailMatrix.bestSafeCell.riskPct}%
+                    </span>
+                  ) : (
+                    <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-bold text-rose-300">
+                      {t("risk.rtail.noSafe")}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-center">
+                  <thead>
+                    <tr className="text-[9px] text-slate-500">
+                      <th className="pb-1 text-left font-medium">{t("risk.rtail.dd")}</th>
+                      {ruinTailMatrix.riskBands.map((band) => (
+                        <th key={band} className="pb-1 font-medium">
+                          {band.toFixed(1)}%
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ruinTailMatrix.rows.map((row) => (
+                      <tr key={row.ddPct} className="border-t border-slate-800/70">
+                        <td className="py-1 text-left font-semibold text-slate-300">
+                          {row.ddPct}%
+                        </td>
+                        {row.cells.map((cell) => (
+                          <td
+                            key={`${cell.ddPct}-${cell.riskPct}`}
+                            className={`py-1 font-semibold ${
+                              cell.tier === "safe"
+                                ? "text-emerald-300"
+                                : cell.tier === "caution"
+                                  ? "text-amber-300"
+                                  : "text-rose-300"
+                            }`}
+                          >
+                            {cell.riskOfRuinPct < 0.01 ? "<0.01%" : `${cell.riskOfRuinPct.toFixed(1)}%`}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}
