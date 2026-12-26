@@ -161,6 +161,18 @@ fun AlertsScreen(
             priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
         )
     }
+    val rearmSummary = remember(
+        state.alerts,
+        state.activeSymbol,
+        state.activeDisplaySymbol,
+        state.activePrice,
+        state.watchlist,
+    ) {
+        AlertRearmReadyHelper.summarize(
+            alerts = state.alerts,
+            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -556,6 +568,48 @@ fun AlertsScreen(
                                     )
                                 }
                             }
+                            if (rearmSummary.triggeredCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertRearmReadyHelper.bannerText(rearmSummary, state.lang),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = when {
+                                            rearmSummary.willRefireCount > 0 -> VelaColors.BearBright
+                                            rearmSummary.readyCount > 0 -> VelaColors.BullBright
+                                            else -> VelaColors.TextSecondary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (rearmSummary.readyIds.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(VelaColors.BullPillBg)
+                                                .border(0.6.dp, VelaColors.BullBright.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    rearmSummary.readyIds.forEach { onRearmAlert(it) }
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = AlertRearmReadyHelper.rearmReadyLabel(rearmSummary.readyIds.size, state.lang),
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = VelaColors.BullBright,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (audit.hasIssues) {
                                 val crossedPauseIds = AlertBatchAuditHelper.crossedIdsToPause(state.alerts, audit)
                                 Row(
@@ -901,6 +955,24 @@ fun AlertsScreen(
                         } else {
                             VelaColors.SurfaceElevated
                         }
+                        val rearmEval = rearmSummary.evalsById[alert.id]
+                        val rearmPill = if (rearmEval != null) {
+                            AlertRearmReadyHelper.rowPillLabel(rearmEval, state.lang)
+                        } else {
+                            null
+                        }
+                        val rearmPillColor = when (rearmEval?.status) {
+                            AlertRearmStatus.READY -> VelaColors.BullBright
+                            AlertRearmStatus.CLOSE -> VelaColors.WarnAmber
+                            AlertRearmStatus.WILL_REFIRE -> VelaColors.BearBright
+                            else -> VelaColors.TextMuted
+                        }
+                        val rearmPillBg = when (rearmEval?.status) {
+                            AlertRearmStatus.READY -> VelaColors.BullPillBg
+                            AlertRearmStatus.CLOSE -> Color(0x28F59E0B)
+                            AlertRearmStatus.WILL_REFIRE -> VelaColors.BearPillBg
+                            else -> VelaColors.SurfaceElevated
+                        }
                         AlertRowCard(
                             symbol = alert.symbol,
                             badge = statusBadge,
@@ -916,6 +988,9 @@ fun AlertsScreen(
                             proximityBadgeColor = proxColor,
                             proximityBadgeBg = proxBg,
                             rearmLabel = strings.alertsRearmBtn,
+                            rearmReadyBadge = rearmPill,
+                            rearmReadyColor = rearmPillColor,
+                            rearmReadyBg = rearmPillBg,
                             editCd = strings.alertsEditTitle,
                             onToggle = { onToggleAlert(alert.id) },
                             onRearm = { onRearmAlert(alert.id) },
@@ -1117,6 +1192,9 @@ private fun AlertRowCard(
     proximityBadgeColor: Color = VelaColors.TextSecondary,
     proximityBadgeBg: Color = VelaColors.SurfaceElevated,
     rearmLabel: String,
+    rearmReadyBadge: String? = null,
+    rearmReadyColor: Color = VelaColors.BullBright,
+    rearmReadyBg: Color = VelaColors.BullPillBg,
     editCd: String,
     onToggle: () -> Unit,
     onRearm: () -> Unit,
@@ -1230,17 +1308,40 @@ private fun AlertRowCard(
         }
         if (isTriggered) {
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0x2222D3EE))
-                    .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onRearm)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(14.dp))
-                Text(rearmLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x2222D3EE))
+                        .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onRearm)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(14.dp))
+                    Text(rearmLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
+                }
+                if (rearmReadyBadge != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(rearmReadyBg)
+                            .border(0.6.dp, rearmReadyColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = rearmReadyBadge,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = rearmReadyColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
