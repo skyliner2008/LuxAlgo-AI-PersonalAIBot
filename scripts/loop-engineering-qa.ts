@@ -91,6 +91,7 @@ import {
   PINE_STARTER_TEMPLATES,
 } from "../apps/terminal/web/src/pineTemplates.js";
 import { computePositionRiskAudit } from "../apps/terminal/web/src/positionRiskAudit.js";
+import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../apps/terminal/web/src/agentRunsExport.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3411,6 +3412,34 @@ async function main() {
       throw new Error(`Unexpected PosRiskUX: ${JSON.stringify(res)}`);
     }
     return `pos=${res.positionCount} exp=$${Math.round(res.totalNotionalUsd)} slRisk=$${res.totalRiskToSlUsd} rr=1:${res.weightedRewardRiskRatio.toFixed(1)} noSl=${res.unprotectedCount}(ETHUSDT)`;
+  });
+
+  await check("AgentExportUX", "4-Agent Run History Safe CSV Export & Filename", async () => {
+    const csv = formatAgentRunsCsv([
+      {
+        id: "r1",
+        startedAt: "2026-12-26T01:00:00Z",
+        finishedAt: "2026-12-26T01:00:01.250Z",
+        symbol: "FX:EURUSD",
+        finalAction: "blocked",
+        providerUsed: "gemini-live",
+        modelUsed: "gemini-live-1",
+        orderSummary: "=HYPERLINK(\"evil\"), blocked",
+        stages: [{ role: "analyst", summary: "ok", data: { confidence: 0.725 } }],
+      },
+    ]);
+    const file = buildAgentRunsExportFilename("2026-12-26T01:00:00Z");
+    const lines = csv.split("\n");
+    if (
+      lines.length !== 2 ||
+      !lines[0]!.startsWith("startedAt,symbol,action,confidencePct,durationMs") ||
+      !lines[1]!.includes("FX:EURUSD,blocked,72.5,1250") ||
+      !lines[1]!.includes("\"'=HYPERLINK(") ||
+      file !== "luxalgo-agent-runs-2026-12-26.csv"
+    ) {
+      throw new Error(`Unexpected AgentExportUX: ${csv} | ${file}`);
+    }
+    return `rows=1 conf=72.5% dur=1250ms csvGuard=ok file=${file}`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

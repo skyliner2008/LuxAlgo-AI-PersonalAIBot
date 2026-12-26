@@ -43,6 +43,7 @@ import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
+import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -1020,6 +1021,25 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                         </option>
                       ))}
                     </select>
+                    <button
+                      type="button"
+                      disabled={filteredRuns.length === 0}
+                      onClick={() => {
+                        const csv = formatAgentRunsCsv(filteredRuns);
+                        const file = buildAgentRunsExportFilename();
+                        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = file;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        onToast("ok", `${t("ag.export.ok")}: ${file}`);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-[#090c13] px-2 py-0.5 font-mono text-[10.5px] text-cyan-300 transition hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3 shrink-0" /> {t("ag.export.csv")}
+                    </button>
                   </div>
                 )}
               </div>
