@@ -2047,6 +2047,76 @@ private fun QuickTradeTicketDialog(
                         }
                     }
                 }
+                val portfolioRisk = remember(state.positions) {
+                    PositionRiskSummaryHelper.summarize(state.positions)
+                }
+                if (portfolioRisk.positionCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(
+                                0.7.dp,
+                                if (portfolioRisk.unprotectedCount > 0) VelaColors.WarnAmber.copy(alpha = 0.45f) else VelaColors.BorderSubtle,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = PositionRiskSummaryHelper.headerLabel(portfolioRisk, state.lang),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextSecondary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = PositionRiskSummaryHelper.formatCompactUsd(portfolioRisk.totalUnrealizedPnlUsd, signed = true),
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = if (portfolioRisk.totalUnrealizedPnlUsd >= 0.0) VelaColors.BullBright else VelaColors.BearBright,
+                                maxLines = 1,
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = PositionRiskSummaryHelper.exposureChip(portfolioRisk, state.lang),
+                                fontSize = 8.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = PositionRiskSummaryHelper.riskSlChip(portfolioRisk, state.lang),
+                                fontSize = 8.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.AccentCyan,
+                                maxLines = 1,
+                            )
+                            if (portfolioRisk.unprotectedCount > 0) {
+                                Text(
+                                    text = PositionRiskSummaryHelper.unprotectedChip(portfolioRisk.unprotectedCount, state.lang),
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VelaColors.WarnAmber,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (riskGuard.issues.isNotEmpty()) {
                     val guardColor = if (riskGuard.severity == RiskGuardSeverity.BLOCKED) VelaColors.BearBright else VelaColors.WarnAmber
                     val issueText = when (riskGuard.primaryIssue) {
