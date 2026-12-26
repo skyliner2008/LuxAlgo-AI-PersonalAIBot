@@ -13,6 +13,7 @@ import {
 import { computePayoutTracker } from "../payoutTracker";
 import { computeDailyResetBudget } from "../riskResetTimer";
 import { evaluateRiskConsistencyGate } from "../riskConsistencyGate";
+import { evaluateChallengeTradingDays } from "../riskChallengeTimer";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -52,6 +53,7 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState<Record<string, unknown> | null>(null);
   const [mcHistory, setMcHistory] = useState<RiskHistoryEntry[]>(() => loadRiskHistory());
+  const [minTradingDays, setMinTradingDays] = useState<4 | 5>(4);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -108,6 +110,17 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
   const consistencyGate = useMemo(
     () => evaluateRiskConsistencyGate(state.journal.trades),
     [state.journal.trades],
+  );
+  const challengeDays = useMemo(
+    () =>
+      evaluateChallengeTradingDays({
+        trades: state.journal.trades,
+        minTradingDays,
+        nowMs,
+        profitTargetMet: payoutTrack.passed,
+        consistencyPassed: consistencyGate.payoutEligible,
+      }),
+    [state.journal.trades, minTradingDays, nowMs, payoutTrack.passed, consistencyGate.payoutEligible],
   );
   const rorResult = useMemo(
     () =>
@@ -416,6 +429,84 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                       </>
                     ) : (
                       <span>{t("risk.consist.empty")}</span>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2.5 rounded border border-slate-800/80 bg-slate-950/60 p-2 text-[11px]">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <span>{t("risk.days.title")}</span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        challengeDays.challengeReady
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : challengeDays.daysMet
+                            ? "bg-sky-500/15 text-sky-300"
+                            : challengeDays.status === "in_progress"
+                              ? "bg-amber-500/15 text-amber-300"
+                              : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {challengeDays.challengeReady
+                        ? t("risk.days.challengeReady")
+                        : challengeDays.daysMet
+                          ? t("risk.days.ready")
+                          : challengeDays.status === "in_progress"
+                            ? t("risk.days.inProgress")
+                            : t("risk.days.notStarted")}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {([4, 5] as const).map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        onClick={() => setMinTradingDays(days)}
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold transition ${
+                          minTradingDays === days
+                            ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"
+                            : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {days}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mb-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      challengeDays.challengeReady
+                        ? "bg-emerald-400"
+                        : challengeDays.daysMet
+                          ? "bg-sky-400"
+                          : "bg-amber-400"
+                    }`}
+                    style={{ width: `${challengeDays.progressPct.toFixed(1)}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                  <span>
+                    {t("risk.days.completed")}:{" "}
+                    <strong className="text-slate-200">
+                      {challengeDays.completedDays}/{challengeDays.minTradingDays}
+                    </strong>
+                    {challengeDays.todayActive && (
+                      <span className="ml-1.5 text-emerald-300">· {t("risk.days.todayDone")}</span>
+                    )}
+                  </span>
+                  <span>
+                    {challengeDays.challengeReady ? (
+                      <strong className="text-emerald-300">{t("risk.days.challengeReady")}</strong>
+                    ) : challengeDays.daysMet ? (
+                      <span className="text-sky-300">{t("risk.days.pendingGates")}</span>
+                    ) : (
+                      <>
+                        {t("risk.days.remaining")}:{" "}
+                        <strong className="text-amber-300">{challengeDays.remainingDays}d</strong>
+                      </>
                     )}
                   </span>
                 </div>

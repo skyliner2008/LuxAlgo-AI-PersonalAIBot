@@ -98,6 +98,7 @@ import {
   formatAgeBadge,
   summarizeTrackerRecency,
 } from "../apps/terminal/web/src/trackerRecency.js";
+import { evaluateChallengeTradingDays } from "../apps/terminal/web/src/riskChallengeTimer.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3478,6 +3479,50 @@ async function main() {
       throw new Error(`Unexpected TrackerAgeUX: ${JSON.stringify(sum)}`);
     }
     return `fresh=1 recent=1 aged=1 avgLag=10d maxLag=15d`;
+  });
+
+  await check("RiskDaysUX", "Min Trading-Days Counter & Challenge Readiness Gate", async () => {
+    const nowMs = Date.parse("2026-12-04T15:00:00Z");
+    const trades = [
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 100 },
+      { status: "closed", closedAt: "2026-12-01T18:00:00Z", netPnl: 50 }, // same UTC day deduped
+      { status: "closed", closedAt: "2026-12-02T12:00:00Z", netPnl: 80 },
+      { status: "open", openedAt: "2026-12-04T09:00:00Z" },
+      { status: "closed", closedAt: "not-a-date", openedAt: "" },
+    ];
+    const inProg = evaluateChallengeTradingDays({
+      trades,
+      minTradingDays: 4,
+      nowMs,
+      profitTargetMet: true,
+      consistencyPassed: true,
+    });
+    const ready = evaluateChallengeTradingDays({
+      trades: [...trades, { status: "closed", closedAt: "2026-12-03T11:00:00Z", netPnl: 60 }],
+      minTradingDays: 4,
+      nowMs,
+      profitTargetMet: true,
+      consistencyPassed: true,
+    });
+    const empty = evaluateChallengeTradingDays({ trades: [], minTradingDays: -2, nowMs });
+    if (
+      inProg.completedDays !== 3 ||
+      inProg.remainingDays !== 1 ||
+      !inProg.todayActive ||
+      inProg.status !== "in_progress" ||
+      inProg.challengeReady ||
+      ready.completedDays !== 4 ||
+      !ready.daysMet ||
+      !ready.challengeReady ||
+      ready.status !== "ready" ||
+      empty.minTradingDays !== 4 ||
+      empty.status !== "not_started"
+    ) {
+      throw new Error(
+        `Unexpected RiskDaysUX: inProg=${JSON.stringify(inProg)} ready=${JSON.stringify(ready)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `inProg=3/4(rem=1d,today=ok) ready=4/4(challengeReady=ok) badMinFallback=4`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
