@@ -25,6 +25,7 @@ import {
 } from "../journalDrawdownDuration";
 import { rankSymbolsByExpectancy } from "../journalSymbolRank";
 import { computeJournalSideSplit, formatSideProfitFactor } from "../journalSideSplit";
+import { auditJournalOutliers } from "../journalOutlierAudit";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -131,6 +132,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const holdBuckets = useMemo(() => computeJournalHoldBuckets(j.trades), [j.trades]);
   const ddDuration = useMemo(() => computeJournalDrawdownDuration(j.equityCurve), [j.equityCurve]);
   const sideSplit = useMemo(() => computeJournalSideSplit(j.trades, 2), [j.trades]);
+  const outlierAudit = useMemo(() => auditJournalOutliers(j.trades), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -613,6 +615,62 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* Top-3 Best/Worst Outlier & Tail-Risk Audit */}
+        {outlierAudit.totalClosed > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  {t("jrn.out.title")}
+                </span>
+                <span>
+                  {t("jrn.out.top3Win")}:{" "}
+                  <strong className="text-emerald-300">
+                    {outlierAudit.topWins.length > 0 ? formatSignedUsdCompact(outlierAudit.top3WinSum) : "—"}
+                  </strong>
+                  {outlierAudit.top3WinShareOfGpPct !== null && (
+                    <span className="ml-1 text-slate-500">
+                      ({outlierAudit.top3WinShareOfGpPct.toFixed(0)}% {t("jrn.out.vsGp")})
+                    </span>
+                  )}
+                </span>
+                <span>
+                  {t("jrn.out.worst3")}:{" "}
+                  <strong className={outlierAudit.worstLosses.length > 0 ? "text-rose-300" : "text-slate-300"}>
+                    {outlierAudit.worstLosses.length > 0 ? formatSignedUsdCompact(outlierAudit.worst3LossSum) : "—"}
+                  </strong>
+                  {outlierAudit.worstLossVsGpPct !== null && (
+                    <span className="ml-1 text-slate-500">
+                      ({outlierAudit.worstLossVsGpPct.toFixed(0)}% {t("jrn.out.vsGp")})
+                    </span>
+                  )}
+                </span>
+                <span>
+                  {t("jrn.out.exTop1")}:{" "}
+                  <strong className={outlierAudit.netExcludingTopWin >= 0 ? "text-cyan-300" : "text-rose-300"}>
+                    {formatSignedUsdCompact(outlierAudit.netExcludingTopWin)}
+                  </strong>
+                </span>
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  outlierAudit.tier === "tail_risk"
+                    ? "bg-rose-500/20 text-rose-300"
+                    : outlierAudit.tier === "outlier_dependent"
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {outlierAudit.tier === "tail_risk"
+                  ? t("jrn.out.tailRisk")
+                  : outlierAudit.tier === "outlier_dependent"
+                    ? t("jrn.out.outlierDep")
+                    : t("jrn.out.balanced")}
+              </span>
             </div>
           </div>
         )}

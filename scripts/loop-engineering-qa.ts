@@ -178,6 +178,7 @@ import {
   evaluatePulseCadence,
   formatSecondsCompact,
 } from "../apps/terminal/web/src/agentPulseCadence.js";
+import { auditJournalOutliers } from "../apps/terminal/web/src/journalOutlierAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5136,6 +5137,33 @@ async function main() {
       );
     }
     return `healthy=5s(12.5s-gap) slow=35s stalled=2.0m paused=ok`;
+  });
+
+  await check("JrnOutlierUX", "Journal Top-3 Best/Worst Trades Concentration Audit", async () => {
+    const dep = auditJournalOutliers([
+      { symbol: "BTCUSDT", status: "win", netPnl: 500 },
+      { symbol: "ETHUSDT", status: "loss", netPnl: -150 },
+      { symbol: "SOLUSDT", status: "loss", netPnl: -100 },
+      { symbol: "NVDA", status: "open", netPnl: 9999 }, // open ignored
+    ]); // net=+250, exTop1=-250 (outlier_dependent!), worst=150 vs gp=500 (30% <=50%)
+    const tail = auditJournalOutliers([
+      { symbol: "BTCUSDT", status: "win", netPnl: 200 },
+      { symbol: "ETHUSDT", status: "loss", netPnl: -140 }, // 70% of GP > 50% -> tail_risk
+    ]);
+    const empty = auditJournalOutliers([]);
+    if (
+      dep.totalClosed !== 3 ||
+      !dep.isOutlierDependent ||
+      dep.isTailRisk ||
+      dep.tier !== "outlier_dependent" ||
+      dep.netExcludingTopWin !== -250 ||
+      !tail.isTailRisk ||
+      tail.tier !== "tail_risk" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected JrnOutlierUX: dep=${JSON.stringify(dep)} tail=${JSON.stringify(tail)} empty=${JSON.stringify(empty)}`);
+    }
+    return `dep=exTop1(-$250,outlier_dependent) tail=70%GP(tail_risk) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

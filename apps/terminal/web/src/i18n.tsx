@@ -956,6 +956,14 @@ export const TRANSLATIONS = {
     "jrn.side.trades": "trades",
     "jrn.side.winRate": "WR",
     "jrn.side.pf": "PF",
+    "jrn.out.title": "Top-3 Outlier & Tail Audit",
+    "jrn.out.top3Win": "Top 3 W",
+    "jrn.out.worst3": "Worst 3",
+    "jrn.out.exTop1": "Ex #1 W",
+    "jrn.out.balanced": "RESILIENT",
+    "jrn.out.outlierDep": "OUTLIER DEP",
+    "jrn.out.tailRisk": "TAIL RISK",
+    "jrn.out.vsGp": "of GP",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2278,6 +2286,14 @@ export const TRANSLATIONS = {
     "jrn.side.trades": "ไม้",
     "jrn.side.winRate": "ชนะ",
     "jrn.side.pf": "PF",
+    "jrn.out.title": "ตรวจการพึ่งพาไม้ใหญ่ & หางความเสี่ยง",
+    "jrn.out.top3Win": "กำไร 3 ไม้ใหญ่",
+    "jrn.out.worst3": "ขาดทุน 3 ไม้หนัก",
+    "jrn.out.exTop1": "หักไม้ชนะ #1",
+    "jrn.out.balanced": "สม่ำเสมอ",
+    "jrn.out.outlierDep": "พึ่งไม้ใหญ่",
+    "jrn.out.tailRisk": "เสี่ยงหางยาว",
+    "jrn.out.vsGp": "ของกำไรรวม",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
