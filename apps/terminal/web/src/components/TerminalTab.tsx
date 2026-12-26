@@ -73,6 +73,10 @@ import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
 import { auditPineOpenTrades } from "../pineOpenTradeAudit";
 import {
+  evaluatePineDiagHealth,
+  PINE_DRAW_HEAVY_BUDGET,
+} from "../pineDiagHealth";
+import {
   appendPineLatencySample,
   formatLatencyMs,
   loadPineLatencyHistory,
@@ -686,6 +690,10 @@ export function TerminalTab({
       latestTick?.time ?? Date.now(),
     );
   }, [state.pine.lastResult, activeSymbol, latestTick?.price, latestTick?.time]);
+  const pineDiagHealth = useMemo(
+    () => evaluatePineDiagHealth(state.pine.lastResult),
+    [state.pine.lastResult],
+  );
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
@@ -2348,6 +2356,60 @@ export function TerminalTab({
                       <strong className="text-amber-300">{state.pine.lastResult.warnings.length}</strong>
                     </span>
                   )}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                    <span>
+                      {t("term.pineHealth.alerts")}{" "}
+                      <strong className={pineDiagHealth.isNoisyAlerts ? "text-amber-300" : "text-slate-200"}>
+                        {pineDiagHealth.alertCount}
+                      </strong>
+                      {pineDiagHealth.barsEvaluated > 0 && (
+                        <span className="text-slate-500">
+                          {" "}
+                          ({pineDiagHealth.alertsPer100Bars.toFixed(1)}
+                          {t("term.pineHealth.per100")})
+                        </span>
+                      )}
+                    </span>
+                    <span>
+                      {t("term.pineHealth.draws")}{" "}
+                      <strong
+                        className={
+                          pineDiagHealth.tier === "heavy"
+                            ? "text-rose-300"
+                            : pineDiagHealth.drawBudgetPct >= 40
+                              ? "text-amber-300"
+                              : "text-cyan-300"
+                        }
+                      >
+                        {pineDiagHealth.totalDrawObjects}
+                      </strong>
+                      <span className="text-slate-500">
+                        /{PINE_DRAW_HEAVY_BUDGET} ({Math.round(pineDiagHealth.drawBudgetPct)}%)
+                      </span>
+                    </span>
+                    {pineDiagHealth.isNoisyAlerts && (
+                      <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[8.5px] font-bold text-amber-200">
+                        {t("term.pineHealth.noisy")}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      pineDiagHealth.tier === "heavy"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : pineDiagHealth.tier === "warn"
+                          ? "bg-amber-500/20 text-amber-200"
+                          : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    {pineDiagHealth.tier === "heavy"
+                      ? t("term.pineHealth.heavy")
+                      : pineDiagHealth.tier === "warn"
+                        ? t("term.pineHealth.warn")
+                        : t("term.pineHealth.clean")}
+                  </span>
                 </div>
                 {pineOpenAudit.totalTrades > 0 && (
                   <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-1 text-[9.5px] tabular-nums">

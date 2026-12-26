@@ -184,6 +184,7 @@ import {
   classifyInsiderRole,
   computeInsiderRoleMix,
 } from "../apps/terminal/web/src/insiderRoleMix.js";
+import { evaluatePineDiagHealth } from "../apps/terminal/web/src/pineDiagHealth.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5235,6 +5236,48 @@ async function main() {
       );
     }
     return `cSuiteBuy=ok(net$100K) vpGuard=ok mixed=ok nonExec=ok empty=ok`;
+  });
+
+  await check("PineHealthUX", "Terminal PineTS Alert-Density & Warning Health Pill", async () => {
+    const clean = evaluatePineDiagHealth({
+      barsEvaluated: 250,
+      boxes: [1, 2, 3, 4],
+      lines: Array(20).fill(0),
+      labels: Array(15).fill(0),
+      tables: [1],
+      alerts: [1, 2],
+      warnings: [],
+    });
+    const noisy = evaluatePineDiagHealth({
+      barsEvaluated: 100,
+      alerts: Array(12).fill(0),
+      warnings: [],
+    });
+    const heavy = evaluatePineDiagHealth({
+      barsEvaluated: 250,
+      lines: Array(310).fill(0),
+      warnings: [{ message: "w1" }],
+    });
+    const warnOnly = evaluatePineDiagHealth({
+      barsEvaluated: 250,
+      warnings: [{ message: "w1" }],
+    });
+    const empty = evaluatePineDiagHealth(null);
+    if (
+      clean.tier !== "clean" ||
+      clean.totalDrawObjects !== 40 ||
+      noisy.tier !== "warn" ||
+      !noisy.isNoisyAlerts ||
+      Math.abs(noisy.alertsPer100Bars - 12) > 1e-6 ||
+      warnOnly.tier !== "warn" ||
+      heavy.tier !== "heavy" ||
+      empty.tier !== "clean"
+    ) {
+      throw new Error(
+        `Unexpected PineHealthUX: clean=${JSON.stringify(clean)} noisy=${JSON.stringify(noisy)} heavy=${JSON.stringify(heavy)}`,
+      );
+    }
+    return `clean=40/300(0w) noisy=12/100b(warn) warn1=warn heavy=310/300 empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
