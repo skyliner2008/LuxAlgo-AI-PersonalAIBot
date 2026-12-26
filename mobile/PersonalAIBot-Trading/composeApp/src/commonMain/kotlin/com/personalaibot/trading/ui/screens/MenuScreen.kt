@@ -149,6 +149,9 @@ fun MenuScreen(
     var showLibraryDialog by remember { mutableStateOf(false) }
     var libraryInitialCategory by remember { mutableStateOf<IndicatorCategory?>(null) }
     val journalStatus = remember(state.journal) { MenuJournalSummaryHelper.summarize(state.journal) }
+    val riskGuardSummary = remember(state.riskHud, state.killSwitchOn, state.riskGuardrails.maxDailyLossUsd) {
+        MenuRiskGuardHelper.evaluate(state.riskHud, state.killSwitchOn, state.riskGuardrails.maxDailyLossUsd)
+    }
 
     Column(
         modifier = Modifier
@@ -265,6 +268,11 @@ fun MenuScreen(
                     )
                     MenuJournalStatusStrip(
                         status = journalStatus,
+                        lang = state.lang,
+                        onClick = { showJournalDialog = true },
+                    )
+                    MenuRiskGuardStrip(
+                        summary = riskGuardSummary,
                         lang = state.lang,
                         onClick = { showJournalDialog = true },
                     )
@@ -880,6 +888,49 @@ private fun MenuJournalMiniPill(
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MenuRiskGuardStrip(
+    summary: MenuRiskGuardSummary,
+    lang: AppLang,
+    onClick: () -> Unit,
+) {
+    val tierColor = when (summary.tier) {
+        MenuRiskTier.SAFE -> VelaColors.BullBright
+        MenuRiskTier.CAUTION -> VelaColors.WarnAmber
+        MenuRiskTier.CRITICAL, MenuRiskTier.LOCKED -> VelaColors.BearBright
+    }
+    val killColor = if (summary.killSwitchOn) VelaColors.BearBright else VelaColors.AccentCyan
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MenuJournalMiniPill(
+            text = MenuRiskGuardHelper.tierLabel(summary.tier, lang),
+            textColor = tierColor,
+            borderColor = tierColor.copy(alpha = 0.45f),
+        )
+        MenuJournalMiniPill(
+            text = MenuRiskGuardHelper.killBadgeLabel(summary.killSwitchOn, lang),
+            textColor = killColor,
+            borderColor = killColor.copy(alpha = 0.4f),
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = MenuRiskGuardHelper.bufferLabel(summary, lang),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            color = tierColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
