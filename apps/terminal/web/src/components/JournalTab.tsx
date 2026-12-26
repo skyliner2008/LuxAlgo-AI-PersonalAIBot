@@ -11,6 +11,7 @@ import {
   type WeekdayIndex,
 } from "../journalSessions";
 import { computeJournalStreaks } from "../journalStreaks";
+import { computeJournalMonthly } from "../journalMonthly";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -111,6 +112,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
   const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
   const sessionStats = useMemo(() => computeJournalSessions(j.trades), [j.trades]);
+  const monthlyStats = useMemo(() => computeJournalMonthly(j.trades, 6), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -671,6 +673,98 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   );
                 })}
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Monthly Rollup & Prop-Firm Best-Day Consistency Rule */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-slate-100">{t("jrn.mon.title")}</h3>
+              <span className="font-mono text-[10px] text-slate-500">{t("jrn.mon.ruleHint")}</span>
+            </div>
+            {monthlyStats.closedTrades > 0 && (
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                  monthlyStats.overallConsistencyStatus === "pass"
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : monthlyStats.overallConsistencyStatus === "warn"
+                      ? "bg-amber-500/15 text-amber-300"
+                      : monthlyStats.overallConsistencyStatus === "breach"
+                        ? "bg-rose-500/15 text-rose-300"
+                        : "bg-slate-800 text-slate-400"
+                }`}
+              >
+                {monthlyStats.overallConsistencyStatus === "pass"
+                  ? t("jrn.mon.pass")
+                  : monthlyStats.overallConsistencyStatus === "warn"
+                    ? t("jrn.mon.warn")
+                    : monthlyStats.overallConsistencyStatus === "breach"
+                      ? t("jrn.mon.breach")
+                      : t("jrn.mon.noProfit")}
+                {monthlyStats.overallBestDaySharePct !== null
+                  ? ` · ${monthlyStats.overallBestDaySharePct.toFixed(1)}%`
+                  : ""}
+              </span>
+            )}
+          </div>
+          {monthlyStats.months.length === 0 ? (
+            <div className="text-xs text-slate-500">{t("jrn.mon.empty")}</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left font-mono text-[11px] tabular-nums">
+                <thead className="border-b border-slate-800 text-[10px] text-slate-500">
+                  <tr>
+                    <th className="py-1.5 pr-2 font-medium">{t("jrn.mon.colMonth")}</th>
+                    <th className="px-2 py-1.5 text-right font-medium">{t("jrn.mon.colNet")}</th>
+                    <th className="px-2 py-1.5 text-right font-medium">{t("jrn.mon.colTrades")}</th>
+                    <th className="px-2 py-1.5 text-right font-medium">{t("jrn.mon.colDays")}</th>
+                    <th className="px-2 py-1.5 text-right font-medium">{t("jrn.mon.colBestDay")}</th>
+                    <th className="py-1.5 pl-2 text-right font-medium">{t("jrn.mon.colShare")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {monthlyStats.months.map((row) => (
+                    <tr key={row.month} className="hover:bg-slate-800/30">
+                      <td className="py-1.5 pr-2 font-semibold text-slate-200">{row.month}</td>
+                      <td
+                        className={`px-2 py-1.5 text-right font-bold ${
+                          row.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {row.netPnl >= 0 ? "+" : "-"}${Math.abs(row.netPnl).toFixed(2)}
+                      </td>
+                      <td className="px-2 py-1.5 text-right text-slate-300">
+                        {row.trades} ({row.winRatePct !== null ? `${row.winRatePct.toFixed(0)}%` : "—"})
+                      </td>
+                      <td className="px-2 py-1.5 text-right text-slate-400">{row.tradingDays}</td>
+                      <td className="px-2 py-1.5 text-right text-slate-300">
+                        {row.bestDayKey ? `${row.bestDayKey.slice(5)} ` : ""}
+                        <span className={row.bestDayPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {row.bestDayPnl >= 0 ? "+" : "-"}${Math.abs(row.bestDayPnl).toFixed(0)}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pl-2 text-right">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                            row.consistencyStatus === "pass"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : row.consistencyStatus === "warn"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : row.consistencyStatus === "breach"
+                                  ? "bg-rose-500/15 text-rose-300"
+                                  : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {row.bestDaySharePct !== null ? `${row.bestDaySharePct.toFixed(1)}%` : "—"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

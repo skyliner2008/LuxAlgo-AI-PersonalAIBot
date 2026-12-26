@@ -83,6 +83,7 @@ import {
   formatByteSize,
   PINE_HEAVY_BYTES_THRESHOLD,
 } from "../apps/terminal/web/src/pineComplexity.js";
+import { classifyConsistency, computeJournalMonthly } from "../apps/terminal/web/src/journalMonthly.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3281,6 +3282,41 @@ async function main() {
       );
     }
     return `light=${light.tier}(L=${light.loops},sec=${light.securityCalls},arr=${light.arrayCalls}) heavy=${formatByteSize(heavy.bytes)}(mutex=on)`;
+  });
+
+  await check("JournalMonthlyUX", "Monthly UTC Rollup & Best-Day Consistency Rule (30/40%)", async () => {
+    const trades = [
+      { status: "closed", closedAt: "2026-12-01T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-02T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-03T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-12-04T10:00:00Z", netPnl: 250 },
+      { status: "closed", closedAt: "2026-11-05T10:00:00Z", netPnl: 380 },
+      { status: "closed", closedAt: "2026-11-06T10:00:00Z", netPnl: 620 },
+      { status: "open", openedAt: "2026-12-05T10:00:00Z", netPnl: 9999 },
+      { status: "closed", closedAt: "bad-date", netPnl: 500 },
+    ];
+    const sum = computeJournalMonthly(trades);
+    const dec = sum.months[0]!;
+    const nov = sum.months[1]!;
+    const warnCheck = classifyConsistency(1000, 350);
+    const noProf = classifyConsistency(-200, 100);
+    if (
+      sum.closedTrades !== 6 ||
+      sum.months.length !== 2 ||
+      dec.month !== "2026-12" ||
+      dec.netPnl !== 1000 ||
+      dec.tradingDays !== 4 ||
+      dec.consistencyStatus !== "pass" ||
+      Math.abs((dec.bestDaySharePct ?? 0) - 25) > 1e-6 ||
+      nov.month !== "2026-11" ||
+      nov.consistencyStatus !== "breach" ||
+      Math.abs((nov.bestDaySharePct ?? 0) - 62) > 1e-6 ||
+      warnCheck.status !== "warn" ||
+      noProf.status !== "no_profit"
+    ) {
+      throw new Error(`Unexpected JournalMonthlyUX: ${JSON.stringify(sum)}`);
+    }
+    return `months=${sum.months.length} dec=25%(pass) nov=62%(breach) warn35%=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
