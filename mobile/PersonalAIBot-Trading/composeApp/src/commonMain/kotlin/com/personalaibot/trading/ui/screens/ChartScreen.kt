@@ -608,16 +608,14 @@ fun ChartScreen(
             }
         }
 
-        // Zero-network Multi-Period Bucket Confluence Strip (1x / 4x / 16x + RSI14 regime)
+        // Zero-network Multi-Period Bucket Confluence Strip (1x / 4x / 16x + RSI14 regime) + SMC Range Zone Pill
         val bucketConfluence = remember(state.bars) {
             if (state.bars.size >= 20) ChartBucketConfluenceHelper.evaluate(state.bars) else null
         }
-        if (bucketConfluence != null) {
-            val flowCol = when (bucketConfluence.alignedDirection) {
-                MtfTrendDirection.BULL -> VelaColors.BullBright
-                MtfTrendDirection.BEAR -> VelaColors.BearBright
-                MtfTrendDirection.NEUTRAL -> VelaColors.TextMuted
-            }
+        val rangePosition = remember(state.bars, state.activePrice) {
+            ChartRangePositionHelper.evaluate(state.bars, state.activePrice)
+        }
+        if (bucketConfluence != null || rangePosition != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -626,59 +624,89 @@ fun ChartScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = ChartBucketConfluenceHelper.headerLabel(state.lang),
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    color = VelaColors.TextMuted,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(flowCol.copy(alpha = 0.14f))
-                        .border(0.6.dp, flowCol.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 5.5.dp, vertical = 1.5.dp),
-                ) {
+                if (bucketConfluence != null) {
+                    val flowCol = when (bucketConfluence.alignedDirection) {
+                        MtfTrendDirection.BULL -> VelaColors.BullBright
+                        MtfTrendDirection.BEAR -> VelaColors.BearBright
+                        MtfTrendDirection.NEUTRAL -> VelaColors.TextMuted
+                    }
                     Text(
-                        text = ChartBucketConfluenceHelper.alignedLabel(bucketConfluence, state.lang),
-                        fontSize = 9.sp,
+                        text = ChartBucketConfluenceHelper.headerLabel(state.lang),
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = flowCol,
-                        maxLines = 1,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextMuted,
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(flowCol.copy(alpha = 0.14f))
+                            .border(0.6.dp, flowCol.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.5.dp, vertical = 1.5.dp),
+                    ) {
+                        Text(
+                            text = ChartBucketConfluenceHelper.alignedLabel(bucketConfluence, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = flowCol,
+                            maxLines = 1,
+                        )
+                    }
+                    bucketConfluence.buckets.forEach { b ->
+                        val bCol = when {
+                            !b.sufficient -> VelaColors.TextMuted
+                            b.direction == MtfTrendDirection.BULL -> VelaColors.BullBright
+                            b.direction == MtfTrendDirection.BEAR -> VelaColors.BearBright
+                            else -> VelaColors.TextSecondary
+                        }
+                        val glyph = when {
+                            !b.sufficient -> "·"
+                            b.direction == MtfTrendDirection.BULL -> "▲"
+                            b.direction == MtfTrendDirection.BEAR -> "▼"
+                            else -> "–"
+                        }
+                        val rsiSuffix = if (b.rsi != null) {
+                            " R${ChartBucketConfluenceHelper.formatRsiShort(b.rsi)}"
+                        } else {
+                            ""
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(bCol.copy(alpha = 0.08f))
+                                .border(0.6.dp, bCol.copy(alpha = 0.30f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(
+                                text = "${b.label} $glyph$rsiSuffix",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = bCol,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
-                bucketConfluence.buckets.forEach { b ->
-                    val bCol = when {
-                        !b.sufficient -> VelaColors.TextMuted
-                        b.direction == MtfTrendDirection.BULL -> VelaColors.BullBright
-                        b.direction == MtfTrendDirection.BEAR -> VelaColors.BearBright
-                        else -> VelaColors.TextSecondary
-                    }
-                    val glyph = when {
-                        !b.sufficient -> "·"
-                        b.direction == MtfTrendDirection.BULL -> "▲"
-                        b.direction == MtfTrendDirection.BEAR -> "▼"
-                        else -> "–"
-                    }
-                    val rsiSuffix = if (b.rsi != null) {
-                        " R${ChartBucketConfluenceHelper.formatRsiShort(b.rsi)}"
-                    } else {
-                        ""
+                if (rangePosition != null) {
+                    val zoneColor = when (rangePosition.zone) {
+                        SmcRangeZone.PREMIUM -> VelaColors.BearBright
+                        SmcRangeZone.DISCOUNT -> VelaColors.BullBright
+                        SmcRangeZone.EQUILIBRIUM -> VelaColors.WarnAmber
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(bCol.copy(alpha = 0.08f))
-                            .border(0.6.dp, bCol.copy(alpha = 0.30f), RoundedCornerShape(5.dp))
+                            .background(zoneColor.copy(alpha = 0.12f))
+                            .border(0.6.dp, zoneColor.copy(alpha = 0.42f), RoundedCornerShape(5.dp))
                             .padding(horizontal = 6.dp, vertical = 1.5.dp),
                     ) {
                         Text(
-                            text = "${b.label} $glyph$rsiSuffix",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = ChartRangePositionHelper.pillText(rangePosition, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            color = bCol,
+                            color = zoneColor,
                             maxLines = 1,
                         )
                     }
