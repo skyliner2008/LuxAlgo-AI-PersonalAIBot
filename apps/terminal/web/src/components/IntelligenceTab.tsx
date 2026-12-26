@@ -63,6 +63,7 @@ import {
 import { summarizeCongressSkew } from "../congressSkew";
 import { summarizeMarketPulse } from "../intelMarketPulse";
 import { auditContractAwards } from "../contractAwardAudit";
+import { auditFedCadence } from "../fedCadenceAudit";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -320,6 +321,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const contractAudit = useMemo(
     () => auditContractAwards(filteredTrackers.contracts),
     [filteredTrackers.contracts],
+  );
+  const fedCadence = useMemo(
+    () => auditFedCadence(filteredTrackers.fed, Date.now()),
+    [filteredTrackers.fed],
   );
   const confluence = useMemo(
     () =>
@@ -2083,9 +2088,56 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               {/* Federal Reserve / FOMC Comms */}
               {(trackerSource === "all" || trackerSource === "fed") && (
               <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "fed" ? "lg:col-span-2" : ""}`}>
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">
-                  {t("intel.fedTitle")} ({filteredTrackers.fed.length})
-                </h3>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t("intel.fedTitle")} ({filteredTrackers.fed.length})
+                  </h3>
+                  {fedCadence.total > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] tabular-nums">
+                      {fedCadence.activeWeek && (
+                        <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-bold text-indigo-200">
+                          {t("intel.fc.activeWeek")} ({fedCadence.last7dCount})
+                        </span>
+                      )}
+                      {fedCadence.latestTier !== "unknown" && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-bold ${
+                            fedCadence.latestTier === "fresh"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : fedCadence.latestTier === "recent"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {formatAgeBadge(fedCadence.latestAgeDays)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {fedCadence.total > 0 && (
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span>{t("intel.fc.speech")} <strong className="text-indigo-200">{fedCadence.speechCount}</strong></span>
+                      <span>{t("intel.fc.minutes")} <strong className="text-cyan-300">{fedCadence.minutesCount}</strong></span>
+                      <span>{t("intel.fc.stmt")} <strong className="text-slate-200">{fedCadence.statementCount}</strong></span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      {fedCadence.avgCadenceDays !== null && (
+                        <span>
+                          {t("intel.fc.cadence")}:{" "}
+                          <strong className="text-slate-200">{fedCadence.avgCadenceDays.toFixed(1)}d</strong>
+                        </span>
+                      )}
+                      {fedCadence.topSpeaker && (
+                        <span className="truncate">
+                          {t("intel.fc.topSpk")}:{" "}
+                          <strong className="text-slate-200">{fedCadence.topSpeaker}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="space-y-2 text-xs">
                   {filteredTrackers.fed.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>

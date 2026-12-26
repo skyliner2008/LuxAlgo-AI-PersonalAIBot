@@ -150,6 +150,7 @@ import { auditContractAwards } from "../apps/terminal/web/src/contractAwardAudit
 import { computeEndpointAudit } from "../apps/terminal/web/src/execEndpointAudit.js";
 import { rankSymbolsByExpectancy } from "../apps/terminal/web/src/journalSymbolRank.js";
 import { computePulseCalibration } from "../apps/terminal/web/src/agentPulseCalibration.js";
+import { auditFedCadence } from "../apps/terminal/web/src/fedCadenceAudit.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4672,6 +4673,34 @@ async function main() {
       throw new Error(`Unexpected PulseCalUX: aligned=${JSON.stringify(aligned)} flipped=${JSON.stringify(flipped)} empty=${JSON.stringify(empty)}`);
     }
     return `aligned=100%(2/2,hiConv=100%) flip=1(divergent) empty=insufficient`;
+  });
+
+  await check("FedCadenceUX", "FOMC / Fed Comms Recency & Cadence Strip", async () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const res = auditFedCadence([
+      { type: "speech", date: "2026-12-25T12:00:00.000Z", speaker: "Powell" }, // 1d -> fresh
+      { type: "minutes", date: "2026-12-21T12:00:00.000Z", speaker: "FOMC" }, // 5d -> recent
+      { type: "statement", date: "2026-12-17T12:00:00.000Z", speaker: "Powell" }, // 9d -> aged
+    ], now);
+    const empty = auditFedCadence([], now);
+    if (
+      res.total !== 3 ||
+      res.speechCount !== 1 ||
+      res.minutesCount !== 1 ||
+      res.statementCount !== 1 ||
+      res.uniqueSpeakers !== 2 ||
+      res.topSpeaker !== "Powell" ||
+      res.latestTier !== "fresh" ||
+      res.last7dCount !== 2 ||
+      !res.activeWeek ||
+      res.avgCadenceDays === null ||
+      Math.abs(res.avgCadenceDays - 4) > 1e-6 ||
+      empty.latestTier !== "unknown" ||
+      empty.activeWeek
+    ) {
+      throw new Error(`Unexpected FedCadenceUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `total=3(S1/M1/St1) top=Powell cadence=4.0d active7d=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
