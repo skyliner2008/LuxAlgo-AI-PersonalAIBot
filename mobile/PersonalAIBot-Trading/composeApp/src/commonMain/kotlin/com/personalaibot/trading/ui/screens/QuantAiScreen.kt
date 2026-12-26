@@ -1663,6 +1663,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-fee-drag") {
+            AutoBotFeeDragCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4633,6 +4640,103 @@ private fun AutoBotPayoffCard(
                     "—"
                 },
                 valueColor = tierColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotFeeDragCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotFeeDragHelper.analyze(trades) }
+    val tierColor = when (summary.tier) {
+        FeeDragTier.LOW -> VelaColors.BullBright
+        FeeDragTier.MODERATE -> VelaColors.WarnAmber
+        FeeDragTier.HEAVY -> VelaColors.BearBright
+        FeeDragTier.EMPTY -> VelaColors.TextMuted
+    }
+    val borderCol = when (summary.tier) {
+        FeeDragTier.HEAVY -> VelaColors.BearBright.copy(alpha = 0.55f)
+        FeeDragTier.MODERATE -> VelaColors.WarnAmber.copy(alpha = 0.45f)
+        else -> VelaColors.BorderSubtle
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotFeeDragHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tierColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = if (summary.feeFlippedSign) {
+                        "${AutoBotFeeDragHelper.tierBadge(summary.tier, lang)} · ${AutoBotFeeDragHelper.flippedTag(lang)}"
+                    } else {
+                        AutoBotFeeDragHelper.tierBadge(summary.tier, lang)
+                    },
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tierColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotFeeDragHelper.feesLabel(lang),
+                value = "$${OrderSpreadCostHelper.formatFixed(summary.totalFeesUsd, 2)}",
+                sub = if (summary.totalTrades > 0) {
+                    "~$${OrderSpreadCostHelper.formatFixed(summary.avgFeeUsd, 2)}/t"
+                } else {
+                    "0t"
+                },
+                valueColor = if (summary.totalFeesUsd > 0.0) VelaColors.WarnAmber else VelaColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotFeeDragHelper.dragLabel(lang),
+                value = AutoBotFeeDragHelper.formatDragPct(summary.feeDragPct),
+                sub = "GP $${OrderSpreadCostHelper.formatFixed(summary.grossProfitUsd, 0)}",
+                valueColor = tierColor,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotFeeDragHelper.grossNetLabel(lang),
+                value = AutoBotSessionHelper.formatSignedUsd(summary.netPnlUsd),
+                sub = AutoBotSessionHelper.formatSignedUsd(summary.grossNetUsd),
+                valueColor = when {
+                    summary.netPnlUsd > 1e-9 -> VelaColors.BullBright
+                    summary.netPnlUsd < -1e-9 -> VelaColors.BearBright
+                    else -> VelaColors.TextPrimary
+                },
                 modifier = Modifier.weight(1f),
             )
         }
