@@ -196,6 +196,7 @@ import { computeRiskKellySizing } from "../apps/terminal/web/src/riskKellySizing
 import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
 import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
+import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5704,6 +5705,44 @@ async function main() {
       throw new Error(`Unexpected VenueCostUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `pairs=2 worst=BTC/alpaca(+20bp+4bp=high) best=ETH/binance(-2bp) empty=ok`;
+  });
+
+  await check("InstConvUX", "Intelligence Tab Multi-Tracker Institutional Conviction Matrix", async () => {
+    const strongBull = evaluateInstConviction({
+      whale: { grossTotal: 1_000_000, regime: "call_heavy" },
+      insider: { totalFilings: 4, convictionTier: "c_suite_buy" },
+      congress: { total: 3, bias: "buy" },
+      contracts: { pricedContracts: 2, megaAwardCount: 1, totalAwardUsd: 50_000_000 },
+    }); // 4/4 bull -> +100 strong_bull
+    const singlePillar = evaluateInstConviction({
+      whale: { grossTotal: 1_000_000, regime: "call_heavy" },
+      insider: { totalFilings: 0, convictionTier: "empty" },
+      congress: { total: 0, bias: "none" },
+      contracts: { pricedContracts: 0 },
+    }); // 1/1 bull -> +100 score, guarded to lean_bull (needs >=2 pillars for strong!)
+    const strongBear = evaluateInstConviction({
+      whale: { grossTotal: 500_000, regime: "extreme_put" },
+      insider: { totalFilings: 3, convictionTier: "c_suite_sell" },
+      congress: { total: 2, bias: "sell" },
+      contracts: { pricedContracts: 1, megaAwardCount: 0, totalAwardUsd: 5_000_000 },
+    }); // -3/4 = -75 strong_bear
+    const empty = evaluateInstConviction({
+      whale: {}, insider: {}, congress: {}, contracts: {},
+    });
+    if (
+      strongBull.tier !== "strong_bull" ||
+      Math.abs(strongBull.score - 100) > 1e-6 ||
+      singlePillar.tier !== "lean_bull" ||
+      strongBear.tier !== "strong_bear" ||
+      Math.abs(strongBear.score - (-75)) > 1e-6 ||
+      empty.tier !== "empty" ||
+      empty.activeCount !== 0
+    ) {
+      throw new Error(
+        `Unexpected InstConvUX: sb=${JSON.stringify(strongBull)} sp=${JSON.stringify(singlePillar)} bear=${JSON.stringify(strongBear)} e=${JSON.stringify(empty)}`,
+      );
+    }
+    return `strongBull=+100(4/4) singleGuard=lean_bull strongBear=-75 empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

@@ -62,6 +62,7 @@ import {
   summarizeInsiderClusters,
 } from "../insiderCluster";
 import { computeInsiderRoleMix } from "../insiderRoleMix";
+import { evaluateInstConviction } from "../intelInstConviction";
 import { gradeEdgeSampleQuality } from "../edgeSampleQuality";
 import { summarizeCongressSkew } from "../congressSkew";
 import { summarizeMarketPulse } from "../intelMarketPulse";
@@ -333,6 +334,20 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const fedCadence = useMemo(
     () => auditFedCadence(filteredTrackers.fed, Date.now()),
     [filteredTrackers.fed],
+  );
+  const instConviction = useMemo(
+    () =>
+      evaluateInstConviction({
+        whale: { grossTotal: whalePcr.grossTotal, regime: whalePcr.regime },
+        insider: { totalFilings: insiderRoleMix.totalFilings, convictionTier: insiderRoleMix.convictionTier },
+        congress: { total: congressSkew.total, bias: congressSkew.bias, isBipartisanBuy: congressSkew.isBipartisanBuy },
+        contracts: {
+          pricedContracts: contractAudit.pricedContracts,
+          megaAwardCount: contractAudit.megaAwardCount,
+          totalAwardUsd: contractAudit.totalAwardUsd,
+        },
+      }),
+    [whalePcr, insiderRoleMix, congressSkew, contractAudit],
   );
   const confluence = useMemo(
     () =>
@@ -1884,6 +1899,77 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                 </div>
               );
             })()}
+            {instConviction.tier !== "empty" && (
+              <div className="mb-3 rounded-lg border border-slate-800 bg-[#0d121c] px-3.5 py-2.5 font-mono text-[10.5px] tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-sans text-xs font-semibold text-slate-200">
+                      {t("intel.ic.title")}
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        instConviction.score > 0
+                          ? "text-emerald-300"
+                          : instConviction.score < 0
+                            ? "text-rose-300"
+                            : "text-slate-300"
+                      }`}
+                    >
+                      {instConviction.score > 0 ? "+" : ""}
+                      {instConviction.score.toFixed(0)}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {instConviction.pillars.map((p) => (
+                        <span
+                          key={p.id}
+                          className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                            p.signal === "bull"
+                              ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                              : p.signal === "bear"
+                                ? "border-rose-500/35 bg-rose-500/15 text-rose-300"
+                                : p.signal === "neutral"
+                                  ? "border-slate-700 bg-slate-800/80 text-slate-300"
+                                  : "border-slate-800 bg-[#090c13] text-slate-600"
+                          }`}
+                        >
+                          {p.id === "whale"
+                            ? t("intel.ic.whale")
+                            : p.id === "insider"
+                              ? t("intel.ic.insider")
+                              : p.id === "congress"
+                                ? t("intel.ic.congress")
+                                : t("intel.ic.contracts")}{" "}
+                          {p.signal === "bull" ? "▲" : p.signal === "bear" ? "▼" : p.signal === "neutral" ? "•" : "—"}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      instConviction.tier === "strong_bull"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : instConviction.tier === "lean_bull"
+                          ? "bg-cyan-500/15 text-cyan-300"
+                          : instConviction.tier === "strong_bear"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : instConviction.tier === "lean_bear"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {instConviction.tier === "strong_bull"
+                      ? t("intel.ic.strongBull")
+                      : instConviction.tier === "lean_bull"
+                        ? t("intel.ic.leanBull")
+                        : instConviction.tier === "strong_bear"
+                          ? t("intel.ic.strongBear")
+                          : instConviction.tier === "lean_bear"
+                            ? t("intel.ic.leanBear")
+                            : t("intel.ic.mixed")}
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Congressional PTR Disclosures */}
               {(trackerSource === "all" || trackerSource === "congress") && (
