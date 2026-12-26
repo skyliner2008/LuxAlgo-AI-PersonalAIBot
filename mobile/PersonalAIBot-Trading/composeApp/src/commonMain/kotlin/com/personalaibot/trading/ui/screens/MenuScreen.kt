@@ -152,6 +152,9 @@ fun MenuScreen(
     val riskGuardSummary = remember(state.riskHud, state.killSwitchOn, state.riskGuardrails.maxDailyLossUsd) {
         MenuRiskGuardHelper.evaluate(state.riskHud, state.killSwitchOn, state.riskGuardrails.maxDailyLossUsd)
     }
+    val sessionPulse = remember(state.watchlist) {
+        MenuSessionPulseHelper.summarize(state.watchlist, com.personalaibot.trading.network.currentTimeMillis())
+    }
 
     Column(
         modifier = Modifier
@@ -276,6 +279,12 @@ fun MenuScreen(
                         lang = state.lang,
                         onClick = { showJournalDialog = true },
                     )
+                    if (sessionPulse.total > 0) {
+                        MenuSessionPulseStrip(
+                            pulse = sessionPulse,
+                            lang = state.lang,
+                        )
+                    }
                 }
             }
 
@@ -934,6 +943,48 @@ private fun MenuRiskGuardStrip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun MenuSessionPulseStrip(
+    pulse: MenuSessionPulse,
+    lang: AppLang,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = MenuSessionPulseHelper.headerLabel(lang),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = VelaColors.TextMuted,
+            maxLines = 1,
+        )
+        Spacer(Modifier.weight(1f))
+        MenuJournalMiniPill(
+            text = MenuSessionPulseHelper.openPillLabel(pulse.openCount, lang),
+            textColor = if (pulse.hasOpen) VelaColors.BullBright else VelaColors.TextMuted,
+            borderColor = (if (pulse.hasOpen) VelaColors.BullBright else VelaColors.BorderSubtle).copy(alpha = 0.45f),
+        )
+        if (pulse.extendedCount > 0) {
+            MenuJournalMiniPill(
+                text = MenuSessionPulseHelper.extendedPillLabel(pulse.extendedCount, lang),
+                textColor = VelaColors.WarnAmber,
+                borderColor = VelaColors.WarnAmber.copy(alpha = 0.45f),
+            )
+        }
+        if (pulse.closedCount > 0) {
+            MenuJournalMiniPill(
+                text = MenuSessionPulseHelper.closedPillLabel(pulse.closedCount, lang),
+                textColor = VelaColors.TextSecondary,
+                borderColor = VelaColors.BorderStrong,
+            )
+        }
     }
 }
 
