@@ -29,6 +29,7 @@ import { auditJournalOutliers } from "../journalOutlierAudit";
 import { evaluateJournalFeeDrag } from "../journalFeeDrag";
 import { evaluateJournalPfStability } from "../journalPfStability";
 import { computeJournalHoldEfficiency } from "../journalHoldEfficiency";
+import { computeJournalWeekdaySkew } from "../journalWeekdaySkew";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -129,6 +130,10 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const equityModel = useMemo(() => buildJournalEquitySvg(j.equityCurve, 560, 140), [j.equityCurve]);
   const calendar = useMemo(() => buildDailyPnlCalendar(j.trades, 30), [j.trades]);
   const sessionStats = useMemo(() => computeJournalSessions(j.trades), [j.trades]);
+  const weekdaySkew = useMemo(
+    () => computeJournalWeekdaySkew(sessionStats.weekdays),
+    [sessionStats.weekdays],
+  );
   const monthlyStats = useMemo(() => computeJournalMonthly(j.trades, 6), [j.trades]);
   const rollingEdge = useMemo(() => computeJournalRollingEdge(j.trades, 10), [j.trades]);
   const hourBlocks = useMemo(() => computeJournalHourBlocks(j.trades), [j.trades]);
@@ -1105,6 +1110,90 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   );
                 })}
               </div>
+
+              {weekdaySkew.activeDays > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                    {weekdaySkew.bestExpDay && (
+                      <span>
+                        {t("jrn.dow.bestExp")}{" "}
+                        <strong className="text-emerald-300">
+                          {weekdaySkew.bestExpDay.key === "mon"
+                            ? t("jrn.sess.day.mon")
+                            : weekdaySkew.bestExpDay.key === "tue"
+                              ? t("jrn.sess.day.tue")
+                              : weekdaySkew.bestExpDay.key === "wed"
+                                ? t("jrn.sess.day.wed")
+                                : weekdaySkew.bestExpDay.key === "thu"
+                                  ? t("jrn.sess.day.thu")
+                                  : weekdaySkew.bestExpDay.key === "fri"
+                                    ? t("jrn.sess.day.fri")
+                                    : weekdaySkew.bestExpDay.key === "sat"
+                                      ? t("jrn.sess.day.sat")
+                                      : t("jrn.sess.day.sun")}{" "}
+                          {formatSignedUsdCompact(weekdaySkew.bestExpDay.expectancyUsd)}
+                        </strong>
+                      </span>
+                    )}
+                    {weekdaySkew.worstExpDay && (
+                      <span>
+                        {t("jrn.dow.worstExp")}{" "}
+                        <strong className="text-rose-300">
+                          {weekdaySkew.worstExpDay.key === "mon"
+                            ? t("jrn.sess.day.mon")
+                            : weekdaySkew.worstExpDay.key === "tue"
+                              ? t("jrn.sess.day.tue")
+                              : weekdaySkew.worstExpDay.key === "wed"
+                                ? t("jrn.sess.day.wed")
+                                : weekdaySkew.worstExpDay.key === "thu"
+                                  ? t("jrn.sess.day.thu")
+                                  : weekdaySkew.worstExpDay.key === "fri"
+                                    ? t("jrn.sess.day.fri")
+                                    : weekdaySkew.worstExpDay.key === "sat"
+                                      ? t("jrn.sess.day.sat")
+                                      : t("jrn.sess.day.sun")}{" "}
+                          {formatSignedUsdCompact(weekdaySkew.worstExpDay.expectancyUsd)}
+                        </strong>
+                      </span>
+                    )}
+                    {weekdaySkew.midweek.trades > 0 && (
+                      <span>
+                        {t("jrn.dow.midweek")}{" "}
+                        <strong className={weekdaySkew.midweek.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {formatSignedUsdCompact(weekdaySkew.midweek.netPnl)}
+                        </strong>
+                      </span>
+                    )}
+                    {weekdaySkew.edgeDays.trades > 0 && (
+                      <span>
+                        {t("jrn.dow.edge")}{" "}
+                        <strong className={weekdaySkew.edgeDays.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {formatSignedUsdCompact(weekdaySkew.edgeDays.netPnl)}
+                        </strong>
+                      </span>
+                    )}
+                    {weekdaySkew.weekend.trades > 0 && (
+                      <span>
+                        {t("jrn.dow.weekend")}{" "}
+                        <strong className={weekdaySkew.weekend.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {formatSignedUsdCompact(weekdaySkew.weekend.netPnl)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                      weekdaySkew.skewTier === "concentrated"
+                        ? "bg-amber-500/20 text-amber-200"
+                        : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    {weekdaySkew.skewTier === "concentrated"
+                      ? `${t("jrn.dow.conc")} ${weekdaySkew.topProfitSharePct.toFixed(0)}%`
+                      : t("jrn.dow.broad")}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1100,6 +1100,13 @@ export const TRANSLATIONS = {
     "jrn.heff.bestEff": "Best $/h",
     "jrn.heff.perHr": "/h",
     "jrn.heff.perTr": "/t",
+    "jrn.dow.bestExp": "Best $/t",
+    "jrn.dow.worstExp": "Worst $/t",
+    "jrn.dow.midweek": "Tue-Thu",
+    "jrn.dow.edge": "Mon/Fri",
+    "jrn.dow.weekend": "Sat-Sun",
+    "jrn.dow.conc": "CONC",
+    "jrn.dow.broad": "BROAD",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2601,6 +2608,13 @@ export const TRANSLATIONS = {
     "jrn.heff.bestEff": "คุ้มสุด $/ชม.",
     "jrn.heff.perHr": "/ชม.",
     "jrn.heff.perTr": "/ไม้",
+    "jrn.dow.bestExp": "ดีสุด $/ไม้",
+    "jrn.dow.worstExp": "แย่สุด $/ไม้",
+    "jrn.dow.midweek": "อ.-พฤ.",
+    "jrn.dow.edge": "จ./ศ.",
+    "jrn.dow.weekend": "ส.-อา.",
+    "jrn.dow.conc": "กระจุกตัว",
+    "jrn.dow.broad": "กระจายดี",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

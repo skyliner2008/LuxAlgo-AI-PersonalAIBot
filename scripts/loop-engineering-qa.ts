@@ -199,6 +199,7 @@ import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit
 import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
 import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
+import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6041,6 +6042,36 @@ async function main() {
       );
     }
     return `steep=${steep.tier}(+${steep.upDeltaRuinPp.toFixed(1)}pp) flat=${flat.upDeltaRuinPp.toFixed(2)}pp negEv=ok inv=ok`;
+  });
+
+  await check("JrnDowUX", "Journal Day-Of-Week Expectancy & Concentration Skew Strip", async () => {
+    // 2026-12-21=Mon, 22=Tue, 23=Wed, 25=Fri, 26=Sat
+    const conc = computeWeekdaySkewFromTrades([
+      { status: "closed", closedAt: "2026-12-21T10:00:00Z", netPnl: 100 }, // Mon
+      { status: "closed", closedAt: "2026-12-21T14:00:00Z", netPnl: 100 }, // Mon -> $200, $100/t
+      { status: "closed", closedAt: "2026-12-22T10:00:00Z", netPnl: 400 }, // Tue -> $400, $400/t
+      { status: "closed", closedAt: "2026-12-25T10:00:00Z", netPnl: -150 }, // Fri -> -$150, -$150/t
+      { status: "closed", closedAt: "2026-12-26T10:00:00Z", netPnl: -50 }, // Sat -> -$50, -$50/t
+      { status: "open", closedAt: "2026-12-23T10:00:00Z", netPnl: 999 }, // ignored
+    ]);
+    const empty = computeWeekdaySkewFromTrades([]);
+    if (
+      conc.activeDays !== 4 ||
+      conc.greenDays !== 2 ||
+      conc.redDays !== 2 ||
+      conc.topProfitDayKey !== "tue" ||
+      Math.abs(conc.topProfitSharePct - (400 / 600) * 100) > 1e-6 ||
+      conc.skewTier !== "concentrated" ||
+      conc.bestExpDay?.key !== "tue" ||
+      conc.worstExpDay?.key !== "fri" ||
+      conc.midweek.netPnl !== 400 ||
+      conc.edgeDays.netPnl !== 50 ||
+      conc.weekend.netPnl !== -50 ||
+      empty.skewTier !== "empty"
+    ) {
+      throw new Error(`Unexpected JrnDowUX: conc=${JSON.stringify(conc)} empty=${JSON.stringify(empty)}`);
+    }
+    return `conc=tue(67%,$400/t) worst=fri(-$150/t) mid=$400 edge=$50 wknd=-$50 empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
