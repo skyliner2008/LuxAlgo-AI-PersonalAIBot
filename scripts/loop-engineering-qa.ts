@@ -179,6 +179,7 @@ import {
   formatSecondsCompact,
 } from "../apps/terminal/web/src/agentPulseCadence.js";
 import { auditJournalOutliers } from "../apps/terminal/web/src/journalOutlierAudit.js";
+import { computeLongShortExposure } from "../apps/terminal/web/src/execLongShortExposure.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5164,6 +5165,34 @@ async function main() {
       throw new Error(`Unexpected JrnOutlierUX: dep=${JSON.stringify(dep)} tail=${JSON.stringify(tail)} empty=${JSON.stringify(empty)}`);
     }
     return `dep=exTop1(-$250,outlier_dependent) tail=70%GP(tail_risk) empty=ok`;
+  });
+
+  await check("ExecDirUX", "Execution Position Direction Exposure & Hedge Ratio Strip", async () => {
+    const hedged = computeLongShortExposure([
+      { quantity: 1, marketValue: 6000 },
+      { quantity: -1, marketValue: -4000 },
+      { quantity: 1e-10, marketValue: 0.01 }, // dust skipped
+    ]); // hedge = 2*4000/10000 = 80% -> hedged
+    const shortBiased = computeLongShortExposure([
+      { quantity: 1, currentPrice: 1000 },
+      { quantity: -5, currentPrice: 1000 },
+    ]); // net = -4000, hedge = 33.3% -> short_biased
+    const flat = computeLongShortExposure([]);
+    if (
+      hedged.grossLongUsd !== 6000 ||
+      hedged.grossShortUsd !== 4000 ||
+      hedged.netExposureUsd !== 2000 ||
+      Math.abs(hedged.hedgeRatioPct - 80) > 1e-6 ||
+      hedged.bias !== "hedged" ||
+      shortBiased.bias !== "short_biased" ||
+      shortBiased.netExposureUsd !== -4000 ||
+      flat.bias !== "flat"
+    ) {
+      throw new Error(
+        `Unexpected ExecDirUX: hedged=${JSON.stringify(hedged)} short=${JSON.stringify(shortBiased)} flat=${JSON.stringify(flat)}`,
+      );
+    }
+    return `hedged=80%(L6K/S4K) shortBiased=net-$4K flat=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

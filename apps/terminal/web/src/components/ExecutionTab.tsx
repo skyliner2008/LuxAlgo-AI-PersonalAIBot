@@ -35,6 +35,7 @@ import { computeExecCapBar } from "../execCapBar";
 import { auditExecutionBrackets } from "../execBracketAudit";
 import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
 import { computeOpenOrderGaps, formatRestingAge } from "../execOpenOrderGap";
+import { computeLongShortExposure } from "../execLongShortExposure";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -753,6 +754,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.market.ticks,
               state.execution.positions,
             );
+            const dirExposure = computeLongShortExposure(state.execution.positions);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -1107,6 +1109,58 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                       {t("exec.gap.oldest")}:{" "}
                       <strong className="text-slate-200">{formatRestingAge(openOrderGaps.oldestAgeMs)}</strong>
                     </span>
+                  </div>
+                )}
+                {dirExposure.grossTotalUsd > 0 && (
+                  <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                        <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                          {t("exec.dir.title")}
+                        </span>
+                        <span className="text-emerald-300">
+                          L ${Math.round(dirExposure.grossLongUsd).toLocaleString()} ({dirExposure.longCount})
+                        </span>
+                        <span className="text-rose-300">
+                          S ${Math.round(dirExposure.grossShortUsd).toLocaleString()} ({dirExposure.shortCount})
+                        </span>
+                        <span>
+                          {t("exec.dir.net")}:{" "}
+                          <strong className={dirExposure.netExposureUsd >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                            {dirExposure.netExposureUsd >= 0 ? "+" : "-"}$
+                            {Math.round(Math.abs(dirExposure.netExposureUsd)).toLocaleString()}
+                          </strong>
+                        </span>
+                        <span className="text-slate-500">
+                          {t("exec.dir.hedge")} {dirExposure.hedgeRatioPct.toFixed(0)}%
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                          dirExposure.bias === "hedged"
+                            ? "bg-cyan-500/15 text-cyan-300"
+                            : dirExposure.bias === "long_biased"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {dirExposure.bias === "hedged"
+                          ? t("exec.dir.hedged")
+                          : dirExposure.bias === "long_biased"
+                            ? t("exec.dir.longBiased")
+                            : t("exec.dir.shortBiased")}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full bg-emerald-500"
+                        style={{ width: `${Math.min(100, Math.max(0, dirExposure.longSharePct))}%` }}
+                      />
+                      <div
+                        className="h-full bg-rose-500"
+                        style={{ width: `${Math.min(100, Math.max(0, dirExposure.shortSharePct))}%` }}
+                      />
+                    </div>
                   </div>
                 )}
                 {state.execution.positions.length > 0 && (
