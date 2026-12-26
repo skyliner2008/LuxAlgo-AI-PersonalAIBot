@@ -148,6 +148,7 @@ import {
 } from "../apps/terminal/web/src/journalDrawdownDuration.js";
 import { auditContractAwards } from "../apps/terminal/web/src/contractAwardAudit.js";
 import { computeEndpointAudit } from "../apps/terminal/web/src/execEndpointAudit.js";
+import { rankSymbolsByExpectancy } from "../apps/terminal/web/src/journalSymbolRank.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4592,6 +4593,40 @@ async function main() {
       throw new Error(`Unexpected EndpointAuditUX: ${JSON.stringify(res)}`);
     }
     return `endpoints=3 degraded=2 btc=100%/150ms fx=dup×2 def=err1`;
+  });
+
+  await check("JrnSymRankUX", "Journal Symbol Expectancy Ranking & Focus/Avoid Strip", async () => {
+    const mkRow = (symbol: string, trades: number, netPnl: number, winRatePct: number) => ({
+      symbol,
+      trades,
+      wins: Math.round((winRatePct / 100) * trades),
+      losses: trades - Math.round((winRatePct / 100) * trades),
+      breakevens: 0,
+      netPnl,
+      winRatePct,
+      profitFactor: netPnl > 0 ? 2 : 0.5,
+      profitFactorInfinite: false,
+    });
+    const ranked = rankSymbolsByExpectancy([
+      mkRow("NVDA", 1, 900, 100), // 1 trade -> watch (not topEdge despite huge $/trade)
+      mkRow("BTCUSDT", 4, 400, 75), // exp = +$100 -> focus
+      mkRow("ETHUSDT", 2, 100, 50), // exp = +$50
+      mkRow("SOLUSDT", 3, -150, 33.3), // exp = -$50 -> avoid
+    ], 2);
+    const lowSample = rankSymbolsByExpectancy([mkRow("AAPL", 1, 200, 100)], 2);
+    if (
+      ranked.eligibleCount !== 3 ||
+      ranked.lowSampleMode ||
+      ranked.topEdge?.symbol !== "BTCUSDT" ||
+      ranked.topEdge.expectancyUsd !== 100 ||
+      ranked.worstDrag?.symbol !== "SOLUSDT" ||
+      ranked.worstDrag.expectancyUsd !== -50 ||
+      !lowSample.lowSampleMode ||
+      lowSample.topEdge !== null
+    ) {
+      throw new Error(`Unexpected JrnSymRankUX: ranked=${JSON.stringify(ranked)} low=${JSON.stringify(lowSample)}`);
+    }
+    return `focus=BTCUSDT(+$100/t) avoid=SOLUSDT(-$50/t) singleGated=NVDA`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

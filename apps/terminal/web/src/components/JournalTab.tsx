@@ -23,6 +23,7 @@ import {
   computeJournalDrawdownDuration,
   formatUnderwaterSpan,
 } from "../journalDrawdownDuration";
+import { rankSymbolsByExpectancy } from "../journalSymbolRank";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -133,6 +134,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
     [j.trades, m.maxDrawdown],
   );
   const symbolRows = useMemo(() => computeSymbolBreakdown(j.trades), [j.trades]);
+  const symbolRank = useMemo(() => rankSymbolsByExpectancy(symbolRows, 2), [symbolRows]);
   const maxAbsSymPnl = useMemo(
     () => Math.max(1, ...symbolRows.map((r) => Math.abs(r.netPnl))),
     [symbolRows],
@@ -1102,7 +1104,51 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
               {t("jrn.symEmpty")}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <>
+              {(symbolRank.topEdge || symbolRank.worstDrag || symbolRank.lowSampleMode) && (
+                <div className="mb-2.5 flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums">
+                  {symbolRank.topEdge && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSymbolFilter(
+                          symbolFilter === symbolRank.topEdge!.symbol
+                            ? null
+                            : symbolRank.topEdge!.symbol,
+                        )
+                      }
+                      className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 transition hover:bg-emerald-500/20"
+                    >
+                      <strong className="mr-1">{t("jrn.srank.focus")}:</strong>
+                      {symbolRank.topEdge.symbol} · {t("jrn.srank.expLabel")}{" "}
+                      {formatSignedUsdCompact(symbolRank.topEdge.expectancyUsd)} ({symbolRank.topEdge.trades}t)
+                    </button>
+                  )}
+                  {symbolRank.worstDrag && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSymbolFilter(
+                          symbolFilter === symbolRank.worstDrag!.symbol
+                            ? null
+                            : symbolRank.worstDrag!.symbol,
+                        )
+                      }
+                      className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-rose-300 transition hover:bg-rose-500/20"
+                    >
+                      <strong className="mr-1">{t("jrn.srank.avoid")}:</strong>
+                      {symbolRank.worstDrag.symbol} · {t("jrn.srank.expLabel")}{" "}
+                      {formatSignedUsdCompact(symbolRank.worstDrag.expectancyUsd)} ({symbolRank.worstDrag.trades}t)
+                    </button>
+                  )}
+                  {symbolRank.lowSampleMode && (
+                    <span className="rounded bg-slate-800/80 px-2 py-0.5 text-slate-400">
+                      {t("jrn.srank.lowSample")}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {symbolRows.map((row) => {
                 const active = symbolFilter === row.symbol;
                 const barPct = Math.min(100, Math.max(4, (Math.abs(row.netPnl) / maxAbsSymPnl) * 100));
@@ -1140,7 +1186,8 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   </button>
                 );
               })}
-            </div>
+              </div>
+            </>
           )}
         </div>
 

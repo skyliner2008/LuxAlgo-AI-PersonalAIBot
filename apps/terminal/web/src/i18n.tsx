@@ -896,6 +896,10 @@ export const TRANSLATIONS = {
     "jrn.ddd.tierRecovering": "RECOVERING",
     "jrn.ddd.tierUnderwater": "UNDERWATER",
     "jrn.ddd.tierDeepDd": "DEEP DD",
+    "jrn.srank.focus": "FOCUS",
+    "jrn.srank.avoid": "AVOID",
+    "jrn.srank.lowSample": "min 2 trades",
+    "jrn.srank.expLabel": "exp",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2135,6 +2139,10 @@ export const TRANSLATIONS = {
     "jrn.ddd.tierRecovering": "กำลังฟื้น",
     "jrn.ddd.tierUnderwater": "ต่ำกว่ายอด",
     "jrn.ddd.tierDeepDd": "ติดลบยาว",
+    "jrn.srank.focus": "โฟกัส",
+    "jrn.srank.avoid": "เลี่ยง",
+    "jrn.srank.lowSample": "รอ ≥2 ไม้",
+    "jrn.srank.expLabel": "คาดหวัง",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",
