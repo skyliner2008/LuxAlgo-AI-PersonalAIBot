@@ -69,6 +69,11 @@ import {
 } from "../pineCompareDelta";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { computePineCalmar, formatCalmarValue } from "../pineCalmarPill";
+import {
+  computePineRegimeDensity,
+  formatRegimePct,
+  formatTradesPer100,
+} from "../pineRegimeDensity";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
@@ -697,6 +702,27 @@ export function TerminalTab({
   );
   const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
   const pineCalmar = useMemo(() => computePineCalmar(pineTearsheet), [pineTearsheet]);
+  const pineRegime = useMemo(() => {
+    const res = state.pine.lastResult;
+    const matchBars =
+      !!res &&
+      res.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
+      res.timeframe === state.market.activeTimeframe
+        ? state.market.bars
+        : [];
+    return computePineRegimeDensity({
+      bars: matchBars,
+      barsEvaluated: res?.barsEvaluated ?? 0,
+      closedTrades: pineTearsheet?.closedTrades ?? 0,
+      openTrades: pineTearsheet?.openTrades ?? 0,
+    });
+  }, [
+    state.pine.lastResult,
+    state.market.activeTimeframe,
+    state.market.bars,
+    activeSymbol,
+    pineTearsheet,
+  ]);
   const pineSvg = useMemo(
     () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
     [pineTearsheet],
@@ -2714,6 +2740,54 @@ export function TerminalTab({
                           : pineCalmar.tier === "negative"
                             ? t("term.calmar.negative")
                             : t("term.calmar.weak")}
+                    </span>
+                  </div>
+                )}
+                {pineRegime.tier !== "no_data" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] tabular-nums">
+                    <span className="flex flex-wrap items-center gap-x-2 text-slate-400">
+                      <span>
+                        {t("term.regime.range")}{" "}
+                        <strong
+                          className={
+                            pineRegime.volRegime === "high_vol"
+                              ? "text-rose-300"
+                              : pineRegime.volRegime === "low_vol"
+                                ? "text-amber-300"
+                                : "text-slate-200"
+                          }
+                        >
+                          {formatRegimePct(pineRegime.avgBarRangePct)}
+                        </strong>
+                      </span>
+                      <span>
+                        {t("term.regime.density")}{" "}
+                        <strong className="text-slate-200">
+                          {formatTradesPer100(pineRegime.tradesPer100Bars)}
+                          {t("term.regime.per100")}
+                        </strong>
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        pineRegime.tier === "overactive_chop"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : pineRegime.tier === "high_vol_active" || pineRegime.tier === "high_vol"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : pineRegime.tier === "low_vol"
+                              ? "bg-indigo-500/20 text-indigo-300"
+                              : "bg-cyan-500/15 text-cyan-300"
+                      }`}
+                    >
+                      {pineRegime.tier === "overactive_chop"
+                        ? t("term.regime.chopRisk")
+                        : pineRegime.tier === "high_vol_active"
+                          ? t("term.regime.highVolActive")
+                          : pineRegime.tier === "high_vol"
+                            ? t("term.regime.highVol")
+                            : pineRegime.tier === "low_vol"
+                              ? t("term.regime.lowVol")
+                              : t("term.regime.balanced")}
                     </span>
                   </div>
                 )}

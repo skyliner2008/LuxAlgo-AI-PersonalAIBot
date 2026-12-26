@@ -198,6 +198,11 @@ import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudi
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
+import {
+  computePineRegimeDensity,
+  formatRegimePct,
+  formatTradesPer100,
+} from "../apps/terminal/web/src/pineRegimeDensity.js";
 import { buildRuinTailMatrix } from "../apps/terminal/web/src/riskRuinTailMatrix.js";
 import { computeJournalHoldEfficiency } from "../apps/terminal/web/src/journalHoldEfficiency.js";
 import {
@@ -5863,6 +5868,58 @@ async function main() {
       throw new Error(`Unexpected TokEffUX: res=${JSON.stringify(res)} pulse=${JSON.stringify(pulse)}`);
     }
     return `runs=2act/1.0K-tok(exec=0) pulse=1act/1.0K-tok headroom=${res.headroomPct.toFixed(0)}%`;
+  });
+
+  await check("PineRegimeUX", "Terminal PineTS Bar-Range Volatility & Signal-Density Regime Pill", async () => {
+    const chop = computePineRegimeDensity({
+      bars: [
+        { high: 100.2, low: 100.0, close: 100.0 },
+        { high: 100.2, low: 100.0, close: 100.0 },
+        { high: 99.0, low: 101.0, close: 100.0 }, // invalid: high < low
+        { high: Number.NaN, low: 100.0, close: 100.0 }, // invalid: NaN
+      ],
+      barsEvaluated: 50,
+      closedTrades: 5,
+      openTrades: 1,
+    });
+    const volActive = computePineRegimeDensity({
+      bars: [
+        { high: 103.0, low: 100.0, close: 100.0 },
+        { high: 102.0, low: 100.0, close: 100.0 },
+      ],
+      barsEvaluated: 100,
+      closedTrades: 9,
+    });
+    const balanced = computePineRegimeDensity({
+      bars: [{ high: 100.8, low: 100.0, close: 100.0 }],
+      barsEvaluated: 100,
+      closedTrades: 4,
+    });
+    const noBars = computePineRegimeDensity({
+      bars: [],
+      barsEvaluated: 200,
+      closedTrades: 6,
+    });
+    const empty = computePineRegimeDensity(null);
+    if (
+      chop.tier !== "overactive_chop" ||
+      chop.validBars !== 2 ||
+      chop.skippedBars !== 2 ||
+      formatRegimePct(chop.avgBarRangePct) !== "0.20%" ||
+      formatTradesPer100(chop.tradesPer100Bars) !== "12.0" ||
+      volActive.tier !== "high_vol_active" ||
+      balanced.tier !== "balanced" ||
+      noBars.volRegime !== "unknown" ||
+      noBars.tier !== "balanced" ||
+      noBars.avgBarRangePct !== null ||
+      formatRegimePct(noBars.avgBarRangePct) !== "—" ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(
+        `Unexpected PineRegimeUX: chop=${JSON.stringify(chop)} vol=${JSON.stringify(volActive)} bal=${JSON.stringify(balanced)} nb=${JSON.stringify(noBars)} e=${JSON.stringify(empty)}`,
+      );
+    }
+    return `chop=0.20%/12.0t(skip=2) volAct=2.50%/9.0t bal=0.80%/4.0t noBars=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
