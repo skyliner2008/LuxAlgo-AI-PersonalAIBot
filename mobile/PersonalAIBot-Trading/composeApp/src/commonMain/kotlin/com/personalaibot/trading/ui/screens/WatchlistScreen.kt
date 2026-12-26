@@ -310,6 +310,9 @@ fun WatchlistScreen(
     val highFrictionCount = remember(filteredItems) {
         WatchlistCostRatioHelper.countHighFriction(filteredItems)
     }
+    val liquidityWindow = remember(nowUtcMs) {
+        WatchlistLiquidityWindowHelper.evaluate(nowUtcMs)
+    }
 
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
@@ -571,6 +574,29 @@ fun WatchlistScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (liquidityWindow != null) {
+                                val liqColor = when {
+                                    liquidityWindow.isPeakLiquidity -> VelaColors.BullBright
+                                    liquidityWindow.isThinLiquidity -> VelaColors.WarnAmber
+                                    else -> VelaColors.AccentCyan
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(liqColor.copy(alpha = 0.14f))
+                                        .border(0.6.dp, liqColor.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = WatchlistLiquidityWindowHelper.pillText(liquidityWindow.kind, state.lang),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = liqColor,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                             if (wideSpreadCount > 0) {
                                 Text(
                                     text = WatchlistSpreadAuditHelper.wideCountLabel(wideSpreadCount, state.lang),
