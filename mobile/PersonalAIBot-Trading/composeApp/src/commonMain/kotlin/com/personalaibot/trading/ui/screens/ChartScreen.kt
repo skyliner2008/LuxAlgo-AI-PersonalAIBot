@@ -2125,6 +2125,77 @@ private fun QuickTradeTicketDialog(
                         }
                     }
                 }
+                val spreadCost = remember(
+                    manualNotional,
+                    matchedWatchlistItem.bid,
+                    matchedWatchlistItem.ask,
+                    manualTpPct,
+                ) {
+                    OrderSpreadCostHelper.estimate(
+                        notionalUsd = manualNotional,
+                        bid = matchedWatchlistItem.bid,
+                        ask = matchedWatchlistItem.ask,
+                        tpPct = if (manualTpPct > 0.0) manualTpPct else null,
+                    )
+                }
+                if (spreadCost != null) {
+                    Spacer(Modifier.height(6.dp))
+                    val costColor = when (spreadCost.tier) {
+                        SpreadCostTier.LOW -> VelaColors.BullBright
+                        SpreadCostTier.MODERATE -> VelaColors.WarnAmber
+                        SpreadCostTier.HIGH -> VelaColors.BearBright
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(0.7.dp, costColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = OrderSpreadCostHelper.headerLabel(spreadCost, state.lang),
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(costColor.copy(alpha = 0.14f))
+                                    .border(0.6.dp, costColor.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = OrderSpreadCostHelper.tierBadge(spreadCost, state.lang),
+                                    fontSize = 8.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = costColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Text(
+                            text = OrderSpreadCostHelper.detailLabel(spreadCost, state.lang),
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 val portfolioRisk = remember(state.positions) {
                     PositionRiskSummaryHelper.summarize(state.positions)
                 }
