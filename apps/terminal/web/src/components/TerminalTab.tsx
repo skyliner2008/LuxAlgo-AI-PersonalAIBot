@@ -75,6 +75,7 @@ import {
   formatTradesPer100,
 } from "../pineRegimeDensity";
 import { computePineRecoveryTime } from "../pineRecoveryTime";
+import { computePineTradeClustering } from "../pineTradeClustering";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
@@ -707,6 +708,25 @@ export function TerminalTab({
     () => computePineRecoveryTime(pineTearsheet?.equityPoints),
     [pineTearsheet],
   );
+  const pineClustering = useMemo(() => {
+    const res = state.pine.lastResult;
+    const matchBars =
+      !!res &&
+      res.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
+      res.timeframe === state.market.activeTimeframe
+        ? state.market.bars
+        : [];
+    return computePineTradeClustering({
+      trades: res?.trades,
+      bars: matchBars,
+      timeframe: res?.timeframe ?? state.market.activeTimeframe,
+    });
+  }, [
+    state.pine.lastResult,
+    state.market.bars,
+    state.market.activeTimeframe,
+    activeSymbol,
+  ]);
   const pineRegime = useMemo(() => {
     const res = state.pine.lastResult;
     const matchBars =
@@ -2845,6 +2865,60 @@ export function TerminalTab({
                             : pineRecovery.tier === "prolonged"
                               ? t("term.recov.prolonged")
                               : t("term.recov.moderate")}
+                    </span>
+                  </div>
+                )}
+                {pineClustering.tier !== "no_data" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-1 text-[9.5px] tabular-nums">
+                    <span className="flex flex-wrap items-center gap-x-2 text-slate-400">
+                      <span>{t("term.clust.title")}</span>
+                      <span>
+                        {t("term.clust.gap")}{" "}
+                        <strong className="text-slate-200">
+                          {pineClustering.avgGapBars.toFixed(1)}b
+                        </strong>
+                      </span>
+                      <span>
+                        {t("term.clust.burst")}{" "}
+                        <strong
+                          className={
+                            pineClustering.tier === "overtrading"
+                              ? "text-rose-300"
+                              : pineClustering.tier === "clustered"
+                                ? "text-amber-300"
+                                : "text-emerald-300"
+                          }
+                        >
+                          {pineClustering.burstTrades}/{pineClustering.totalTrades} (
+                          {pineClustering.burstSharePct.toFixed(0)}%)
+                        </strong>
+                      </span>
+                      {pineClustering.maxBurstRun >= 2 && (
+                        <span>
+                          {t("term.clust.maxRun")}{" "}
+                          <strong className="text-slate-200">{pineClustering.maxBurstRun}x</strong>
+                        </span>
+                      )}
+                      {pineClustering.burstWinRatePct !== null && (
+                        <span className="text-slate-500">
+                          WR {pineClustering.burstWinRatePct.toFixed(0)}%
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        pineClustering.tier === "overtrading"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : pineClustering.tier === "clustered"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {pineClustering.tier === "overtrading"
+                        ? t("term.clust.overtrading")
+                        : pineClustering.tier === "clustered"
+                          ? t("term.clust.clustered")
+                          : t("term.clust.steady")}
                     </span>
                   </div>
                 )}

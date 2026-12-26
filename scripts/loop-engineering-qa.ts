@@ -205,6 +205,7 @@ import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journal
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFocus.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
+import { computePineTradeClustering } from "../apps/terminal/web/src/pineTradeClustering.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
 import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
@@ -6262,6 +6263,46 @@ async function main() {
       );
     }
     return `ep=2 max=2t avg=1.5t uw=60% recov=ok atHigh=ok empty=ok`;
+  });
+
+  await check("PineClusterUX", "Terminal PineTS Trade-Entry Clustering & Overtrading Audit Strip", async () => {
+    const base = 1_700_000_000;
+    const tf = 900; // 15m in seconds
+    const over = computePineTradeClustering({
+      timeframe: "15m",
+      trades: [
+        { entryTime: base + 0 * tf, status: "closed", profit: -10 },
+        { entryTime: base + 2 * tf, status: "closed", profit: -5 }, // gap 2
+        { entryTime: base + 3 * tf, status: "closed", profit: 20 }, // gap 1
+        { entryTime: base + 5 * tf, status: "closed", profit: -12 }, // gap 2 => run=4
+        { entryTime: base + 25 * tf, status: "closed", profit: 40 }, // steady
+      ],
+    });
+    const steady = computePineTradeClustering({
+      timeframe: "15m",
+      trades: [
+        { entryTime: base + 0 * tf, status: "closed", profit: 15 },
+        { entryTime: base + 12 * tf, status: "closed", profit: 10 },
+        { entryTime: base + 24 * tf, status: "closed", profit: -5 },
+      ],
+    });
+    const empty = computePineTradeClustering({ timeframe: "15m", trades: [{ entryTime: base }] });
+    if (
+      over.tier !== "overtrading" ||
+      over.burstTrades !== 4 ||
+      over.maxBurstRun !== 4 ||
+      Math.abs(over.burstSharePct - 80) > 1e-6 ||
+      over.burstWinRatePct !== 25 ||
+      over.steadyWinRatePct !== 100 ||
+      steady.tier !== "steady" ||
+      steady.burstTrades !== 0 ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(
+        `Unexpected PineClusterUX: over=${JSON.stringify(over)} steady=${JSON.stringify(steady)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `over=4/5(run=4,WR=25%/100%) steady=ok empty=ok`;
   });
 
   await check("SideFillUX", "Execution Order-Side Imbalance & Fill-Ratio Audit Strip", async () => {
