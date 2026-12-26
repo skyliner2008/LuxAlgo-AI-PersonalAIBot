@@ -627,7 +627,10 @@ fun ChartScreen(
         val squeezeEval = remember(state.bars) {
             ChartSqueezeHelper.evaluate(state.bars)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null) {
+        val breakoutProx = remember(state.bars, state.activePrice) {
+            ChartBreakoutProxHelper.evaluate(state.bars, state.activePrice)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -805,6 +808,29 @@ fun ChartScreen(
                             fontWeight = if (squeezeEval.state == ChartSqueezeState.NORMAL) FontWeight.Medium else FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = sqzColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (breakoutProx != null) {
+                    val brkColor = when (breakoutProx.zone) {
+                        ChartBreakoutZone.AT_HIGH -> VelaColors.BullBright
+                        ChartBreakoutZone.AT_LOW -> VelaColors.BearBright
+                        ChartBreakoutZone.MID_RANGE -> VelaColors.TextSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(brkColor.copy(alpha = if (breakoutProx.zone == ChartBreakoutZone.MID_RANGE) 0.08f else 0.16f))
+                            .border(0.6.dp, brkColor.copy(alpha = if (breakoutProx.zone == ChartBreakoutZone.MID_RANGE) 0.3f else 0.55f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartBreakoutProxHelper.pillText(breakoutProx, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (breakoutProx.zone == ChartBreakoutZone.MID_RANGE) FontWeight.Medium else FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = brkColor,
                             maxLines = 1,
                         )
                     }
