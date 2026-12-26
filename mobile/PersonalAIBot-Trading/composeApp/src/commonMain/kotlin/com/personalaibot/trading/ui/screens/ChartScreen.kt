@@ -630,7 +630,10 @@ fun ChartScreen(
         val breakoutProx = remember(state.bars, state.activePrice) {
             ChartBreakoutProxHelper.evaluate(state.bars, state.activePrice)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null) {
+        val volumeSpike = remember(state.bars) {
+            ChartVolumeSpikeHelper.evaluate(state.bars)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -831,6 +834,30 @@ fun ChartScreen(
                             fontWeight = if (breakoutProx.zone == ChartBreakoutZone.MID_RANGE) FontWeight.Medium else FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = brkColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (volumeSpike != null) {
+                    val volColor = when (volumeSpike.state) {
+                        ChartVolumeSpikeState.CLIMAX -> VelaColors.WarnAmber
+                        ChartVolumeSpikeState.ELEVATED -> VelaColors.BullBright
+                        ChartVolumeSpikeState.NORMAL, ChartVolumeSpikeState.DRY -> VelaColors.TextSecondary
+                    }
+                    val volEmphasized = volumeSpike.state == ChartVolumeSpikeState.CLIMAX || volumeSpike.state == ChartVolumeSpikeState.ELEVATED
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(volColor.copy(alpha = if (volEmphasized) 0.16f else 0.08f))
+                            .border(0.6.dp, volColor.copy(alpha = if (volEmphasized) 0.55f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartVolumeSpikeHelper.pillText(volumeSpike, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (volEmphasized) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = volColor,
                             maxLines = 1,
                         )
                     }
