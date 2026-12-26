@@ -786,6 +786,25 @@ fun AlertsScreen(
                         }
                         val auditColor = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearBright else VelaColors.WarnAmber
                         val auditBg = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearPillBg else Color(0x28F59E0B)
+                        val proximity = AlertProximityHelper.evaluate(
+                            alert = alert,
+                            livePrice = AlertAuditHelper.resolveMatchedPrice(alert.symbol, state),
+                        )
+                        val proxBadge = if (proximity != null && proximity.tier != AlertProximityTier.CROSSED) {
+                            AlertProximityHelper.badgeLabel(proximity, state.lang)
+                        } else {
+                            null
+                        }
+                        val proxColor = when (proximity?.tier) {
+                            AlertProximityTier.NEAR -> VelaColors.AccentCyan
+                            AlertProximityTier.NORMAL -> VelaColors.TextSecondary
+                            else -> VelaColors.TextMuted
+                        }
+                        val proxBg = if (proximity?.tier == AlertProximityTier.NEAR) {
+                            Color(0x2222D3EE)
+                        } else {
+                            VelaColors.SurfaceElevated
+                        }
                         AlertRowCard(
                             symbol = alert.symbol,
                             badge = statusBadge,
@@ -793,9 +812,13 @@ fun AlertsScreen(
                             badgeBg = badgeBg,
                             subtitle = alert.note,
                             isTriggered = alert.triggered,
+                            isNear = proximity?.isNear == true,
                             auditBadge = auditBadge,
                             auditBadgeColor = auditColor,
                             auditBadgeBg = auditBg,
+                            proximityBadge = proxBadge,
+                            proximityBadgeColor = proxColor,
+                            proximityBadgeBg = proxBg,
                             rearmLabel = strings.alertsRearmBtn,
                             editCd = strings.alertsEditTitle,
                             onToggle = { onToggleAlert(alert.id) },
@@ -990,9 +1013,13 @@ private fun AlertRowCard(
     badgeBg: Color,
     subtitle: String,
     isTriggered: Boolean,
+    isNear: Boolean = false,
     auditBadge: String? = null,
     auditBadgeColor: Color = VelaColors.WarnAmber,
     auditBadgeBg: Color = Color(0x28F59E0B),
+    proximityBadge: String? = null,
+    proximityBadgeColor: Color = VelaColors.TextSecondary,
+    proximityBadgeBg: Color = VelaColors.SurfaceElevated,
     rearmLabel: String,
     editCd: String,
     onToggle: () -> Unit,
@@ -1005,7 +1032,15 @@ private fun AlertRowCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(VelaColors.SurfaceCard)
-            .border(1.dp, if (isTriggered) VelaColors.WarnAmber.copy(alpha = 0.4f) else VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .border(
+                1.dp,
+                when {
+                    isTriggered -> VelaColors.WarnAmber.copy(alpha = 0.4f)
+                    isNear -> VelaColors.AccentCyan.copy(alpha = 0.55f)
+                    else -> VelaColors.BorderSubtle
+                },
+                RoundedCornerShape(16.dp),
+            )
             .clickable(onClick = onToggle)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1030,23 +1065,48 @@ private fun AlertRowCard(
                         Text(badge, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = badgeColor)
                     }
                 }
-                if (auditBadge != null) {
+                if (auditBadge != null || proximityBadge != null) {
                     Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(auditBadgeBg)
-                            .border(0.6.dp, auditBadgeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = auditBadge,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = auditBadgeColor,
-                            maxLines = 1,
-                        )
+                        if (auditBadge != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(auditBadgeBg)
+                                    .border(0.6.dp, auditBadgeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = auditBadge,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = auditBadgeColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (proximityBadge != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(proximityBadgeBg)
+                                    .border(0.6.dp, proximityBadgeColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = proximityBadge,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (isNear) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = proximityBadgeColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
                 if (subtitle.isNotBlank()) {
