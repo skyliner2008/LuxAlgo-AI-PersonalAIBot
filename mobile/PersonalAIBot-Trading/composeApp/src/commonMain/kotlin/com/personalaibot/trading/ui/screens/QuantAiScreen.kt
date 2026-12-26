@@ -1537,6 +1537,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-consistency-gate") {
+            AutoBotConsistencyCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -3892,6 +3899,88 @@ private fun AutoBotCooldownBanner(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun AutoBotConsistencyCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val gate = remember(trades) { AutoBotConsistencyHelper.evaluate(trades) }
+    val statusColor = when (gate.status) {
+        ConsistencyGateStatus.PASS -> VelaColors.BullBright
+        ConsistencyGateStatus.WARN -> VelaColors.WarnAmber
+        ConsistencyGateStatus.BREACH -> VelaColors.BearBright
+        ConsistencyGateStatus.NO_PROFIT -> VelaColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(
+                width = if (gate.status == ConsistencyGateStatus.BREACH) 1.dp else 0.8.dp,
+                color = if (gate.status == ConsistencyGateStatus.BREACH) VelaColors.BearBright.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+            ) {
+                Text(
+                    text = AutoBotConsistencyHelper.titleLabel(lang),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VelaColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(statusColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = AutoBotConsistencyHelper.statusLabel(gate.status, lang),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = statusColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = "${AutoBotConsistencyHelper.formatSharePct(gate.bestDaySharePct)} / ${gate.targetSharePct.toInt()}%",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = statusColor,
+                maxLines = 1,
+            )
+        }
+        val peakInfo = gate.bestDayKey?.let { key ->
+            "${key.takeLast(5)} (${AutoBotSessionHelper.formatSignedUsd(gate.bestDayPnlUsd)}) · "
+        } ?: ""
+        Text(
+            text = "$peakInfo${AutoBotConsistencyHelper.footerHint(gate, lang)}",
+            fontSize = 10.sp,
+            color = VelaColors.TextSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
