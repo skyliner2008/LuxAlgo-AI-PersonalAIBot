@@ -50,6 +50,7 @@ import {
   computeAgentTokenEfficiency,
   formatTokensCompact,
 } from "../agentTokenEfficiency";
+import { computePulseCalibration } from "../agentPulseCalibration";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -345,6 +346,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const tokenEff = useMemo(
     () => computeAgentTokenEfficiency(studio?.runs ?? [], liveInsights, tpm),
     [studio?.runs, liveInsights, tpm],
+  );
+  const pulseCal = useMemo(
+    () => computePulseCalibration(liveInsights, studio?.runs ?? []),
+    [liveInsights, studio?.runs],
   );
   const toolAudit = useMemo(
     () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
@@ -1433,6 +1438,50 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   </div>
                 </div>
               </div>
+
+              {pulseCal.pairedCount > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.pcal.title")} ({pulseCal.pairedCount})
+                    </span>
+                    <span className="text-slate-400">
+                      {t("ag.pcal.match")}:{" "}
+                      <strong className={pulseCal.tier === "aligned" ? "text-emerald-300" : pulseCal.tier === "divergent" ? "text-rose-300" : "text-amber-200"}>
+                        {pulseCal.alignmentPct?.toFixed(0) ?? 0}% ({pulseCal.alignedCount}/{pulseCal.pairedCount})
+                      </strong>
+                    </span>
+                    {pulseCal.hardFlipCount > 0 && (
+                      <span className="font-bold text-rose-300">
+                        {t("ag.pcal.flips")}: {pulseCal.hardFlipCount}
+                      </span>
+                    )}
+                    {pulseCal.highConvCount > 0 && (
+                      <span className="text-slate-400">
+                        {t("ag.pcal.hiConv")}:{" "}
+                        <strong className="text-cyan-300">
+                          {pulseCal.highConvAlignedPct?.toFixed(0) ?? 0}% ({pulseCal.highConvAlignedCount}/{pulseCal.highConvCount})
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      pulseCal.tier === "aligned"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : pulseCal.tier === "divergent"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : "bg-amber-500/15 text-amber-200"
+                    }`}
+                  >
+                    {pulseCal.tier === "aligned"
+                      ? t("ag.pcal.aligned")
+                      : pulseCal.tier === "divergent"
+                        ? t("ag.pcal.divergent")
+                        : t("ag.pcal.mixed")}
+                  </span>
+                </div>
+              )}
 
               {guardrailTrend.totalRuns > 0 && (
                 <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">

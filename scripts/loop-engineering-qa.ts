@@ -149,6 +149,7 @@ import {
 import { auditContractAwards } from "../apps/terminal/web/src/contractAwardAudit.js";
 import { computeEndpointAudit } from "../apps/terminal/web/src/execEndpointAudit.js";
 import { rankSymbolsByExpectancy } from "../apps/terminal/web/src/journalSymbolRank.js";
+import { computePulseCalibration } from "../apps/terminal/web/src/agentPulseCalibration.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4627,6 +4628,50 @@ async function main() {
       throw new Error(`Unexpected JrnSymRankUX: ranked=${JSON.stringify(ranked)} low=${JSON.stringify(lowSample)}`);
     }
     return `focus=BTCUSDT(+$100/t) avoid=SOLUSDT(-$50/t) singleGated=NVDA`;
+  });
+
+  await check("PulseCalUX", "Live-Pulse Bias Conviction Calibration Audit", async () => {
+    const mkRun = (id: string, symbol: string, startedAt: string, bias: string) => ({
+      id,
+      symbol,
+      startedAt,
+      trigger: "auto",
+      providerUsed: "gemini-live",
+      modelUsed: "gemini-live-1",
+      finalAction: "hold",
+      stages: [{ role: "analyst", title: "Analyst", status: "ok", summary: "", thoughts: [], toolCalls: [], data: { bias } }],
+    });
+    const aligned = computePulseCalibration(
+      [
+        { symbol: "BINANCE:BTCUSDT", bias: "long", confidence: 80 },
+        { symbol: "EURUSD", bias: "neutral", confidence: 55 },
+      ],
+      [
+        mkRun("r1", "BTCUSDT", "2026-12-26T10:00:00.000Z", "short"), // older run -> superseded
+        mkRun("r2", "BTCUSDT", "2026-12-26T12:00:00.000Z", "long"), // latest -> matches!
+        mkRun("r3", "FX:EURUSD", "2026-12-26T11:00:00.000Z", "neutral"),
+      ],
+    );
+    const flipped = computePulseCalibration(
+      [{ symbol: "BTCUSDT", bias: "long", confidence: 85 }],
+      [mkRun("r4", "BTCUSDT", "2026-12-26T12:00:00.000Z", "short")],
+    );
+    const empty = computePulseCalibration([], []);
+    if (
+      aligned.pairedCount !== 2 ||
+      aligned.alignedCount !== 2 ||
+      aligned.hardFlipCount !== 0 ||
+      aligned.alignmentPct !== 100 ||
+      aligned.highConvAlignedPct !== 100 ||
+      aligned.tier !== "aligned" ||
+      flipped.hardFlipCount !== 1 ||
+      flipped.disagreedCount !== 1 ||
+      flipped.tier !== "divergent" ||
+      empty.tier !== "insufficient"
+    ) {
+      throw new Error(`Unexpected PulseCalUX: aligned=${JSON.stringify(aligned)} flipped=${JSON.stringify(flipped)} empty=${JSON.stringify(empty)}`);
+    }
+    return `aligned=100%(2/2,hiConv=100%) flip=1(divergent) empty=insufficient`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
