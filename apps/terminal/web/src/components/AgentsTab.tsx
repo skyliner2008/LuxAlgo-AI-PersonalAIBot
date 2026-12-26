@@ -46,6 +46,10 @@ import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
 import { computeAgentStageLatency } from "../agentStageLatency";
+import {
+  computeAgentTokenEfficiency,
+  formatTokensCompact,
+} from "../agentTokenEfficiency";
 import { buildAgentRunsExportFilename, formatAgentRunsCsv } from "../agentRunsExport";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -336,6 +340,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const stageLatency = useMemo(
     () => computeAgentStageLatency(studio?.runs ?? []),
     [studio?.runs],
+  );
+  const tokenEff = useMemo(
+    () => computeAgentTokenEfficiency(studio?.runs ?? [], liveInsights, tpm),
+    [studio?.runs, liveInsights, tpm],
   );
   const toolAudit = useMemo(
     () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
@@ -1331,6 +1339,99 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                   </div>
                 </div>
               )}
+
+              <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10px] tabular-nums">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.teff.title")}
+                    </span>
+                    {tokenEff.tokenSource !== "none" && (
+                      <span className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[8.5px] text-slate-400">
+                        {tokenEff.tokenSource === "runs"
+                          ? t("ag.teff.srcRuns")
+                          : tokenEff.tokenSource === "pulse"
+                            ? t("ag.teff.srcPulse")
+                            : t("ag.teff.srcLife")}
+                      </span>
+                    )}
+                    {tokenEff.localZeroTokenRuns > 0 && (
+                      <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-[8.5px] text-cyan-300">
+                        {t("ag.teff.zeroTok")}: {tokenEff.localZeroTokenPct.toFixed(0)}% ({tokenEff.localZeroTokenRuns})
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      tokenEff.tier === "throttled"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : tokenEff.tier === "compact"
+                          ? "bg-amber-500/20 text-amber-200"
+                          : tokenEff.tier === "watch"
+                            ? "bg-cyan-500/15 text-cyan-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    {tokenEff.tier === "throttled"
+                      ? t("ag.teff.tierThrottled")
+                      : tokenEff.tier === "compact"
+                        ? t("ag.teff.tierCompact")
+                        : tokenEff.tier === "watch"
+                          ? t("ag.teff.tierWatch")
+                          : t("ag.teff.tierHealthy")}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  <div className="rounded border border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
+                    <div className="text-[9px] text-slate-400">{t("ag.teff.avgTurn")}</div>
+                    <div className="mt-0.5 text-[11px] font-bold text-slate-100">
+                      {formatTokensCompact(tokenEff.avgTokensPerRun)}
+                    </div>
+                    <div className="mt-0.5 text-[8.5px] text-slate-500">
+                      Σ {formatTokensCompact(tokenEff.totalTrackedTokens)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
+                    <div className="text-[9px] text-slate-400">{t("ag.teff.perExec")}</div>
+                    <div className="mt-0.5 text-[11px] font-bold text-cyan-300">
+                      {formatTokensCompact(tokenEff.tokensPerExecutedSignal)}
+                    </div>
+                    <div className="mt-0.5 text-[8.5px] text-slate-500">
+                      exec: {tokenEff.tokenSource === "pulse" ? tokenEff.pulseExecutedCount : tokenEff.executedCount}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
+                    <div className="text-[9px] text-slate-400">{t("ag.teff.headroom")}</div>
+                    <div
+                      className={`mt-0.5 text-[11px] font-bold ${
+                        tokenEff.tier === "throttled"
+                          ? "text-rose-300"
+                          : tokenEff.tier === "compact"
+                            ? "text-amber-300"
+                            : "text-emerald-300"
+                      }`}
+                    >
+                      {formatTokensCompact(tokenEff.remainingTpm)} ({tokenEff.headroomPct.toFixed(0)}%)
+                    </div>
+                    <div className="mt-0.5 text-[8.5px] text-slate-500">
+                      / {formatTokensCompact(tokenEff.limitTpm)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800/80 bg-slate-950/60 px-2 py-1.5">
+                    <div className="text-[9px] text-slate-400">{t("ag.teff.capMin")}</div>
+                    <div className="mt-0.5 text-[11px] font-bold text-slate-100">
+                      {tokenEff.estCapacityPerMin !== null
+                        ? `${tokenEff.estCapacityPerMin} ${t("ag.teff.turns")}`
+                        : "—"}
+                    </div>
+                    <div className="mt-0.5 text-[8.5px] text-slate-500">
+                      {tokenEff.estTurnsBeforeCompact !== null
+                        ? `${tokenEff.estTurnsBeforeCompact} ${t("ag.teff.beforeCompact")}`
+                        : `soft ${formatTokensCompact(tokenEff.softHeadroomTokens)}`}
+                    </div>
+                  </div>
+                </div>
+              </div>
 
               {guardrailTrend.totalRuns > 0 && (
                 <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">

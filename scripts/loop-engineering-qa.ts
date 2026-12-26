@@ -135,6 +135,10 @@ import { computeJournalHoldBuckets } from "../apps/terminal/web/src/journalHoldB
 import { computeRiskBurnRate } from "../apps/terminal/web/src/riskBurnRate.js";
 import { computeAgentStageLatency } from "../apps/terminal/web/src/agentStageLatency.js";
 import {
+  computeAgentTokenEfficiency,
+  formatTokensCompact,
+} from "../apps/terminal/web/src/agentTokenEfficiency.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4269,6 +4273,72 @@ async function main() {
       throw new Error(`Unexpected StageLatUX: ${JSON.stringify(res)}`);
     }
     return `bottleneck=analyst(avg=800ms,p95=1000ms,${res.bottleneckSharePct.toFixed(0)}%) fail=exec(1)`;
+  });
+
+  await check("TokenEffUX", "4-Agent Token Efficiency & 65K TPM Headroom Audit", async () => {
+    const mkRun = (id: string, finalAction: string, providerUsed: string, tokensUsed?: number) => ({
+      id,
+      startedAt: "2026-12-26T10:00:00.000Z",
+      symbol: "BTCUSDT",
+      trigger: "auto",
+      providerUsed,
+      modelUsed: providerUsed === "local-quant" ? "quant-v1" : "gemini-live-1",
+      finalAction,
+      stages: [],
+      ...(tokensUsed !== undefined ? { tokensUsed } : {}),
+    });
+    // 1. Run-level measured tokens + local 0-tok fallback
+    const runEff = computeAgentTokenEfficiency(
+      [
+        mkRun("r1", "executed", "gemini-live", 3000),
+        mkRun("r2", "hold", "gemini-live", 1000),
+        mkRun("r3", "blocked", "local-quant"),
+      ],
+      [],
+      { limitTpm: 65000, usedTpm: 39000 },
+    );
+    // 2. Pulse fallback + compact tier (75%+)
+    const pulseEff = computeAgentTokenEfficiency(
+      [mkRun("p1", "executed", "gemini-live")],
+      [
+        { tokensUsed: 2500, bias: "long", triggeredAgentAction: "executed" },
+        { tokensUsed: 1500, bias: "neutral" },
+      ],
+      { limitTpm: 65000, usedTpm: 50000 },
+    );
+    // 3. Lifetime fallback + throttled tier (90%+) + zero/NaN guards
+    const lifeEff = computeAgentTokenEfficiency(
+      [],
+      [],
+      { limitTpm: 65000, usedTpm: 60000, totalTokensLifetime: 12000, totalTurnsLifetime: 4 },
+    );
+    const emptyEff = computeAgentTokenEfficiency([], [], { limitTpm: Number.NaN, usedTpm: -5 });
+    if (
+      runEff.tokenSource !== "runs" ||
+      runEff.avgTokensPerRun !== 2000 ||
+      runEff.tokensPerExecutedSignal !== 4000 ||
+      runEff.localZeroTokenRuns !== 1 ||
+      runEff.tier !== "watch" ||
+      runEff.estTurnsBeforeCompact !== 4 ||
+      runEff.estCapacityPerMin !== 29 ||
+      pulseEff.tokenSource !== "pulse" ||
+      pulseEff.avgTokensPerRun !== 2000 ||
+      pulseEff.tokensPerExecutedSignal !== 4000 ||
+      pulseEff.actionablePulsePct !== 50 ||
+      pulseEff.tier !== "compact" ||
+      lifeEff.tokenSource !== "lifetime" ||
+      lifeEff.avgTokensPerRun !== 3000 ||
+      lifeEff.tokensPerExecutedSignal !== null ||
+      lifeEff.tier !== "throttled" ||
+      emptyEff.limitTpm !== 65000 ||
+      emptyEff.usedTpm !== 0 ||
+      emptyEff.tier !== "healthy" ||
+      formatTokensCompact(4000) !== "4.0K" ||
+      formatTokensCompact(null) !== "—"
+    ) {
+      throw new Error(`Unexpected TokenEffUX: run=${JSON.stringify(runEff)} pulse=${JSON.stringify(pulseEff)} life=${JSON.stringify(lifeEff)} empty=${JSON.stringify(emptyEff)}`);
+    }
+    return `run=2.0K/turn(4.0K/exec,cap=29/m,watch) pulse=compact life=throttled local=1`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
