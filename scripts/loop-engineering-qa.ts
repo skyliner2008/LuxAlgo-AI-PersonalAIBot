@@ -197,6 +197,7 @@ import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfSt
 import { auditAgentConsensus } from "../apps/terminal/web/src/agentConsensusAudit.js";
 import { auditExecVenueCosts } from "../apps/terminal/web/src/execVenueCostAudit.js";
 import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
+import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -5962,6 +5963,40 @@ async function main() {
       throw new Error(`Unexpected PosAgeUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `aged=70%carry oldest=BTCUSDT(5.0d) buckets=1i/1o/1m/1u empty=ok`;
+  });
+
+  await check("RatingBreadthUX", "Intelligence Screener Sector/Exchange & Rating Concentration Strip", async () => {
+    const conc = computeRatingBreadth([
+      { symbol: "AAPL", exchange: "NASDAQ", rating: "STRONG_BUY", changePct: 4.5 },
+      { symbol: "MSFT", exchange: "NASDAQ", rating: "BUY", changePct: 1.2 },
+      { symbol: "NVDA", exchange: "nasdaq", rating: "STRONG_BUY", changePct: -0.5 },
+      { symbol: "JPM", exchange: "NYSE", rating: "NEUTRAL", changePct: -2.0 },
+    ]);
+    const div = computeRatingBreadth([
+      { symbol: "A", sector: "Tech", rating: "BUY", changePct: 2 },
+      { symbol: "B", sector: "Energy", rating: "SELL", changePct: -1 },
+      { symbol: "C", sector: "Health", rating: "NEUTRAL", changePct: 0 },
+    ]);
+    const empty = computeRatingBreadth([]);
+    if (
+      conc.groupDimension !== "exchange" ||
+      conc.topGroupLabel !== "NASDAQ" ||
+      Math.abs(conc.topGroupSharePct - 75) > 1e-6 ||
+      conc.concentrationTier !== "concentrated" ||
+      conc.strongConvictionCount !== 2 ||
+      Math.abs(conc.strongConvictionPct - 50) > 1e-6 ||
+      conc.advancers !== 2 ||
+      conc.decliners !== 2 ||
+      conc.topGainer?.symbol !== "AAPL" ||
+      conc.topLoser?.symbol !== "JPM" ||
+      Math.abs((conc.moverSpreadPct ?? 0) - 6.5) > 1e-6 ||
+      div.groupDimension !== "sector" ||
+      div.concentrationTier !== "diversified" ||
+      empty.concentrationTier !== "empty"
+    ) {
+      throw new Error(`Unexpected RatingBreadthUX: conc=${JSON.stringify(conc)} div=${JSON.stringify(div)} empty=${JSON.stringify(empty)}`);
+    }
+    return `conc=NASDAQ(75%,2/2AD,strong=50%,spr=6.5%) sectorDiv=ok empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

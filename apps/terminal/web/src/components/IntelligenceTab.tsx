@@ -66,6 +66,7 @@ import { evaluateInstConviction } from "../intelInstConviction";
 import { gradeEdgeSampleQuality } from "../edgeSampleQuality";
 import { summarizeCongressSkew } from "../congressSkew";
 import { summarizeMarketPulse } from "../intelMarketPulse";
+import { computeRatingBreadth } from "../intelRatingBreadth";
 import { auditContractAwards } from "../contractAwardAudit";
 import { auditFedCadence } from "../fedCadenceAudit";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
@@ -325,6 +326,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   );
   const marketPulse = useMemo(
     () => summarizeMarketPulse(tvRows),
+    [tvRows],
+  );
+  const ratingBreadth = useMemo(
+    () => computeRatingBreadth(tvRows),
     [tvRows],
   );
   const contractAudit = useMemo(
@@ -1687,6 +1692,57 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                       <div className="h-full bg-rose-400" style={{ width: `${marketPulse.bearPct.toFixed(1)}%` }} />
                     )}
                   </div>
+                  {(ratingBreadth.topGroupLabel || ratingBreadth.advancers + ratingBreadth.decliners > 0) && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1 text-[9.5px] text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                        {ratingBreadth.topGroupLabel && (
+                          <span>
+                            {ratingBreadth.groupDimension === "sector"
+                              ? t("intel.rb.sector")
+                              : t("intel.rb.topEx")}{" "}
+                            <strong className="text-slate-200">
+                              {ratingBreadth.topGroupLabel} {ratingBreadth.topGroupSharePct.toFixed(0)}%
+                            </strong>
+                            {ratingBreadth.distinctGroups > 1 && (
+                              <span className="ml-1 text-slate-500">({ratingBreadth.distinctGroups})</span>
+                            )}
+                          </span>
+                        )}
+                        <span>
+                          {t("intel.rb.strong")}{" "}
+                          <strong className="text-cyan-300">
+                            {ratingBreadth.strongConvictionPct.toFixed(0)}%
+                          </strong>
+                        </span>
+                        {ratingBreadth.advancers + ratingBreadth.decliners + ratingBreadth.unchanged > 0 && (
+                          <span>
+                            {t("intel.rb.movers")}{" "}
+                            <strong className="text-emerald-300">{ratingBreadth.advancers}</strong>
+                            <span className="text-slate-600">/</span>
+                            <strong className="text-rose-300">{ratingBreadth.decliners}</strong>
+                          </span>
+                        )}
+                        {ratingBreadth.moverSpreadPct !== null && (
+                          <span className="text-slate-500">
+                            {t("intel.rb.spread")} {ratingBreadth.moverSpreadPct.toFixed(1)}%
+                          </span>
+                        )}
+                      </div>
+                      {ratingBreadth.concentrationTier !== "empty" && (
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                            ratingBreadth.concentrationTier === "concentrated"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          {ratingBreadth.concentrationTier === "concentrated"
+                            ? t("intel.rb.concentrated")
+                            : t("intel.rb.diversified")}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
