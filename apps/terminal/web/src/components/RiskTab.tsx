@@ -17,6 +17,7 @@ import { evaluateChallengeTradingDays } from "../riskChallengeTimer";
 import { buildRiskPayoutChecklist } from "../riskPayoutChecklist";
 import { evaluateRiskBreachGauge } from "../riskBreachGauge";
 import { computeRiskBurnRate } from "../riskBurnRate";
+import { computeRiskAsymmetryRatio, formatAsymmetryRatio } from "../riskAsymmetryRatio";
 import {
   computeRiskOfRuin,
   evaluateDrawdownAlerts,
@@ -108,6 +109,16 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         maxHeadroomUsd: hud.maxHeadroom,
       }),
     [state.execution.startingEquity, state.execution.equity.equity, cfg.profitTargetPct, hud.maxHeadroom],
+  );
+  const asymmetryRatio = useMemo(
+    () =>
+      computeRiskAsymmetryRatio({
+        remainingTargetUsd: payoutTrack.remainingToTargetUsd,
+        dailyHeadroomUsd: hud.dailyHeadroom,
+        maxHeadroomUsd: hud.maxHeadroom,
+        breached: hud.breached,
+      }),
+    [payoutTrack.remainingToTargetUsd, hud.dailyHeadroom, hud.maxHeadroom, hud.breached],
   );
   const resetBudget = useMemo(
     () =>
@@ -418,6 +429,53 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   {burnRate.lossesLeftWorst !== null && burnRate.lossesLeftWorst !== burnRate.lossesLeftAvg
                     ? ` · ${t("risk.burn.worst")} ${burnRate.lossesLeftWorst}`
                     : ""}
+                </span>
+              </div>
+
+              {/* Target-vs-Headroom Asymmetry Ratio Pill */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] ${
+                  asymmetryRatio.tier === "breached" || asymmetryRatio.tier === "tight"
+                    ? "border-rose-500/40 bg-rose-950/25 text-rose-200"
+                    : asymmetryRatio.tier === "balanced"
+                      ? "border-amber-500/35 bg-amber-950/20 text-amber-200"
+                      : "border-emerald-500/25 bg-[#090c13] text-slate-300"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                      asymmetryRatio.tier === "breached" || asymmetryRatio.tier === "tight"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : asymmetryRatio.tier === "balanced"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/20 text-emerald-300"
+                    }`}
+                  >
+                    {asymmetryRatio.tier === "passed"
+                      ? t("risk.asym.passed")
+                      : asymmetryRatio.tier === "breached"
+                        ? t("risk.asym.breached")
+                        : asymmetryRatio.tier === "tight"
+                          ? t("risk.asym.tight")
+                          : asymmetryRatio.tier === "balanced"
+                            ? t("risk.asym.balanced")
+                            : t("risk.asym.favorable")}
+                  </span>
+                  <span className="text-slate-400">
+                    {t("risk.asym.title")}:{" "}
+                    <strong className="text-slate-100">{formatAsymmetryRatio(asymmetryRatio.requiredRR)}</strong>
+                    {" · "}
+                    {asymmetryRatio.bindingBasis === "daily"
+                      ? t("risk.asym.daily")
+                      : asymmetryRatio.bindingBasis === "max"
+                        ? t("risk.asym.max")
+                        : t("risk.asym.tie")}
+                  </span>
+                </div>
+                <span className="whitespace-nowrap font-semibold">
+                  {t("risk.asym.daily")} {formatAsymmetryRatio(asymmetryRatio.dailyRequiredRR)} · {t("risk.asym.max")}{" "}
+                  {formatAsymmetryRatio(asymmetryRatio.maxRequiredRR)}
                 </span>
               </div>
 

@@ -152,6 +152,10 @@ import { rankSymbolsByExpectancy } from "../apps/terminal/web/src/journalSymbolR
 import { computePulseCalibration } from "../apps/terminal/web/src/agentPulseCalibration.js";
 import { auditFedCadence } from "../apps/terminal/web/src/fedCadenceAudit.js";
 import {
+  computeRiskAsymmetryRatio,
+  formatAsymmetryRatio,
+} from "../apps/terminal/web/src/riskAsymmetryRatio.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -4701,6 +4705,51 @@ async function main() {
       throw new Error(`Unexpected FedCadenceUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
     }
     return `total=3(S1/M1/St1) top=Powell cadence=4.0d active7d=2`;
+  });
+
+  await check("RiskAsymUX", "Daily Target-vs-Loss Asymmetry Ratio Pill", async () => {
+    const fav = computeRiskAsymmetryRatio({
+      remainingTargetUsd: 2000,
+      dailyHeadroomUsd: 2500,
+      maxHeadroomUsd: 8000,
+    });
+    const bal = computeRiskAsymmetryRatio({
+      remainingTargetUsd: 5000,
+      dailyHeadroomUsd: 3000,
+      maxHeadroomUsd: 8000,
+    });
+    const tight = computeRiskAsymmetryRatio({
+      remainingTargetUsd: 8000,
+      dailyHeadroomUsd: 2500,
+      maxHeadroomUsd: 10000,
+    });
+    const met = computeRiskAsymmetryRatio({
+      remainingTargetUsd: 0,
+      dailyHeadroomUsd: 2500,
+      maxHeadroomUsd: 8000,
+    });
+    const locked = computeRiskAsymmetryRatio({
+      remainingTargetUsd: 4000,
+      dailyHeadroomUsd: 0,
+      maxHeadroomUsd: 5000,
+      breached: "daily-loss",
+    });
+    if (
+      fav.tier !== "favorable" ||
+      fav.bindingBasis !== "daily" ||
+      formatAsymmetryRatio(fav.requiredRR) !== "0.80:1" ||
+      bal.tier !== "balanced" ||
+      tight.tier !== "tight" ||
+      formatAsymmetryRatio(tight.requiredRR) !== "3.20:1" ||
+      met.tier !== "passed" ||
+      locked.tier !== "breached" ||
+      formatAsymmetryRatio(locked.dailyRequiredRR) !== "—"
+    ) {
+      throw new Error(
+        `Unexpected RiskAsymUX: fav=${JSON.stringify(fav)} bal=${JSON.stringify(bal)} tight=${JSON.stringify(tight)} met=${JSON.stringify(met)} locked=${JSON.stringify(locked)}`,
+      );
+    }
+    return `fav=0.80:1 bal=1.67:1 tight=3.20:1 met=passed locked=breached`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
