@@ -6,6 +6,7 @@ import com.personalaibot.trading.memory.ArchivalFactRow
 import com.personalaibot.trading.memory.GraphEdgeRecord
 import com.personalaibot.trading.memory.MemorySearchHit
 import com.personalaibot.trading.memory.MemoryStatsSnapshot
+import com.personalaibot.trading.update.AppUpdateState
 import com.personalaibot.trading.voice.VoiceLiveState
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -466,6 +467,7 @@ data class TradingUiState(
     val speakingMessageId: String? = null,
     val speakingMessageLoading: Boolean = false,
     val autoReadReplies: Boolean = false,
+    val appUpdate: AppUpdateState = AppUpdateState(),
     val toastMessage: String? = null,
 )
 

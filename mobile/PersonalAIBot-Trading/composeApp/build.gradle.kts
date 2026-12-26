@@ -73,8 +73,8 @@ android {
         applicationId = "com.personalaibot.trading"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 2
+        versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.1.0"
     }
 
     packaging {
@@ -94,9 +94,26 @@ android {
         }
     }
 
+    signingConfigs {
+        create("releaseAuto") {
+            val envPath = System.getenv("RELEASE_KEYSTORE_PATH")
+            if (!envPath.isNullOrBlank() && file(envPath).exists()) {
+                storeFile = file(envPath)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+            } else {
+                // Use local debug keystore by default so GitHub Release APKs upgrade seamlessly
+                // over existing ADB-installed PersonalAIBot-Trading without uninstall/data loss!
+                initWith(getByName("debug"))
+            }
+        }
+    }
+
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("releaseAuto")
         }
     }
 

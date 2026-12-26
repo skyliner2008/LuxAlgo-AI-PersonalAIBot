@@ -7,6 +7,8 @@ import com.personalaibot.trading.model.IntelSummarySnapshot
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.TpmGovernorSnapshot
 import com.personalaibot.trading.model.TradingViewSearchResult
+import com.personalaibot.trading.update.AppReleaseInfo
+import com.personalaibot.trading.update.AppUpdateHelper
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.get
@@ -1436,5 +1438,29 @@ class StandaloneMarketClient {
             ?: (usage?.get("totalTokens") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
             ?: estTokens
         return text to tot
+    }
+
+    /**
+     * Fetches the latest published GitHub Release metadata (including APK asset download URL)
+     * from `https://api.github.com/repos/skyliner2008/LuxAlgo-AI-PersonalAIBot/releases/latest`.
+     */
+    suspend fun fetchLatestGitHubRelease(): Result<AppReleaseInfo> = runCatching {
+        val t0 = currentTimeMillis()
+        val resp = withTimeout(12_000L) {
+            client.get(AppUpdateHelper.LATEST_RELEASE_API) {
+                header("Accept", "application/vnd.github+json")
+                header("User-Agent", "PersonalAIBot-Trading")
+            }
+        }
+        val raw = resp.bodyAsText()
+        AppLog.i(LogTags.APP, "GitHub Releases check HTTP ${resp.status.value} (${currentTimeMillis() - t0}ms)")
+        if (resp.status.value == 404) {
+            error("No published GitHub Release found yet")
+        }
+        if (resp.status.value !in 200..299) {
+            error("GitHub API HTTP ${resp.status.value}")
+        }
+        AppUpdateHelper.parseGitHubReleaseJson(raw, json)
+            ?: error("Could not parse GitHub Release payload")
     }
 }

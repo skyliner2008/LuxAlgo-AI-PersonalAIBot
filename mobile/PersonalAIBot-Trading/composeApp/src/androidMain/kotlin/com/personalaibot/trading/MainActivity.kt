@@ -16,6 +16,7 @@ import com.personalaibot.trading.memory.PlatformOnnxRuntime
 import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.storage.PlatformFilePicker
 import com.personalaibot.trading.storage.PlatformShare
+import com.personalaibot.trading.update.PlatformAppUpdater
 import com.personalaibot.trading.voice.PlatformVoiceAudio
 
 class MainActivity : ComponentActivity() {
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
         PlatformMemoryDb.init(this)
         PlatformOnnxRuntime.initContext(this)
         PlatformShare.init(this)
+        PlatformAppUpdater.init(this)
         PlatformFilePicker.init(this) { callback ->
             pendingPineFileCallback = callback
             openPineFileLauncher.launch(arrayOf("*/*"))

@@ -178,6 +178,10 @@ fun PersonalAIBotApp(store: TradingStore = remember { TradingStore() }) {
                             onPickPineFile = { store.importPineFromDeviceFile() },
                             onImportPineText = { name, src -> store.importPineSource(name, src) },
                             onDeleteCustomPine = store::deleteCustomPineScript,
+                            onCheckAppUpdate = { store.checkForAppUpdate(silent = false) },
+                            onDownloadInstallUpdate = store::downloadAndInstallAppUpdate,
+                            onInstallDownloadedApk = store::installDownloadedApk,
+                            onOpenReleasesPage = store::openGitHubReleasesPage,
                             onOpenChart = { store.selectTab(BottomTab.CHART) },
                             onOpenAlerts = { store.selectTab(BottomTab.ALERTS) },
                         )

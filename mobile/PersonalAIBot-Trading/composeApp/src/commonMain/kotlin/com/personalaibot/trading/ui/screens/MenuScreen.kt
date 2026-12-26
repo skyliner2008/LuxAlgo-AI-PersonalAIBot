@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoStories
@@ -40,9 +41,12 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -87,6 +91,8 @@ import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.PlatformShare
+import com.personalaibot.trading.update.AppUpdateHelper
+import com.personalaibot.trading.update.AppUpdateStatus
 import com.personalaibot.trading.theme.VelaColors
 import kotlinx.coroutines.delay
 import com.personalaibot.trading.theme.formatPrice
@@ -132,6 +138,10 @@ fun MenuScreen(
     onPickPineFile: () -> Unit = {},
     onImportPineText: (fileName: String, source: String) -> Unit = { _, _ -> },
     onDeleteCustomPine: (String) -> Unit = {},
+    onCheckAppUpdate: () -> Unit = {},
+    onDownloadInstallUpdate: () -> Unit = {},
+    onInstallDownloadedApk: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {},
     onOpenChart: () -> Unit = {},
     onOpenAlerts: () -> Unit,
 ) {
@@ -147,6 +157,7 @@ fun MenuScreen(
     var showPortfolioDialog by remember { mutableStateOf(false) }
     var showJournalDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     var showLibraryDialog by remember { mutableStateOf(false) }
     var libraryInitialCategory by remember { mutableStateOf<IndicatorCategory?>(null) }
     val journalStatus = remember(state.journal) { MenuJournalSummaryHelper.summarize(state.journal) }
@@ -530,6 +541,66 @@ fun MenuScreen(
                             subtitle = "${diagPreview.okChecks}/${diagPreview.totalChecks} OK · ${diagPreview.onnxLabel} · ${diagPreview.apiKeyMasked}",
                             onClick = { showDiagnosticsDialog = true },
                         )
+                        HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        val upd = state.appUpdate
+                        val updBadge = AppUpdateHelper.badgeLabel(upd, state.lang)
+                        val updBadgeColor = when (upd.status) {
+                            AppUpdateStatus.UPDATE_AVAILABLE, AppUpdateStatus.READY_TO_INSTALL -> VelaColors.AccentCyan
+                            AppUpdateStatus.UP_TO_DATE -> VelaColors.BullBright
+                            else -> VelaColors.TextSecondary
+                        }
+                        MenuNavRow(
+                            icon = Icons.Rounded.SystemUpdate,
+                            title = AppUpdateHelper.rowTitle(state.lang),
+                            subtitle = AppUpdateHelper.statusSubtitle(upd, state.lang),
+                            onClick = {
+                                showUpdateDialog = true
+                                if (upd.status == AppUpdateStatus.IDLE || upd.status == AppUpdateStatus.ERROR) {
+                                    onCheckAppUpdate()
+                                }
+                            },
+                        )
+                        if (updBadge != null || upd.status == AppUpdateStatus.DOWNLOADING) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showUpdateDialog = true }
+                                    .padding(start = 52.dp, end = 16.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (updBadge != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(updBadgeColor.copy(alpha = 0.16f))
+                                            .border(0.7.dp, updBadgeColor.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = updBadge,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = updBadgeColor,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (upd.status == AppUpdateStatus.DOWNLOADING) {
+                                        "${AppUpdateHelper.formatBytes(upd.downloadedBytes)} / ${AppUpdateHelper.formatBytes(upd.totalBytes)}"
+                                    } else {
+                                        "GitHub: ${AppUpdateHelper.GITHUB_OWNER}/${AppUpdateHelper.GITHUB_REPO}"
+                                    },
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = VelaColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -635,6 +706,17 @@ fun MenuScreen(
         LocalDiagnosticsDialog(
             state = state,
             onDismiss = { showDiagnosticsDialog = false },
+        )
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            state = state,
+            onCheckNow = onCheckAppUpdate,
+            onDownloadInstall = onDownloadInstallUpdate,
+            onInstallAgain = onInstallDownloadedApk,
+            onOpenReleasesPage = onOpenReleasesPage,
+            onDismiss = { showUpdateDialog = false },
         )
     }
 }
@@ -3330,6 +3412,311 @@ private fun MiniEquityCurveCard(
                 fontFamily = FontFamily.Monospace,
                 color = lineColor,
             )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    state: TradingUiState,
+    onCheckNow: () -> Unit,
+    onDownloadInstall: () -> Unit,
+    onInstallAgain: () -> Unit,
+    onOpenReleasesPage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (state.lang) {
+        AppLang.TH -> th
+        AppLang.EN -> en
+        AppLang.ZH -> zh
+        AppLang.VI -> vi
+        AppLang.ID -> id
+    }
+
+    val upd = state.appUpdate
+    val rel = upd.latestRelease
+    val statusColor = when (upd.status) {
+        AppUpdateStatus.UPDATE_AVAILABLE, AppUpdateStatus.READY_TO_INSTALL -> VelaColors.AccentCyan
+        AppUpdateStatus.UP_TO_DATE -> VelaColors.BullBright
+        AppUpdateStatus.ERROR -> VelaColors.BearBright
+        else -> VelaColors.TextSecondary
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF131720))
+                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(22.dp))
+                .padding(18.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = VelaColors.AccentCyan,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = AppUpdateHelper.rowTitle(state.lang),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.TextPrimary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E2530))
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            // Current vs Latest version summary box
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0E1219))
+                    .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = t5("เวอร์ชันที่ติดตั้งอยู่", "Installed Version", "当前版本", "Phiên bản hiện tại", "Versi Terpasang"),
+                        fontSize = 11.5.sp,
+                        color = VelaColors.TextSecondary,
+                    )
+                    Text(
+                        text = "v${AppUpdateHelper.normalizeVersion(upd.currentVersion)} (Build ${upd.currentVersionCode})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextPrimary,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = t5("เวอร์ชันล่าสุดบน GitHub", "Latest GitHub Release", "GitHub 最新版本", "Bản mới nhất trên GitHub", "Rilis GitHub Terbaru"),
+                        fontSize = 11.5.sp,
+                        color = VelaColors.TextSecondary,
+                    )
+                    Text(
+                        text = rel?.tagName ?: "—",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = statusColor,
+                    )
+                }
+                if (rel?.apkName != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "APK",
+                            fontSize = 11.sp,
+                            color = VelaColors.TextSecondary,
+                        )
+                        Text(
+                            text = "${rel.apkName} (${AppUpdateHelper.formatBytes(rel.apkSizeBytes)})",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = AppUpdateHelper.statusSubtitle(upd, state.lang),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusColor,
+                )
+            }
+
+            if (upd.status == AppUpdateStatus.CHECKING) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                    color = VelaColors.AccentCyan,
+                    trackColor = Color(0xFF1F2733),
+                )
+            }
+
+            if (upd.status == AppUpdateStatus.DOWNLOADING) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LinearProgressIndicator(
+                        progress = { upd.downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        color = VelaColors.AccentCyan,
+                        trackColor = Color(0xFF1F2733),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${AppUpdateHelper.formatBytes(upd.downloadedBytes)} / ${AppUpdateHelper.formatBytes(upd.totalBytes)}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.TextSecondary,
+                        )
+                        Text(
+                            text = "${(upd.downloadProgress.coerceIn(0f, 1f) * 100f).toInt()}%",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.AccentCyan,
+                        )
+                    }
+                }
+            }
+
+            if (!upd.errorMessage.isNullOrBlank() && upd.status == AppUpdateStatus.ERROR) {
+                Text(
+                    text = upd.errorMessage,
+                    fontSize = 11.sp,
+                    color = VelaColors.BearBright,
+                )
+            }
+
+            if (rel != null && rel.releaseNotes.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0C1016))
+                        .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = t5("รายละเอียดเวอร์ชันนี้", "Release Notes", "更新日志", "Ghi chú phát hành", "Catatan Rilis"),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VelaColors.AccentCyan,
+                    )
+                    Text(
+                        text = rel.releaseNotes,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = VelaColors.TextPrimary,
+                    )
+                }
+            }
+
+            // Primary action: Download & Install APK or Install Again
+            if (upd.status == AppUpdateStatus.READY_TO_INSTALL && !upd.downloadedFilePath.isNullOrBlank()) {
+                Button(
+                    onClick = onInstallAgain,
+                    colors = ButtonDefaults.buttonColors(containerColor = VelaColors.AccentCyan),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = Color(0xFF041317), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = t5("ติดตั้ง APK ที่ดาวน์โหลดแล้ว", "Install Downloaded APK", "安装已下载的 APK", "Cài đặt APK đã tải", "Pasang APK Terunduh"),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF041317),
+                    )
+                }
+            } else if (rel?.apkDownloadUrl != null && upd.status != AppUpdateStatus.DOWNLOADING) {
+                val isNew = upd.status == AppUpdateStatus.UPDATE_AVAILABLE
+                Button(
+                    onClick = onDownloadInstall,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isNew) VelaColors.AccentCyan else Color(0xFF1F2B38),
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = if (isNew) Color(0xFF041317) else VelaColors.TextPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isNew) {
+                            t5("ดาวน์โหลดและติดตั้ง ${rel.tagName}", "Download & Install ${rel.tagName}", "下载并安装 ${rel.tagName}", "Tải & Cài đặt ${rel.tagName}", "Unduh & Pasang ${rel.tagName}")
+                        } else {
+                            t5("ดาวน์โหลดติดตั้งซ้ำ (${rel.tagName})", "Re-download APK (${rel.tagName})", "重新下载 APK (${rel.tagName})", "Tải lại APK (${rel.tagName})", "Unduh Ulang APK (${rel.tagName})")
+                        },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isNew) Color(0xFF041317) else VelaColors.TextPrimary,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onCheckNow,
+                    enabled = upd.status != AppUpdateStatus.CHECKING && upd.status != AppUpdateStatus.DOWNLOADING,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A222D)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = t5("ตรวจอัปเดต", "Check Now", "检查更新", "Kiểm tra", "Periksa"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.TextPrimary,
+                    )
+                }
+                Button(
+                    onClick = onOpenReleasesPage,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A222D)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = VelaColors.TextSecondary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "GitHub",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VelaColors.TextPrimary,
+                    )
+                }
+            }
         }
     }
 }
