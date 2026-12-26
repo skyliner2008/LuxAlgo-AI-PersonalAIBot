@@ -378,19 +378,19 @@ fun ChartScreen(
                 }
             }
 
-            // Compact Prev/Next Watchlist symbol stepper + Candle Type chip + optional live position P&L badge
+            // Compact grouped Prev/Next Watchlist symbol stepper (< 1/9 >) + volatility & optional live P&L badges
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (canStepSymbols) {
+                if (canStepSymbols) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceCard)
+                            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp)),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(VelaColors.SurfaceCard)
-                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
                                 .clickable {
                                     ChartSymbolStepperHelper.stepSymbol(state.watchlist, state.activeSymbol, -1)
                                         ?.let(onSelectSymbol)
@@ -404,29 +404,22 @@ fun ChartScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(VelaColors.SurfaceCard)
-                            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
-                            .clickable { showStyleDialog = true }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = shortStyleLabel(state.chartStyle),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = VelaColors.AccentCyan,
-                        )
-                    }
-                    if (canStepSymbols) {
+                        if (symbolPositionLabel != null) {
+                            Text(
+                                text = symbolPositionLabel,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VelaColors.TextPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clickable { onOpenWatchlist() }
+                                    .padding(horizontal = 3.dp, vertical = 4.dp),
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(VelaColors.SurfaceCard)
-                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(7.dp))
                                 .clickable {
                                     ChartSymbolStepperHelper.stepSymbol(state.watchlist, state.activeSymbol, +1)
                                         ?.let(onSelectSymbol)
@@ -445,7 +438,7 @@ fun ChartScreen(
                 val volSummary = remember(state.bars, state.activePrice) {
                     ChartVolatilityHelper.classify(state.bars, state.activePrice)
                 }
-                if (activeSymbolPositions.isNotEmpty() || symbolPositionLabel != null || volSummary.valid) {
+                if (activeSymbolPositions.isNotEmpty() || volSummary.valid) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -473,15 +466,6 @@ fun ChartScreen(
                                     maxLines = 1,
                                 )
                             }
-                        }
-                        if (symbolPositionLabel != null) {
-                            Text(
-                                text = symbolPositionLabel,
-                                fontSize = 9.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = VelaColors.TextMuted,
-                                maxLines = 1,
-                            )
                         }
                         activeSymbolPositions.firstOrNull()?.let { pos ->
                             val pnlColor = if (pos.unrealizedPnl >= 0.0) VelaColors.BullBright else VelaColors.BearBright
@@ -1687,15 +1671,6 @@ private fun QuickAlertFromChartDialog(
             }
         }
     }
-}
-
-private fun shortStyleLabel(style: ChartStyle): String = when (style) {
-    ChartStyle.CANDLES -> "Candles"
-    ChartStyle.HOLLOW_CANDLES -> "Hollow"
-    ChartStyle.HEIKIN_ASHI -> "Heikin Ashi"
-    ChartStyle.BARS -> "OHLC"
-    ChartStyle.LINE -> "Line"
-    ChartStyle.AREA -> "Area"
 }
 
 private fun styleIcon(style: ChartStyle) = when (style) {
