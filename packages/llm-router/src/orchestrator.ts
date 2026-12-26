@@ -630,6 +630,7 @@ export class MultiAgentOrchestrator {
 
     let providerUsed = "local-quant";
     let modelUsed = "deterministic-quant-v1";
+    let tokensUsed = 0;
     let analystSummary =
       `Bias: ${bias.toUpperCase()} (${confidence}% confidence) on ${symbol} @ $${currentPrice.toFixed(2)}. ` +
       `PineTS (${pine?.strategyId ?? "default"}): ${pine?.latestSignal?.message ?? "no active signal"}. ` +
@@ -673,6 +674,9 @@ export class MultiAgentOrchestrator {
       });
       providerUsed = turn.providerUsed;
       modelUsed = turn.modelUsed;
+      if (typeof turn.tokensUsed === "number" && Number.isFinite(turn.tokensUsed) && turn.tokensUsed > 0) {
+        tokensUsed = Math.round(turn.tokensUsed);
+      }
       if (turn.toolCalls.length > 0) analystTools.push(...turn.toolCalls);
       if (turn.thoughts.length > 0) analystThoughts = [...analystThoughts, ...turn.thoughts];
       if (turn.text) {
@@ -923,6 +927,7 @@ export class MultiAgentOrchestrator {
       stages,
       finalAction,
       ...(orderSummary ? { orderSummary } : {}),
+      ...(tokensUsed > 0 ? { tokensUsed } : {}),
     };
     this.saveRun(record);
     return record;

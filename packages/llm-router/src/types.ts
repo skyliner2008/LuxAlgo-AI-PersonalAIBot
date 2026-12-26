@@ -215,6 +215,7 @@ export interface AgentRunRecord {
   stages: AgentStageTrace[];
   finalAction: "executed" | "proposed" | "blocked" | "hold" | "reflected";
   orderSummary?: string;
+  tokensUsed?: number;
 }
 
 export interface AgentMemoryNote {

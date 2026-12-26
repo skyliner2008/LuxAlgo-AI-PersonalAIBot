@@ -108,6 +108,7 @@ interface AgentStudioData {
     modelUsed: string;
     finalAction: string;
     orderSummary?: string;
+    tokensUsed?: number;
     stages: Array<{
       role: string;
       title: string;
