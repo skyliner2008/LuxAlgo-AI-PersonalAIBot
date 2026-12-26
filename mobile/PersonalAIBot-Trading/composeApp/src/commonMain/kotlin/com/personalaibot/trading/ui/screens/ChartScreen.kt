@@ -634,7 +634,10 @@ fun ChartScreen(
         val volumeSpike = remember(state.bars) {
             ChartVolumeSpikeHelper.evaluate(state.bars)
         }
-        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null) {
+        val mtfDiv = remember(state.bars, mtfStates) {
+            ChartMtfDivergenceHelper.evaluate(state.bars, mtfStates)
+        }
+        if (bucketConfluence != null || rangePosition != null || alertCluster.hasClusters || psychLevel != null || candlePattern != null || squeezeEval != null || breakoutProx != null || volumeSpike != null || mtfDiv != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -859,6 +862,31 @@ fun ChartScreen(
                             fontWeight = if (volEmphasized) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             color = volColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (mtfDiv != null) {
+                    val mtfDivColor = when (mtfDiv.state) {
+                        MtfDivergenceState.ALIGNED_BULL -> VelaColors.BullBright
+                        MtfDivergenceState.ALIGNED_BEAR -> VelaColors.BearBright
+                        MtfDivergenceState.DIVERGENT -> VelaColors.WarnAmber
+                        MtfDivergenceState.NEUTRAL -> VelaColors.TextSecondary
+                    }
+                    val mtfEmphasized = mtfDiv.state != MtfDivergenceState.NEUTRAL
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(mtfDivColor.copy(alpha = if (mtfEmphasized) 0.16f else 0.08f))
+                            .border(0.6.dp, mtfDivColor.copy(alpha = if (mtfEmphasized) 0.55f else 0.3f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = ChartMtfDivergenceHelper.pillText(mtfDiv, state.lang),
+                            fontSize = 9.sp,
+                            fontWeight = if (mtfEmphasized) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = mtfDivColor,
                             maxLines = 1,
                         )
                     }
