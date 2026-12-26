@@ -18,6 +18,7 @@ import {
   formatSignedUsdCompact,
 } from "../journalRolling";
 import { computeJournalHourBlocks } from "../journalHours";
+import { computeJournalHoldBuckets } from "../journalHoldBuckets";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -121,6 +122,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const monthlyStats = useMemo(() => computeJournalMonthly(j.trades, 6), [j.trades]);
   const rollingEdge = useMemo(() => computeJournalRollingEdge(j.trades, 10), [j.trades]);
   const hourBlocks = useMemo(() => computeJournalHourBlocks(j.trades), [j.trades]);
+  const holdBuckets = useMemo(() => computeJournalHoldBuckets(j.trades), [j.trades]);
   const streaks = useMemo(
     () => computeJournalStreaks(j.trades, { overrideMaxDrawdown: m.maxDrawdown }),
     [j.trades, m.maxDrawdown],
@@ -952,6 +954,66 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                     </div>
                     <div className="mt-1 text-[10px] text-slate-500">
                       {block.trades}t · {block.winRatePct !== null ? `${block.winRatePct.toFixed(0)}% WR` : "—"}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Hold-Duration Bucket Performance Strip */}
+        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-slate-100">{t("jrn.hold.title")}</span>
+              <span className="font-mono text-[10px] text-slate-500">{t("jrn.hold.hint")}</span>
+            </div>
+          </div>
+          {holdBuckets.totalClosed === 0 ? (
+            <div className="text-xs text-slate-500">{t("jrn.hold.empty")}</div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 font-mono text-[11px] tabular-nums">
+              {holdBuckets.buckets.map((bucket) => {
+                const isBest = holdBuckets.bestBucket === bucket.id;
+                const isWorst = holdBuckets.worstBucket === bucket.id;
+                const tone =
+                  bucket.trades === 0
+                    ? "text-slate-500"
+                    : bucket.netPnlUsd > 1e-9
+                      ? "text-emerald-300"
+                      : bucket.netPnlUsd < -1e-9
+                        ? "text-rose-300"
+                        : "text-slate-300";
+                return (
+                  <div
+                    key={bucket.id}
+                    className={`rounded border p-2.5 ${
+                      isBest
+                        ? "border-emerald-500/40 bg-emerald-500/5"
+                        : isWorst
+                          ? "border-rose-500/40 bg-rose-500/5"
+                          : "border-slate-800/80 bg-slate-950/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="font-semibold text-slate-300">{bucket.label}</span>
+                      {isBest ? (
+                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[8.5px] font-bold text-emerald-300">
+                          {t("jrn.hr.best")}
+                        </span>
+                      ) : isWorst ? (
+                        <span className="rounded bg-rose-500/20 px-1 py-0.5 text-[8.5px] font-bold text-rose-300">
+                          {t("jrn.hr.worst")}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className={`mt-1 text-sm font-bold ${tone}`}>
+                      {bucket.trades > 0 ? formatSignedUsdCompact(bucket.netPnlUsd) : "—"}
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-500">
+                      {bucket.trades}t · {bucket.winRatePct !== null ? `${bucket.winRatePct.toFixed(0)}% WR` : "—"}
+                      {bucket.avgPnlUsd !== null ? ` · ${t("jrn.hold.avg")} ${formatSignedUsdCompact(bucket.avgPnlUsd)}` : ""}
                     </div>
                   </div>
                 );

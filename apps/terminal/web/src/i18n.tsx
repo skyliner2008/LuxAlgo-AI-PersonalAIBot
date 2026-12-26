@@ -835,6 +835,10 @@ export const TRANSLATIONS = {
     "jrn.hr.best": "BEST",
     "jrn.hr.worst": "WEAK",
     "jrn.hr.empty": "Close trades with valid timestamps to view UTC hour-block P&L.",
+    "jrn.hold.title": "Hold-Duration Breakdown",
+    "jrn.hold.hint": "closedAt − openedAt",
+    "jrn.hold.avg": "avg",
+    "jrn.hold.empty": "Close trades with valid open/close timestamps to view hold-duration buckets.",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -1992,6 +1996,10 @@ export const TRANSLATIONS = {
     "jrn.hr.best": "เด่นสุด",
     "jrn.hr.worst": "อ่อนสุด",
     "jrn.hr.empty": "ปิดไม้ที่มีเวลาบันทึกเพื่อดู P&L ตามช่วงชั่วโมง UTC",
+    "jrn.hold.title": "ผลการเทรดตามระยะถือไม้",
+    "jrn.hold.hint": "เวลาปิด − เวลาเปิด",
+    "jrn.hold.avg": "เฉลี่ย",
+    "jrn.hold.empty": "ปิดไม้ที่มีเวลาเปิด/ปิดครบถ้วนเพื่อดูสถิติตามระยะถือ",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

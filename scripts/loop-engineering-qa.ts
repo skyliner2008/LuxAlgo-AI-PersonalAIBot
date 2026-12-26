@@ -131,6 +131,7 @@ import { formatClusterUsdCompact, summarizeInsiderClusters } from "../apps/termi
 import { evaluateRiskBreachGauge } from "../apps/terminal/web/src/riskBreachGauge.js";
 import { computeChartExposureBanner } from "../apps/terminal/web/src/chartExposureBanner.js";
 import { auditExecutionBrackets } from "../apps/terminal/web/src/execBracketAudit.js";
+import { computeJournalHoldBuckets } from "../apps/terminal/web/src/journalHoldBuckets.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4135,6 +4136,42 @@ async function main() {
       throw new Error(`Unexpected BracketAuditUX: ${JSON.stringify(res)}`);
     }
     return `orphans=1(SOLUSDT) complete=1 tpOnly=1 unbracketed=1 standaloneExcluded=ok`;
+  });
+
+  await check("JournalHoldUX", "Hold-Duration Bucket Performance Strip & Guards", async () => {
+    const base = Date.parse("2026-12-26T10:00:00.000Z");
+    const mk = (minHold: number, netPnl: number, status = "closed") => ({
+      status,
+      openedAt: new Date(base).toISOString(),
+      closedAt: new Date(base + minHold * 60_000).toISOString(),
+      netPnl,
+    });
+    const res = computeJournalHoldBuckets([
+      mk(10, 100), // lt15m win
+      mk(12, -50), // lt15m loss
+      mk(30, 300), // 15m-1h win (best)
+      mk(120, -150), // 1h-4h loss (worst)
+      mk(300, 0), // gt4h breakeven
+      mk(10, 999, "open"), // ignored
+      mk(-5, 50), // invalid negative hold -> skipped
+      { status: "closed", openedAt: "", closedAt: "", netPnl: 10 }, // skipped
+    ]);
+    const lt15 = res.buckets.find((b) => b.id === "lt15m");
+    const gt4 = res.buckets.find((b) => b.id === "gt4h");
+    if (
+      res.totalClosed !== 5 ||
+      res.skippedCount !== 2 ||
+      res.bestBucket !== "15m-1h" ||
+      res.worstBucket !== "1h-4h" ||
+      lt15?.trades !== 2 ||
+      lt15.winRatePct !== 50 ||
+      lt15.netPnlUsd !== 50 ||
+      gt4?.breakevens !== 1 ||
+      gt4.winRatePct !== 0
+    ) {
+      throw new Error(`Unexpected JournalHoldUX: ${JSON.stringify(res)}`);
+    }
+    return `total=5 best=15m-1h(+$300) worst=1h-4h(-$150) lt15m=50%WR skipped=2`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
