@@ -42,6 +42,7 @@ import {
 import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
+import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -310,6 +311,16 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
     2,
   );
 
+  const tpm = liveStatus?.tpm;
+  const tpmPct = tpm?.utilizationPct ?? 0;
+  const agentMetrics = useMemo(
+    () => summarizeAgentMetrics(studio?.runs ?? [], liveInsights, tpmPct, 12),
+    [studio?.runs, liveInsights, tpmPct],
+  );
+  const symbolHealth = useMemo(
+    () => buildAgentHealthMatrix(studio?.runs ?? [], 8),
+    [studio?.runs],
+  );
   const toolAudit = useMemo(
     () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
     [studio?.runs, liveInsights],
@@ -327,12 +338,6 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
     );
   }
 
-  const tpm = liveStatus?.tpm;
-  const tpmPct = tpm?.utilizationPct ?? 0;
-  const agentMetrics = useMemo(
-    () => summarizeAgentMetrics(studio?.runs ?? [], liveInsights, tpmPct, 12),
-    [studio?.runs, liveInsights, tpmPct],
-  );
   const tpmBarColor = tpm?.throttled
     ? "bg-rose-500"
     : tpm?.compactMode
@@ -1176,6 +1181,74 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {symbolHealth.length > 0 && (
+                <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-300">
+                      {t("ag.matrix.title")} ({symbolHealth.length})
+                    </span>
+                    <div className="flex items-center gap-2 text-[9.5px] text-slate-500">
+                      <span>{t("ag.matrix.filterHint")}</span>
+                      {runSymbolFilter !== "ALL" && (
+                        <button
+                          type="button"
+                          onClick={() => setRunSymbolFilter("ALL")}
+                          className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-cyan-200 hover:bg-cyan-500/25"
+                        >
+                          {t("ag.matrix.clear")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[10px]">
+                      <thead className="border-b border-slate-800 text-[9.5px] uppercase text-slate-500">
+                        <tr>
+                          <th className="py-1 pr-2">{t("ag.matrix.colSym")}</th>
+                          <th className="py-1 pr-2 text-right">{t("ag.matrix.colRuns")}</th>
+                          <th className="py-1 pr-2 text-right">{t("ag.matrix.colMix")}</th>
+                          <th className="py-1 pr-2 text-right">{t("ag.matrix.colConv")}</th>
+                          <th className="py-1 text-right">{t("ag.matrix.colAct")}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/50">
+                        {symbolHealth.map((row) => {
+                          const active = runSymbolFilter === row.symbol;
+                          return (
+                            <tr
+                              key={row.symbol}
+                              onClick={() => setRunSymbolFilter(active ? "ALL" : row.symbol)}
+                              className={`cursor-pointer transition ${
+                                active ? "bg-cyan-950/35 text-cyan-200" : "hover:bg-slate-800/40"
+                              }`}
+                            >
+                              <td className="py-1 pr-2 font-semibold text-slate-100">{row.symbol}</td>
+                              <td className="py-1 pr-2 text-right text-slate-300">{row.total}</td>
+                              <td className="py-1 pr-2 text-right">
+                                <span className="text-emerald-400">{row.executed}</span>/
+                                <span className="text-cyan-400">{row.proposed}</span>/
+                                <span className="text-rose-400">{row.blocked}</span>/
+                                <span className="text-amber-300">{row.hold}</span>
+                              </td>
+                              <td className="py-1 pr-2 text-right text-slate-300">
+                                {row.avgConfidencePct !== null ? `${row.avgConfidencePct.toFixed(0)}%` : "—"}
+                              </td>
+                              <td
+                                className={`py-1 text-right font-semibold ${
+                                  row.actionablePct >= 50 ? "text-emerald-400" : "text-slate-400"
+                                }`}
+                              >
+                                {row.actionablePct.toFixed(0)}%
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 

@@ -77,6 +77,7 @@ import {
 import { computeDailyResetBudget } from "../apps/terminal/web/src/riskResetTimer.js";
 import { computeFillLatencyAudit } from "../apps/terminal/web/src/fillLatencyAudit.js";
 import { evaluateEntityDivergence } from "../apps/terminal/web/src/entityDivergence.js";
+import { buildAgentHealthMatrix } from "../apps/terminal/web/src/agentHealthMatrix.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -3214,6 +3215,33 @@ async function main() {
       throw new Error(`Unexpected EntityDivUX result: ${JSON.stringify({ bull, div, mixed, low })}`);
     }
     return `bull=3/3 div=1B/2S mixed=ok low=ok`;
+  });
+
+  await check("AgentMatrixUX", "Per-Symbol 4-Agent Health Matrix & Confidence Normalization", async () => {
+    const runs = [
+      { id: "1", symbol: "btcusdt", finalAction: "executed", startedAt: "2026-12-26T00:00:00Z", stages: [{ role: "analyst", status: "ok", summary: "", data: { confidence: 80 } }] },
+      { id: "2", symbol: "BTCUSDT", finalAction: "blocked", startedAt: "2026-12-26T01:00:00Z", stages: [{ role: "analyst", status: "ok", summary: "", data: { confidence: 0.6 } }] },
+      { id: "3", symbol: "FX:EURUSD", finalAction: "hold", startedAt: "2026-12-26T02:00:00Z", stages: [{ role: "analyst", status: "ok", summary: "", data: { confidence: 50 } }] },
+      { id: "4", symbol: "   ", finalAction: "hold", startedAt: "2026-12-26T03:00:00Z", stages: [] },
+    ];
+    const rows = buildAgentHealthMatrix(runs);
+    const btc = rows[0]!;
+    const eur = rows[1]!;
+    if (
+      rows.length !== 2 ||
+      btc.symbol !== "BTCUSDT" ||
+      btc.total !== 2 ||
+      btc.executed !== 1 ||
+      btc.blocked !== 1 ||
+      btc.actionablePct !== 50 ||
+      btc.avgConfidencePct !== 70 ||
+      eur.symbol !== "FX:EURUSD" ||
+      eur.hold !== 1 ||
+      eur.avgConfidencePct !== 50
+    ) {
+      throw new Error(`Unexpected AgentMatrixUX result: ${JSON.stringify(rows)}`);
+    }
+    return `syms=2 btc=2(1E/1B,70%,50%act) eur=1(1H,50%)`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
