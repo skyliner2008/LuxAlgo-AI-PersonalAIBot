@@ -1670,6 +1670,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-sizing-drift") {
+            AutoBotSizingDriftCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4737,6 +4744,107 @@ private fun AutoBotFeeDragCard(
                     summary.netPnlUsd < -1e-9 -> VelaColors.BearBright
                     else -> VelaColors.TextPrimary
                 },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotSizingDriftCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotSizingDriftHelper.analyze(trades) }
+    val tierColor = when (summary.tier) {
+        SizingDriftTier.CONSISTENT -> VelaColors.BullBright
+        SizingDriftTier.DRIFT -> VelaColors.WarnAmber
+        SizingDriftTier.ERRATIC -> VelaColors.BearBright
+        SizingDriftTier.INSUFFICIENT -> VelaColors.TextMuted
+    }
+    val borderCol = when (summary.tier) {
+        SizingDriftTier.ERRATIC -> VelaColors.BearBright.copy(alpha = 0.55f)
+        SizingDriftTier.DRIFT -> VelaColors.WarnAmber.copy(alpha = 0.45f)
+        else -> VelaColors.BorderSubtle
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotSizingDriftHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tierColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotSizingDriftHelper.tierBadge(summary.tier, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tierColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotSizingDriftHelper.cvLabel(lang),
+                value = if (summary.sampleCount >= AutoBotSizingDriftHelper.MIN_TRADES) {
+                    "${OrderSpreadCostHelper.formatFixed(summary.cvPct, 1)}%"
+                } else {
+                    "—"
+                },
+                sub = "${summary.sampleCount}t",
+                valueColor = tierColor,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotSizingDriftHelper.ratioLabel(lang),
+                value = if (summary.maxMinRatio > 0.0) {
+                    "${OrderSpreadCostHelper.formatFixed(summary.maxMinRatio, 2)}x"
+                } else {
+                    "—"
+                },
+                sub = "${AutoBotSizingDriftHelper.formatCompactUsd(summary.minNotionalUsd)}–${AutoBotSizingDriftHelper.formatCompactUsd(summary.maxNotionalUsd)}",
+                valueColor = VelaColors.AccentCyan,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotSizingDriftHelper.latestLabel(lang),
+                value = if (summary.latestNotionalUsd > 0.0) {
+                    AutoBotSizingDriftHelper.formatCompactUsd(summary.latestNotionalUsd)
+                } else {
+                    "—"
+                },
+                sub = if (summary.avgNotionalUsd > 0.0) {
+                    "avg ${AutoBotSizingDriftHelper.formatCompactUsd(summary.avgNotionalUsd)}"
+                } else {
+                    "—"
+                },
+                valueColor = if (summary.isLatestSpike) VelaColors.WarnAmber else VelaColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
         }
