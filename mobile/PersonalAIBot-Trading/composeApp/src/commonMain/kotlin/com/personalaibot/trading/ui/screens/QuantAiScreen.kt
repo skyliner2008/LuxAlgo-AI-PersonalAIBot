@@ -1687,6 +1687,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-dd-contrib") {
+            AutoBotDrawdownContribCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -5268,6 +5275,145 @@ private fun AutoBotHoldEdgeCard(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBotDrawdownContribCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotDrawdownContribHelper.summarize(trades) }
+    val badgeColor = when (summary.state) {
+        DrawdownContribState.CONCENTRATED -> VelaColors.BearBright
+        DrawdownContribState.SPREAD -> VelaColors.WarnAmber
+        DrawdownContribState.ZERO_LOSS -> VelaColors.BullBright
+        DrawdownContribState.EMPTY -> VelaColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotDrawdownContribHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeColor.copy(alpha = 0.14f))
+                    .border(0.6.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotDrawdownContribHelper.stateBadge(summary.state, lang),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = badgeColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        when (summary.state) {
+            DrawdownContribState.EMPTY -> Text(
+                text = AutoBotDrawdownContribHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+            DrawdownContribState.ZERO_LOSS -> Text(
+                text = AutoBotDrawdownContribHelper.zeroLossHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.BullBright,
+            )
+            else -> Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                summary.topLossSymbol?.let { sym ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${AutoBotDrawdownContribHelper.topSymbolLabel(lang)} · $sym",
+                            fontSize = 10.sp,
+                            color = VelaColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${AutoBotSessionHelper.formatSignedUsd(-summary.topLossSymbolUsd)} (${AutoBotDrawdownContribHelper.formatShare(summary.topLossSymbolSharePct)})",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.BearBright,
+                        )
+                    }
+                }
+                summary.topLossReason?.let { reason ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${AutoBotDrawdownContribHelper.topReasonLabel(lang)} · ${AutoBotReasonStatsHelper.bucketLabel(reason, lang)}",
+                            fontSize = 10.sp,
+                            color = VelaColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${AutoBotSessionHelper.formatSignedUsd(-summary.topLossReasonUsd)} (${AutoBotDrawdownContribHelper.formatShare(summary.topLossReasonSharePct)})",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = VelaColors.WarnAmber,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${summary.lossTrades}/${summary.validTrades}L · ${AutoBotSessionHelper.formatSignedUsd(-summary.grossLossUsd)}",
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = VelaColors.TextMuted,
+                    )
+                    Text(
+                        text = AutoBotDrawdownContribHelper.recoveryText(summary, lang),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (summary.netDeficitUsd <= 1e-9) VelaColors.BullBright else VelaColors.AccentCyan,
+                    )
                 }
             }
         }
