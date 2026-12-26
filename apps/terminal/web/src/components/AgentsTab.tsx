@@ -42,6 +42,7 @@ import {
 import { summarizeAgentConfidence } from "../agentConfidence";
 import { formatLatencyCompact, summarizeAgentMetrics } from "../agentMetrics";
 import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
+import { evaluateToolReliability } from "../agentToolReliability";
 import { buildAgentHealthMatrix } from "../agentHealthMatrix";
 import { computeGuardrailTrend } from "../guardrailTrend";
 import { computeAgentProviderAudit, formatRunLatencyCompact } from "../agentProviderAudit";
@@ -369,6 +370,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   const toolAudit = useMemo(
     () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
     [studio?.runs, liveInsights],
+  );
+  const toolReliability = useMemo(
+    () => evaluateToolReliability(toolAudit, studio?.runs ?? []),
+    [toolAudit, studio?.runs],
   );
   const filteredToolRows = useMemo(
     () => filterToolAuditRows(toolAudit.rows, toolAuditQuery, toolAuditErrorsOnly),
@@ -1196,6 +1201,66 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                         {t("ag.tools.errorsOnly")} ({toolAudit.totalFailures})
                       </button>
                     </div>
+                  </div>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/70 bg-[#0d121c] px-2 py-1 text-[10px]">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                      <span>
+                        {t("ag.trel.okRate")}{" "}
+                        <strong
+                          className={
+                            toolReliability.tier === "critical"
+                              ? "text-rose-300"
+                              : toolReliability.tier === "degraded"
+                                ? "text-amber-300"
+                                : "text-emerald-300"
+                          }
+                        >
+                          {toolReliability.successRatePct.toFixed(1)}%
+                        </strong>{" "}
+                        <span className="text-slate-500">
+                          ({toolReliability.successCalls}/{toolReliability.totalCalls})
+                        </span>
+                      </span>
+                      {toolReliability.worstTool ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolAuditQuery(toolReliability.worstTool!.name);
+                            setToolAuditErrorsOnly(true);
+                          }}
+                          className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[9.5px] text-rose-200 hover:bg-rose-500/20"
+                        >
+                          {t("ag.trel.worst")}: {toolReliability.worstTool.name} (
+                          {toolReliability.worstTool.failures}/{toolReliability.worstTool.calls})
+                        </button>
+                      ) : (
+                        <span className="text-emerald-300/80">{t("ag.trel.clean")}</span>
+                      )}
+                      {toolReliability.retryCount > 0 && (
+                        <span>
+                          {t("ag.trel.retries")}{" "}
+                          <strong className="text-cyan-300">{toolReliability.retryCount}</strong>{" "}
+                          <span className="text-slate-500">
+                            ({toolReliability.recoveredRetries} {t("ag.trel.recovered")})
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        toolReliability.tier === "critical"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : toolReliability.tier === "degraded"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {toolReliability.tier === "critical"
+                        ? t("ag.trel.critical")
+                        : toolReliability.tier === "degraded"
+                          ? t("ag.trel.degraded")
+                          : t("ag.trel.reliable")}
+                    </span>
                   </div>
                   {filteredToolRows.length === 0 ? (
                     <div className="flex items-center justify-center gap-2 rounded border border-dashed border-slate-800 py-3 text-[10px] text-slate-500">

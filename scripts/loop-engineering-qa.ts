@@ -185,6 +185,7 @@ import {
   computeInsiderRoleMix,
 } from "../apps/terminal/web/src/insiderRoleMix.js";
 import { evaluatePineDiagHealth } from "../apps/terminal/web/src/pineDiagHealth.js";
+import { evaluateToolReliability } from "../apps/terminal/web/src/agentToolReliability.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -5278,6 +5279,58 @@ async function main() {
       );
     }
     return `clean=40/300(0w) noisy=12/100b(warn) warn1=warn heavy=310/300 empty=ok`;
+  });
+
+  await check("ToolRelUX", "Agents Studio Tool-Error Rate & Retry Resilience Strip", async () => {
+    const runsDegraded = [
+      {
+        stages: [
+          {
+            toolCalls: [
+              { name: "market_get_bars", ok: false, durationMs: 250 },
+              { name: "market_get_bars", ok: true, durationMs: 120 }, // recovered retry!
+              { name: "whale_summary", ok: true, durationMs: 80 },
+              { name: "edge_query", ok: true, durationMs: 60 },
+              { name: "fed_comms", ok: true, durationMs: 40 },
+              { name: "news_search", ok: true, durationMs: 45 },
+              { name: "tv_scan", ok: true, durationMs: 55 },
+              { name: "risk_check", ok: true, durationMs: 30 },
+              { name: "journal_get", ok: true, durationMs: 25 },
+              { name: "pos_list", ok: true, durationMs: 20 },
+            ],
+          },
+        ],
+      },
+    ]; // 1/10 fail = 10% -> degraded, worst=market_get_bars(1/2), retries=1(rec=1)
+    const rel = evaluateToolReliability(aggregateToolCallAudit(runsDegraded), runsDegraded);
+    const critRuns = [
+      {
+        stages: [
+          {
+            toolCalls: [
+              { name: "broker_fill", ok: false },
+              { name: "broker_fill", ok: false }, // unrecovered retry
+              { name: "quote", ok: true },
+            ],
+          },
+        ],
+      },
+    ]; // 2/3 fail = 66.7% -> critical
+    const crit = evaluateToolReliability(aggregateToolCallAudit(critRuns), critRuns);
+    const empty = evaluateToolReliability(aggregateToolCallAudit([]));
+    if (
+      rel.tier !== "degraded" ||
+      rel.worstTool?.name !== "market_get_bars" ||
+      rel.retryCount !== 1 ||
+      rel.recoveredRetries !== 1 ||
+      crit.tier !== "critical" ||
+      crit.retryCount !== 1 ||
+      crit.recoveredRetries !== 0 ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected ToolRelUX: rel=${JSON.stringify(rel)} crit=${JSON.stringify(crit)} empty=${JSON.stringify(empty)}`);
+    }
+    return `degraded=90%(retry=1/1rec,worst=market_get_bars) critical=33.3%(0rec) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
