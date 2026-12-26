@@ -119,6 +119,12 @@ import {
 } from "../apps/terminal/web/src/whaleExpiryCluster.js";
 import { buildRiskPayoutChecklist } from "../apps/terminal/web/src/riskPayoutChecklist.js";
 import {
+  computePineCompareDelta,
+  formatDeltaPf,
+  formatDeltaPp,
+  formatDeltaUsd,
+} from "../apps/terminal/web/src/pineCompareDelta.js";
+import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
   formatShortUtcDay,
@@ -3815,6 +3821,52 @@ async function main() {
       );
     }
     return `ready=3/3 pending=2/3 breach=blocked kill=blocked`;
+  });
+
+  await check("PineDeltaUX", "PineTS Compare Delta Badges & Improvement Verdict", async () => {
+    const baseSnap = {
+      id: "s1",
+      at: "2026-12-26T10:00:00Z",
+      strategyName: "ema-rsi",
+      symbol: "BTCUSDT",
+      timeframe: "15m",
+      netProfit: 1000,
+      returnPct: 1.0,
+      profitFactor: 1.5,
+      profitFactorInfinite: false,
+      maxDrawdownPct: 4.0,
+      closedTrades: 20,
+      winRatePct: 50,
+    };
+    const betterSnap = {
+      ...baseSnap,
+      id: "s2",
+      netProfit: 1800,
+      returnPct: 1.8,
+      profitFactor: 2.2,
+      maxDrawdownPct: 2.5,
+      winRatePct: 60,
+    };
+    const infSnap = { ...baseSnap, id: "s3", netProfit: 1500, profitFactor: null, profitFactorInfinite: true, maxDrawdownPct: 1.0, winRatePct: 100 };
+    const better = computePineCompareDelta(betterSnap, baseSnap);
+    const worse = computePineCompareDelta(baseSnap, betterSnap);
+    const inf = computePineCompareDelta(infSnap, baseSnap);
+    const even = computePineCompareDelta(baseSnap, baseSnap);
+    if (
+      better.verdict !== "better" ||
+      worse.verdict !== "worse" ||
+      even.verdict !== "even" ||
+      !inf.pfImproved ||
+      formatDeltaPf(inf) !== "→∞" ||
+      formatDeltaUsd(better.netProfitUsd) !== "+$800" ||
+      formatDeltaPp(better.winRatePp) !== "+10.0pp" ||
+      formatDeltaPp(better.maxDrawdownPp) !== "-1.5pp"
+    ) {
+      throw new Error(
+        `Unexpected PineDeltaUX: better=${JSON.stringify(better)} worse=${JSON.stringify(worse)} inf=${JSON.stringify(inf)}`,
+      );
+    }
+    return `better=+$800/+10.0pp/+0.70/-1.5pp worse=ok infPf=ok even=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

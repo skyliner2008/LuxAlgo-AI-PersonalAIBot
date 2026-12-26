@@ -60,6 +60,12 @@ import {
   upsertPineSnapshot,
   type PineRunSnapshot,
 } from "../pineCompare";
+import {
+  computePineCompareDelta,
+  formatDeltaPf,
+  formatDeltaPp,
+  formatDeltaUsd,
+} from "../pineCompareDelta";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import {
@@ -2436,6 +2442,50 @@ export function TerminalTab({
                     {t("term.pineCmp.clear")}
                   </button>
                 </div>
+                {(() => {
+                  const latestSnap = pineSnapshots[0];
+                  const prevSnap = pineSnapshots[1];
+                  if (!latestSnap || !prevSnap) return null;
+                  const d = computePineCompareDelta(latestSnap, prevSnap);
+                  return (
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1 rounded border border-slate-800/80 bg-[#0d121d] px-2 py-1 text-[9px]">
+                      <span className="text-slate-500">{t("term.pineDelta.label")}:</span>
+                      <span
+                        className={`rounded px-1 py-0.5 font-bold uppercase ${
+                          d.verdict === "better"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : d.verdict === "worse"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : d.verdict === "mixed"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {d.verdict === "better"
+                          ? t("term.pineDelta.better")
+                          : d.verdict === "worse"
+                            ? t("term.pineDelta.worse")
+                            : d.verdict === "mixed"
+                              ? t("term.pineDelta.mixed")
+                              : t("term.pineDelta.even")}
+                      </span>
+                      <span className={d.netProfitUsd >= 0 ? "font-semibold text-emerald-300" : "font-semibold text-rose-300"}>
+                        Net {formatDeltaUsd(d.netProfitUsd)}
+                      </span>
+                      {d.winRatePp !== null && (
+                        <span className={d.winRatePp >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          WR {formatDeltaPp(d.winRatePp)}
+                        </span>
+                      )}
+                      <span className={d.pfImproved ? "text-cyan-300" : d.pfRegressed ? "text-rose-300" : "text-slate-400"}>
+                        {t("term.pineDelta.pf")} {formatDeltaPf(d)}
+                      </span>
+                      <span className={d.ddImproved ? "text-emerald-300" : d.maxDrawdownPp > 0.05 ? "text-rose-300" : "text-slate-400"}>
+                        DD {formatDeltaPp(d.maxDrawdownPp)}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <div className="overflow-x-auto">
                   <table className="w-full text-[10px]">
                     <thead>
