@@ -1673,6 +1673,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-symbol-edge") {
+            AutoBotSymbolEdgeCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4971,6 +4978,131 @@ private fun AutoBotExtremeMiniBox(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotSymbolEdgeCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotSymbolEdgeHelper.summarize(trades) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotSymbolEdgeHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (summary.totalSymbols > 0) {
+                Text(
+                    text = "${summary.totalSymbols} SYM · ${summary.validTrades}t",
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextMuted,
+                )
+            }
+        }
+        if (summary.validTrades == 0) {
+            Text(
+                text = AutoBotSymbolEdgeHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (row in summary.rows) {
+                    val isBest = row.symbol == summary.bestSymbol
+                    val isWeak = row.symbol == summary.weakSymbol
+                    val valColor = when {
+                        row.netPnlUsd > 1e-9 -> VelaColors.BullBright
+                        row.netPnlUsd < -1e-9 -> VelaColors.BearBright
+                        else -> VelaColors.TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .border(
+                                0.6.dp,
+                                when {
+                                    isBest -> VelaColors.BullBright.copy(alpha = 0.45f)
+                                    isWeak -> VelaColors.BearBright.copy(alpha = 0.45f)
+                                    else -> VelaColors.BorderSubtle
+                                },
+                                RoundedCornerShape(8.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = row.symbol,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextPrimary,
+                            )
+                            if (isBest || isWeak) {
+                                val badgeCol = if (isBest) VelaColors.BullBright else VelaColors.BearBright
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(badgeCol.copy(alpha = 0.14f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = if (isBest) AutoBotSymbolEdgeHelper.bestTag(lang) else AutoBotSymbolEdgeHelper.weakTag(lang),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = badgeCol,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${row.trades}t · ${row.winRatePct.toInt()}% · PF ${AutoBotSymbolEdgeHelper.formatPf(row)}",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                            )
+                            Text(
+                                text = AutoBotSessionHelper.formatSignedUsd(row.netPnlUsd),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = valColor,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
