@@ -139,6 +139,7 @@ import {
   formatTokensCompact,
 } from "../apps/terminal/web/src/agentTokenEfficiency.js";
 import { computeExecFillQuality, formatSlippageBps } from "../apps/terminal/web/src/execFillQuality.js";
+import { summarizeCongressSkew } from "../apps/terminal/web/src/congressSkew.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4397,6 +4398,40 @@ async function main() {
       throw new Error(`Unexpected FillQualUX: clean=${JSON.stringify(clean)} bad=${JSON.stringify(bad)} empty=${JSON.stringify(empty)}`);
     }
     return `clean=67%fill(avg=0.0bp,worst=+10.0bp) bad=50%rej(degraded) empty=no_data`;
+  });
+
+  await check("CongSkewUX", "Congress Party & Buy/Sell Skew Strip", async () => {
+    const skewed = summarizeCongressSkew([
+      { side: "buy", member: { party: "D" } },
+      { side: "Purchase", member: { party: "Republican" } },
+      { side: "buy", member: { party: "D" } },
+      { side: "sale", member: { party: "I" } },
+      { side: "exchange", member: { party: null } },
+    ]);
+    const balanced = summarizeCongressSkew([
+      { side: "buy", member: { party: "D" } },
+      { side: "sell", member: { party: "R" } },
+    ]);
+    const empty = summarizeCongressSkew([]);
+    const d = skewed.parties.find((p) => p.party === "D");
+    const r = skewed.parties.find((p) => p.party === "R");
+    if (
+      skewed.total !== 5 ||
+      skewed.buyCount !== 3 ||
+      skewed.sellCount !== 1 ||
+      skewed.otherSideCount !== 1 ||
+      skewed.bias !== "buy" ||
+      !skewed.isBipartisanBuy ||
+      d?.count !== 2 ||
+      r?.count !== 1 ||
+      balanced.bias !== "balanced" ||
+      balanced.isBipartisanBuy ||
+      empty.bias !== "none" ||
+      empty.parties.length !== 0
+    ) {
+      throw new Error(`Unexpected CongSkewUX: skewed=${JSON.stringify(skewed)} bal=${JSON.stringify(balanced)} empty=${JSON.stringify(empty)}`);
+    }
+    return `skew=buy(3B/1S,bipartisan=ok,D=2,R=1,I=1,U=1) bal=ok empty=none`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

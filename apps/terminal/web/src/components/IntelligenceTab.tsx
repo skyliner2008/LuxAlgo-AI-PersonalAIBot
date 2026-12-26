@@ -60,6 +60,7 @@ import {
   formatClusterUsdCompact,
   summarizeInsiderClusters,
 } from "../insiderCluster";
+import { summarizeCongressSkew } from "../congressSkew";
 import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
 import { ratingBadgeClass } from "./TradingViewSearchModal";
 
@@ -305,6 +306,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const insiderClusters = useMemo(
     () => summarizeInsiderClusters(filteredTrackers.insiders),
     [filteredTrackers.insiders],
+  );
+  const congressSkew = useMemo(
+    () => summarizeCongressSkew(filteredTrackers.congress),
+    [filteredTrackers.congress],
   );
   const confluence = useMemo(
     () =>
@@ -1678,9 +1683,91 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
               {/* Congressional PTR Disclosures */}
               {(trackerSource === "all" || trackerSource === "congress") && (
               <div className={`rounded-lg border border-slate-800 bg-[#0d121c] p-4 ${trackerSource === "congress" ? "lg:col-span-2" : ""}`}>
-                <h3 className="mb-3 text-sm font-semibold text-slate-100">
-                  {t("intel.congressTitle")} ({filteredTrackers.congress.length})
-                </h3>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t("intel.congressTitle")} ({filteredTrackers.congress.length})
+                  </h3>
+                  {congressSkew.bias !== "none" && (
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] tabular-nums">
+                      {congressSkew.isBipartisanBuy && (
+                        <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-bold text-cyan-300">
+                          {t("intel.cs.bipartisan")}
+                        </span>
+                      )}
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-bold ${
+                          congressSkew.bias === "buy"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : congressSkew.bias === "sell"
+                              ? "bg-rose-500/15 text-rose-300"
+                              : "bg-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {congressSkew.bias === "buy"
+                          ? t("intel.cs.buySkew")
+                          : congressSkew.bias === "sell"
+                            ? t("intel.cs.sellSkew")
+                            : t("intel.cs.balanced")}{" "}
+                        ({congressSkew.buyCount}B/{congressSkew.sellCount}S)
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {congressSkew.total > 0 && (
+                  <div className="mb-2.5 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 font-mono text-[10px] tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {congressSkew.parties.map((p) => (
+                          <span
+                            key={p.party}
+                            className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                              p.party === "D"
+                                ? "bg-sky-500/15 text-sky-300"
+                                : p.party === "R"
+                                  ? "bg-rose-500/15 text-rose-300"
+                                  : p.party === "I"
+                                    ? "bg-violet-500/15 text-violet-300"
+                                    : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {p.party} {p.count} ({p.sharePct.toFixed(0)}%)
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-[9.5px] text-slate-400">
+                        <span className="text-emerald-300">
+                          {t("intel.cs.buy")} {congressSkew.buySharePct.toFixed(0)}%
+                        </span>
+                        {" · "}
+                        <span className="text-rose-300">
+                          {t("intel.cs.sell")} {congressSkew.sellSharePct.toFixed(0)}%
+                        </span>
+                        {congressSkew.otherSideCount > 0 && (
+                          <span className="text-slate-500">
+                            {" · "}
+                            {t("intel.cs.other")} {congressSkew.otherSideCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {(congressSkew.buyCount > 0 || congressSkew.sellCount > 0) && (
+                      <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        {congressSkew.buySharePct > 0 && (
+                          <div
+                            className="h-full bg-emerald-400"
+                            style={{ width: `${congressSkew.buySharePct.toFixed(1)}%` }}
+                          />
+                        )}
+                        {congressSkew.sellSharePct > 0 && (
+                          <div
+                            className="h-full bg-rose-400"
+                            style={{ width: `${congressSkew.sellSharePct.toFixed(1)}%` }}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-2 text-xs">
                   {filteredTrackers.congress.length === 0 ? (
                     <div className="py-4 text-center text-slate-500">{t("intel.emptyRecords")}</div>
