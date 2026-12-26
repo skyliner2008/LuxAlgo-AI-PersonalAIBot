@@ -245,6 +245,7 @@ object QuantPaperEngine {
         positionId: String,
         maxPositionNotionalUsd: Double = MAX_NOTIONAL_USD,
         dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
+        openedAtMs: Long = 0L,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -317,6 +318,7 @@ object QuantPaperEngine {
             stopLoss = sl,
             unrealizedPnl = 0.0,
             unrealizedPnlPct = 0.0,
+            openedAtMs = openedAtMs.coerceAtLeast(0L),
         )
         val nextCash = portfolio.cash - entryFee
         val nextPositions = listOf(pos) + portfolio.positions
@@ -451,6 +453,7 @@ object QuantPaperEngine {
             closeReason = closeReason,
             feesUsd = entryFee + exitFee,
             closedAtMs = closedAtMs,
+            openedAtMs = pos.openedAtMs.coerceAtLeast(0L),
         )
         val nextLedger = (listOf(record) + portfolio.journal.recentClosedTrades).take(MAX_CLOSED_LEDGER_SIZE)
 

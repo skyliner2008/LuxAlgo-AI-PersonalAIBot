@@ -212,6 +212,7 @@ data class PositionItem(
     val stopLoss: Double? = null,
     val unrealizedPnl: Double = 0.0,
     val unrealizedPnlPct: Double = 0.0,
+    val openedAtMs: Long = 0L,
 )
 
 @Serializable
@@ -267,6 +268,7 @@ data class ClosedTradeRecord(
     val closeReason: String = "MANUAL", // "TP HIT", "SL HIT", "MANUAL"
     val feesUsd: Double = 0.0,
     val closedAtMs: Long = 0L,
+    val openedAtMs: Long = 0L,
 )
 
 @Serializable

@@ -1243,6 +1243,7 @@ class TradingStore {
         } else {
             cur.activeSymbol
         }
+        val orderNowMs = currentTimeMillis()
         val outcome = QuantPaperEngine.submitPaperOrder(
             portfolio = currentPaperPortfolioState(cur),
             killSwitchOn = cur.killSwitchOn,
@@ -1252,9 +1253,10 @@ class TradingStore {
             notionalUsd = notionalUsd,
             tpPct = tpPct,
             slPct = slPct,
-            positionId = "pos-${currentTimeMillis()}",
+            positionId = "pos-$orderNowMs",
             maxPositionNotionalUsd = cur.riskGuardrails.maxPositionNotionalUsd,
             dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
+            openedAtMs = orderNowMs,
         )
         if (!outcome.accepted || outcome.createdPosition == null) {
             AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action $targetSymbol — ${outcome.rejectReason}")

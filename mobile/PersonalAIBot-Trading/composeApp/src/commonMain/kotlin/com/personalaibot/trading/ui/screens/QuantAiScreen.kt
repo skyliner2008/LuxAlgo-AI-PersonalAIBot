@@ -1680,6 +1680,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-hold-edge") {
+            AutoBotHoldEdgeCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -5088,6 +5095,122 @@ private fun AutoBotSymbolEdgeCard(
                         ) {
                             Text(
                                 text = "${row.trades}t · ${row.winRatePct.toInt()}% · PF ${AutoBotSymbolEdgeHelper.formatPf(row)}",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                            )
+                            Text(
+                                text = AutoBotSessionHelper.formatSignedUsd(row.netPnlUsd),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = valColor,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBotHoldEdgeCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotHoldEdgeHelper.summarize(trades) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotHoldEdgeHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (summary.validTrades > 0) {
+                Text(
+                    text = "${summary.validTrades}t",
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = VelaColors.TextMuted,
+                )
+            }
+        }
+        if (summary.validTrades == 0) {
+            Text(
+                text = AutoBotHoldEdgeHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (row in summary.rows) {
+                    val isBest = row.bucket == summary.bestBucket
+                    val isWeak = row.bucket == summary.weakBucket
+                    val valColor = when {
+                        row.netPnlUsd > 1e-9 -> VelaColors.BullBright
+                        row.netPnlUsd < -1e-9 -> VelaColors.BearBright
+                        else -> VelaColors.TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.SurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = AutoBotHoldEdgeHelper.bucketLabel(row.bucket, lang),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextPrimary,
+                            )
+                            if (isBest || isWeak) {
+                                val badgeCol = if (isBest) VelaColors.BullBright else VelaColors.BearBright
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(badgeCol.copy(alpha = 0.16f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = if (isBest) AutoBotHoldEdgeHelper.bestTag(lang) else AutoBotHoldEdgeHelper.weakTag(lang),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = badgeCol,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${row.trades}t · ${row.winRatePct.toInt()}%",
                                 fontSize = 9.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = VelaColors.TextSecondary,
