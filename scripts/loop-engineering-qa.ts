@@ -138,6 +138,7 @@ import {
   computeAgentTokenEfficiency,
   formatTokensCompact,
 } from "../apps/terminal/web/src/agentTokenEfficiency.js";
+import { computeExecFillQuality, formatSlippageBps } from "../apps/terminal/web/src/execFillQuality.js";
 import {
   buildDailyPnlCalendar,
   filterTradesByUtcDay,
@@ -4339,6 +4340,63 @@ async function main() {
       throw new Error(`Unexpected TokenEffUX: run=${JSON.stringify(runEff)} pulse=${JSON.stringify(pulseEff)} life=${JSON.stringify(lifeEff)} empty=${JSON.stringify(emptyEff)}`);
     }
     return `run=2.0K/turn(4.0K/exec,cap=29/m,watch) pulse=compact life=throttled local=1`;
+  });
+
+  await check("FillQualUX", "Execution Order Fill/Reject Rate & Slippage Quality Strip", async () => {
+    const mkOrd = (
+      id: string,
+      side: "buy" | "sell",
+      type: "market" | "limit" | "stop",
+      status: string,
+      filledQty: number,
+      filledPx?: number,
+      limitPx?: number,
+      stopPx?: number,
+    ) => ({
+      id,
+      symbol: "BTCUSDT",
+      side,
+      type,
+      status,
+      filledQuantity: filledQty,
+      ...(filledPx !== undefined ? { filledAvgPrice: filledPx } : {}),
+      ...(limitPx !== undefined ? { limitPrice: limitPx } : {}),
+      ...(stopPx !== undefined ? { stopPrice: stopPx } : {}),
+    });
+    // 1. Clean: 2 filled (buy +10bp adverse, sell -10bp improvement -> avg 0.0bp), 1 canceled, 1 open
+    const clean = computeExecFillQuality([
+      mkOrd("1", "buy", "limit", "filled", 1, 100.1, 100.0), // +10bp
+      mkOrd("2", "sell", "stop", "filled", 1, 100.1, undefined, 100.0), // -10bp (sold higher)
+      mkOrd("3", "buy", "limit", "canceled", 0, undefined, 95.0),
+      mkOrd("4", "buy", "limit", "open", 0, undefined, 90.0),
+    ]);
+    // 2. Degraded: 1 filled (+20bp), 1 rejected (50% reject rate)
+    const bad = computeExecFillQuality([
+      mkOrd("5", "buy", "limit", "filled", 1, 100.2, 100.0),
+      mkOrd("6", "sell", "market", "rejected", 0),
+    ]);
+    const empty = computeExecFillQuality([]);
+    if (
+      clean.terminalOrders !== 3 ||
+      clean.workingCount !== 1 ||
+      clean.filledCount !== 2 ||
+      clean.canceledCount !== 1 ||
+      clean.rejectedCount !== 0 ||
+      clean.slippageSamples !== 2 ||
+      clean.avgSlippageBps === null ||
+      Math.abs(clean.avgSlippageBps) > 1e-6 ||
+      clean.worstSlippageBps === null ||
+      Math.abs(clean.worstSlippageBps - 10) > 1e-6 ||
+      clean.tier !== "healthy" ||
+      bad.rejectRatePct !== 50 ||
+      bad.tier !== "degraded" ||
+      empty.tier !== "no_data" ||
+      formatSlippageBps(2.44) !== "+2.4 bp" ||
+      formatSlippageBps(null) !== "—"
+    ) {
+      throw new Error(`Unexpected FillQualUX: clean=${JSON.stringify(clean)} bad=${JSON.stringify(bad)} empty=${JSON.stringify(empty)}`);
+    }
+    return `clean=67%fill(avg=0.0bp,worst=+10.0bp) bad=50%rej(degraded) empty=no_data`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {

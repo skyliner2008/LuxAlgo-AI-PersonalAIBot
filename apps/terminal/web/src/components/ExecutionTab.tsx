@@ -33,6 +33,7 @@ import { computePositionRiskAudit } from "../positionRiskAudit";
 import { computeOrderMixAudit } from "../orderMixAudit";
 import { computeExecCapBar } from "../execCapBar";
 import { auditExecutionBrackets } from "../execBracketAudit";
+import { computeExecFillQuality, formatSlippageBps } from "../execFillQuality";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
 import {
@@ -740,6 +741,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
               state.execution.positions,
               state.execution.openOrders,
             );
+            const fillQuality = computeExecFillQuality(state.execution.recentOrders);
             return (
               <div className="space-y-2.5">
                 {posRisk.positionCount > 0 && (
@@ -992,6 +994,61 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                         {orphanBusy ? "…" : `${t("exec.brk.cancelOrphans")} (${bracketAudit.orphanedCount})`}
                       </button>
                     )}
+                  </div>
+                )}
+                {fillQuality.terminalOrders > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[10px] tabular-nums ${
+                      fillQuality.tier === "degraded"
+                        ? "border-rose-500/45 bg-rose-500/5 text-rose-200"
+                        : fillQuality.tier === "caution"
+                          ? "border-amber-500/40 bg-amber-500/5 text-amber-100"
+                          : "border-slate-800/80 bg-[#090c13] text-slate-300"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="font-sans text-[10.5px] font-semibold text-slate-200">
+                        {t("exec.fq.title")} ({fillQuality.terminalOrders})
+                      </span>
+                      <span className="text-emerald-300">
+                        {t("exec.fq.filled")} {fillQuality.fillRatePct?.toFixed(0) ?? 0}% ({fillQuality.filledCount})
+                      </span>
+                      <span className="text-slate-400">
+                        {t("exec.fq.canceled")} {fillQuality.cancelRatePct?.toFixed(0) ?? 0}% ({fillQuality.canceledCount})
+                      </span>
+                      <span className={fillQuality.rejectedCount > 0 ? "font-bold text-rose-300" : "text-slate-400"}>
+                        {t("exec.fq.rejected")} {fillQuality.rejectRatePct?.toFixed(0) ?? 0}% ({fillQuality.rejectedCount})
+                      </span>
+                      {fillQuality.slippageSamples > 0 && (
+                        <span
+                          className={
+                            (fillQuality.avgSlippageBps ?? 0) > 5
+                              ? "font-bold text-amber-200"
+                              : "text-cyan-300"
+                          }
+                        >
+                          {t("exec.fq.slippage")} {formatSlippageBps(fillQuality.avgSlippageBps)}
+                          {fillQuality.worstSlippageBps !== null
+                            ? ` (${t("exec.fq.worst")} ${formatSlippageBps(fillQuality.worstSlippageBps)})`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        fillQuality.tier === "degraded"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : fillQuality.tier === "caution"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {fillQuality.tier === "degraded"
+                        ? t("exec.fq.tierDegraded")
+                        : fillQuality.tier === "caution"
+                          ? t("exec.fq.tierCaution")
+                          : t("exec.fq.tierHealthy")}
+                    </span>
                   </div>
                 )}
                 {state.execution.positions.length > 0 && (
