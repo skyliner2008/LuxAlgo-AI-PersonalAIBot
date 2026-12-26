@@ -1579,6 +1579,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-trade-extremes") {
+            AutoBotExtremesCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -4016,6 +4023,125 @@ private fun AutoBotConsistencyCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun AutoBotExtremesCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotExtremesHelper.summarize(trades) }
+    val streakColor = when (summary.activeStreakKind) {
+        StreakKind.WIN -> VelaColors.BullBright
+        StreakKind.LOSS -> VelaColors.BearBright
+        StreakKind.FLAT -> VelaColors.WarnAmber
+        StreakKind.NONE -> VelaColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotExtremesHelper.titleLabel(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(streakColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotExtremesHelper.streakPillText(summary, lang),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = streakColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AutoBotExtremeMiniBox(
+                label = AutoBotExtremesHelper.bestLabel(lang),
+                value = summary.bestTrade?.let { AutoBotSessionHelper.formatSignedUsd(it.netPnlUsd) } ?: "—",
+                sub = summary.bestTrade?.symbol?.take(8) ?: "",
+                valueColor = VelaColors.BullBright,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotExtremesHelper.worstLabel(lang),
+                value = summary.worstTrade?.let { AutoBotSessionHelper.formatSignedUsd(it.netPnlUsd) } ?: "—",
+                sub = summary.worstTrade?.symbol?.take(8) ?: "",
+                valueColor = VelaColors.BearBright,
+                modifier = Modifier.weight(1f),
+            )
+            AutoBotExtremeMiniBox(
+                label = AutoBotExtremesHelper.feesLabel(lang),
+                value = if (summary.tradeCount > 0) AutoBotExtremesHelper.formatPctOneDecimal(summary.feeDragPct) else "—",
+                sub = if (summary.tradeCount > 0) "max ${summary.maxWinStreak}W/${summary.maxLossStreak}L" else "",
+                valueColor = VelaColors.AccentCyan,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotExtremeMiniBox(
+    label: String,
+    value: String,
+    sub: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(VelaColors.SurfaceElevated)
+            .border(0.6.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        Text(text = label, fontSize = 9.sp, color = VelaColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = value,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (sub.isNotEmpty()) {
+            Text(
+                text = sub,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = VelaColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
