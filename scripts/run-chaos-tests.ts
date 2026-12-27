@@ -48,6 +48,7 @@ import {
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
+  evaluateSessionBlackoutGuard,
   evaluateSpreadAndGapGuard,
   evaluateTimeStopExit,
   executeToolWithTimeout,
@@ -1386,6 +1387,41 @@ async function main(): Promise<void> {
       rateLimitDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 32: Cross-Platform News-Blackout (±15m) & FX Rollover (21:55-22:05 UTC) Guard (TS == Kotlin)
+    let blackoutPassed = false;
+    let blackoutDetail = "";
+    try {
+      const fomcMs = 1_798_048_800_000; // 2026-12-23T18:00:00Z
+      const events = [fomcMs];
+      const exactStart = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fomcMs - 900_000, newsEventTimestampsMs: events });
+      const beforeStart = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fomcMs - 900_001, newsEventTimestampsMs: events });
+      const insideAfter = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fomcMs + 300_000, newsEventTimestampsMs: events });
+      const reduceExempt = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fomcMs + 300_000, newsEventTimestampsMs: events, isReduceOnly: true });
+      const afterEnd = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fomcMs + 900_001, newsEventTimestampsMs: events });
+      const fxRollMs = 1_798_063_080_000; // 2026-12-23T21:58:00Z
+      const fxBlocked = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: fxRollMs });
+      const btc247 = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: fxRollMs });
+      const fxReduce = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: fxRollMs, isReduceOnly: true });
+      const fxAfter = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: 1_798_063_501_000 });
+      if (
+        exactStart.allowed || exactStart.reason !== "NEWS_BLACKOUT_WINDOW" || exactStart.remainingBlackoutMs !== 1_800_000 ||
+        !beforeStart.allowed ||
+        insideAfter.allowed || insideAfter.remainingBlackoutMs !== 600_000 ||
+        !reduceExempt.allowed || !reduceExempt.exemptedReduceOnly || !reduceExempt.inNewsBlackout ||
+        !afterEnd.allowed ||
+        fxBlocked.allowed || fxBlocked.reason !== "FX_ROLLOVER_BLACKOUT" || fxBlocked.remainingBlackoutMs !== 420_000 ||
+        !btc247.allowed ||
+        !fxReduce.allowed || !fxReduce.exemptedReduceOnly || !fxReduce.inFxRollover ||
+        !fxAfter.allowed
+      ) {
+        throw new Error(`Session blackout mismatch: ${JSON.stringify({ exactStart, insideAfter, reduceExempt, fxBlocked, btc247, fxAfter })}`);
+      }
+      blackoutPassed = true;
+      blackoutDetail = `news=+-15m(rem=1800s/600s) fxRoll=21:55-22:05Z(rem=420s) btc247=ok reduceOnly=exempt.`;
+    } catch (e) {
+      blackoutDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1555,6 +1591,13 @@ async function main(): Promise<void> {
         passed: rateLimitPassed,
         durationMs: 0,
         detail: rateLimitDetail,
+      },
+      {
+        id: "session-blackout-rollover-guard",
+        name: "News-Blackout (±15m) & FX Rollover (21:55-22:05 UTC) Guard (TS == Kotlin)",
+        passed: blackoutPassed,
+        durationMs: 0,
+        detail: blackoutDetail,
       },
     ];
 
