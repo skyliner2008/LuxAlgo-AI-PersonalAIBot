@@ -1,5 +1,7 @@
 package com.personalaibot.trading.ui.screens
 
+import com.personalaibot.trading.ui.watchlist.*
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -225,7 +227,7 @@ object WatchlistSessionHelper {
     }
 }
 
-private fun sessionLabel(kind: MarketSessionKind, strings: Strings): String = when (kind) {
+internal fun sessionLabel(kind: MarketSessionKind, strings: Strings): String = when (kind) {
     MarketSessionKind.CRYPTO_24_7 -> strings.wlSessionCrypto
     MarketSessionKind.FOREX_OPEN -> strings.wlSessionFxOpen
     MarketSessionKind.FOREX_CLOSED -> strings.wlSessionFxClosed
@@ -236,7 +238,7 @@ private fun sessionLabel(kind: MarketSessionKind, strings: Strings): String = wh
     MarketSessionKind.SET_CLOSED -> strings.wlSessionSetClosed
 }
 
-private fun sessionColor(kind: MarketSessionKind): Color = when (kind) {
+internal fun sessionColor(kind: MarketSessionKind): Color = when (kind) {
     MarketSessionKind.CRYPTO_24_7 -> VelaColors.AccentCyan
     MarketSessionKind.FOREX_OPEN, MarketSessionKind.US_OPEN, MarketSessionKind.SET_OPEN -> VelaColors.BullBright
     MarketSessionKind.US_EXTENDED -> Color(0xFFF59E0B)
@@ -275,6 +277,7 @@ fun WatchlistScreen(
     var editingNoteItem by remember { mutableStateOf<WatchlistItem?>(null) }
     var assetFilter by remember { mutableStateOf(WatchlistAssetFilter.ALL) }
     var openNowOnly by remember { mutableStateOf(false) }
+    var breadthExpanded by remember { mutableStateOf(false) }
     val nowUtcMs = remember(state.lastWatchlistSyncMs, state.watchlist.size) { currentTimeMillis() }
 
     LaunchedEffect(state.activeCategory) {
@@ -580,6 +583,89 @@ fun WatchlistScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (openNowOnly) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
+                                    .border(
+                                        0.7.dp,
+                                        if (openNowOnly) VelaColors.AccentCyan else VelaColors.BorderSubtle,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable { openNowOnly = !openNowOnly }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (openNowOnly) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (openNowOnly) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                )
+                            }
+                            val wlDetailCount =
+                                (if (liquidityWindow != null) 1 else 0) +
+                                    (if (ratingSkew.state != WatchlistRatingSkewState.EMPTY) 1 else 0) +
+                                    (if (volSkew.state != WatchlistVolSkewState.EMPTY) 1 else 0) +
+                                    (if (wideSpreadCount > 0) 1 else 0) +
+                                    (if (highFrictionCount > 0) 1 else 0) +
+                                    (if (breadth.topGainer != null || breadth.topLoser != null) 1 else 0)
+                            if (wlDetailCount > 0) {
+                                val toggleLabel = when (state.lang) {
+                                    AppLang.TH -> if (breadthExpanded) "ซ่อน ▲" else "รายละเอียด +$wlDetailCount"
+                                    AppLang.EN -> if (breadthExpanded) "Hide ▲" else "Details +$wlDetailCount"
+                                    AppLang.ZH -> if (breadthExpanded) "收起 ▲" else "详情 +$wlDetailCount"
+                                    AppLang.VI -> if (breadthExpanded) "Ẩn ▲" else "Chi tiết +$wlDetailCount"
+                                    AppLang.ID -> if (breadthExpanded) "Tutup ▲" else "Detail +$wlDetailCount"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (breadthExpanded) VelaColors.AccentCyan.copy(alpha = 0.14f) else VelaColors.SurfaceElevated)
+                                        .border(
+                                            0.7.dp,
+                                            if (breadthExpanded) VelaColors.AccentCyan.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
+                                            RoundedCornerShape(6.dp),
+                                        )
+                                        .clickable { breadthExpanded = !breadthExpanded }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = toggleLabel,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (breadthExpanded) VelaColors.AccentCyan else VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(VelaColors.BorderSubtle),
+                    ) {
+                        if (breadth.advancers > 0) {
+                            Box(modifier = Modifier.weight(breadth.advancers.toFloat()).height(3.dp).background(VelaColors.BullBright))
+                        }
+                        if (breadth.flat > 0) {
+                            Box(modifier = Modifier.weight(breadth.flat.toFloat()).height(3.dp).background(VelaColors.TextMuted.copy(alpha = 0.5f)))
+                        }
+                        if (breadth.decliners > 0) {
+                            Box(modifier = Modifier.weight(breadth.decliners.toFloat()).height(3.dp).background(VelaColors.BearBright))
+                        }
+                    }
+                    if (breadthExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (liquidityWindow != null) {
                                 val liqColor = when {
                                     liquidityWindow.isPeakLiquidity -> VelaColors.BullBright
@@ -667,46 +753,9 @@ fun WatchlistScreen(
                                     color = VelaColors.WarnAmber,
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (openNowOnly) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
-                                    .border(
-                                        0.7.dp,
-                                        if (openNowOnly) VelaColors.AccentCyan else VelaColors.BorderSubtle,
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .clickable { openNowOnly = !openNowOnly }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = if (openNowOnly) FontWeight.Bold else FontWeight.Medium,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (openNowOnly) VelaColors.AccentCyan else VelaColors.TextSecondary,
-                                )
-                            }
                         }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(VelaColors.BorderSubtle),
-                    ) {
-                        if (breadth.advancers > 0) {
-                            Box(modifier = Modifier.weight(breadth.advancers.toFloat()).height(3.dp).background(VelaColors.BullBright))
-                        }
-                        if (breadth.flat > 0) {
-                            Box(modifier = Modifier.weight(breadth.flat.toFloat()).height(3.dp).background(VelaColors.TextMuted.copy(alpha = 0.5f)))
-                        }
-                        if (breadth.decliners > 0) {
-                            Box(modifier = Modifier.weight(breadth.decliners.toFloat()).height(3.dp).background(VelaColors.BearBright))
-                        }
-                    }
-                    if (breadth.topGainer != null || breadth.topLoser != null) {
+                    if (breadthExpanded && (breadth.topGainer != null || breadth.topLoser != null)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -985,211 +1034,6 @@ fun WatchlistScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun WatchlistNoteEditorDialog(
-    item: WatchlistItem,
-    lang: AppLang,
-    initial: WatchlistSymbolNote,
-    onSave: (tags: List<String>, note: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    fun t5(th: String, en: String, zh: String, vi: String, id: String): String = when (lang) {
-        AppLang.TH -> th
-        AppLang.EN -> en
-        AppLang.ZH -> zh
-        AppLang.VI -> vi
-        AppLang.ID -> id
-    }
-    var tags by remember(initial) { mutableStateOf(initial.tags) }
-    var noteText by remember(initial) { mutableStateOf(initial.note) }
-    var customTag by remember { mutableStateOf("") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = VelaColors.SurfaceCard,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(18.dp)),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${item.displayTitle} · ${WatchlistNotesHelper.editNoteCd(lang)}",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = VelaColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = null,
-                        tint = VelaColors.TextSecondary,
-                        modifier = Modifier.clickable(onClick = onDismiss),
-                    )
-                }
-                Text(
-                    text = t5(
-                        "แท็กแผนเทรด (สูงสุด 4)",
-                        "Setup tags (max 4)",
-                        "策略标签（最多 4 个）",
-                        "Thẻ chiến lược (tối đa 4)",
-                        "Tag setup (maks 4)",
-                    ),
-                    fontSize = 11.sp,
-                    color = VelaColors.TextMuted,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    WatchlistNotesHelper.PRESET_TAGS.forEach { preset ->
-                        val active = tags.any { it.equals(preset, ignoreCase = true) }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) VelaColors.AccentCyan.copy(alpha = 0.22f) else VelaColors.SurfaceElevated)
-                                .border(
-                                    0.8.dp,
-                                    if (active) VelaColors.AccentCyan else VelaColors.BorderSubtle,
-                                    RoundedCornerShape(8.dp),
-                                )
-                                .clickable { tags = WatchlistNotesHelper.toggleTag(tags, preset) }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = "#$preset",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) VelaColors.AccentCyan else VelaColors.TextSecondary,
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = customTag,
-                        onValueChange = { if (it.length <= WatchlistNotesHelper.MAX_TAG_LEN) customTag = it },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                t5("เพิ่มแท็กเอง...", "Custom tag...", "自定义标签...", "Thẻ tùy chỉnh...", "Tag kustom..."),
-                                fontSize = 12.sp,
-                                color = VelaColors.TextMuted,
-                            )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = VelaColors.AccentCyan,
-                            unfocusedBorderColor = VelaColors.BorderSubtle,
-                            focusedTextColor = VelaColors.TextPrimary,
-                            unfocusedTextColor = VelaColors.TextPrimary,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(VelaColors.AccentCyan.copy(alpha = 0.18f))
-                            .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                val next = WatchlistNotesHelper.toggleTag(tags, customTag)
-                                tags = next
-                                customTag = ""
-                            }
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
-                    ) {
-                        Text(
-                            text = t5("เพิ่ม", "Add", "添加", "Thêm", "Tambah"),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VelaColors.AccentCyan,
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { if (it.length <= WatchlistNotesHelper.MAX_NOTE_LEN) noteText = it },
-                    label = {
-                        Text(
-                            t5("โน้ตสั้น (${noteText.length}/120)", "Quick note (${noteText.length}/120)", "备注 (${noteText.length}/120)", "Ghi chú (${noteText.length}/120)", "Catatan (${noteText.length}/120)"),
-                            fontSize = 11.5.sp,
-                        )
-                    },
-                    maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = VelaColors.WarnAmber,
-                        unfocusedBorderColor = VelaColors.BorderSubtle,
-                        focusedTextColor = VelaColors.TextPrimary,
-                        unfocusedTextColor = VelaColors.TextPrimary,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = t5("ล้าง", "Clear", "清空", "Xóa", "Hapus"),
-                        fontSize = 12.sp,
-                        color = VelaColors.BearBright,
-                        modifier = Modifier
-                            .clickable {
-                                tags = emptyList()
-                                noteText = ""
-                            }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
-                                .clickable(onClick = onDismiss)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = t5("ยกเลิก", "Cancel", "取消", "Hủy", "Batal"),
-                                fontSize = 12.sp,
-                                color = VelaColors.TextSecondary,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(VelaColors.BullBright)
-                                .clickable { onSave(tags, noteText) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = t5("บันทึก", "Save", "保存", "Lưu", "Simpan"),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF04130B),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun CircleHeaderButton(
     onClick: () -> Unit,
@@ -1205,597 +1049,5 @@ private fun CircleHeaderButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
-@Composable
-private fun WatchlistAssetRow(
-    item: WatchlistItem,
-    strings: Strings,
-    lang: AppLang,
-    note: WatchlistSymbolNote? = null,
-    nowUtcMs: Long,
-    maxAbsMove: Double,
-    rangeMetrics: WatchlistRangeMetrics? = null,
-    editMode: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    removeLabel: String,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onEditNote: () -> Unit = {},
-    onTogglePin: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val isUp = item.changePct >= 0.0
-    val arrow = if (isUp) "▲" else "▼"
-    val pillBg = if (isUp) VelaColors.BullPillBg else VelaColors.BearPillBg
-    val pillFg = if (isUp) VelaColors.BullBright else VelaColors.BearBright
-    val session = remember(item.symbol, item.exchange, item.assetClass, item.feedMode, nowUtcMs / 60_000L) {
-        WatchlistSessionHelper.resolveSession(item, nowUtcMs)
-    }
-    val sColor = sessionColor(session)
-    val spreadText = remember(item.bid, item.ask, strings.wlSpreadLabel) {
-        WatchlistSessionHelper.formatSpread(item.bid, item.ask, strings.wlSpreadLabel)
-    }
-    val momentumBar = remember(item.changePct, item.bid, item.ask, item.assetClass, maxAbsMove) {
-        WatchlistFilterHelper.computeMomentumBar(item, maxAbsMove)
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
-        ) {
-            AssetEmblem(symbol = item.symbol, assetClass = item.assetClass, size = 40.dp)
-            Spacer(Modifier.width(13.dp))
-            Column {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = item.displayTitle,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = VelaColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (item.pinned) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = strings.wlPin,
-                            tint = VelaColors.WarnAmber,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(sColor.copy(alpha = 0.14f))
-                            .border(0.6.dp, sColor.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.5.dp)
-                                .clip(CircleShape)
-                                .background(sColor),
-                        )
-                        Text(
-                            text = sessionLabel(session, strings),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = sColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = item.subtitle,
-                    fontSize = 13.sp,
-                    color = VelaColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (note != null && (note.tags.isNotEmpty() || note.note.isNotBlank())) {
-                    Spacer(Modifier.height(3.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        note.tags.take(2).forEach { tag ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(VelaColors.AccentCyan.copy(alpha = 0.14f))
-                                    .border(0.6.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
-                                    .clickable(onClick = onEditNote)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    text = "#$tag",
-                                    fontSize = 8.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = VelaColors.AccentCyan,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        WatchlistNotesHelper.noteSnippet(note, 18)?.let { snippet ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(VelaColors.WarnAmber.copy(alpha = 0.12f))
-                                    .border(0.6.dp, VelaColors.WarnAmber.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
-                                    .clickable(onClick = onEditNote)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    text = snippet,
-                                    fontSize = 8.5.sp,
-                                    color = VelaColors.WarnAmber,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(72.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFF1A2230)),
-                    ) {
-                        if (momentumBar.fillFraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(momentumBar.fillFraction)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (momentumBar.isBullish) VelaColors.BullBright else VelaColors.BearBright,
-                                    ),
-                            )
-                        }
-                    }
-                    if (momentumBar.tightness != SpreadTightness.UNKNOWN) {
-                        val dotColor = when (momentumBar.tightness) {
-                            SpreadTightness.TIGHT -> VelaColors.BullBright
-                            SpreadTightness.NORMAL -> VelaColors.WarnAmber
-                            SpreadTightness.WIDE -> VelaColors.BearBright
-                            SpreadTightness.UNKNOWN -> Color.Transparent
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                    }
-                    if (rangeMetrics != null) {
-                        val rsColor = when (rangeMetrics.tier) {
-                            RelativeStrengthTier.LEADER -> VelaColors.BullBright
-                            RelativeStrengthTier.LAGGARD -> VelaColors.BearBright
-                            RelativeStrengthTier.NEUTRAL -> VelaColors.TextMuted
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(6.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(Color(0xFF232C3C)),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = (31f * rangeMetrics.rangePosition.coerceIn(0f, 1f)).dp)
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(rsColor),
-                            )
-                        }
-                        Text(
-                            text = "RS ${rangeMetrics.percentile}",
-                            fontSize = 8.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = rsColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (editMode) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(VelaColors.AccentCyan.copy(alpha = 0.15f))
-                        .border(0.8.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                        .clickable(onClick = onEditNote),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = WatchlistNotesHelper.editNoteCd(lang),
-                        tint = VelaColors.AccentCyan,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (item.pinned) VelaColors.WarnAmber.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
-                        .border(
-                            0.8.dp,
-                            if (item.pinned) VelaColors.WarnAmber.copy(alpha = 0.6f) else VelaColors.BorderSubtle,
-                            RoundedCornerShape(8.dp),
-                        )
-                        .clickable(onClick = onTogglePin),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (item.pinned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                        contentDescription = if (item.pinned) strings.wlUnpin else strings.wlPin,
-                        tint = if (item.pinned) VelaColors.WarnAmber else VelaColors.TextSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(VelaColors.SurfaceElevated)
-                        .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
-                        .clickable(enabled = canMoveUp, onClick = onMoveUp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = strings.wlMoveUp,
-                        tint = if (canMoveUp) VelaColors.TextPrimary else VelaColors.TextMuted.copy(alpha = 0.35f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(VelaColors.SurfaceElevated)
-                        .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(8.dp))
-                        .clickable(enabled = canMoveDown, onClick = onMoveDown),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = strings.wlMoveDown,
-                        tint = if (canMoveDown) VelaColors.TextPrimary else VelaColors.TextMuted.copy(alpha = 0.35f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(VelaColors.BearPillBg)
-                        .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                        .clickable(onClick = onDelete),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = removeLabel,
-                        tint = VelaColors.BearBright,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        } else {
-            Column(horizontalAlignment = Alignment.End) {
-                val priceHighlight = if (item.changePct > 0.05 || item.displayTitle == "XAUUSD") {
-                    Color(0xFF102822)
-                } else {
-                    Color.Transparent
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(priceHighlight)
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = formatPrice(item.price, item.decimals),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        color = VelaColors.TextPrimary,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (spreadText != null) {
-                        val isWide = WatchlistSpreadAuditHelper.isWideSpread(item)
-                        val costRatio = remember(item.bid, item.ask, item.changePct) {
-                            WatchlistCostRatioHelper.evaluate(item)
-                        }
-                        if (isWide) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(VelaColors.BearPillBg)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    text = WatchlistSpreadAuditHelper.wideBadgeLabel(lang),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = VelaColors.BearBright,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        if (costRatio != null && costRatio.tier != WatchlistCostRatioTier.EFFICIENT) {
-                            val fricColor = if (costRatio.tier == WatchlistCostRatioTier.HIGH_FRICTION) VelaColors.BearBright else VelaColors.WarnAmber
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(fricColor.copy(alpha = 0.14f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    text = WatchlistCostRatioHelper.badgeText(costRatio, lang),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = fricColor,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Text(
-                            text = spreadText,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (isWide) VelaColors.BearBright else VelaColors.TextMuted,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(pillBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "$arrow ${formatPercent(item.changePct)}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            color = pillFg,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SymbolSearchDialog(
-    strings: Strings,
-    searching: Boolean,
-    results: List<TradingViewSearchResult>,
-    existingSymbols: Set<String>,
-    onQueryChange: (String) -> Unit,
-    onToggleAdd: (TradingViewSearchResult) -> Unit,
-    onOpen: (TradingViewSearchResult) -> Unit,
-    onAddCustom: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = VelaColors.SurfaceCard,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(strings.searchTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary)
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = null,
-                        tint = VelaColors.TextSecondary,
-                        modifier = Modifier.size(20.dp).clickable(onClick = onDismiss),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        onQueryChange(it)
-                    },
-                    placeholder = { Text(strings.searchPlaceholder, fontSize = 12.sp, color = VelaColors.TextMuted) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = VelaColors.AccentCyan) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = VelaColors.AccentCyan,
-                        unfocusedBorderColor = VelaColors.BorderSubtle,
-                        focusedTextColor = VelaColors.TextPrimary,
-                        unfocusedTextColor = VelaColors.TextPrimary,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Direct Custom Add pill whenever user types a ticker
-                if (query.trim().length >= 2) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(VelaColors.SurfaceElevated)
-                            .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                onAddCustom(query.trim())
-                                query = ""
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "+ ${query.trim().uppercase()} (${strings.addCustomTicker})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = VelaColors.AccentCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(16.dp))
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                val quickSuggestions = remember(existingSymbols) {
-                    WatchlistOrderHelper.availableQuickAddSuggestions(existingSymbols)
-                }
-                if (!searching && query.isBlank() && results.isEmpty() && quickSuggestions.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = strings.wlQuickAddTitle,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = VelaColors.TextMuted,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            quickSuggestions.forEach { sym ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(VelaColors.SurfaceElevated)
-                                        .border(0.7.dp, VelaColors.AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                        .clickable { onAddCustom(sym) }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = VelaColors.AccentCyan, modifier = Modifier.size(12.dp))
-                                    Text(
-                                        text = sym.substringAfter(':'),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (searching) {
-                    Text("Searching TradingView & Binance live...", fontSize = 12.sp, color = VelaColors.AccentCyan)
-                } else {
-                    LazyColumn(modifier = Modifier.height(270.dp)) {
-                        items(results, key = { it.symbol }) { res ->
-                            val isAdded = res.symbol.uppercase() in existingSymbols
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpen(res) }
-                                    .padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(res.symbol, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = VelaColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = res.description.ifEmpty { res.exchange } + if (res.close > 0.0) " · ${formatPrice(res.close)}" else "",
-                                        fontSize = 11.sp,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                // Dedicated Add / Remove Toggle Button on EVERY search result!
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isAdded) VelaColors.BullPillBg else VelaColors.SurfaceElevated)
-                                        .border(1.dp, if (isAdded) VelaColors.BullBright else VelaColors.AccentCyan, RoundedCornerShape(10.dp))
-                                        .clickable { onToggleAdd(res) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    if (isAdded) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = VelaColors.BullBright, modifier = Modifier.size(13.dp))
-                                    }
-                                    Text(
-                                        text = if (isAdded) strings.addedSymbol else strings.addSymbol,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isAdded) VelaColors.BullBright else VelaColors.AccentCyan,
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = VelaColors.BorderSubtle, thickness = 0.5.dp)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
