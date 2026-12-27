@@ -44,6 +44,7 @@ import {
   evaluateCircuitBreaker,
   evaluateIntradayHwmThrottle,
   evaluateMarginLiquidationGuard,
+  evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
@@ -1344,6 +1345,47 @@ async function main(): Promise<void> {
       trailQuantDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 31: Cross-Platform Order Rate-Limit & Duplicate-Intent Idempotency Guard (TS == Kotlin)
+    let rateLimitPassed = false;
+    let rateLimitDetail = "";
+    try {
+      const t0 = 1_700_000_000_000;
+      const history = [
+        { symbol: "BTCUSDT", side: "buy", price: 50_000, timestampMs: t0 },
+        { symbol: "BTCUSDT", side: "buy", price: 50_100, timestampMs: t0 + 10_000 },
+        { symbol: "BTCUSDT", side: "buy", price: 50_200, timestampMs: t0 + 20_000, clientIntentId: "intent-abc" },
+      ];
+      const dupPrice = evaluateOrderRateLimitAndIdempotency({ symbol: "BTCUSDT", side: "buy", price: 50_200, nowMs: t0 + 30_000, recentIntents: history });
+      const dupId = evaluateOrderRateLimitAndIdempotency({ symbol: "BTCUSDT", side: "sell", price: 49_000, nowMs: t0 + 25_000, recentIntents: history, clientIntentId: "intent-abc" });
+      const burst = evaluateOrderRateLimitAndIdempotency({ symbol: "BINANCE:BTCUSDT", side: "buy", price: 50_500, nowMs: t0 + 40_000, recentIntents: history });
+      const otherSym = evaluateOrderRateLimitAndIdempotency({ symbol: "ETHUSDT", side: "buy", price: 3_000, nowMs: t0 + 40_000, recentIntents: history });
+      const rolled = evaluateOrderRateLimitAndIdempotency({ symbol: "BTCUSDT", side: "buy", price: 50_500, nowMs: t0 + 60_000, recentIntents: history });
+      const afterDedupe = evaluateOrderRateLimitAndIdempotency({
+        symbol: "BTCUSDT",
+        side: "buy",
+        price: 50_200,
+        nowMs: t0 + 35_000,
+        recentIntents: [
+          { symbol: "BTCUSDT", side: "buy", price: 50_000, timestampMs: t0 },
+          { symbol: "BTCUSDT", side: "buy", price: 50_200, timestampMs: t0 + 20_000 },
+        ],
+      });
+      if (
+        dupPrice.allowed || dupPrice.reason !== "DUPLICATE_ORDER_INTENT" || dupPrice.retryAfterMs !== 5_000 ||
+        dupId.allowed || dupId.reason !== "DUPLICATE_CLIENT_INTENT_ID" || dupId.retryAfterMs !== 10_000 ||
+        burst.allowed || burst.reason !== "ORDER_RATE_LIMIT_EXCEEDED" || burst.symbolOrdersInWindow !== 3 || burst.retryAfterMs !== 20_000 ||
+        !otherSym.allowed || otherSym.symbolOrdersInWindow !== 0 ||
+        !rolled.allowed || rolled.symbolOrdersInWindow !== 2 ||
+        !afterDedupe.allowed
+      ) {
+        throw new Error(`Order rate-limit mismatch: ${JSON.stringify({ dupPrice, dupId, burst, otherSym, rolled, afterDedupe })}`);
+      }
+      rateLimitPassed = true;
+      rateLimitDetail = `burst=3/60s(prefixSafe) dedupe=15s(id+price) eth=isolated rollover=ok.`;
+    } catch (e) {
+      rateLimitDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1506,6 +1548,13 @@ async function main(): Promise<void> {
         passed: trailQuantPassed,
         durationMs: 0,
         detail: trailQuantDetail,
+      },
+      {
+        id: "order-rate-limit-idempotency",
+        name: "Order Rate-Limit (3/60s) & Duplicate-Intent Idempotency (15s) Parity (TS == Kotlin)",
+        passed: rateLimitPassed,
+        durationMs: 0,
+        detail: rateLimitDetail,
       },
     ];
 

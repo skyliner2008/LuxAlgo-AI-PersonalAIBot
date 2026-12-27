@@ -122,6 +122,10 @@ object QuantPaperEngine {
     const val DEFAULT_MAINTENANCE_MARGIN_RATIO = QuantMarginGuard.DEFAULT_MAINTENANCE_MARGIN_RATIO
     fun resolveMaxLeverage(rawSymbol: String) = QuantMarginGuard.resolveMaxLeverage(rawSymbol)
     fun evaluateMarginLiquidationGuard(equity: Double, symbol: String, proposedNotionalUsd: Double, positions: List<MarginPositionInput>, requestedLeverage: Double? = null, maintenanceMarginRatio: Double = DEFAULT_MAINTENANCE_MARGIN_RATIO) = QuantMarginGuard.evaluateMarginLiquidationGuard(equity, symbol, proposedNotionalUsd, positions, requestedLeverage, maintenanceMarginRatio)
+    const val DEFAULT_ORDER_RATE_LIMIT_MAX = QuantRiskGuards.DEFAULT_ORDER_RATE_LIMIT_MAX
+    const val DEFAULT_ORDER_RATE_WINDOW_MS = QuantRiskGuards.DEFAULT_ORDER_RATE_WINDOW_MS
+    const val DEFAULT_DUPLICATE_INTENT_WINDOW_MS = QuantRiskGuards.DEFAULT_DUPLICATE_INTENT_WINDOW_MS
+    fun evaluateOrderRateLimitAndIdempotency(symbol: String, side: String, price: Double, nowMs: Long, recentIntents: List<OrderIntentRecord>, clientIntentId: String? = null, maxOrdersPerWindow: Int = DEFAULT_ORDER_RATE_LIMIT_MAX, rateWindowMs: Long = DEFAULT_ORDER_RATE_WINDOW_MS, dedupeWindowMs: Long = DEFAULT_DUPLICATE_INTENT_WINDOW_MS, priceToleranceBps: Double = QuantRiskGuards.DEFAULT_DUPLICATE_PRICE_TOLERANCE_BPS) = QuantRiskGuards.evaluateOrderRateLimitAndIdempotency(symbol, side, price, nowMs, recentIntents, clientIntentId, maxOrdersPerWindow, rateWindowMs, dedupeWindowMs, priceToleranceBps)
     fun resolveMaxSpreadBps(rawSymbol: String) = QuantRiskGuards.resolveMaxSpreadBps(rawSymbol)
     fun resolveMaxOpenGapBps(rawSymbol: String) = QuantRiskGuards.resolveMaxOpenGapBps(rawSymbol)
     fun computeBidAskSpreadBps(bid: Double?, ask: Double?) = QuantRiskGuards.computeBidAskSpreadBps(bid, ask)

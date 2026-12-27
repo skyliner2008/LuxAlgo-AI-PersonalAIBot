@@ -22,6 +22,22 @@ data class CircuitBreakerResult(
     val cooldownRemainingMs: Long,
 )
 
+data class OrderIntentRecord(
+    val symbol: String,
+    val side: String,
+    val price: Double,
+    val timestampMs: Long,
+    val clientIntentId: String? = null,
+)
+
+data class OrderRateLimitResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val normalizedSymbol: String,
+    val symbolOrdersInWindow: Int,
+    val retryAfterMs: Long,
+)
+
 data class PortfolioExposurePosition(
     val symbol: String,
     val side: String,
@@ -850,6 +866,103 @@ internal object QuantRiskGuards {
             )
         }
         return CircuitBreakerResult(blocked = false, reason = null, cooldownRemainingMs = 0L)
+    }
+
+    const val DEFAULT_ORDER_RATE_LIMIT_MAX = 3
+    const val DEFAULT_ORDER_RATE_WINDOW_MS = 60_000L
+    const val DEFAULT_DUPLICATE_INTENT_WINDOW_MS = 15_000L
+    const val DEFAULT_DUPLICATE_PRICE_TOLERANCE_BPS = 0.5
+
+    private fun normalizeIntentSymbol(raw: String): String {
+        val trimmed = raw.trim().uppercase()
+        val colonIdx = trimmed.lastIndexOf(':')
+        val bare = if (colonIdx >= 0) trimmed.substring(colonIdx + 1) else trimmed
+        return bare.replace(SYMBOL_SEP_REGEX, "")
+    }
+
+    private fun normalizeIntentSide(raw: String): String = when (raw.trim().lowercase()) {
+        "buy", "long" -> "buy"
+        "sell", "short" -> "sell"
+        else -> raw.trim().lowercase()
+    }
+
+    /** Exact parity with Web `evaluateOrderRateLimitAndIdempotency`. */
+    fun evaluateOrderRateLimitAndIdempotency(
+        symbol: String,
+        side: String,
+        price: Double,
+        nowMs: Long,
+        recentIntents: List<OrderIntentRecord>,
+        clientIntentId: String? = null,
+        maxOrdersPerWindow: Int = DEFAULT_ORDER_RATE_LIMIT_MAX,
+        rateWindowMs: Long = DEFAULT_ORDER_RATE_WINDOW_MS,
+        dedupeWindowMs: Long = DEFAULT_DUPLICATE_INTENT_WINDOW_MS,
+        priceToleranceBps: Double = DEFAULT_DUPLICATE_PRICE_TOLERANCE_BPS,
+    ): OrderRateLimitResult {
+        val normSym = normalizeIntentSymbol(symbol)
+        val normSide = normalizeIntentSide(side)
+        val safeMax = maxOrdersPerWindow.coerceAtLeast(1)
+        val safeRateWin = rateWindowMs.coerceAtLeast(1L)
+        val safeDedupeWin = dedupeWindowMs.coerceAtLeast(1L)
+        val safeTolRatio = if (priceToleranceBps.isFinite() && priceToleranceBps >= 0.0) {
+            priceToleranceBps / 10_000.0
+        } else {
+            DEFAULT_DUPLICATE_PRICE_TOLERANCE_BPS / 10_000.0
+        }
+        val cleanIntentId = clientIntentId?.trim().orEmpty()
+
+        var symbolOrdersInWindow = 0
+        var oldestSymTs = Long.MAX_VALUE
+
+        for (rec in recentIntents) {
+            if (rec.timestampMs > nowMs) continue
+            val elapsed = nowMs - rec.timestampMs
+            val recId = rec.clientIntentId?.trim().orEmpty()
+            if (cleanIntentId.isNotEmpty() && recId.isNotEmpty() && cleanIntentId == recId && elapsed < safeDedupeWin) {
+                return OrderRateLimitResult(
+                    allowed = false,
+                    reason = "DUPLICATE_CLIENT_INTENT_ID",
+                    normalizedSymbol = normSym,
+                    symbolOrdersInWindow = symbolOrdersInWindow,
+                    retryAfterMs = (safeDedupeWin - elapsed).coerceAtLeast(0L),
+                )
+            }
+            if (normalizeIntentSymbol(rec.symbol) != normSym) continue
+            if (elapsed < safeDedupeWin && normalizeIntentSide(rec.side) == normSide && rec.price.isFinite() && price.isFinite() && price > 0.0) {
+                val relDiff = abs(rec.price - price) / maxOf(1e-9, abs(price))
+                if (relDiff <= safeTolRatio + 1e-12) {
+                    return OrderRateLimitResult(
+                        allowed = false,
+                        reason = "DUPLICATE_ORDER_INTENT",
+                        normalizedSymbol = normSym,
+                        symbolOrdersInWindow = symbolOrdersInWindow,
+                        retryAfterMs = (safeDedupeWin - elapsed).coerceAtLeast(0L),
+                    )
+                }
+            }
+            if (elapsed < safeRateWin) {
+                symbolOrdersInWindow += 1
+                if (rec.timestampMs < oldestSymTs) oldestSymTs = rec.timestampMs
+            }
+        }
+
+        if (symbolOrdersInWindow >= safeMax) {
+            val retryMs = if (oldestSymTs < Long.MAX_VALUE) (oldestSymTs + safeRateWin - nowMs).coerceAtLeast(0L) else safeRateWin
+            return OrderRateLimitResult(
+                allowed = false,
+                reason = "ORDER_RATE_LIMIT_EXCEEDED",
+                normalizedSymbol = normSym,
+                symbolOrdersInWindow = symbolOrdersInWindow,
+                retryAfterMs = retryMs,
+            )
+        }
+        return OrderRateLimitResult(
+            allowed = true,
+            reason = null,
+            normalizedSymbol = normSym,
+            symbolOrdersInWindow = symbolOrdersInWindow,
+            retryAfterMs = 0L,
+        )
     }
 
 }
