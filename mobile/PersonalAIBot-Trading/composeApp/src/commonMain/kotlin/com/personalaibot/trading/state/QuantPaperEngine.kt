@@ -106,6 +106,13 @@ object QuantPaperEngine {
     fun roundPriceToTick(rawSymbol: String, price: Double) = QuantInstrumentPrecision.roundPriceToTick(rawSymbol, price)
     fun roundQuantityToLotStep(rawSymbol: String, quantity: Double) = QuantInstrumentPrecision.roundQuantityToLotStep(rawSymbol, quantity)
     fun normalizeOrderPrecision(rawSymbol: String, rawQuantity: Double, rawPrice: Double) = QuantInstrumentPrecision.normalizeOrderPrecision(rawSymbol, rawQuantity, rawPrice)
+    const val MAX_LEVERAGE_CRYPTO = QuantMarginGuard.MAX_LEVERAGE_CRYPTO
+    const val MAX_LEVERAGE_METALS = QuantMarginGuard.MAX_LEVERAGE_METALS
+    const val MAX_LEVERAGE_FX = QuantMarginGuard.MAX_LEVERAGE_FX
+    const val MAX_LEVERAGE_EQUITY = QuantMarginGuard.MAX_LEVERAGE_EQUITY
+    const val DEFAULT_MAINTENANCE_MARGIN_RATIO = QuantMarginGuard.DEFAULT_MAINTENANCE_MARGIN_RATIO
+    fun resolveMaxLeverage(rawSymbol: String) = QuantMarginGuard.resolveMaxLeverage(rawSymbol)
+    fun evaluateMarginLiquidationGuard(equity: Double, symbol: String, proposedNotionalUsd: Double, positions: List<MarginPositionInput>, requestedLeverage: Double? = null, maintenanceMarginRatio: Double = DEFAULT_MAINTENANCE_MARGIN_RATIO) = QuantMarginGuard.evaluateMarginLiquidationGuard(equity, symbol, proposedNotionalUsd, positions, requestedLeverage, maintenanceMarginRatio)
     fun resolveMaxSpreadBps(rawSymbol: String) = QuantRiskGuards.resolveMaxSpreadBps(rawSymbol)
     fun resolveMaxOpenGapBps(rawSymbol: String) = QuantRiskGuards.resolveMaxOpenGapBps(rawSymbol)
     fun computeBidAskSpreadBps(bid: Double?, ask: Double?) = QuantRiskGuards.computeBidAskSpreadBps(bid, ask)
@@ -475,6 +482,8 @@ object QuantPaperEngine {
         quoteTimestampMs: Long? = null,
         timeframe: String? = null,
         enforceInstrumentPrecision: Boolean = false,
+        enforceMarginGuard: Boolean = false,
+        requestedLeverage: Double? = null,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -607,6 +616,33 @@ object QuantPaperEngine {
                 rejectCode = "PROP_RISK_GATE",
                 rejectReason = "BLOCKED by Prop Risk Gate: Est. risk $${formatPrice(estRiskUsd, 0)} exceeds remaining headroom",
             )
+        }
+        if (enforceMarginGuard) {
+            val mg = evaluateMarginLiquidationGuard(
+                equity = portfolio.equity,
+                symbol = displaySymbol,
+                proposedNotionalUsd = cleanNotional,
+                positions = portfolio.positions.map { MarginPositionInput(symbol = it.symbol, notionalUsd = abs(it.marketValue)) },
+                requestedLeverage = requestedLeverage,
+            )
+            if (!mg.allowed) {
+                val msg = when (mg.reason) {
+                    "LEVERAGE_CAP_EXCEEDED" ->
+                        "BLOCKED: Requested leverage exceeds ${formatPrice(mg.maxLeverage, 0)}x ${mg.assetClass} cap"
+                    "MARGIN_CALL_ACTIVE" ->
+                        "BLOCKED: Active margin call (equity $${formatPrice(portfolio.equity, 0)} <= maint $${formatPrice(mg.maintenanceMarginUsd, 0)})"
+                    "INSUFFICIENT_FREE_MARGIN" ->
+                        "BLOCKED: Free margin $${formatPrice(mg.freeMarginUsd, 0)} below required $${formatPrice(mg.requiredInitialMarginUsd, 0)}"
+                    else ->
+                        "BLOCKED: Margin guard rejected order (${mg.reason}) for $displaySymbol"
+                }
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = mg.reason ?: "INSUFFICIENT_FREE_MARGIN",
+                    rejectReason = msg,
+                )
+            }
         }
         val totalExposure = portfolio.positions.sumOf { it.marketValue }
         if (totalExposure + cleanNotional > portfolio.equity * MAX_EXPOSURE_MULTIPLIER) {

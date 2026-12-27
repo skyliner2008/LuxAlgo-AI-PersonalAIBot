@@ -43,6 +43,7 @@ import {
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
   evaluateIntradayHwmThrottle,
+  evaluateMarginLiquidationGuard,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
@@ -61,6 +62,7 @@ import {
   resolveCorrelationCluster,
   resolveDefaultMaxHoldMs,
   resolveEffectiveLiveTransport,
+  resolveMaxLeverage,
   resolveMaxOpenGapBps,
   resolveMaxQuoteAgeMs,
   resolveMaxSpreadBps,
@@ -1123,6 +1125,73 @@ async function main(): Promise<void> {
       precisionDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 28: Cross-Platform Margin-Call & Liquidation-Buffer Pre-Trade Guard (TS == Kotlin)
+    let marginPassed = false;
+    let marginDetail = "";
+    try {
+      const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+      const openBook = [
+        { symbol: "BTCUSDT", notionalUsd: 30_000 },
+        { symbol: "OANDA:XAUUSD", notionalUsd: 25_000 },
+      ];
+      const ok = evaluateMarginLiquidationGuard({
+        equity: 25_000,
+        symbol: "EURUSD",
+        proposedNotionalUsd: 50_000,
+        positions: openBook,
+      });
+      const noFree = evaluateMarginLiquidationGuard({
+        equity: 18_000,
+        symbol: "AAPL",
+        proposedNotionalUsd: 10_000,
+        positions: openBook,
+      });
+      const marginCall = evaluateMarginLiquidationGuard({
+        equity: 7_500,
+        symbol: "EURUSD",
+        proposedNotionalUsd: 1_000,
+        positions: openBook,
+      });
+      const levCap = evaluateMarginLiquidationGuard({
+        equity: 50_000,
+        symbol: "BTCUSDT",
+        proposedNotionalUsd: 10_000,
+        positions: [],
+        requestedLeverage: 5,
+      });
+      const exactFit = evaluateMarginLiquidationGuard({
+        equity: 20_000,
+        symbol: "AAPL",
+        proposedNotionalUsd: 40_000,
+        positions: [],
+      });
+      if (
+        !near(resolveMaxLeverage("BTCUSDT"), 3) ||
+        !near(resolveMaxLeverage("OANDA:XAUUSD"), 5) ||
+        !near(resolveMaxLeverage("EURUSD"), 10) ||
+        !near(resolveMaxLeverage("AAPL"), 2) ||
+        !ok.allowed ||
+        !near(ok.usedInitialMarginUsd, 15_000) ||
+        !near(ok.requiredInitialMarginUsd, 5_000) ||
+        !near(ok.projectedInitialMarginUsd, 20_000) ||
+        !near(ok.projectedMaintenanceMarginUsd, 10_000) ||
+        !near(ok.freeMarginUsd, 10_000) ||
+        !near(ok.projectedFreeMarginUsd, 5_000) ||
+        !near(ok.liquidationBufferPct, 60) ||
+        !near(ok.projectedMarginLevelPct ?? 0, 125) ||
+        noFree.allowed || noFree.reason !== "INSUFFICIENT_FREE_MARGIN" || !near(noFree.projectedFreeMarginUsd, -2_000) ||
+        marginCall.allowed || marginCall.reason !== "MARGIN_CALL_ACTIVE" ||
+        levCap.allowed || levCap.reason !== "LEVERAGE_CAP_EXCEEDED" ||
+        !exactFit.allowed || !near(exactFit.projectedFreeMarginUsd, 0) || !near(exactFit.liquidationBufferPct, 50)
+      ) {
+        throw new Error(`Margin guard mismatch: ${JSON.stringify({ ok, noFree, marginCall, levCap, exactFit })}`);
+      }
+      marginPassed = true;
+      marginDetail = `caps=3/5/10/2x maint=50% free=$5K buf=60% lvl=125% rejects=ok(free/call/lev).`;
+    } catch (e) {
+      marginDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1264,6 +1333,13 @@ async function main(): Promise<void> {
         passed: precisionPassed,
         durationMs: 0,
         detail: precisionDetail,
+      },
+      {
+        id: "margin-liquidation-guard",
+        name: "Margin-Call & Liquidation-Buffer Pre-Trade Guard (TS == Kotlin)",
+        passed: marginPassed,
+        durationMs: 0,
+        detail: marginDetail,
       },
     ];
 

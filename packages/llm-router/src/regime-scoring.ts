@@ -1,5 +1,6 @@
 import { countConsecutiveLosses, evaluateCircuitBreaker } from "./risk-guards.js";
 export * from "./risk-guards.js";
+export * from "./margin-guard.js";
 
 export type QuantMarketRegime = "trending" | "choppy_range" | "volatility_spike" | "transition";
 
