@@ -204,7 +204,7 @@ object IndicatorMath {
     fun rma(values: List<Double?>, len: Int): List<Double?> =
         recursiveAverage(values, len, 1.0 / len.toDouble())
 
-    /** Population standard deviation over `len` bars (matches Vela `stdev`). */
+    /** Population standard deviation over `len` bars with scale normalization to prevent squared overflow (matches Vela `stdev`). */
     fun stdev(values: List<Double?>, len: Int): List<Double?> {
         val n = values.size
         val out = MutableList<Double?>(n) { null }
@@ -217,12 +217,22 @@ object IndicatorMath {
                 var sum = 0.0
                 for (k in (i - len + 1)..i) sum += values[k]!!
                 val mean = sum / len
-                var sq = 0.0
+                var maxAbsDev = 0.0
                 for (k in (i - len + 1)..i) {
-                    val d = values[k]!! - mean
-                    sq += d * d
+                    val ad = abs(values[k]!! - mean)
+                    if (ad > maxAbsDev) maxAbsDev = ad
                 }
-                out[i] = sqrt(sq / len)
+                if (!maxAbsDev.isFinite() || maxAbsDev <= 0.0) {
+                    out[i] = 0.0
+                } else {
+                    var scaledSq = 0.0
+                    for (k in (i - len + 1)..i) {
+                        val s = (values[k]!! - mean) / maxAbsDev
+                        scaledSq += s * s
+                    }
+                    val res = maxAbsDev * sqrt(scaledSq / len)
+                    out[i] = if (res.isFinite()) res else null
+                }
             }
         }
         return out
@@ -468,29 +478,43 @@ object IndicatorMath {
         val upper = MutableList<Double?>(n) { null }
         val lower = MutableList<Double?>(n) { null }
         var lastDay = Long.MIN_VALUE
-        var cumPV = 0.0
-        var cumPV2 = 0.0
+        var mean = 0.0
+        var m2 = 0.0
+        var scale = 0.0
         var cumV = 0.0
         for (i in 0 until n) {
             val b = bars[i]
             val dayKey = b.time / dayMs
             if (dayKey != lastDay) {
                 lastDay = dayKey
-                cumPV = 0.0
-                cumPV2 = 0.0
+                mean = 0.0
+                m2 = 0.0
+                scale = 0.0
                 cumV = 0.0
             }
             val v = if (b.volume > 0.0 && b.volume.isFinite()) b.volume else 1.0
-            val tp = (b.high + b.low + b.close) / 3.0
-            cumPV += tp * v
-            cumPV2 += tp * tp * v
-            cumV += v
-            if (cumV > 0.0) {
-                val mean = cumPV / cumV
-                val sd = sqrt(max(0.0, cumPV2 / cumV - mean * mean))
-                mid[i] = mean
-                upper[i] = mean + sd
-                lower[i] = mean - sd
+            val tp = b.low + ((b.high - b.low) + (b.close - b.low)) / 3.0
+            val nextV = cumV + v
+            if (nextV > 0.0 && nextV.isFinite() && tp.isFinite()) {
+                val delta = tp - mean
+                mean += (v / nextV) * delta
+                val delta2 = tp - mean
+                val stepScale = max(abs(delta), abs(delta2))
+                if (stepScale > scale && stepScale.isFinite()) {
+                    val ratio = if (scale > 0.0) scale / stepScale else 0.0
+                    m2 *= ratio * ratio
+                    scale = stepScale
+                }
+                if (scale > 0.0 && scale.isFinite()) {
+                    m2 += v * (delta / scale) * (delta2 / scale)
+                }
+                cumV = nextV
+                val sd = if (scale > 0.0 && m2.isFinite()) scale * sqrt(max(0.0, m2 / cumV)) else 0.0
+                val upVal = mean + sd
+                val loVal = mean - sd
+                mid[i] = if (mean.isFinite()) mean else null
+                upper[i] = if (upVal.isFinite()) upVal else mid[i]
+                lower[i] = if (loVal.isFinite()) loVal else mid[i]
             }
         }
         return Triple(mid, upper, lower)
@@ -1037,12 +1061,53 @@ object IndicatorEngine {
         misses = bundleCacheMisses,
     )
 
+    private fun sanitizeBarsForIndicators(rawBars: List<MarketBar>): List<MarketBar> {
+        var needsClean = false
+        for (i in rawBars.indices) {
+            val b = rawBars[i]
+            if (
+                !b.open.isFinite() ||
+                !b.high.isFinite() ||
+                !b.low.isFinite() ||
+                !b.close.isFinite() ||
+                !b.volume.isFinite() ||
+                b.high < b.low ||
+                b.volume < 0.0
+            ) {
+                needsClean = true
+                break
+            }
+        }
+        if (!needsClean) return rawBars
+
+        val firstFiniteClose = rawBars.firstOrNull { it.close.isFinite() }?.close
+            ?: rawBars.firstOrNull { it.open.isFinite() }?.open
+            ?: return emptyList()
+        var lastClose = firstFiniteClose
+        val out = ArrayList<MarketBar>(rawBars.size)
+        for (i in rawBars.indices) {
+            val b = rawBars[i]
+            val c = if (b.close.isFinite()) b.close else lastClose
+            val o = if (b.open.isFinite()) b.open else c
+            val rawH = if (b.high.isFinite()) b.high else max(o, c)
+            val rawL = if (b.low.isFinite()) b.low else min(o, c)
+            val h = max(max(o, c), max(rawH, rawL))
+            val l = min(min(o, c), min(rawH, rawL))
+            val v = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0
+            lastClose = c
+            out.add(MarketBar(time = b.time, open = o, high = h, low = l, close = c, volume = v))
+        }
+        return out
+    }
+
     fun computeBundle(
-        bars: List<MarketBar>,
+        rawBars: List<MarketBar>,
         activeIds: Set<String>,
         customPineScripts: List<CustomPineScript> = emptyList(),
     ): ChartIndicatorBundle {
-        if (bars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
+        if (rawBars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
+        val bars = sanitizeBarsForIndicators(rawBars)
+        if (bars.size < 5) return ChartIndicatorBundle()
 
         val n = bars.size
         val closes = ArrayList<Double>(n)
