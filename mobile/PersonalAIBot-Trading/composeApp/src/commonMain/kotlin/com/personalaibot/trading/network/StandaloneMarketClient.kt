@@ -168,23 +168,13 @@ class StandaloneMarketClient {
     private val modelCooldownUntil = mutableMapOf<String, Long>()
 
     private fun isModelOnCooldown(model: String): Long? {
-        val until = modelCooldownUntil[model] ?: return null
-        val rem = until - currentTimeMillis()
-        if (rem <= 0L) {
-            modelCooldownUntil.remove(model)
-            return null
-        }
+        val rem = GeminiAutoRouterHelper.remainingCooldownMs(modelCooldownUntil[model], currentTimeMillis())
+        if (rem == null) modelCooldownUntil.remove(model)
         return rem
     }
 
     private fun noteModelErrorCooldown(model: String, errorMsg: String?) {
-        val m = errorMsg?.lowercase().orEmpty()
-        val cooldownMs = when {
-            m.contains("429") || m.contains("quota") || m.contains("rate_limit") || m.contains("resource_exhausted") || m.contains("too_many_requests") -> 60_000L
-            m.contains("timed out") || m.contains("timeout") -> 45_000L
-            m.contains("503") || m.contains("service_unavailable") || m.contains("high demand") || m.contains("overloaded") -> 30_000L
-            else -> 0L
-        }
+        val cooldownMs = GeminiAutoRouterHelper.classifyErrorCooldownMs(errorMsg)
         if (cooldownMs > 0L) {
             modelCooldownUntil[model] = currentTimeMillis() + cooldownMs
             AppLog.w(LogTags.GEMINI, "Cooldown set | model=$model for ${cooldownMs / 1000}s (reason=${errorMsg?.take(90)})")
@@ -830,16 +820,7 @@ class StandaloneMarketClient {
         )
     }
 
-    private fun isFatalAuthError(message: String?): Boolean {
-        val m = message?.lowercase().orEmpty()
-        return m.contains("api_key_invalid") ||
-            m.contains("api key not valid") ||
-            m.contains("invalid api key") ||
-            m.contains("http 401") ||
-            m.contains("http 403") ||
-            m.contains("permission_denied") ||
-            m.contains("unauthenticated")
-    }
+    private fun isFatalAuthError(message: String?): Boolean = GeminiAutoRouterHelper.isFatalAuthError(message)
 
     private fun extractInteractionsText(root: JsonObject): String? {
         // 1. Direct `output_text` if present
@@ -961,7 +942,8 @@ class StandaloneMarketClient {
 
             if (isLiveWsModel(candidate)) {
                 val curTpm = getTpmStatus()
-                if (curTpm.usedTpm + estTokens > (tpmLimit * 0.90).toInt()) {
+                val decision = GeminiAutoRouterHelper.evaluateTpmBudget(curTpm.usedTpm, estTokens, tpmLimit)
+                if (!decision.allowLiveTurn) {
                     AppLog.w(LogTags.GEMINI, "[Skip Live TPM] $candidate (${curTpm.usedTpm}/${curTpm.limitTpm}) -> trying next bucket")
                     errors.add("LiveTPM($candidate)")
                     continue
@@ -1020,7 +1002,13 @@ class StandaloneMarketClient {
             }
         }
 
-        val summary = errors.takeLast(3).joinToString(" | ").take(360)
+        val summary = if (errors.isNotEmpty()) {
+            errors.takeLast(3).joinToString(" | ").take(360)
+        } else {
+            val retrySec = GeminiAutoRouterHelper.earliestCooldownRetrySec(cascade, modelCooldownUntil, currentTimeMillis())
+            if (retrySec != null) "All models cooling down (earliest retry in ${retrySec}s)"
+            else "All Gemini models unavailable"
+        }
         AppLog.e(LogTags.GEMINI, "ALL Auto Free-Tier Gemini models exhausted after ${currentTimeMillis() - totalStart}ms — falling back to Local Quant | errors=$summary")
         return GeminiDirectResult(
             text = null,
@@ -1184,7 +1172,11 @@ class StandaloneMarketClient {
                                     AppLog.d(LogTags.GEMINI, "LiveWS($model) first transcript chunk at ${firstChunkMs}ms")
                                 }
                                 val prev = transcriptMap[tid].orEmpty()
-                                transcriptMap[tid] = if (evType == "output.transcript.delta") prev + chunk else if (chunk.length >= prev.length) chunk else prev
+                                transcriptMap[tid] = GeminiAutoRouterHelper.mergeLiveTranscript(
+                                    current = prev,
+                                    chunk = chunk,
+                                    isFinal = evType == "output.transcript.stop",
+                                )
                             }
                         } else if (evType == "step.delta") {
                             val delta = ev["delta"] as? JsonObject
