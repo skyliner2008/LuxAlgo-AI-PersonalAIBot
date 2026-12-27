@@ -1192,6 +1192,126 @@ async function main(): Promise<void> {
       marginDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 29: End-to-End 3-Session Decision Pipeline & 5-Layer Memory Replay Audit (TS == Kotlin)
+    let e2eReplayPassed = false;
+    let e2eReplayDetail = "";
+    try {
+      const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+      const s1Start = 1_797_976_740_000; // 2026-12-22T21:59:00Z (Tue)
+      const s1After = 1_797_983_940_000; // 2026-12-22T23:59:00Z
+      const s2Start = 1_798_041_600_000; // 2026-12-23T16:00:00Z (Wed)
+      const s2Mid = 1_798_063_200_000;   // 2026-12-23T22:00:00Z (Wed rollover)
+      const s3NextDay = 1_798_128_000_000; // 2026-12-24T16:00:00Z (Thu reset)
+      const dayMs = 86_400_000;
+
+      // Session 1: stale-quote + spread + hysteresis + precision + margin
+      const stale = evaluateQuoteFreshnessGuard({
+        timeframe: "15m",
+        quoteTimestampMs: s1Start - 301_000,
+        nowMs: s1Start,
+      });
+      const spread = evaluateSpreadAndGapGuard({
+        symbol: "BTCUSDT",
+        bid: 49_900,
+        ask: 50_050,
+      });
+      const hyst = resolveRegimeSequenceWithHysteresis(
+        ["trending", "choppy_range", "trending", "volatility_spike", "trending", "trending"],
+        2,
+      );
+      const prec = normalizeOrderPrecision("BTCUSDT", 0.20009, 50_000.126);
+      const margin = evaluateMarginLiquidationGuard({
+        equity: 100_000,
+        symbol: "BTCUSDT",
+        proposedNotionalUsd: prec.notionalUsd,
+        positions: [],
+      });
+
+      // Session 2: carry + time-stop + intraday HWM throttle
+      const btcCarry = computeCarryCostUsd({
+        symbol: "BTCUSDT",
+        side: "buy",
+        notionalUsd: 10_000,
+        fromMs: s1After,
+        toMs: s2Start,
+      });
+      const xauCarry = computeCarryCostUsd({
+        symbol: "OANDA:XAUUSD",
+        side: "buy",
+        notionalUsd: 10_000,
+        fromMs: s1Start,
+        toMs: s2Mid,
+      });
+      const tsExit = evaluateTimeStopExit({
+        openedAtMs: s1Start,
+        nowMs: s1Start + 18_000_000,
+        maxHoldMs: resolveDefaultMaxHoldMs("15m"),
+        unrealizedR: 0.2,
+        minProgressR: 0.5,
+      });
+      const tsRunner = evaluateTimeStopExit({
+        openedAtMs: s1Start,
+        nowMs: s1Start + 18_000_000,
+        maxHoldMs: resolveDefaultMaxHoldMs("15m"),
+        unrealizedR: 1.2,
+        minProgressR: 0.5,
+      });
+      const hwmThrottled = evaluateIntradayHwmThrottle({
+        equity: 97_400,
+        intradayHighWaterMark: 100_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: s2Start,
+        nowMs: s2Start + 3_600_000,
+      });
+
+      // Session 3: UTC reset + 5-layer memory recency/supersede
+      const hwmReset = evaluateIntradayHwmThrottle({
+        equity: 97_400,
+        intradayHighWaterMark: 100_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: s2Start,
+        nowMs: s3NextDay,
+      });
+      const wFresh = computeRecencyWeight(s3NextDay - 3_600_000, s3NextDay, MARKET_VIEW_HALF_LIFE_DAYS, false);
+      const wOld = computeRecencyWeight(s3NextDay - 14 * dayMs, s3NextDay, MARKET_VIEW_HALF_LIFE_DAYS, false);
+      const wCore = computeRecencyWeight(s3NextDay - 30 * dayMs, s3NextDay, MARKET_VIEW_HALF_LIFE_DAYS, true);
+      const memNotes = [
+        { id: "m-core", createdAt: new Date(s3NextDay - 30 * dayMs).toISOString(), category: "playbook" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT rule stays protected", source: "coach" as const },
+        { id: "m-old", createdAt: new Date(s3NextDay - 14 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT bias under EMA200", source: "coach" as const },
+        { id: "m-fresh", createdAt: new Date(s3NextDay - 3_600_000).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m LONG fresh breakout", source: "coach" as const },
+        { id: "m-4h", createdAt: new Date(s3NextDay - 2 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 4h SHORT macro bias", source: "coach" as const },
+      ];
+      const superseded = findSupersededMemoryIds(
+        { category: "regime", symbol: "BINANCE:BTCUSDT", content: "BINANCE:BTCUSDT 15m LONG momentum flipped" },
+        memNotes,
+      );
+      const ranked = rankAgentMemories(memNotes, { symbol: "BTCUSDT", nowMs: s3NextDay, limit: 4 });
+
+      if (
+        stale.allowed || stale.reason !== "STALE_QUOTE_REJECTED" ||
+        spread.allowed || spread.reason !== "EXCESSIVE_SPREAD_CAP" ||
+        hyst.transitionsCount !== 2 || hyst.whipsawSuppressedCount !== 2 || hyst.finalRegime !== "trending" ||
+        !prec.allowed || !near(prec.roundedQuantity, 0.2) || !near(prec.roundedPrice, 50_000.13) ||
+        !margin.allowed || !near(margin.projectedFreeMarginUsd, 96_666.658) ||
+        !near(btcCarry.signedCashDeltaUsd + xauCarry.signedCashDeltaUsd, -6.2) ||
+        !tsExit.shouldExit || tsExit.reason !== "TIME_STOP_EXPIRED" ||
+        tsRunner.shouldExit || !tsRunner.progressExempt ||
+        hwmThrottled.mode !== "throttled" || !near(hwmThrottled.riskMultiplier, 0.5) ||
+        !hwmReset.sessionReset || hwmReset.mode !== "normal" || !near(hwmReset.riskMultiplier, 1.0) ||
+        !near(wFresh, 0.9958826) || !near(wOld, 0.25) || !near(wCore, 1.0) ||
+        JSON.stringify(superseded) !== JSON.stringify(["m-old"]) ||
+        ranked[0]?.note.id !== "m-core" || ranked[1]?.note.id !== "m-fresh"
+      ) {
+        throw new Error(`E2E replay mismatch: ${JSON.stringify({ stale, spread, hyst, prec, margin, btcCarry, xauCarry, tsExit, tsRunner, hwmThrottled, hwmReset, wFresh, superseded, top2: ranked.slice(0, 2).map((r) => r.note.id) })}`);
+      }
+      e2eReplayPassed = true;
+      e2eReplayDetail = `3-session parity<=1e-6: stale+spread=rej hyst=2/2 carry=-$6.20 timeStop=ok/exempt hwm=0.5x->1.0x mem=core>fresh(sup=[m-old]).`;
+    } catch (e) {
+      e2eReplayDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1340,6 +1460,13 @@ async function main(): Promise<void> {
         passed: marginPassed,
         durationMs: 0,
         detail: marginDetail,
+      },
+      {
+        id: "e2e-decision-memory-replay",
+        name: "End-to-End 3-Session Decision Pipeline & 5-Layer Memory Replay (TS == Kotlin)",
+        passed: e2eReplayPassed,
+        durationMs: 0,
+        detail: e2eReplayDetail,
       },
     ];
 
