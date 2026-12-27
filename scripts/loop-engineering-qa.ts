@@ -209,6 +209,7 @@ import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFoc
 import { computeAgentOutcomeAudit } from "../apps/terminal/web/src/agentOutcomeAudit.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computePineTradeClustering } from "../apps/terminal/web/src/pineTradeClustering.js";
+import { computePineWinLossStreak } from "../apps/terminal/web/src/pineWinLossStreak.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
 import { computeExecPartialFillAudit } from "../apps/terminal/web/src/execPartialFillAudit.js";
 import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
@@ -6389,6 +6390,54 @@ async function main() {
       );
     }
     return `over=4/5(run=4,WR=25%/100%) steady=ok empty=ok`;
+  });
+
+  await check("PineStreakUX", "Terminal PineTS Strategy Win/Loss Streak & Recovery-Run Strip", async () => {
+    const tilt = computePineWinLossStreak([
+      { status: "closed", profit: 10, exitTime: 100 },
+      { status: "closed", profit: 15, exitTime: 200 },
+      { status: "closed", profit: -5, exitTime: 300 },
+      { status: "closed", profit: -8, exitTime: 400 },
+      { status: "closed", profit: -6, exitTime: 500 },
+      { status: "closed", profit: 20, exitTime: 600 }, // rebound win after L3
+      { status: "open", profit: -999, exitTime: 700 }, // open ignored
+      { status: "closed", profit: -4, exitTime: 800 },
+      { status: "closed", profit: -3, exitTime: 900 },
+      { status: "closed", profit: -2, exitTime: 1000 }, // current 3L => loss_tilt
+    ]);
+    const hot = computePineWinLossStreak([
+      { status: "closed", profit: 5, exitTime: 10 },
+      { status: "closed", profit: 8, exitTime: 20 },
+      { status: "closed", profit: 12, exitTime: 30 },
+      { status: "closed", profit: 6, exitTime: 40 },
+    ]);
+    const flat = computePineWinLossStreak([
+      { status: "closed", profit: 0, exitTime: 10 },
+      { status: "closed", profit: 5, exitTime: 20 },
+    ]);
+    const empty = computePineWinLossStreak([]);
+    if (
+      tilt.tier !== "loss_tilt" ||
+      tilt.totalClosed !== 9 ||
+      tilt.maxWinStreak !== 2 ||
+      tilt.maxLossStreak !== 3 ||
+      tilt.currentKind !== "loss" ||
+      tilt.currentCount !== 3 ||
+      tilt.reboundSamples !== 5 ||
+      tilt.reboundWins !== 1 ||
+      tilt.reboundWinRatePct === null ||
+      Math.abs(tilt.reboundWinRatePct - 20) > 1e-6 ||
+      hot.tier !== "hot_run" ||
+      hot.maxWinStreak !== 4 ||
+      flat.tier !== "balanced" ||
+      flat.flats !== 1 ||
+      empty.tier !== "no_data"
+    ) {
+      throw new Error(
+        `Unexpected PineStreakUX: tilt=${JSON.stringify(tilt)} hot=${JSON.stringify(hot)} flat=${JSON.stringify(flat)} empty=${JSON.stringify(empty)}`,
+      );
+    }
+    return `tilt=2W/3L(now=3L,reb=20%) hot=4W flat=ok empty=ok`;
   });
 
   await check("SideFillUX", "Execution Order-Side Imbalance & Fill-Ratio Audit Strip", async () => {

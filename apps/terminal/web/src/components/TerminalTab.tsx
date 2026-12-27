@@ -76,6 +76,7 @@ import {
 } from "../pineRegimeDensity";
 import { computePineRecoveryTime } from "../pineRecoveryTime";
 import { computePineTradeClustering } from "../pineTradeClustering";
+import { computePineWinLossStreak } from "../pineWinLossStreak";
 import { analyzePineComplexity, formatByteSize } from "../pineComplexity";
 import { computePineDirtyState, formatPineDirtyDelta } from "../pineDirtyGuard";
 import { evaluatePineSignalFreshness, formatSignalAge } from "../pineSignalFreshness";
@@ -727,6 +728,10 @@ export function TerminalTab({
     state.market.activeTimeframe,
     activeSymbol,
   ]);
+  const pineStreak = useMemo(
+    () => computePineWinLossStreak(state.pine.lastResult?.trades),
+    [state.pine.lastResult],
+  );
   const pineRegime = useMemo(() => {
     const res = state.pine.lastResult;
     const matchBars =
@@ -2919,6 +2924,72 @@ export function TerminalTab({
                         : pineClustering.tier === "clustered"
                           ? t("term.clust.clustered")
                           : t("term.clust.steady")}
+                    </span>
+                  </div>
+                )}
+                {pineStreak.tier !== "no_data" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-1 text-[9.5px] tabular-nums">
+                    <span className="flex flex-wrap items-center gap-x-2 text-slate-400">
+                      <span>{t("term.strk.title")}</span>
+                      <span>
+                        {t("term.strk.max")}{" "}
+                        <strong className="text-emerald-300">
+                          {pineStreak.maxWinStreak}W
+                        </strong>
+                        /
+                        <strong className="text-rose-300">
+                          {pineStreak.maxLossStreak}L
+                        </strong>
+                      </span>
+                      {pineStreak.currentCount > 0 && (
+                        <span>
+                          {t("term.strk.now")}{" "}
+                          <strong
+                            className={
+                              pineStreak.currentKind === "win"
+                                ? "text-emerald-300"
+                                : pineStreak.currentKind === "loss"
+                                  ? "text-rose-300"
+                                  : "text-slate-300"
+                            }
+                          >
+                            {pineStreak.currentCount}
+                            {pineStreak.currentKind === "win"
+                              ? "W"
+                              : pineStreak.currentKind === "loss"
+                                ? "L"
+                                : "F"}
+                          </strong>
+                        </span>
+                      )}
+                      {pineStreak.avgWinStreak !== null && pineStreak.avgLossStreak !== null && (
+                        <span className="text-slate-500">
+                          {t("term.strk.avg")} {pineStreak.avgWinStreak.toFixed(1)}W/{pineStreak.avgLossStreak.toFixed(1)}L
+                        </span>
+                      )}
+                      {pineStreak.reboundWinRatePct !== null && (
+                        <span className="text-slate-400">
+                          {t("term.strk.rebound")}{" "}
+                          <strong className="text-slate-200">
+                            {pineStreak.reboundWinRatePct.toFixed(0)}%
+                          </strong>
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        pineStreak.tier === "loss_tilt"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : pineStreak.tier === "hot_run"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-slate-700/60 text-slate-300"
+                      }`}
+                    >
+                      {pineStreak.tier === "loss_tilt"
+                        ? t("term.strk.lossTilt")
+                        : pineStreak.tier === "hot_run"
+                          ? t("term.strk.hotRun")
+                          : t("term.strk.balanced")}
                     </span>
                   </div>
                 )}
