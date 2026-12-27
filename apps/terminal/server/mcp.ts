@@ -4,11 +4,30 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { ToolSpec } from "@luxalgo-ai/llm-router";
 
+export const MAX_MCP_BODY_BYTES = 1_000_000;
+
+function writeJsonRpcError(
+  res: ServerResponse,
+  statusCode: number,
+  code: number,
+  message: string,
+  closeConnection = false,
+): void {
+  res.statusCode = statusCode;
+  res.setHeader("Content-Type", "application/json");
+  if (closeConnection) {
+    res.setHeader("Connection", "close");
+  }
+  res.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }));
+}
+
 function jsonSchemaPropToZod(prop: Record<string, unknown>, isRequired: boolean): z.ZodTypeAny {
   let base: z.ZodTypeAny;
   if (Array.isArray(prop.enum) && prop.enum.length > 0 && prop.enum.every((v) => typeof v === "string")) {
     base = z.enum(prop.enum as [string, ...string[]]);
-  } else if (prop.type === "number" || prop.type === "integer") {
+  } else if (prop.type === "integer") {
+    base = z.number().int();
+  } else if (prop.type === "number") {
     base = z.number();
   } else if (prop.type === "boolean") {
     base = z.boolean();
@@ -99,16 +118,39 @@ export async function handleUnifiedMcpRequest(
   }
 
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.byteLength;
+    if (totalBytes > MAX_MCP_BODY_BYTES) {
+      writeJsonRpcError(res, 413, -32600, "Request body exceeds 1MB MCP limit.", true);
+      req.resume();
+      return;
+    }
+    chunks.push(buf);
+  }
+  if (chunks.length === 0) {
+    writeJsonRpcError(res, 400, -32600, "Invalid Request: expected JSON-RPC 2.0 object payload.");
+    return;
+  }
+  const rawBody = Buffer.concat(chunks).toString("utf8").trim();
+  if (!rawBody) {
+    writeJsonRpcError(res, 400, -32600, "Invalid Request: expected JSON-RPC 2.0 object payload.");
+    return;
   }
   let parsedBody: unknown;
   try {
-    parsedBody = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    parsedBody = JSON.parse(rawBody);
   } catch {
-    res.statusCode = 400;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ error: "Invalid JSON-RPC payload" }));
+    writeJsonRpcError(res, 400, -32700, "Parse error: invalid JSON-RPC payload.");
+    return;
+  }
+  if (
+    parsedBody === null ||
+    typeof parsedBody !== "object" ||
+    (Array.isArray(parsedBody) && parsedBody.length === 0)
+  ) {
+    writeJsonRpcError(res, 400, -32600, "Invalid Request: expected JSON-RPC 2.0 object payload.");
     return;
   }
 
@@ -121,6 +163,10 @@ export async function handleUnifiedMcpRequest(
   try {
     await server.connect(transport);
     await transport.handleRequest(req, res, parsedBody);
+  } catch (err) {
+    if (!res.headersSent) {
+      writeJsonRpcError(res, 500, -32603, err instanceof Error ? err.message : "Internal MCP error");
+    }
   } finally {
     await transport.close();
     await server.close();
