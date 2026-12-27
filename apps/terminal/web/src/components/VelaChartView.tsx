@@ -1,41 +1,21 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Vela, type IndicatorHandle, type TimelineMark } from "@luxalgo/vela";
 import type {
-  DrawingBox,
-  DrawingLabel,
-  DrawingLine,
-  DrawingTable,
   ExecutionHandlers,
   ExecutionRequest,
-  IndicatorModel,
-  LabelStyle,
   MarketDataFeed,
   OHLCV,
-  PriceLine,
   ScriptingEngine,
-  SeriesSpec,
-  TradeExecution,
 } from "@luxalgo/vela/plugin";
 import type { AgentDecisionMark, MarketBar, PineRunResult, PriceAlert, PriceTick, RiskHudState, Timeframe } from "@luxalgo-ai/shared";
-import { useI18n } from "../i18n";
-import { declutterPineLabels, declutterPineTrades } from "../pineMarkers";
 import {
-  buildChartPositionLines,
-  formatLevelPrice,
-  formatPositionHudSummary,
-  symbolsMatchChart,
-} from "../positionLines";
+  createOverlayLayerCache,
+  serializeDecisionMarksSignature,
+  type OverlayStateInput,
+} from "../chartOverlayCache";
+import { useI18n } from "../i18n";
+import { formatPositionHudSummary } from "../positionLines";
 import type { OrderView, PositionView } from "../types";
-
-interface OverlayState {
-  symbol: string;
-  timeframe: Timeframe;
-  pineResult: PineRunResult | null;
-  positions: PositionView[];
-  openOrders: OrderView[];
-  alerts: PriceAlert[];
-  riskHud: RiskHudState;
-}
 
 interface VelaChartViewProps {
   symbol: string;
@@ -52,8 +32,6 @@ interface VelaChartViewProps {
   riskHud: RiskHudState;
 }
 
-const DEFAULT_PLOT_COLORS = ["#22c55e", "#f59e0b", "#38bdf8", "#a855f7", "#f43f5e"];
-
 function timeframeToVela(tf: Timeframe): string {
   switch (tf) {
     case "1m":
@@ -69,193 +47,6 @@ function timeframeToVela(tf: Timeframe): string {
     case "1d":
       return "1D";
   }
-}
-
-function buildOverlayModel(instanceId: string, state: OverlayState): IndicatorModel {
-  const series: SeriesSpec[] = [];
-  const priceLines: PriceLine[] = [];
-  const trades: TradeExecution[] = [];
-  const boxes: DrawingBox[] = [];
-  const lines: DrawingLine[] = [];
-  const labels: DrawingLabel[] = [];
-  const tables: DrawingTable[] = [];
-
-  if (
-    state.pineResult &&
-    state.pineResult.symbol.toUpperCase() === state.symbol.toUpperCase() &&
-    state.pineResult.timeframe === state.timeframe
-  ) {
-    state.pineResult.plots.forEach((plot, idx) => {
-      if (!plot.overlay) return;
-      const color = plot.color || DEFAULT_PLOT_COLORS[idx % DEFAULT_PLOT_COLORS.length]!;
-      series.push({
-        id: `pine-plot-${idx}-${plot.key}`,
-        title: plot.title,
-        paneId: "price",
-        kind: "line",
-        style: {
-          color,
-          width: 2,
-          lineStyle: "solid",
-        },
-        points: plot.data.map((pt) => ({ time: pt.time, value: pt.value })),
-      });
-    });
-
-    for (const b of state.pineResult.boxes ?? []) {
-      boxes.push({
-        id: b.id,
-        paneId: "price",
-        xloc: b.xloc,
-        left: b.left,
-        top: b.top,
-        right: b.right,
-        bottom: b.bottom,
-        extend: b.extend,
-        ...(b.bgColor ? { bgColor: b.bgColor } : {}),
-        ...(b.borderColor ? { borderColor: b.borderColor } : {}),
-        borderWidth: b.borderWidth,
-        borderStyle: b.borderStyle,
-        ...(b.text ? { text: b.text } : {}),
-        ...(b.textColor ? { textColor: b.textColor } : {}),
-        textSize: b.textSize,
-        hAlign: b.hAlign,
-        vAlign: b.vAlign,
-        wrap: false,
-        fontFamily: "default",
-        bold: false,
-        italic: false,
-        overlay: true,
-      });
-    }
-
-    for (const l of state.pineResult.lines ?? []) {
-      lines.push({
-        id: l.id,
-        paneId: "price",
-        xloc: l.xloc,
-        x1: l.x1,
-        y1: l.y1,
-        x2: l.x2,
-        y2: l.y2,
-        extend: l.extend,
-        ...(l.color ? { color: l.color } : {}),
-        invisible: false,
-        width: l.width,
-        style: l.style,
-        arrowLeft: false,
-        arrowRight: false,
-        overlay: true,
-      });
-    }
-
-    for (const lb of declutterPineLabels(state.pineResult.labels ?? [], state.timeframe)) {
-      labels.push({
-        id: lb.id,
-        paneId: "price",
-        xloc: lb.xloc,
-        x: lb.x,
-        y: lb.y,
-        yloc: lb.yloc,
-        ...(lb.text ? { text: lb.text } : {}),
-        style: (lb.style || "label_up") as LabelStyle,
-        ...(lb.color ? { color: lb.color } : {}),
-        ...(lb.textColor ? { textColor: lb.textColor } : {}),
-        size: lb.size,
-        textAlign: "center",
-        fontFamily: "default",
-        noFill: Boolean(lb.noFill),
-        overlay: true,
-      });
-    }
-
-    for (const tb of state.pineResult.tables ?? []) {
-      tables.push({
-        id: tb.id,
-        paneId: "price",
-        position: tb.position,
-        columns: tb.columns,
-        rows: tb.rows,
-        ...(tb.bgColor ? { bgColor: tb.bgColor } : {}),
-        ...(tb.frameColor ? { frameColor: tb.frameColor } : {}),
-        frameWidth: tb.frameWidth,
-        ...(tb.borderColor ? { borderColor: tb.borderColor } : {}),
-        borderWidth: tb.borderWidth,
-        cells: tb.cells.map((row) =>
-          row.map((cell) =>
-            cell
-              ? {
-                  ...(cell.text ? { text: cell.text } : {}),
-                  ...(cell.textColor ? { textColor: cell.textColor } : {}),
-                  ...(cell.bgColor ? { bgColor: cell.bgColor } : {}),
-                  hAlign: cell.hAlign,
-                  vAlign: cell.vAlign,
-                  textSize: cell.textSize,
-                  fontFamily: "default",
-                  bold: false,
-                  italic: false,
-                }
-              : null,
-          ),
-        ),
-        merges: [],
-        overlay: true,
-      });
-    }
-
-    trades.push(...declutterPineTrades(state.pineResult.trades, state.timeframe));
-  }
-
-  // Live paper position solid ENTRY + attached OCO TP/SL & working order dashed lines (5dp FX, dust-safe)
-  for (const spec of buildChartPositionLines(state.positions, state.openOrders, state.symbol)) {
-    priceLines.push({
-      id: spec.id,
-      paneId: "price",
-      price: spec.price,
-      color: spec.color,
-      lineStyle: spec.lineStyle,
-      width: spec.width,
-      title: spec.title,
-    });
-  }
-
-  // Persistent Price Alert horizontal dashed lines (active & untriggered, prefix-safe symbol match)
-  for (const alert of state.alerts) {
-    if (!alert.active || alert.triggered) continue;
-    if (!symbolsMatchChart(alert.symbol, state.symbol)) continue;
-    if (!Number.isFinite(alert.targetPrice) || alert.targetPrice <= 0) continue;
-    const isAbove = alert.condition === "above";
-    const noteSuffix = alert.note ? ` · ${alert.note.slice(0, 24)}` : "";
-    priceLines.push({
-      id: `alert-${alert.id}`,
-      paneId: "price",
-      price: alert.targetPrice,
-      color: isAbove ? "#f59e0b" : "#38bdf8",
-      lineStyle: "dashed",
-      width: 1.5,
-      title: `ALERT ${isAbove ? ">=" : "<="} ${formatLevelPrice(alert.targetPrice)}${noteSuffix}`,
-    });
-  }
-
-  return {
-    id: instanceId,
-    title: state.pineResult ? `PineTS: ${state.pineResult.strategyId}` : "LuxAlgo-AI Overlay",
-    shorttitle: "AI Overlay",
-    overlay: true,
-    paneHint: "price",
-    priceAxisLabel: true,
-    series,
-    fills: [],
-    backgrounds: [],
-    priceLines,
-    ...(boxes.length > 0 ? { boxes } : {}),
-    ...(lines.length > 0 ? { lines } : {}),
-    ...(labels.length > 0 ? { labels } : {}),
-    ...(tables.length > 0 ? { tables } : {}),
-    trades,
-    inputs: [],
-    inputValues: {},
-  };
 }
 
 function toTimelineMarks(marks: AgentDecisionMark[], symbol: string): TimelineMark[] {
@@ -303,16 +94,17 @@ export function VelaChartView(props: VelaChartViewProps) {
   const chartRef = useRef<Vela | null>(null);
   const nativeHandlesRef = useRef<Map<string, IndicatorHandle>>(new Map());
   const onBarRef = useRef<((bar: OHLCV) => void) | null>(null);
-  const pushOverlayRef = useRef<(() => void) | null>(null);
+  const pushOverlayRef = useRef<((force?: boolean) => void) | null>(null);
+  const overlayCacheRef = useRef(createOverlayLayerCache());
+  const lastMarksSigRef = useRef<string>("");
   const barsRef = useRef<MarketBar[]>(props.bars);
-  const overlayStateRef = useRef<OverlayState>({
+  const overlayStateRef = useRef<OverlayStateInput>({
     symbol: props.symbol,
     timeframe: props.timeframe,
     pineResult: props.pineResult,
     positions: props.positions,
     openOrders: props.openOrders,
     alerts: props.alerts ?? [],
-    riskHud: props.riskHud,
   });
 
   barsRef.current = props.bars;
@@ -323,13 +115,14 @@ export function VelaChartView(props: VelaChartViewProps) {
     positions: props.positions,
     openOrders: props.openOrders,
     alerts: props.alerts ?? [],
-    riskHud: props.riskHud,
   };
 
   // Mount & re-mount Vela cleanly when symbol or timeframe changes
   useEffect(() => {
     const el = containerRef.current;
     if (!el || barsRef.current.length === 0) return;
+    overlayCacheRef.current.reset();
+    lastMarksSigRef.current = "";
 
     const feed: MarketDataFeed = {
       load: async () => barsRef.current.map((b) => ({ ...b })),
@@ -353,16 +146,19 @@ export function VelaChartView(props: VelaChartViewProps) {
       }),
       execute: (req: ExecutionRequest, handlers: ExecutionHandlers) => {
         const instanceId = typeof req.prepared.token === "string" ? req.prepared.token : "luxalgo-ai-overlay";
-        const emit = () => {
-          handlers.onModel(buildOverlayModel(instanceId, overlayStateRef.current));
+        const emit = (force = false) => {
+          const result = overlayCacheRef.current.buildIfChanged(instanceId, overlayStateRef.current, force);
+          if (result.changed && result.model) {
+            handlers.onModel(result.model);
+          }
         };
         pushOverlayRef.current = emit;
-        queueMicrotask(emit);
+        queueMicrotask(() => emit(true));
         return {
           stop: () => {
             if (pushOverlayRef.current === emit) pushOverlayRef.current = null;
           },
-          update: () => emit(),
+          update: () => emit(false),
           setVisibleRange: () => {},
           notifyBars: () => {},
         };
@@ -387,6 +183,7 @@ export function VelaChartView(props: VelaChartViewProps) {
     chartRef.current = chart;
     nativeHandlesRef.current.clear();
     chart.marks.defineGroup({ id: "ai-decisions", label: "AI & Execution Decisions", visible: true });
+    lastMarksSigRef.current = serializeDecisionMarksSignature(props.decisionMarks, props.symbol);
     chart.marks.set(toTimelineMarks(props.decisionMarks, props.symbol));
     void chart.addIndicator("overlay", { id: "luxalgo-ai-overlay", language: "luxalgo-ai-overlay", overlay: true });
 
@@ -445,19 +242,25 @@ export function VelaChartView(props: VelaChartViewProps) {
     onBarRef.current?.({ ...props.latestTick.bar });
   }, [props.latestTick, props.symbol, props.timeframe]);
 
-  // Repaint Pine plots, Live Positions, Bracket TP/SL & Price Alert lines whenever state updates
+  // Repaint only changed overlay layers (static Pine drawings are memoized; unused `riskHud` removed)
   useEffect(() => {
-    pushOverlayRef.current?.();
-  }, [props.pineResult, props.positions, props.openOrders, props.alerts, props.riskHud]);
+    pushOverlayRef.current?.(false);
+  }, [props.pineResult, props.positions, props.openOrders, props.alerts]);
 
-  // Sync AI & Execution decision timeline marks
+  // Sync AI & Execution decision timeline marks only when matching signature changes
   useEffect(() => {
     if (!chartRef.current) return;
+    const nextSig = serializeDecisionMarksSignature(props.decisionMarks, props.symbol);
+    if (nextSig === lastMarksSigRef.current) return;
+    lastMarksSigRef.current = nextSig;
     chartRef.current.marks.set(toTimelineMarks(props.decisionMarks, props.symbol));
   }, [props.decisionMarks, props.symbol]);
 
   const { t } = useI18n();
-  const posSummary = formatPositionHudSummary(props.positions, props.symbol);
+  const posSummary = useMemo(
+    () => formatPositionHudSummary(props.positions, props.symbol),
+    [props.positions, props.symbol],
+  );
   const activeBar =
     props.latestTick?.symbol.toUpperCase() === props.symbol.toUpperCase() &&
     props.latestTick.timeframe === props.timeframe

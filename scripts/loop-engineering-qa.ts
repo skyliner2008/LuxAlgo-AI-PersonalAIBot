@@ -267,6 +267,10 @@ import {
 } from "../apps/terminal/web/src/agentTrace.js";
 import { buildChartPositionLines, formatPositionHudSummary } from "../apps/terminal/web/src/positionLines.js";
 import {
+  createOverlayLayerCache,
+  serializeDecisionMarksSignature,
+} from "../apps/terminal/web/src/chartOverlayCache.js";
+import {
   countPositionsBySide,
   filterAndSortPositions,
   getPositionNotional,
@@ -6901,6 +6905,55 @@ async function main() {
       throw new Error(`Expected HTTP 200 for /health, got ${healthRes.status}`);
     }
     return `cases=${badCases.length}/18->400 routes=market+intel+execution+agents health=200`;
+  });
+
+  await check("ChartMemo", "VelaChartView Static Pine Overlay Memoization & Redraw Skip", async () => {
+    const cache = createOverlayLayerCache();
+    const basePine = {
+      strategyId: "smc-test",
+      symbol: "BTCUSDT",
+      timeframe: "15m" as const,
+      bars: 250,
+      runtimeMs: 12,
+      plots: [{ key: "ema20", title: "EMA20", overlay: true, color: "#22c55e", data: [{ time: 1_700_000_000, value: 50_000 }] }],
+      trades: [{ id: "t1", entryId: "L1", entryPrice: 50_000, entryTime: 1_700_000_000, size: 0.1, status: "open" as const }],
+      boxes: [],
+      lines: [],
+      labels: [],
+      tables: [],
+      latestSignal: null,
+      strategy: null,
+    };
+    const posA = [{ symbol: "BTCUSDT", quantity: 0.1, averageEntryPrice: 50_000, markPrice: 50_100, unrealizedPnl: 10, marketValue: 5_010 }];
+    const posB = [{ symbol: "BTCUSDT", quantity: 0.1, averageEntryPrice: 50_000, markPrice: 50_200, unrealizedPnl: 20, marketValue: 5_020 }];
+
+    const r1 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: posA as never, openOrders: [], alerts: [] }, true);
+    if (!r1.changed || !r1.model || r1.stats.pineRebuilds !== 1 || r1.stats.modelPushes !== 1) {
+      throw new Error(`Initial build mismatch: ${JSON.stringify(r1.stats)}`);
+    }
+    const seriesRef1 = r1.model.series;
+    for (let i = 0; i < 10; i++) {
+      const skipped = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: [{ ...posA[0]! }] as never, openOrders: [], alerts: [] }, false);
+      if (skipped.changed || skipped.model !== null) {
+        throw new Error(`Expected redraw skip on tick ${i}`);
+      }
+    }
+    const r2 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: posB as never, openOrders: [], alerts: [] }, false);
+    if (!r2.changed || !r2.model || r2.model.series !== seriesRef1 || r2.stats.pineRebuilds !== 1 || r2.stats.modelPushes !== 2 || r2.stats.skippedRedraws !== 10) {
+      throw new Error(`Static Pine layer was not reused on PnL tick: ${JSON.stringify(r2.stats)} sameRef=${r2.model?.series === seriesRef1}`);
+    }
+    const nextPine = { ...basePine, trades: [...basePine.trades, { id: "t2", entryId: "S1", entryPrice: 50_300, entryTime: 1_700_000_900, exitId: "TP", exitPrice: 50_000, exitTime: 1_700_001_800, size: -0.1, profit: 30, status: "closed" as const }] };
+    const r3 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: nextPine as never, positions: posB as never, openOrders: [], alerts: [] }, false);
+    if (!r3.changed || r3.stats.pineRebuilds !== 2 || r3.stats.modelPushes !== 3) {
+      throw new Error(`Expected Pine rebuild on new run: ${JSON.stringify(r3.stats)}`);
+    }
+    const marksBase = [{ id: "m1", time: 1_700_000_000, symbol: "BTCUSDT", action: "buy" as const, price: 50_000, source: "agent" as const, title: "Entry", summary: "ok" }];
+    const sig1 = serializeDecisionMarksSignature(marksBase, "BTCUSDT");
+    const sig2 = serializeDecisionMarksSignature([...marksBase, { id: "m2", time: 1_700_000_300, symbol: "XAUUSD", action: "sell" as const, price: 2_600, source: "agent" as const, title: "Gold", summary: "ok" }], "BTCUSDT");
+    if (sig1 !== sig2) {
+      throw new Error(`Decision marks signature changed for unrelated symbol`);
+    }
+    return `pineRebuilds=1->1->2 skipped=10/10 sameSeriesRef=true marksIso=ok`;
   });
 
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
