@@ -47,6 +47,7 @@ import {
 } from "../whaleNetFlow";
 import { computeWhalePcRatio, formatPcRatio } from "../whalePcRatio";
 import { computeWhalePinRisk } from "../whalePinRisk";
+import { computeWhaleSizeTiers } from "../whaleSizeTier";
 import {
   clusterWhaleExpiries,
   formatPremiumCompact,
@@ -308,6 +309,10 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   const whalePinRisk = useMemo(
     () => computeWhalePinRisk(data?.whale.topEvents ?? [], data?.whale.gex?.spot ?? null),
     [data?.whale.topEvents, data?.whale.gex?.spot],
+  );
+  const whaleSizeTiers = useMemo(
+    () => computeWhaleSizeTiers(filteredWhaleEvents),
+    [filteredWhaleEvents],
   );
   const filteredTrackers = useMemo(
     () =>
@@ -1157,6 +1162,52 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
                             : whalePinRisk.tier === "moderate"
                               ? t("intel.pin.moderate")
                               : t("intel.pin.dispersed")}
+                        </span>
+                      </div>
+                    )}
+                    {whaleSizeTiers.skew !== "empty" && (
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-1 text-[9.5px] text-slate-400">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          <span>{t("intel.tier.title")}</span>
+                          {whaleSizeTiers.buckets
+                            .filter((b) => b.count > 0)
+                            .map((b) => (
+                              <span key={b.id}>
+                                <strong
+                                  className={
+                                    b.bias === "call"
+                                      ? "text-emerald-300"
+                                      : b.bias === "put"
+                                        ? "text-rose-300"
+                                        : "text-slate-200"
+                                  }
+                                >
+                                  {b.id === "mega"
+                                    ? t("intel.tier.mega")
+                                    : b.id === "block"
+                                      ? t("intel.tier.block")
+                                      : t("intel.tier.sweep")}
+                                </strong>{" "}
+                                {b.sharePct.toFixed(0)}% ({b.count})
+                              </span>
+                            ))}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                            whaleSizeTiers.skew === "mega_led"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : whaleSizeTiers.skew === "block_led"
+                                ? "bg-cyan-500/15 text-cyan-300"
+                                : "bg-slate-700/40 text-slate-300"
+                          }`}
+                        >
+                          {whaleSizeTiers.skew === "mega_led"
+                            ? t("intel.tier.megaLed")
+                            : whaleSizeTiers.skew === "block_led"
+                              ? t("intel.tier.blockLed")
+                              : whaleSizeTiers.skew === "sweep_led"
+                                ? t("intel.tier.sweepLed")
+                                : t("intel.tier.mixed")}
                         </span>
                       </div>
                     )}

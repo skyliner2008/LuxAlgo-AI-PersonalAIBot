@@ -209,6 +209,7 @@ import { computePineTradeClustering } from "../apps/terminal/web/src/pineTradeCl
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
 import { computeExecPartialFillAudit } from "../apps/terminal/web/src/execPartialFillAudit.js";
 import { computeWhalePinRisk } from "../apps/terminal/web/src/whalePinRisk.js";
+import { computeWhaleSizeTiers } from "../apps/terminal/web/src/whaleSizeTier.js";
 import { evaluateInstConviction } from "../apps/terminal/web/src/intelInstConviction.js";
 import { computePineCalmar, formatCalmarValue } from "../apps/terminal/web/src/pineCalmarPill.js";
 import {
@@ -6412,6 +6413,29 @@ async function main() {
       throw new Error(`Unexpected WhalePinUX: pin=${JSON.stringify(pin)} empty=${JSON.stringify(empty)}`);
     }
     return `highPin=$140(2026-12-30,50%,near=50%) pairs=3 empty=ok`;
+  });
+
+  await check("WhaleTierUX", "Intelligence Whale Options Order-Size Tier & Skew Strip", async () => {
+    const res = computeWhaleSizeTiers([
+      { contract: "NVDA261230C00140000", premium: 1_200_000 }, // mega call
+      { right: "put", premium: 500_000 }, // block put
+      { right: "call", premium: 100_000 }, // sweep call
+      { right: "call", premium: 0 }, // ignored
+    ]);
+    const empty = computeWhaleSizeTiers([]);
+    if (
+      res.totalEvents !== 3 ||
+      res.skew !== "mega_led" ||
+      res.dominantTier !== "mega" ||
+      Math.abs(res.megaSharePct - (1_200_000 / 1_800_000) * 100) > 1e-6 ||
+      res.buckets[0]?.bias !== "call" ||
+      res.buckets[1]?.bias !== "put" ||
+      res.buckets[2]?.bias !== "call" ||
+      empty.skew !== "empty"
+    ) {
+      throw new Error(`Unexpected WhaleTierUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
+    }
+    return `mega=67%(call) block=28%(put) sweep=6%(call) empty=ok`;
   });
 
   await check("System", "Workspace Backup Export & Secret Redaction", async () => {
