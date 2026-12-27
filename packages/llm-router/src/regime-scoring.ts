@@ -138,6 +138,183 @@ export function computeVolatilityScaleFactor(params: {
   return Math.max(minScale, Math.min(1.0, triggerMultiplier / ratio));
 }
 
+export const MAX_SPREAD_BPS_CRYPTO = 25.0;
+export const MAX_SPREAD_BPS_FX = 15.0;
+export const MAX_SPREAD_BPS_METALS = 15.0;
+export const MAX_SPREAD_BPS_EQUITY = 20.0;
+
+export const MAX_OPEN_GAP_BPS_CRYPTO = 150.0;
+export const MAX_OPEN_GAP_BPS_FX = 40.0;
+export const MAX_OPEN_GAP_BPS_METALS = 80.0;
+export const MAX_OPEN_GAP_BPS_EQUITY = 120.0;
+
+export const DEFAULT_OPEN_GAP_WINDOW_MINUTES = 15.0;
+
+export type SpreadGapGuardReason =
+  | "INVALID_QUOTE_SPREAD"
+  | "EXCESSIVE_SPREAD_CAP"
+  | "MARKET_OPEN_GAP_WIDENING";
+
+export interface SpreadAndGapGuardResult {
+  allowed: boolean;
+  reason: SpreadGapGuardReason | null;
+  assetClass: LiquidityAssetClass;
+  spreadBps: number | null;
+  maxSpreadBps: number;
+  openGapBps: number | null;
+  maxOpenGapBps: number;
+  inOpenGapWindow: boolean;
+}
+
+/**
+ * Maximum acceptable bid/ask spread in basis points (exact parity with Mobile `QuantPaperEngine`).
+ * Rejects illiquid quotes above `25bp` (crypto), `15bp` (FX & metals), and `20bp` (equities).
+ */
+export function resolveMaxSpreadBps(rawSymbol: string): number {
+  switch (resolveLiquidityAssetClass(rawSymbol)) {
+    case "crypto":
+      return MAX_SPREAD_BPS_CRYPTO;
+    case "fx":
+      return MAX_SPREAD_BPS_FX;
+    case "metals":
+      return MAX_SPREAD_BPS_METALS;
+    case "equity":
+      return MAX_SPREAD_BPS_EQUITY;
+  }
+}
+
+/**
+ * Maximum acceptable session-open gap in basis points within the post-open cooldown window.
+ */
+export function resolveMaxOpenGapBps(rawSymbol: string): number {
+  switch (resolveLiquidityAssetClass(rawSymbol)) {
+    case "crypto":
+      return MAX_OPEN_GAP_BPS_CRYPTO;
+    case "fx":
+      return MAX_OPEN_GAP_BPS_FX;
+    case "metals":
+      return MAX_OPEN_GAP_BPS_METALS;
+    case "equity":
+      return MAX_OPEN_GAP_BPS_EQUITY;
+  }
+}
+
+/**
+ * Mid-normalized bid/ask spread in basis points: `((ask - bid) / mid) * 10_000`.
+ * Returns `null` when either side is non-positive, non-finite, or crossed (`bid > ask`).
+ */
+export function computeBidAskSpreadBps(
+  bid: number | null | undefined,
+  ask: number | null | undefined,
+): number | null {
+  if (
+    typeof bid !== "number" ||
+    typeof ask !== "number" ||
+    !Number.isFinite(bid) ||
+    !Number.isFinite(ask) ||
+    bid <= 0 ||
+    ask <= 0 ||
+    bid > ask
+  ) {
+    return null;
+  }
+  const mid = (bid + ask) / 2;
+  return ((ask - bid) / mid) * 10_000;
+}
+
+/**
+ * Absolute session-open gap in basis points: `(|openPrice - prevClose| / prevClose) * 10_000`.
+ */
+export function computeOpenGapBps(
+  prevClose: number | null | undefined,
+  openPrice: number | null | undefined,
+): number | null {
+  if (
+    typeof prevClose !== "number" ||
+    typeof openPrice !== "number" ||
+    !Number.isFinite(prevClose) ||
+    !Number.isFinite(openPrice) ||
+    prevClose <= 0 ||
+    openPrice <= 0
+  ) {
+    return null;
+  }
+  return (Math.abs(openPrice - prevClose) / prevClose) * 10_000;
+}
+
+/**
+ * Deterministic pre-trade liquidity spread-cap & post-open gap-widening guard
+ * (exact `<= 1e-6` parity with Mobile `QuantPaperEngine.evaluateSpreadAndGapGuard`).
+ */
+export function evaluateSpreadAndGapGuard(params: {
+  symbol: string;
+  bid?: number | null;
+  ask?: number | null;
+  spreadBps?: number | null;
+  prevClose?: number | null;
+  openPrice?: number | null;
+  minutesSinceOpen?: number | null;
+  maxSpreadBpsOverride?: number | null;
+  maxOpenGapBpsOverride?: number | null;
+  openGapWindowMinutes?: number;
+}): SpreadAndGapGuardResult {
+  const assetClass = resolveLiquidityAssetClass(params.symbol);
+  const maxSpreadBps =
+    typeof params.maxSpreadBpsOverride === "number" &&
+    Number.isFinite(params.maxSpreadBpsOverride) &&
+    params.maxSpreadBpsOverride > 0
+      ? params.maxSpreadBpsOverride
+      : resolveMaxSpreadBps(params.symbol);
+  const maxOpenGapBps =
+    typeof params.maxOpenGapBpsOverride === "number" &&
+    Number.isFinite(params.maxOpenGapBpsOverride) &&
+    params.maxOpenGapBpsOverride > 0
+      ? params.maxOpenGapBpsOverride
+      : resolveMaxOpenGapBps(params.symbol);
+  const windowMinutes =
+    typeof params.openGapWindowMinutes === "number" &&
+    Number.isFinite(params.openGapWindowMinutes) &&
+    params.openGapWindowMinutes >= 0
+      ? params.openGapWindowMinutes
+      : DEFAULT_OPEN_GAP_WINDOW_MINUTES;
+
+  const hasBidAsk = params.bid !== undefined && params.bid !== null && params.ask !== undefined && params.ask !== null;
+  const bidAskSpread = hasBidAsk ? computeBidAskSpreadBps(params.bid, params.ask) : null;
+  const explicitSpread =
+    typeof params.spreadBps === "number" && Number.isFinite(params.spreadBps) && params.spreadBps >= 0
+      ? params.spreadBps
+      : null;
+  const invalidBook = hasBidAsk && bidAskSpread === null;
+  const invalidExplicitSpread =
+    params.spreadBps !== undefined && params.spreadBps !== null && explicitSpread === null;
+  const spreadBps = bidAskSpread ?? explicitSpread;
+
+  const openGapBps = computeOpenGapBps(params.prevClose, params.openPrice);
+  const hasMinutes = typeof params.minutesSinceOpen === "number" && Number.isFinite(params.minutesSinceOpen);
+  const inOpenGapWindow =
+    openGapBps !== null && (!hasMinutes || (params.minutesSinceOpen! >= 0 && params.minutesSinceOpen! <= windowMinutes));
+
+  let reason: SpreadGapGuardReason | null = null;
+  if (invalidBook || invalidExplicitSpread) {
+    reason = "INVALID_QUOTE_SPREAD";
+  } else if (spreadBps !== null && spreadBps > maxSpreadBps + 1e-9) {
+    reason = "EXCESSIVE_SPREAD_CAP";
+  } else if (inOpenGapWindow && openGapBps !== null && openGapBps > maxOpenGapBps + 1e-9) {
+    reason = "MARKET_OPEN_GAP_WIDENING";
+  }
+
+  return {
+    allowed: reason === null,
+    reason,
+    assetClass,
+    spreadBps,
+    maxSpreadBps,
+    openGapBps,
+    maxOpenGapBps,
+    inOpenGapWindow,
+  };
+}
+
 export interface PortfolioCorrelationGuardResult {
   allowed: boolean;
   reason: CorrelationGuardReason | null;

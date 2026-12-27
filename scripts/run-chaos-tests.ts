@@ -3,16 +3,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
+  DEFAULT_OPEN_GAP_WINDOW_MINUTES,
   LIVE_TOOL_CALL_TIMEOUT_MS,
   MARKET_VIEW_HALF_LIFE_DAYS,
+  MAX_OPEN_GAP_BPS_CRYPTO,
+  MAX_OPEN_GAP_BPS_EQUITY,
+  MAX_OPEN_GAP_BPS_FX,
+  MAX_OPEN_GAP_BPS_METALS,
+  MAX_SPREAD_BPS_CRYPTO,
+  MAX_SPREAD_BPS_EQUITY,
+  MAX_SPREAD_BPS_FX,
+  MAX_SPREAD_BPS_METALS,
   RATE_LIMIT_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
   TRANSIENT_SERVER_COOLDOWN_MS,
   applySlippageToFillPrice,
   classifyGeminiErrorCooldownMs,
   classifyWebTaskCascade,
+  computeBidAskSpreadBps,
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  computeOpenGapBps,
   computeRecencyWeight,
   computeVolatilityScaleFactor,
   countConsecutiveLosses,
@@ -20,6 +31,7 @@ import {
   evaluateCircuitBreaker,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
+  evaluateSpreadAndGapGuard,
   executeToolWithTimeout,
   extractBiasSignature,
   findSupersededMemoryIds,
@@ -32,6 +44,8 @@ import {
   resolveBaselineAtrPct,
   resolveCorrelationCluster,
   resolveEffectiveLiveTransport,
+  resolveMaxOpenGapBps,
+  resolveMaxSpreadBps,
   runMultiRegimeReplayBenchmark,
   runWalkForwardValidation,
   sanitizeGeminiLiveModel,
@@ -673,6 +687,66 @@ async function main(): Promise<void> {
       liveHardeningDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 21: Market-Open Gap & Low-Liquidity Spread-Cap Guard Parity (TS == Kotlin)
+    let spreadGapPassed = false;
+    let spreadGapDetail = "";
+    try {
+      const approx = (a: number | null, b: number, tol = 1e-6) => a !== null && Math.abs(a - b) <= tol;
+      const btcWide = evaluateSpreadAndGapGuard({ symbol: "BTCUSDT", bid: 49_900, ask: 50_050 });
+      const btcExact = evaluateSpreadAndGapGuard({ symbol: "BTCUSDT", spreadBps: 25.0 });
+      const fxWide = evaluateSpreadAndGapGuard({ symbol: "EURUSD", bid: 1.08, ask: 1.0818 });
+      const xauWide = evaluateSpreadAndGapGuard({ symbol: "OANDA:XAUUSD", bid: 2_600, ask: 2_604.2 });
+      const crossed = evaluateSpreadAndGapGuard({ symbol: "BTCUSDT", bid: 50_100, ask: 50_000 });
+      const negSpread = evaluateSpreadAndGapGuard({ symbol: "BTCUSDT", spreadBps: -1 });
+      const aaplGap = evaluateSpreadAndGapGuard({
+        symbol: "AAPL",
+        bid: 223.4,
+        ask: 223.6,
+        prevClose: 220.0,
+        openPrice: 223.5,
+        minutesSinceOpen: 5,
+      });
+      const aaplSettled = evaluateSpreadAndGapGuard({
+        symbol: "AAPL",
+        bid: 223.4,
+        ask: 223.6,
+        prevClose: 220.0,
+        openPrice: 223.5,
+        minutesSinceOpen: 20,
+      });
+      const expectedBtcSpread = (150 / 49_975) * 10_000;
+      const expectedFxSpread = (0.0018 / 1.0809) * 10_000;
+      const expectedXauSpread = (4.2 / 2_602.1) * 10_000;
+      const expectedAaplGap = (3.5 / 220.0) * 10_000;
+      if (
+        resolveMaxSpreadBps("BTCUSDT") !== MAX_SPREAD_BPS_CRYPTO ||
+        resolveMaxSpreadBps("EURUSD") !== MAX_SPREAD_BPS_FX ||
+        resolveMaxSpreadBps("OANDA:XAUUSD") !== MAX_SPREAD_BPS_METALS ||
+        resolveMaxSpreadBps("AAPL") !== MAX_SPREAD_BPS_EQUITY ||
+        resolveMaxOpenGapBps("BTCUSDT") !== MAX_OPEN_GAP_BPS_CRYPTO ||
+        resolveMaxOpenGapBps("EURUSD") !== MAX_OPEN_GAP_BPS_FX ||
+        resolveMaxOpenGapBps("OANDA:XAUUSD") !== MAX_OPEN_GAP_BPS_METALS ||
+        resolveMaxOpenGapBps("AAPL") !== MAX_OPEN_GAP_BPS_EQUITY ||
+        DEFAULT_OPEN_GAP_WINDOW_MINUTES !== 15 ||
+        computeBidAskSpreadBps(50_100, 50_000) !== null ||
+        !approx(computeOpenGapBps(220.0, 223.5), expectedAaplGap) ||
+        btcWide.allowed || btcWide.reason !== "EXCESSIVE_SPREAD_CAP" || !approx(btcWide.spreadBps, expectedBtcSpread) ||
+        !btcExact.allowed || btcExact.reason !== null ||
+        fxWide.allowed || fxWide.reason !== "EXCESSIVE_SPREAD_CAP" || !approx(fxWide.spreadBps, expectedFxSpread) ||
+        xauWide.allowed || xauWide.reason !== "EXCESSIVE_SPREAD_CAP" || !approx(xauWide.spreadBps, expectedXauSpread) ||
+        crossed.allowed || crossed.reason !== "INVALID_QUOTE_SPREAD" ||
+        negSpread.allowed || negSpread.reason !== "INVALID_QUOTE_SPREAD" ||
+        aaplGap.allowed || aaplGap.reason !== "MARKET_OPEN_GAP_WIDENING" || !approx(aaplGap.openGapBps, expectedAaplGap) ||
+        !aaplSettled.allowed || aaplSettled.inOpenGapWindow
+      ) {
+        throw new Error(`Spread/gap guard mismatch: ${JSON.stringify({ btcWide, fxWide, xauWide, crossed, aaplGap, aaplSettled })}`);
+      }
+      spreadGapPassed = true;
+      spreadGapDetail = `caps=25/15/15/20bp btc=${expectedBtcSpread.toFixed(2)}bp->cap fx=${expectedFxSpread.toFixed(2)}bp->cap xau=${expectedXauSpread.toFixed(2)}bp->cap aaplGap=${expectedAaplGap.toFixed(2)}bp(5m->blk,20m->ok) crossed=blk.`;
+    } catch (e) {
+      spreadGapDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -765,6 +839,13 @@ async function main(): Promise<void> {
         passed: liveHardeningPassed,
         durationMs: 0,
         detail: liveHardeningDetail,
+      },
+      {
+        id: "spread-cap-open-gap-guard",
+        name: "Market-Open Gap & Low-Liquidity Spread-Cap Guard Parity (TS == Kotlin)",
+        passed: spreadGapPassed,
+        durationMs: 0,
+        detail: spreadGapDetail,
       },
     ];
 

@@ -47,6 +47,17 @@ data class PortfolioCorrelationGuardResult(
     val sameSideClusterPositions: Int,
 )
 
+data class SpreadAndGapGuardResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val assetClass: String,
+    val spreadBps: Double?,
+    val maxSpreadBps: Double,
+    val openGapBps: Double?,
+    val maxOpenGapBps: Double,
+    val inOpenGapWindow: Boolean,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -163,6 +174,105 @@ object QuantPaperEngine {
         return tp1Qty to runnerQty
     }
     const val VOL_SCALE_MIN_FACTOR = 0.25
+    const val MAX_SPREAD_BPS_CRYPTO = 25.0
+    const val MAX_SPREAD_BPS_FX = 15.0
+    const val MAX_SPREAD_BPS_METALS = 15.0
+    const val MAX_SPREAD_BPS_EQUITY = 20.0
+    const val MAX_OPEN_GAP_BPS_CRYPTO = 150.0
+    const val MAX_OPEN_GAP_BPS_FX = 40.0
+    const val MAX_OPEN_GAP_BPS_METALS = 80.0
+    const val MAX_OPEN_GAP_BPS_EQUITY = 120.0
+    const val DEFAULT_OPEN_GAP_WINDOW_MINUTES = 15.0
+
+    /** Exact parity with Web `resolveMaxSpreadBps` (25bp crypto / 15bp FX & metals / 20bp equity). */
+    fun resolveMaxSpreadBps(rawSymbol: String): Double = when (resolveLiquidityAssetClass(rawSymbol)) {
+        "crypto" -> MAX_SPREAD_BPS_CRYPTO
+        "fx" -> MAX_SPREAD_BPS_FX
+        "metals" -> MAX_SPREAD_BPS_METALS
+        else -> MAX_SPREAD_BPS_EQUITY
+    }
+
+    /** Exact parity with Web `resolveMaxOpenGapBps`. */
+    fun resolveMaxOpenGapBps(rawSymbol: String): Double = when (resolveLiquidityAssetClass(rawSymbol)) {
+        "crypto" -> MAX_OPEN_GAP_BPS_CRYPTO
+        "fx" -> MAX_OPEN_GAP_BPS_FX
+        "metals" -> MAX_OPEN_GAP_BPS_METALS
+        else -> MAX_OPEN_GAP_BPS_EQUITY
+    }
+
+    /** Exact parity with Web `computeBidAskSpreadBps`. */
+    fun computeBidAskSpreadBps(bid: Double?, ask: Double?): Double? {
+        if (bid == null || ask == null || !bid.isFinite() || !ask.isFinite() || bid <= 0.0 || ask <= 0.0 || bid > ask) {
+            return null
+        }
+        val mid = (bid + ask) / 2.0
+        return ((ask - bid) / mid) * 10_000.0
+    }
+
+    /** Exact parity with Web `computeOpenGapBps`. */
+    fun computeOpenGapBps(prevClose: Double?, openPrice: Double?): Double? {
+        if (prevClose == null || openPrice == null || !prevClose.isFinite() || !openPrice.isFinite() || prevClose <= 0.0 || openPrice <= 0.0) {
+            return null
+        }
+        return (abs(openPrice - prevClose) / prevClose) * 10_000.0
+    }
+
+    /** Exact `<= 1e-6` parity with Web `evaluateSpreadAndGapGuard`. */
+    fun evaluateSpreadAndGapGuard(
+        symbol: String,
+        bid: Double? = null,
+        ask: Double? = null,
+        spreadBps: Double? = null,
+        prevClose: Double? = null,
+        openPrice: Double? = null,
+        minutesSinceOpen: Double? = null,
+        maxSpreadBpsOverride: Double? = null,
+        maxOpenGapBpsOverride: Double? = null,
+        openGapWindowMinutes: Double = DEFAULT_OPEN_GAP_WINDOW_MINUTES,
+    ): SpreadAndGapGuardResult {
+        val assetClass = resolveLiquidityAssetClass(symbol)
+        val maxSpreadBps = if (maxSpreadBpsOverride != null && maxSpreadBpsOverride.isFinite() && maxSpreadBpsOverride > 0.0) {
+            maxSpreadBpsOverride
+        } else resolveMaxSpreadBps(symbol)
+        val maxOpenGapBps = if (maxOpenGapBpsOverride != null && maxOpenGapBpsOverride.isFinite() && maxOpenGapBpsOverride > 0.0) {
+            maxOpenGapBpsOverride
+        } else resolveMaxOpenGapBps(symbol)
+        val windowMin = if (openGapWindowMinutes.isFinite() && openGapWindowMinutes >= 0.0) {
+            openGapWindowMinutes
+        } else DEFAULT_OPEN_GAP_WINDOW_MINUTES
+
+        val hasBidAsk = bid != null && ask != null
+        val bidAskSpread = if (hasBidAsk) computeBidAskSpreadBps(bid, ask) else null
+        val explicitSpread = if (spreadBps != null && spreadBps.isFinite() && spreadBps >= 0.0) spreadBps else null
+        val invalidBook = hasBidAsk && bidAskSpread == null
+        val invalidExplicitSpread = spreadBps != null && explicitSpread == null
+        val effectiveSpread = bidAskSpread ?: explicitSpread
+
+        val openGapBps = computeOpenGapBps(prevClose, openPrice)
+        val inOpenGapWindow = openGapBps != null && (
+            minutesSinceOpen == null ||
+                !minutesSinceOpen.isFinite() ||
+                (minutesSinceOpen >= 0.0 && minutesSinceOpen <= windowMin)
+            )
+
+        val reason: String? = when {
+            invalidBook || invalidExplicitSpread -> "INVALID_QUOTE_SPREAD"
+            effectiveSpread != null && effectiveSpread > maxSpreadBps + 1e-9 -> "EXCESSIVE_SPREAD_CAP"
+            inOpenGapWindow && openGapBps > maxOpenGapBps + 1e-9 -> "MARKET_OPEN_GAP_WIDENING"
+            else -> null
+        }
+
+        return SpreadAndGapGuardResult(
+            allowed = reason == null,
+            reason = reason,
+            assetClass = assetClass,
+            spreadBps = effectiveSpread,
+            maxSpreadBps = maxSpreadBps,
+            openGapBps = openGapBps,
+            maxOpenGapBps = maxOpenGapBps,
+            inOpenGapWindow = inOpenGapWindow,
+        )
+    }
 
     /** Exact parity with Web `resolveLiquidityAssetClass`. */
     fun resolveLiquidityAssetClass(rawSymbol: String): String = when (resolveCorrelationCluster(rawSymbol)) {
@@ -716,6 +826,12 @@ object QuantPaperEngine {
         maxClusterExposurePct: Double = DEFAULT_MAX_CLUSTER_EXPOSURE_PCT,
         maxSameSideClusterPositions: Int = DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS,
         enableLiquiditySlippage: Boolean = false,
+        bid: Double? = null,
+        ask: Double? = null,
+        spreadBps: Double? = null,
+        prevClose: Double? = null,
+        openPrice: Double? = null,
+        minutesSinceOpen: Double? = null,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -724,6 +840,30 @@ object QuantPaperEngine {
                 rejectCode = "KILL_SWITCH",
                 rejectReason = "Blocked by Master Kill Switch",
             )
+        }
+        if (bid != null || ask != null || spreadBps != null || (prevClose != null && openPrice != null)) {
+            val sg = evaluateSpreadAndGapGuard(
+                symbol = displaySymbol,
+                bid = bid,
+                ask = ask,
+                spreadBps = spreadBps,
+                prevClose = prevClose,
+                openPrice = openPrice,
+                minutesSinceOpen = minutesSinceOpen,
+            )
+            if (!sg.allowed) {
+                val msg = when (sg.reason) {
+                    "INVALID_QUOTE_SPREAD" -> "BLOCKED: Invalid or crossed quote spread for $displaySymbol"
+                    "EXCESSIVE_SPREAD_CAP" -> "BLOCKED: Spread ${formatPrice(sg.spreadBps ?: 0.0, 1)}bp exceeds ${formatPrice(sg.maxSpreadBps, 1)}bp ${sg.assetClass} cap"
+                    else -> "BLOCKED: Market-open gap ${formatPrice(sg.openGapBps ?: 0.0, 1)}bp exceeds ${formatPrice(sg.maxOpenGapBps, 1)}bp ${sg.assetClass} cap"
+                }
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = sg.reason ?: "EXCESSIVE_SPREAD_CAP",
+                    rejectReason = msg,
+                )
+            }
         }
         if (enforceConsecutiveLossBreaker) {
             val closed = portfolio.journal.recentClosedTrades
