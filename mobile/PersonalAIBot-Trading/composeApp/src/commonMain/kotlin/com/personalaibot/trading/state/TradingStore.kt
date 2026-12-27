@@ -8,22 +8,14 @@ import com.personalaibot.trading.logging.AppLog
 import com.personalaibot.trading.logging.LogTags
 import com.personalaibot.trading.logging.maskSecret
 import com.personalaibot.trading.ui.screens.AlertLadderHelper
-import com.personalaibot.trading.ui.screens.AlertLadderLevel
-import com.personalaibot.trading.memory.FiveLayerMemoryEngine
-import com.personalaibot.trading.memory.GeminiCloudEmbeddingProvider
-import com.personalaibot.trading.memory.PlatformOnnxRuntime
 import com.personalaibot.trading.storage.PlatformFilePicker
-import com.personalaibot.trading.model.AgentRunItem
-import com.personalaibot.trading.model.AgentStageItem
+import com.personalaibot.trading.ui.screens.AlertLadderLevel
 import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.BottomTab
 import com.personalaibot.trading.model.ChartStyle
-import com.personalaibot.trading.model.ChatMessageItem
 import com.personalaibot.trading.model.DecisionMark
-import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.IntelSummarySnapshot
 import com.personalaibot.trading.model.JournalSnapshot
-import com.personalaibot.trading.model.LiveInsightItem
 import com.personalaibot.trading.i18n.stringsFor
 import com.personalaibot.trading.model.LiveSessionSnapshot
 import com.personalaibot.trading.model.MarketBar
@@ -35,8 +27,6 @@ import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.model.SignalOpportunityItem
-import com.personalaibot.trading.model.ToolTraceItem
-import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
@@ -44,23 +34,15 @@ import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.ui.screens.AlertsHelper
 import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
 import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
-import com.personalaibot.trading.ui.screens.WatchlistScannerHelper
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import com.personalaibot.trading.network.ChartHistoryPaginationHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
-import com.personalaibot.trading.update.AppUpdateHelper
 import com.personalaibot.trading.update.AppUpdateState
-import com.personalaibot.trading.update.AppUpdateStatus
 import com.personalaibot.trading.update.PlatformAppUpdater
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.theme.formatSignedMoney
-import com.personalaibot.trading.voice.GeminiLiveSpeechReader
 import com.personalaibot.trading.voice.VoiceAutoReadHelper
-import com.personalaibot.trading.voice.GeminiLiveVoiceSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +58,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlin.math.abs
 
 /**
  * 100% Standalone On-Device State Store for PersonalAIBot-Trading.
@@ -92,8 +73,6 @@ class TradingStore {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private var geminiApiKey: String = LocalPrefs.getString("gemini_api_key", "")
-    private val cloudEmbedder = GeminiCloudEmbeddingProvider(market.httpClient, market.jsonSerializer) { geminiApiKey }
-    private val memoryEngine = FiveLayerMemoryEngine(cloudEmbedder)
     private val savedWatchlist: List<WatchlistItem> = loadWatchlist()
     private val savedAlerts: List<PriceAlertItem> = loadAlerts()
     private val savedLang: AppLang = AppLang.fromCode(LocalPrefs.getString("app_lang", "th"))
@@ -104,7 +83,7 @@ class TradingStore {
     private val savedAutonomyMode: String = LocalPrefs.getString("autonomy_mode", "co-pilot").let {
         if (it in setOf("co-pilot", "full-auto", "paused")) it else "co-pilot"
     }
-    private val savedPersona: AiPersonaConfig = loadPersonaConfig()
+    private val savedPersona: AiPersonaConfig = QuantSessionCoordinator.loadPersonaConfig()
     private val savedActiveIndicators: Set<String> = loadActiveIndicators()
     private val savedCustomPines: List<CustomPineScript> = loadCustomPineScripts()
     private val savedGuardrails: RiskGuardrailsConfig = loadRiskGuardrails()
@@ -160,8 +139,6 @@ class TradingStore {
     )
     val state: StateFlow<TradingUiState> = _state.asStateFlow()
 
-    private var pulseJob: Job? = null
-    private var autoBotJob: Job? = null
     private var liveFeedJob: Job? = null
     private var consecutiveMarketFailures: Int = 0
     private var searchJob: Job? = null
@@ -169,7 +146,6 @@ class TradingStore {
     private var mtfLoadSeq: Long = 0L
     private var loadingOlderBars: Boolean = false
     private var historyExhaustedKey: String? = null
-    private var memorySearchSeq: Long = 0L
     private var alertIdSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
@@ -227,28 +203,34 @@ class TradingStore {
         }
     }
 
-    private val voiceSession = GeminiLiveVoiceSession(
+    private val quantSession = QuantSessionCoordinator(
         scope = scope,
-        onTurnCompleted = { userText, aiText, modelUsed, _ ->
-            handleCompletedVoiceTurn(userText, aiText, modelUsed)
-        },
-        onTokensUsed = { delta ->
-            market.recordExternalTokens(delta)
-            _state.update { st ->
-                st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
-            }
-        },
+        market = market,
+        state = _state,
+        getGeminiApiKey = { geminiApiKey },
+        onToast = ::showToast,
     )
 
-    private val speechReader = GeminiLiveSpeechReader(
+    private val autoBot = AutoBotExecutionCoordinator(
         scope = scope,
-        onTokensUsed = { delta ->
-            market.recordExternalTokens(delta)
-            _state.update { st ->
-                st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
-            }
+        market = market,
+        state = _state,
+        getGeminiApiKey = { geminiApiKey },
+        setGeminiApiKey = { geminiApiKey = it },
+        onComputeQuantConfluence = ::computeQuantConfluence,
+        onSubmitOrder = { action, notional, tp, sl, sym, px ->
+            submitOrder(action, notional, tp, sl, sym, px)
         },
-        onErrorToast = { msg -> showToast(msg) },
+        onOpenSymbolOnChart = ::openSymbolOnChart,
+        onBackfillMemory = { quantSession.backfillAndRefresh() },
+        onToast = ::showToast,
+    )
+
+    private val appUpdater = AppUpdateCoordinator(
+        scope = scope,
+        market = market,
+        state = _state,
+        onToast = ::showToast,
     )
 
     init {
@@ -259,310 +241,29 @@ class TradingStore {
             "TradingStore init | symbol=${_state.value.activeSymbol} tf=$savedTf style=${savedStyle.id} lang=${savedLang.code} watchlist=${savedWatchlist.size} router=AutoFreeTier tpmCap=$savedTpmCap apiKey=${maskSecret(geminiApiKey)}",
         )
         _state.update { it.copy(liveSession = it.liveSession.copy(tpm = market.getTpmStatus(15))) }
-        scope.launch {
-            voiceSession.voiceState.collect { vs ->
-                _state.update { it.copy(voiceLive = vs) }
-            }
-        }
-        scope.launch {
-            speechReader.state.collect { sr ->
-                _state.update {
-                    it.copy(
-                        speakingMessageId = sr.speakingMessageId,
-                        speakingMessageLoading = sr.loading,
-                    )
-                }
-            }
-        }
+        quantSession.startCollectorsAndMemory()
         startStandaloneLiveMarketLoop()
         loadActiveSymbolLiveBars(_state.value.activeSymbol, _state.value.activeTimeframe)
         refreshMtfTrends(_state.value.activeSymbol)
-        initFiveLayerMemory()
         scope.launch {
             delay(4_500L)
             checkForAppUpdate(silent = true)
         }
     }
 
-    private fun initFiveLayerMemory() {
-        // Observe LocalOnnx (EmbeddingGemma 2 Q4) state flows
-        scope.launch {
-            PlatformOnnxRuntime.downloadProgress.collect { p ->
-                _state.update { it.copy(onnxDownloadProgress = p) }
-            }
-        }
-        scope.launch {
-            PlatformOnnxRuntime.statusMessage.collect { msg ->
-                _state.update { it.copy(onnxStatus = msg) }
-            }
-        }
-        scope.launch {
-            PlatformOnnxRuntime.isModelLoaded.collect { loaded ->
-                _state.update { it.copy(onnxLoaded = loaded) }
-                if (loaded) {
-                    val reembedded = memoryEngine.backfillEmbeddings()
-                    if (reembedded > 0) {
-                        showToast(if (_state.value.lang == AppLang.TH) "Re-embed ความจำ $reembedded รายการเข้า EmbeddingGemma 2 แล้ว" else "Re-embedded $reembedded facts into EmbeddingGemma 2")
-                    }
-                    refreshMemoryStats()
-                }
-            }
-        }
-        scope.launch {
-            // Load Layer 2 Working Memory chat history from SQLite across app restarts
-            val recentWorking = memoryEngine.loadRecentWorking(30)
-            if (recentWorking.isNotEmpty()) {
-                val restored = recentWorking.map { row ->
-                    ChatMessageItem(
-                        id = "db-${row.id}",
-                        role = row.role,
-                        content = row.content,
-                        createdAt = "",
-                        providerUsed = row.providerUsed,
-                        modelUsed = row.modelUsed,
-                    )
-                }
-                _state.update { it.copy(chatMessages = restored) }
-                AppLog.i(LogTags.MEMORY, "Restored ${restored.size} messages from Layer 2 SQLite Working Memory")
-            }
-            PlatformOnnxRuntime.initIfDownloaded()
-            refreshMemoryStats()
-            // Silently backfill any pending vectors into active space (LocalOnnx or Cloud)
-            memoryEngine.backfillEmbeddings()
-            refreshMemoryStats()
-        }
-    }
-
-    private fun loadPersonaConfig(): AiPersonaConfig = AiPersonaConfig(
-        agentName = LocalPrefs.getString("persona_agent_name", "PersonalAIBot").ifBlank { "PersonalAIBot" },
-        userName = LocalPrefs.getString("persona_user_name", ""),
-        voiceName = GeminiVoiceCatalog.sanitize(LocalPrefs.getString("persona_voice", "Fola")),
-        gender = LocalPrefs.getString("persona_gender", "male").let { if (it in setOf("male", "female", "neutral")) it else "male" },
-        politeness = LocalPrefs.getString("persona_politeness", "khrap").let { if (it in setOf("khrap", "kha", "casual")) it else "khrap" },
-        aiLanguage = LocalPrefs.getString("persona_ai_lang", "auto").ifBlank { "auto" },
-        tradingStyle = LocalPrefs.getString("persona_trading_style", "SMC / ICT 15m").ifBlank { "SMC / ICT 15m" },
-        riskRule = LocalPrefs.getString("persona_risk_rule", "Max 1% risk/trade").ifBlank { "Max 1% risk/trade" },
-    )
-
-    private fun refreshMemoryStats() {
-        scope.launch {
-            val stats = memoryEngine.getStats()
-            val core = memoryEngine.getCoreMemoryMap()
-            val preview = memoryEngine.listCuratedFacts(25)
-            val graphEdges = memoryEngine.listGraphRelations(60)
-            _state.update { st ->
-                // Merge existing SQLite Layer 1 Core Identity into Persona if LocalPrefs wasn't populated yet
-                val p = st.aiPersona
-                val mergedPersona = p.copy(
-                    userName = p.userName.ifBlank { core["user_name"].orEmpty() },
-                    agentName = if (p.agentName == "PersonalAIBot" && !core["agent_name"].isNullOrBlank()) core["agent_name"]!! else p.agentName,
-                    tradingStyle = if (p.tradingStyle == "SMC / ICT 15m" && !core["trading_style"].isNullOrBlank()) core["trading_style"]!! else p.tradingStyle,
-                    riskRule = if (p.riskRule == "Max 1% risk/trade" && !core["risk_rule"].isNullOrBlank()) core["risk_rule"]!! else p.riskRule,
-                )
-                st.copy(
-                    memoryStats = stats,
-                    coreIdentity = core,
-                    archivalFactsPreview = preview,
-                    graphEdgesPreview = graphEdges,
-                    aiPersona = mergedPersona,
-                )
-            }
-        }
-    }
-
-    fun saveAiPersona(persona: AiPersonaConfig) {
-        val clean = persona.copy(
-            agentName = persona.agentName.trim().ifBlank { "PersonalAIBot" },
-            userName = persona.userName.trim(),
-            voiceName = GeminiVoiceCatalog.sanitize(persona.voiceName),
-            gender = if (persona.gender in setOf("male", "female", "neutral")) persona.gender else "male",
-            politeness = if (persona.politeness in setOf("khrap", "kha", "casual")) persona.politeness else "khrap",
-            aiLanguage = persona.aiLanguage.trim().lowercase().ifBlank { "auto" },
-            tradingStyle = persona.tradingStyle.trim().ifBlank { "SMC / ICT 15m" },
-            riskRule = persona.riskRule.trim().ifBlank { "Max 1% risk/trade" },
-        )
-        LocalPrefs.putString("persona_agent_name", clean.agentName)
-        LocalPrefs.putString("persona_user_name", clean.userName)
-        LocalPrefs.putString("persona_voice", clean.voiceName)
-        LocalPrefs.putString("persona_gender", clean.gender)
-        LocalPrefs.putString("persona_politeness", clean.politeness)
-        LocalPrefs.putString("persona_ai_lang", clean.aiLanguage)
-        LocalPrefs.putString("persona_trading_style", clean.tradingStyle)
-        LocalPrefs.putString("persona_risk_rule", clean.riskRule)
-
-        AppLog.i(
-            LogTags.APP,
-            "AI Persona saved | name=${clean.agentName} user=${clean.userName} voice=${clean.voiceName} gender=${clean.gender} politeness=${clean.politeness} aiLang=${clean.aiLanguage}",
-        )
-        _state.update { st ->
-            st.copy(
-                aiPersona = clean,
-                liveSession = st.liveSession.copy(voice = clean.voiceName),
-            )
-        }
-        scope.launch {
-            memoryEngine.setIdentityProfile(clean.userName, clean.agentName, clean.tradingStyle, clean.riskRule)
-            refreshMemoryStats()
-        }
-        val msg = when (_state.value.lang) {
-            AppLang.TH -> "บันทึกตัวตน AI: ${clean.agentName} (เสียง ${clean.voiceName})"
-            AppLang.ZH -> "已保存 AI 人设: ${clean.agentName} (音色 ${clean.voiceName})"
-            AppLang.VI -> "Đã lưu danh tính AI: ${clean.agentName} (giọng ${clean.voiceName})"
-            AppLang.ID -> "Persona AI disimpan: ${clean.agentName} (suara ${clean.voiceName})"
-            AppLang.EN -> "Saved AI Persona: ${clean.agentName} (Voice: ${clean.voiceName})"
-        }
-        showToast(msg)
-    }
-
-    fun previewAiPersonaVoice(persona: AiPersonaConfig) {
-        if (_state.value.voiceLive.active) {
-            voiceSession.stop()
-        }
-        speechReader.previewVoice(
-            persona = persona,
-            uiLang = _state.value.lang,
-            apiKey = geminiApiKey,
-        )
-    }
-
-    fun saveCoreIdentity(userName: String, agentName: String, tradingStyle: String, riskRule: String) {
-        val updated = _state.value.aiPersona.copy(
-            userName = userName.trim(),
-            agentName = agentName.trim().ifBlank { _state.value.aiPersona.agentName },
-            tradingStyle = tradingStyle.trim().ifBlank { "SMC / ICT 15m" },
-            riskRule = riskRule.trim().ifBlank { "Max 1% risk/trade" },
-        )
-        saveAiPersona(updated)
-    }
-
-    fun archiveCustomTradingFact(fact: String) {
-        val clean = fact.trim()
-        if (clean.isEmpty()) return
-        scope.launch {
-            memoryEngine.archiveFact(clean, sourceRole = "user", importance = 0.9f)
-            memoryEngine.updateKnowledgeGraphFromTurn(clean, _state.value.activeDisplaySymbol)
-            refreshMemoryStats()
-            val q = _state.value.memorySearchQuery
-            if (q.isNotBlank()) searchArchivalMemory(q)
-            val msg = when (_state.value.lang) {
-                AppLang.TH -> "บันทึกเข้า Archival Memory (768d) แล้ว"
-                AppLang.EN -> "Archived to Long-Term Memory (768d)"
-                AppLang.ZH -> "已保存至长期档案记忆 (768d)"
-                AppLang.VI -> "Đã lưu vào bộ nhớ lưu trữ (768d)"
-                AppLang.ID -> "Disimpan ke Memori Arsip (768d)"
-            }
-            showToast(msg)
-        }
-    }
-
-    fun searchArchivalMemory(query: String) {
-        val seq = ++memorySearchSeq
-        val clean = query.trim()
-        _state.update { it.copy(memorySearchQuery = query, memorySearching = clean.isNotEmpty()) }
-        if (clean.isEmpty()) {
-            _state.update { it.copy(memorySearchResults = emptyList(), memorySearching = false) }
-            return
-        }
-        scope.launch {
-            val hits = memoryEngine.searchMemoryInteractive(clean, limit = 10)
-            if (seq != memorySearchSeq) return@launch
-            _state.update { it.copy(memorySearchResults = hits, memorySearching = false) }
-        }
-    }
-
-    fun deleteArchivalFact(id: Long) {
-        scope.launch {
-            val deleted = memoryEngine.deleteFact(id)
-            if (deleted) {
-                _state.update { st ->
-                    st.copy(
-                        archivalFactsPreview = st.archivalFactsPreview.filterNot { it.id == id },
-                        memorySearchResults = st.memorySearchResults.filterNot { it.id == id },
-                    )
-                }
-                refreshMemoryStats()
-                val msg = when (_state.value.lang) {
-                    AppLang.TH -> "ลบความจำรายการ #$id แล้ว"
-                    AppLang.EN -> "Deleted archival fact #$id"
-                    AppLang.ZH -> "已删除记忆条目 #$id"
-                    AppLang.VI -> "Đã xóa mục ký ức #$id"
-                    AppLang.ID -> "Fakta arsip #$id dihapus"
-                }
-                showToast(msg)
-            }
-        }
-    }
-
-    fun deleteGraphEdge(id: Long) {
-        scope.launch {
-            val removed = memoryEngine.deleteGraphRelation(id)
-            if (removed) {
-                _state.update { st ->
-                    st.copy(graphEdgesPreview = st.graphEdgesPreview.filterNot { it.id == id })
-                }
-                refreshMemoryStats()
-                val msg = when (_state.value.lang) {
-                    AppLang.TH -> "ลบความสัมพันธ์กราฟ #$id แล้ว"
-                    AppLang.EN -> "Deleted graph relation #$id"
-                    AppLang.ZH -> "已删除图关系 #$id"
-                    AppLang.VI -> "Đã xóa quan hệ đồ thị #$id"
-                    AppLang.ID -> "Relasi grafik #$id dihapus"
-                }
-                showToast(msg)
-            }
-        }
-    }
-
-    fun downloadLocalOnnxModel() {
-        scope.launch {
-            showToast(if (_state.value.lang == AppLang.TH) "เริ่มดาวน์โหลด EmbeddingGemma 2 Q4 (~205 MB)..." else "Downloading EmbeddingGemma 2 Q4 (~205 MB)...")
-            PlatformOnnxRuntime.downloadAndLoadModel()
-            refreshMemoryStats()
-        }
-    }
-
-    fun deleteLocalOnnxModel() {
-        PlatformOnnxRuntime.deleteModelFiles()
-        refreshMemoryStats()
-        showToast(if (_state.value.lang == AppLang.TH) "ลบไฟล์ EmbeddingGemma 2 แล้ว" else "Removed EmbeddingGemma 2 model files")
-    }
-
-    fun reembedMemoryNow() {
-        scope.launch {
-            val count = memoryEngine.backfillEmbeddings()
-            refreshMemoryStats()
-            showToast(if (_state.value.lang == AppLang.TH) "อัปเดต Vector ($count รายการ)" else "Re-embedded $count facts")
-        }
-    }
-
-    fun runManualSleepCycle() {
-        if (_state.value.sleepCycleRunning) return
-        _state.update { it.copy(sleepCycleRunning = true) }
-        scope.launch {
-            val (ok, msg) = memoryEngine.performSleepCycle(keepRecent = 4) { consolidationPrompt ->
-                if (geminiApiKey.isNotBlank()) {
-                    market.askGeminiAutoDirect(
-                        apiKey = geminiApiKey,
-                        systemInstruction = "Return strictly valid JSON only for trading memory consolidation.",
-                        prompt = consolidationPrompt,
-                        langCode = _state.value.lang.code,
-                        tier = StandaloneMarketClient.GeminiTaskTier.DEEP_QUANT,
-                    ).text
-                } else null
-            }
-            val recentWorking = memoryEngine.loadRecentWorking(30)
-            _state.update { st ->
-                st.copy(
-                    sleepCycleRunning = false,
-                    chatMessages = recentWorking.map { row ->
-                        ChatMessageItem("db-${row.id}", row.role, row.content, "", row.providerUsed, row.modelUsed)
-                    },
-                )
-            }
-            refreshMemoryStats()
-            showToast(if (ok) "Sleep Cycle: $msg" else msg)
-        }
-    }
+    // ── Delegated 5-Layer Memory & AI Persona (`QuantSessionCoordinator`) ───
+    fun saveAiPersona(persona: AiPersonaConfig) = quantSession.saveAiPersona(persona)
+    fun previewAiPersonaVoice(persona: AiPersonaConfig) = quantSession.previewAiPersonaVoice(persona)
+    fun saveCoreIdentity(userName: String, agentName: String, tradingStyle: String, riskRule: String) =
+        quantSession.saveCoreIdentity(userName, agentName, tradingStyle, riskRule)
+    fun archiveCustomTradingFact(fact: String) = quantSession.archiveCustomTradingFact(fact)
+    fun searchArchivalMemory(query: String) = quantSession.searchArchivalMemory(query)
+    fun deleteArchivalFact(id: Long) = quantSession.deleteArchivalFact(id)
+    fun deleteGraphEdge(id: Long) = quantSession.deleteGraphEdge(id)
+    fun downloadLocalOnnxModel() = quantSession.downloadLocalOnnxModel()
+    fun deleteLocalOnnxModel() = quantSession.deleteLocalOnnxModel()
+    fun reembedMemoryNow() = quantSession.reembedMemoryNow()
+    fun runManualSleepCycle() = quantSession.runManualSleepCycle()
 
     private fun loadWatchlist(): List<WatchlistItem> {
         val raw = LocalPrefs.getString("watchlist_v1", "")
@@ -1323,8 +1024,7 @@ class TradingStore {
         val clean = QuantPaperEngine.sanitizeGuardrails(config)
         persistRiskGuardrails(clean)
         if (clean.killSwitchArmed) {
-            autoBotJob?.cancel()
-            pulseJob?.cancel()
+            autoBot.cancelJobs()
             LocalPrefs.putString("autonomy_mode", "paused")
         }
         _state.update { cur ->
@@ -1354,8 +1054,7 @@ class TradingStore {
         val updatedCfg = _state.value.riskGuardrails.copy(killSwitchArmed = next)
         persistRiskGuardrails(updatedCfg)
         if (next) {
-            autoBotJob?.cancel()
-            pulseJob?.cancel()
+            autoBot.cancelJobs()
             LocalPrefs.putString("autonomy_mode", "paused")
         }
         _state.update {
@@ -1387,925 +1086,33 @@ class TradingStore {
         _state.update { it.copy(quantChatOpen = false) }
     }
 
-    fun setAutonomyMode(mode: String) {
-        val cur = _state.value
-        val isTh = cur.lang == AppLang.TH
-        if (cur.killSwitchOn && mode != "paused") {
-            showToast(if (isTh) "ปุ่ม Kill Switch เปิดอยู่ — ปลดล็อกใน เมนู ก่อนเปิดบอท" else "Kill Switch is ON — disarm in Menu first")
-            return
-        }
-        LocalPrefs.putString("autonomy_mode", mode)
-        AppLog.i(LogTags.QUANT, "Autonomy mode changed -> ${mode.uppercase()} (autoBotRunning=${cur.autoBotRunning})")
-        if (mode == "paused") {
-            autoBotJob?.cancel()
-            pulseJob?.cancel()
-            _state.update {
-                it.copy(
-                    autonomyMode = "paused",
-                    autoBotRunning = false,
-                    pendingProposal = null,
-                    liveSession = it.liveSession.copy(pulseEnabled = false),
-                )
-            }
-            showToast(if (isTh) "โหมด หยุดพัก: ระงับบอทและการสแกนอัตโนมัติแล้ว" else "Paused: Auto-Bot & scanning halted")
-        } else {
-            _state.update { it.copy(autonomyMode = mode) }
-            val msg = when (mode) {
-                "full-auto" -> if (isTh) "โหมด Full-Auto: รัน 4 เอเจนต์จะส่งออเดอร์ผ่านด่านความเสี่ยงอัตโนมัติ" else "Full-Auto: 4-Agent pipeline will auto-execute within Risk Gate"
-                else -> if (isTh) "โหมด Co-Pilot: บอทจะวิเคราะห์และส่งแผนเทรดให้คุณกดยืนยันก่อน" else "Co-Pilot: Bot proposes trade plans for your approval"
-            }
-            showToast(msg)
-        }
-    }
+    // ── Delegated Auto-Bot & 4-Agent Execution (`AutoBotExecutionCoordinator`) ─
+    fun setAutonomyMode(mode: String) = autoBot.setAutonomyMode(mode)
+    fun toggleAutoBotLoop(enabled: Boolean) = autoBot.toggleAutoBotLoop(enabled)
+    fun approvePendingProposal() = autoBot.approvePendingProposal()
+    fun rejectPendingProposal() = autoBot.rejectPendingProposal()
+    fun scanWatchlistOpportunities() = autoBot.scanWatchlistOpportunities()
+    fun openOpportunityOnChart(op: SignalOpportunityItem) = autoBot.openOpportunityOnChart(op)
+    fun proposeFromOpportunity(op: SignalOpportunityItem) = autoBot.proposeFromOpportunity(op)
+    fun runFourAgentCycle(forceExecute: Boolean = false) = autoBot.runFourAgentCycle(forceExecute)
+    fun triggerLivePulseNow(toggleLoop: Boolean? = null) = autoBot.triggerLivePulseNow(toggleLoop)
+    fun testGeminiConnection(@Suppress("UNUSED_PARAMETER") liveModel: String, apiKeyInput: String, onResult: (Boolean, String) -> Unit) =
+        autoBot.testGeminiConnection(apiKeyInput, onResult)
+    fun saveGeminiSettings(@Suppress("UNUSED_PARAMETER") liveModel: String, tpmCap: Int, apiKey: String) =
+        autoBot.saveGeminiSettings(tpmCap, apiKey)
 
-    fun toggleAutoBotLoop(enabled: Boolean) {
-        val cur = _state.value
-        val isTh = cur.lang == AppLang.TH
-        if (enabled && (cur.autonomyMode == "paused" || cur.killSwitchOn)) {
-            showToast(if (isTh) "เปลี่ยนจากโหมด หยุดพัก เป็น Co-Pilot หรือ Full-Auto ก่อนเปิดสแกนอัตโนมัติ" else "Switch from Paused to Co-Pilot or Full-Auto first")
-            return
-        }
-        autoBotJob?.cancel()
-        _state.update {
-            it.copy(
-                autoBotRunning = enabled,
-                liveSession = it.liveSession.copy(pulseEnabled = enabled),
-            )
-        }
-        AppLog.i(LogTags.QUANT, "Auto-Bot continuous loop -> $enabled (mode=${cur.autonomyMode})")
-        if (enabled) {
-            autoBotJob = scope.launch {
-                while (isActive && _state.value.autoBotRunning && _state.value.autonomyMode != "paused" && !_state.value.killSwitchOn) {
-                    executeSinglePulse()
-                    runFourAgentCycleInternal(forceExecute = false, silentToast = true)
-                    val waitSec = maxOf(market.getTpmStatus(30).recommendedPulseIntervalSec, 30)
-                    AppLog.d(LogTags.QUANT, "Auto-Bot loop sleeping ${waitSec}s before next cycle")
-                    delay(waitSec * 1000L)
-                }
-            }
-            showToast(
-                if (isTh) "เปิดสแกนบอทอัตโนมัติแล้ว (${cur.autonomyMode.uppercase()} · ทุก 30 วิ)"
-                else "Auto-Bot loop started (${cur.autonomyMode.uppercase()} · every 30s)",
-            )
-        } else {
-            showToast(if (isTh) "ปิดสแกนอัตโนมัติแล้ว" else "Auto-Bot loop stopped")
-        }
-    }
-
-    fun approvePendingProposal() {
-        val proposal = _state.value.pendingProposal ?: return
-        val isTh = _state.value.lang == AppLang.TH
-        AppLog.i(LogTags.TRADE, "User APPROVED Co-Pilot proposal | ${proposal.displaySymbol} ${proposal.side.uppercase()} @ ${proposal.entryPrice}")
-        val executed = submitOrder(
-            action = proposal.side,
-            notionalUsd = proposal.notionalUsd,
-            tpPct = proposal.tpPct,
-            slPct = proposal.slPct,
-            overrideDisplaySymbol = proposal.displaySymbol,
-            overridePrice = proposal.entryPrice,
-        )
-        _state.update { st ->
-            val updatedRuns = st.agentRuns.mapIndexed { idx, run ->
-                if (idx == 0 && run.finalAction == "proposed") {
-                    run.copy(
-                        finalAction = if (executed) "executed" else "blocked",
-                        orderSummary = if (executed) {
-                            "APPROVED & EXECUTED ${proposal.side.uppercase()} (${proposal.confidence}%) @ ${formatPrice(proposal.entryPrice)}"
-                        } else {
-                            "BLOCKED BY RISK GATE ${proposal.side.uppercase()} @ ${formatPrice(proposal.entryPrice)}"
-                        },
-                        stages = run.stages.map { stage ->
-                            if (stage.role == "execution") {
-                                stage.copy(
-                                    status = if (executed) "ok" else "blocked",
-                                    summary = if (executed) {
-                                        if (isTh) "ผู้ใช้ยืนยัน — เปิดออเดอร์จำลองแล้ว" else "User approved — paper order executed"
-                                    } else {
-                                        if (isTh) "ผู้ใช้ยืนยันแต่ถูกบล็อกโดยด่านความเสี่ยง / Kill Switch" else "Approved by user but blocked by Risk Gate / Kill Switch"
-                                    },
-                                )
-                            } else stage
-                        },
-                    )
-                } else run
-            }
-            st.copy(pendingProposal = null, agentRuns = updatedRuns)
-        }
-    }
-
-    fun rejectPendingProposal() {
-        val proposal = _state.value.pendingProposal ?: return
-        val isTh = _state.value.lang == AppLang.TH
-        AppLog.i(LogTags.QUANT, "User REJECTED Co-Pilot proposal | ${proposal.displaySymbol} ${proposal.side.uppercase()}")
-        _state.update { st ->
-            val updatedRuns = st.agentRuns.mapIndexed { idx, run ->
-                if (idx == 0 && run.finalAction == "proposed") {
-                    run.copy(
-                        finalAction = "skipped",
-                        orderSummary = "SKIPPED ${proposal.side.uppercase()} (${proposal.confidence}%) @ ${formatPrice(proposal.entryPrice)}",
-                        stages = run.stages.map { stage ->
-                            if (stage.role == "execution") stage.copy(status = "skipped", summary = if (isTh) "ผู้ใช้กดข้ามแผนนี้" else "Skipped by user")
-                            else stage
-                        },
-                    )
-                } else run
-            }
-            st.copy(pendingProposal = null, agentRuns = updatedRuns)
-        }
-        showToast(if (isTh) "ข้ามแผนเทรด ${proposal.displaySymbol} แล้ว" else "Skipped ${proposal.displaySymbol} proposal")
-    }
-
-    private var watchlistScanSeq = 0L
-
-    fun scanWatchlistOpportunities() {
-        if (_state.value.scannerRunning) return
-        val seq = ++watchlistScanSeq
-        val snapshot = _state.value
-        val targets = WatchlistScannerHelper.selectTargets(snapshot.watchlist)
-        val tf = snapshot.activeTimeframe
-        val eq = snapshot.equity
-        scope.launch {
-            _state.update { it.copy(scannerRunning = true) }
-            try {
-                val results = coroutineScope {
-                    targets.map { item ->
-                        async {
-                            runCatching {
-                                val fetched = market.fetchLiveBars(item.symbol, tf, limit = 80)
-                                if (fetched == null) null
-                                else WatchlistScannerHelper.scoreItem(item, fetched.first, tf, eq)
-                            }.getOrNull()
-                        }
-                    }.awaitAll().filterNotNull()
-                }
-                if (seq != watchlistScanSeq) return@launch
-                val ranked = WatchlistScannerHelper.rankOpportunities(results)
-                val actionable = ranked.count { it.bias != "neutral" }
-                val scannedAt = currentTimeMillis()
-                _state.update {
-                    it.copy(
-                        scannerRunning = false,
-                        opportunityFeed = ranked,
-                        lastOpportunityScanMs = scannedAt,
-                    )
-                }
-                val toast = when (_state.value.lang) {
-                    AppLang.TH -> "สแกนแล้ว ${ranked.size} สินทรัพย์ • พบโอกาส $actionable รายการ"
-                    AppLang.EN -> "Scanned ${ranked.size} assets • $actionable actionable setup(s)"
-                    AppLang.ZH -> "已扫描 ${ranked.size} 个品种 • 发现 $actionable 个机会"
-                    AppLang.VI -> "Đã quét ${ranked.size} mã • $actionable cơ hội"
-                    AppLang.ID -> "Memindai ${ranked.size} aset • $actionable peluang"
-                }
-                showToast(toast)
-            } catch (e: Exception) {
-                if (seq == watchlistScanSeq) {
-                    _state.update { it.copy(scannerRunning = false) }
-                    AppLog.w(LogTags.QUANT, "scanWatchlistOpportunities failed: ${e.message}")
-                }
-            }
-        }
-    }
-
-    fun openOpportunityOnChart(op: SignalOpportunityItem) {
-        val item = _state.value.watchlist.find { it.symbol.equals(op.symbol, ignoreCase = true) } ?: return
-        openSymbolOnChart(item)
-    }
-
-    fun proposeFromOpportunity(op: SignalOpportunityItem) {
-        val proposal = WatchlistScannerHelper.buildProposalFromOpportunity(op, currentTimeMillis()) ?: return
-        _state.update {
-            it.copy(
-                pendingProposal = proposal,
-                quantSubTab = QuantSubTab.AUTOBOT,
-            )
-        }
-        val sideText = proposal.side.uppercase()
-        val msg = when (_state.value.lang) {
-            AppLang.TH -> "สร้างแผน Co-Pilot: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
-            AppLang.EN -> "Proposal ready: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
-            AppLang.ZH -> "已生成建议：$sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
-            AppLang.VI -> "Đề xuất sẵn sàng: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
-            AppLang.ID -> "Proposal siap: $sideText ${proposal.displaySymbol} (${proposal.confidence}%)"
-        }
-        showToast(msg)
-    }
-
-    // ── Real-Time Bidirectional Gemini Live Voice Q&A (16kHz Mic <-> 24kHz Speaker) ──
-    fun startLiveVoiceCall() {
-        speechReader.stop()
-        scope.launch {
-            val cur = _state.value
-            val persona = cur.aiPersona
-            val targetLang = persona.resolvedLanguage(cur.lang)
-            val personaDirective = persona.buildPersonaDirective(cur.lang)
-            val intel = cur.intelSummary
-            val rsi = intel.tvRsi ?: SeedMarketData.computeRsi14(cur.bars)
-            val (sup, res) = SeedMarketData.computeSupportResistance(cur.bars)
-            val ema20 = cur.ema20.lastOrNull()
-            val ema50 = cur.ema50.lastOrNull()
-            val recentOhlc = cur.bars.takeLast(10).joinToString(" | ") { b ->
-                "O:${formatPrice(b.open)} H:${formatPrice(b.high)} L:${formatPrice(b.low)} C:${formatPrice(b.close)}"
-            }
-            val recalledMemory = memoryEngine.recallMemory(
-                "${cur.activeDisplaySymbol} ${cur.activeTimeframe} trading strategy",
-                cur.activeDisplaySymbol,
-            )
-            val memoryBlock = if (recalledMemory.isNotBlank()) "\n$recalledMemory" else ""
-            val voiceSysInstruction = """
-                $personaDirective
-                You are a real-time spoken Quant & SMC trading voice assistant.
-                Speak naturally, clearly, and completely in ${targetLang.englishName} (cover market structure, key SMC zones such as Order Block/FVG/Liquidity, and clear Entry/SL/TP plan in 4 to 6 well-paced spoken sentences without cutting off mid-thought; never read markdown symbols aloud).
-                Ground strictly in this live market telemetry — never invent prices:
-                - Active Asset: ${cur.activeDisplaySymbol} (${cur.activeSymbol}) | Timeframe: ${cur.activeTimeframe} | Price: ${formatPrice(cur.activePrice)} (${formatPrice(cur.activeChangePct, 2)}%)
-                - Technicals: Rating=${intel.tvRating}, RSI(14)=${rsi?.let { formatPrice(it, 1) } ?: "n/a"}, EMA20=${ema20?.let { formatPrice(it) } ?: "n/a"}, EMA50=${ema50?.let { formatPrice(it) } ?: "n/a"}
-                - 40-bar Key Levels: Support=${formatPrice(sup)}, Resistance=${formatPrice(res)}
-                - Recent 10 OHLC: $recentOhlc
-                - Paper Portfolio: Equity=$${formatPrice(cur.equity, 0)}, Open Positions=${cur.positions.size}, Daily Risk Headroom=$${formatPrice(cur.riskHud.dailyHeadroom, 0)}$memoryBlock
-            """.trimIndent()
-            AppLog.i(LogTags.VOICE, "startLiveVoiceCall | symbol=${cur.activeSymbol} tf=${cur.activeTimeframe} voice=${persona.voiceName} lang=${targetLang.bcp47} ai=${persona.agentName}")
-            voiceSession.start(
-                apiKey = geminiApiKey,
-                systemInstruction = voiceSysInstruction,
-                langCode = targetLang.code,
-                voiceName = persona.voiceName,
-                bcp47Lang = targetLang.bcp47,
-            )
-        }
-    }
-
-    fun stopLiveVoiceCall() {
-        voiceSession.stop()
-    }
-
-    fun toggleLiveVoiceMute() {
-        voiceSession.toggleMute()
-    }
-
-    fun interruptLiveVoice() {
-        voiceSession.interruptSpeaking()
-    }
-
-    fun sendVoiceQuickPrompt(text: String) {
-        voiceSession.sendSpokenTextPrompt(text)
-    }
-
-    fun toggleAutoReadReplies() {
-        val next = !_state.value.autoReadReplies
-        LocalPrefs.putString(VoiceAutoReadHelper.PREF_KEY_AUTO_READ, VoiceAutoReadHelper.encodeAutoReadPref(next))
-        if (!next) {
-            speechReader.stop()
-        }
-        _state.update { it.copy(autoReadReplies = next) }
-        val lang = _state.value.lang
-        val msg = if (next) {
-            when (lang) {
-                AppLang.TH -> "เปิดอ่านคำตอบอัตโนมัติ (หยุดเมื่อ TPM ≥ 75%)"
-                AppLang.EN -> "Auto-read replies ON (paused at TPM ≥ 75%)"
-                AppLang.ZH -> "已开启自动朗读回复 (TPM ≥ 75% 自动暂停)"
-                AppLang.VI -> "Đã bật tự động đọc phản hồi (tạm dừng khi TPM ≥ 75%)"
-                AppLang.ID -> "Baca otomatis balasan AKTIF (jeda saat TPM ≥ 75%)"
-            }
-        } else {
-            when (lang) {
-                AppLang.TH -> "ปิดอ่านคำตอบอัตโนมัติแล้ว"
-                AppLang.EN -> "Auto-read replies OFF"
-                AppLang.ZH -> "已关闭自动朗读回复"
-                AppLang.VI -> "Đã tắt tự động đọc phản hồi"
-                AppLang.ID -> "Baca otomatis balasan NONAKTIF"
-            }
-        }
-        showToast(msg)
-    }
-
-    /** Toggle AI Live Read-Aloud summary on a specific assistant chat message bubble. */
-    fun toggleReadMessageAloud(messageId: String, content: String) {
-        if (_state.value.voiceLive.active) {
-            voiceSession.stop()
-        }
-        val cur = _state.value
-        speechReader.speakMessageSummary(
-            messageId = messageId,
-            content = content,
-            apiKey = geminiApiKey,
-            uiLang = cur.lang,
-            persona = cur.aiPersona,
-        )
-    }
-
-    private fun handleCompletedVoiceTurn(userText: String, aiText: String, modelUsed: String) {
-        scope.launch {
-            val cur = _state.value
-            val now = currentTimeMillis()
-            val newMsgs = mutableListOf<ChatMessageItem>()
-            if (userText.isNotBlank()) {
-                newMsgs.add(
-                    ChatMessageItem(
-                        id = "vu-$now",
-                        role = "user",
-                        content = "🎤 $userText",
-                        createdAt = "",
-                    ),
-                )
-                memoryEngine.storeWorkingTurn("user", userText)
-                memoryEngine.updateSafeTradingPreferencesFromUser(userText, cur.activeDisplaySymbol, cur.activeTimeframe)
-            }
-            if (aiText.isNotBlank()) {
-                newMsgs.add(
-                    ChatMessageItem(
-                        id = "va-${now + 1}",
-                        role = "assistant",
-                        content = aiText,
-                        createdAt = "",
-                        providerUsed = "gemini-voice",
-                        modelUsed = "$modelUsed (Live Voice)",
-                        toolCalls = listOf(
-                            ToolTraceItem("v1", "live_voice_audio_16k_24k", 0.0, true, "${cur.activeDisplaySymbol} @ ${formatPrice(cur.activePrice)}"),
-                        ),
-                    ),
-                )
-                memoryEngine.storeWorkingTurn("assistant", aiText, "$modelUsed (Live Voice)", "gemini-voice")
-            }
-            if (userText.isNotBlank() || aiText.isNotBlank()) {
-                memoryEngine.updateKnowledgeGraphFromTurn("$userText ${aiText.take(220)}", cur.activeDisplaySymbol)
-                _state.update { it.copy(chatMessages = it.chatMessages + newMsgs) }
-                refreshMemoryStats()
-            }
-        }
-    }
-
-    // ── Standalone Gemini Live (65,000 TPM) + On-Device 4-Agent Pipeline ─────
-    fun sendQuantMessage(text: String) {
-        val prompt = text.trim()
-        if (prompt.isEmpty() || _state.value.chatSending) return
-        AppLog.i(LogTags.QUANT, "sendQuantMessage | symbol=${_state.value.activeSymbol} tf=${_state.value.activeTimeframe} model=${_state.value.liveSession.model} prompt='${prompt.take(120)}'")
-        val userMsg = ChatMessageItem(id = "u-${currentTimeMillis()}", role = "user", content = prompt, createdAt = "")
-        _state.update {
-            it.copy(
-                quantSubTab = QuantSubTab.CHAT,
-                quantChatOpen = true,
-                chatMessages = it.chatMessages + userMsg,
-                chatSending = true,
-            )
-        }
-
-        scope.launch {
-            val cur = _state.value
-            val persona = cur.aiPersona
-            val targetLang = persona.resolvedLanguage(cur.lang)
-            val isTh = targetLang == AppLang.TH
-            val personaDirective = persona.buildPersonaDirective(cur.lang)
-            val intel = cur.intelSummary
-            val rsi = intel.tvRsi ?: SeedMarketData.computeRsi14(cur.bars)
-            val (sup, res) = SeedMarketData.computeSupportResistance(cur.bars)
-            val ema20 = cur.ema20.lastOrNull()
-            val ema50 = cur.ema50.lastOrNull()
-
-            val recentOhlc = cur.bars.takeLast(15).joinToString(" | ") { b ->
-                "O:${formatPrice(b.open)} H:${formatPrice(b.high)} L:${formatPrice(b.low)} C:${formatPrice(b.close)}"
-            }
-
-            // Recall 5-Layer Memory (Layer 1 Core + Layer 2 Working + Layer 3 768d Archival + Layer 4 GraphRAG)
-            val recalledMemory = memoryEngine.recallMemory(prompt, cur.activeDisplaySymbol)
-            // Persist user turn to Layer 2 SQLite Working Memory immediately
-            memoryEngine.storeWorkingTurn("user", prompt)
-
-            val memoryBlock = if (recalledMemory.isNotBlank()) "\n\n$recalledMemory" else ""
-            val contextData = """
-                Active Asset: ${cur.activeDisplaySymbol} (${cur.activeSymbol}) | Timeframe: ${cur.activeTimeframe} | Price: ${formatPrice(cur.activePrice)} (${formatPrice(cur.activeChangePct, 2)}%)
-                Technicals: Rating=${intel.tvRating}, RSI(14)=${rsi?.let { formatPrice(it, 1) } ?: "n/a"}, EMA20=${ema20?.let { formatPrice(it) } ?: "n/a"}, EMA50=${ema50?.let { formatPrice(it) } ?: "n/a"}
-                Key Levels (40-bar): Support=${formatPrice(sup)}, Resistance=${formatPrice(res)}
-                Recent 15 OHLC Candles (oldest -> newest): $recentOhlc
-                Paper Portfolio: Equity=$${formatPrice(cur.equity, 2)}, Open Positions=${cur.positions.size}, Daily Risk Headroom=$${formatPrice(cur.riskHud.dailyHeadroom, 0)}, Journal Closed=${cur.journal.closedTrades}$memoryBlock
-            """.trimIndent()
-
-            val sysInstruction = """
-                $personaDirective
-                You are a senior Quant & SMC trading analyst. Respond in clear, complete Markdown (### headings and bullets) in ${targetLang.englishName} covering:
-                1) Market Structure & Trend (EMA20/EMA50/Rating)
-                2) Recent 15-Candle OHLC Price Action & RSI Momentum
-                3) Key SMC Zones (Order Block, FVG, Support/Resistance, Liquidity)
-                4) Actionable Trade Plan (Entry, SL, TP & Risk Gate)
-                Ground strictly in the provided live telemetry and long-term memory context — never invent prices.
-            """.trimIndent()
-
-            val taskTier = market.classifyTaskTier(prompt)
-            val toolTraces = listOf(
-                ToolTraceItem("t1", "on_device_market_bars", 4.2, true, "${cur.activeDisplaySymbol} @ ${formatPrice(cur.activePrice)}"),
-                ToolTraceItem("t2", "tradingview_ta_scanner", 12.0, true, "Rating=${intel.tvRating}, RSI=${rsi?.let { formatPrice(it, 1) } ?: "—"}"),
-                ToolTraceItem("t3", "recall_memory_5layer", 3.5, true, "Space=${cur.memoryStats.activeVectorSpace}, L3=${cur.memoryStats.archivalCount}"),
-                ToolTraceItem("t4", "prop_risk_gate", 1.1, true, "Daily Headroom $${formatPrice(cur.riskHud.dailyHeadroom, 0)}"),
-            )
-
-            // 100% Automatic Complexity-Based Free-Tier Gemini Router (zero manual model picker!)
-            val geminiRes = if (geminiApiKey.isNotBlank()) {
-                market.askGeminiAutoDirect(
-                    apiKey = geminiApiKey,
-                    systemInstruction = sysInstruction,
-                    prompt = "$contextData\n\nUser Question: $prompt",
-                    langCode = targetLang.code,
-                    voiceName = persona.voiceName,
-                    tier = taskTier,
-                )
-            } else null
-
-            val reply = if (geminiRes?.text != null) {
-                AppLog.i(LogTags.QUANT, "Quant reply OK | provider=${geminiRes.providerUsed} model=${geminiRes.modelUsed} chars=${geminiRes.text.length} tok=${geminiRes.tokensUsed}")
-                ChatMessageItem(
-                    id = "a-${currentTimeMillis()}",
-                    role = "assistant",
-                    content = geminiRes.text,
-                    createdAt = "",
-                    providerUsed = geminiRes.providerUsed,
-                    modelUsed = geminiRes.modelUsed,
-                    toolCalls = toolTraces,
-                    tokensUsed = geminiRes.tokensUsed,
-                )
-            } else {
-                AppLog.w(LogTags.QUANT, "Quant reply fallback -> Local Quant | reason=${geminiRes?.errorDetail ?: "no API key"}")
-                buildOnDeviceQuantReply(cur, isTh, rsi, sup, res, toolTraces, geminiRes?.errorDetail)
-            }
-
-            // Persist AI reply to Layer 2 Working Memory + update Layer 1 safe preferences & Layer 4 GraphRAG!
-            memoryEngine.storeWorkingTurn("assistant", reply.content, reply.modelUsed, reply.providerUsed)
-            memoryEngine.updateSafeTradingPreferencesFromUser(prompt, cur.activeDisplaySymbol, cur.activeTimeframe)
-            memoryEngine.updateKnowledgeGraphFromTurn("$prompt ${reply.content.take(260)}", cur.activeDisplaySymbol)
-            if (prompt.contains("จำไว้") || prompt.contains("remember", ignoreCase = true) || prompt.contains("บันทึก")) {
-                memoryEngine.archiveFact("User note (${cur.activeDisplaySymbol}): $prompt", sourceRole = "user", importance = 0.92f)
-            }
-
-            val latestTpm = market.getTpmStatus(cur.liveSession.pulseIntervalSec)
-            _state.update { st ->
-                st.copy(
-                    chatMessages = st.chatMessages + reply,
-                    chatSending = false,
-                    liveSession = st.liveSession.copy(
-                        tpm = latestTpm,
-                    ),
-                )
-            }
-            refreshMemoryStats()
-
-            // Quota-safe Auto-Read of fresh Gemini replies (never fires offline, during voice call, local fallback, or TPM >= 75%)
-            val afterState = _state.value
-            if (VoiceAutoReadHelper.shouldAutoReadReply(
-                    autoReadEnabled = afterState.autoReadReplies,
-                    hasApiKey = afterState.liveSession.hasApiKey,
-                    voiceLiveActive = afterState.voiceLive.active,
-                    providerUsed = reply.providerUsed,
-                    replyContent = reply.content,
-                    usedTpm = latestTpm.usedTpm,
-                    limitTpm = latestTpm.limitTpm,
-                )
-            ) {
-                speechReader.speakMessageSummary(
-                    messageId = reply.id,
-                    content = reply.content,
-                    apiKey = geminiApiKey,
-                    uiLang = afterState.lang,
-                    persona = afterState.aiPersona,
-                )
-            }
-
-            // Layer 5 Auto Sleep Cycle check in background
-            if (memoryEngine.shouldAutoTriggerSleepCycle() && !_state.value.sleepCycleRunning) {
-                scope.launch {
-                    memoryEngine.performSleepCycle { consolidationPrompt ->
-                        if (geminiApiKey.isNotBlank()) {
-                            market.askGeminiAutoDirect(
-                                apiKey = geminiApiKey,
-                                systemInstruction = "Return strictly valid JSON only.",
-                                prompt = consolidationPrompt,
-                                langCode = if (isTh) "th" else "en",
-                                tier = StandaloneMarketClient.GeminiTaskTier.DEEP_QUANT,
-                            ).text
-                        } else null
-                    }
-                    refreshMemoryStats()
-                }
-            }
-        }
-    }
-
-    private fun buildOnDeviceQuantReply(
-        cur: TradingUiState,
-        isTh: Boolean,
-        rsi: Double?,
-        sup: Double,
-        res: Double,
-        traces: List<ToolTraceItem>,
-        geminiError: String? = null,
-    ): ChatMessageItem {
-        val sym = cur.activeDisplaySymbol
-        val ema20 = cur.ema20.lastOrNull() ?: cur.activePrice
-        val ema50 = cur.ema50.lastOrNull() ?: cur.activePrice
-        val bias = when {
-            cur.activePrice >= ema20 && ema20 >= ema50 -> if (isTh) "ขาขึ้น (Bullish)" else "Bullish"
-            cur.activePrice < ema20 && ema20 < ema50 -> if (isTh) "ขาลง (Bearish)" else "Bearish"
-            else -> if (isTh) "แกว่งตัวออกข้าง (Neutral)" else "Neutral / Range"
-        }
-        val footer = when {
-            !geminiError.isNullOrBlank() -> if (isTh) {
-                "(Gemini Live สลับกลับมา Local Quant ชั่วคราว — สาเหตุ: $geminiError)"
-            } else {
-                "(Gemini Live fell back to Local Quant — reason: $geminiError)"
-            }
-            geminiApiKey.isNotBlank() -> if (isTh) {
-                "(ไม่สามารถรับคำตอบจาก Gemini Live ได้ — ลองกดทดสอบ API Key ใน เมนู → การตั้งค่า)"
-            } else {
-                "(No response from Gemini Live — test your API Key in Menu → Settings)"
-            }
-            else -> if (isTh) {
-                "(ใส่ GEMINI_API_KEY ใน เมนู → การตั้งค่า เพื่อเปิดใช้ Gemini Live 1 / Gemini 4 Live แบบ Free-Tier 65,000 TPM ตรงจากมือถือ)"
-            } else {
-                "(Add GEMINI_API_KEY in Menu → Settings to enable direct on-device Gemini Live 1 / Gemini 4 Live at 65,000 TPM Free Tier)"
-            }
-        }
-        val text = if (isTh) {
-            """
-            ### วิเคราะห์เชิงปริมาณ 360° (Standalone): $sym (${cur.activeTimeframe})
-            • ราคาล่าสุด: ${formatPrice(cur.activePrice)} | แนวโน้ม: $bias
-            • TradingView Rating: ${cur.intelSummary.tvRating} | RSI(14): ${rsi?.let { formatPrice(it, 1) } ?: "—"}
-            • EMA20: ${formatPrice(ema20)} | EMA50: ${formatPrice(ema50)}
-            • แนวรับสำคัญ (Support): ${formatPrice(sup)} | แนวต้าน (Resistance): ${formatPrice(res)}
-            • ด่านความเสี่ยง Prop Risk Gate: วงเงินรายวันคงเหลือ $${formatPrice(cur.riskHud.dailyHeadroom, 0)}
-            
-            $footer
-            """.trimIndent()
-        } else {
-            """
-            ### 360° Standalone Quant Briefing: $sym (${cur.activeTimeframe})
-            • Live Mark: ${formatPrice(cur.activePrice)} | Structure: $bias
-            • TradingView Rating: ${cur.intelSummary.tvRating} | RSI(14): ${rsi?.let { formatPrice(it, 1) } ?: "—"}
-            • EMA20: ${formatPrice(ema20)} | EMA50: ${formatPrice(ema50)}
-            • Key Support: ${formatPrice(sup)} | Key Resistance: ${formatPrice(res)}
-            • Prop Risk Gate: Daily Headroom $${formatPrice(cur.riskHud.dailyHeadroom, 0)}
-            
-            $footer
-            """.trimIndent()
-        }
-        return ChatMessageItem(
-            id = "a-${currentTimeMillis()}",
-            role = "assistant",
-            content = text,
-            createdAt = "",
-            providerUsed = "local-quant",
-            modelUsed = "on-device-quant-v2",
-            toolCalls = traces,
-        )
-    }
-
-    fun togglePinChatMessage(messageId: String) {
-        val next = ChatTranscriptHelper.togglePinnedId(_state.value.pinnedChatMessageIds, messageId)
-        LocalPrefs.putString("pinned_chat_ids_v1", ChatTranscriptHelper.encodePinnedIds(next))
-        _state.update { it.copy(pinnedChatMessageIds = next) }
-        val s = stringsFor(_state.value.lang)
-        showToast(if (messageId in next) s.chatPinMsg else s.chatUnpinMsg)
-    }
-
-    fun notifyTranscriptCopied() {
-        showToast(stringsFor(_state.value.lang).chatTranscriptCopied)
-    }
-
-    fun clearQuantChat() {
-        speechReader.stop()
-        LocalPrefs.putString("pinned_chat_ids_v1", "")
-        _state.update { it.copy(chatMessages = emptyList(), pinnedChatMessageIds = emptySet(), quantChatOpen = false) }
-        scope.launch {
-            memoryEngine.clearWorkingChat()
-            refreshMemoryStats()
-        }
-        showToast(if (_state.value.lang == AppLang.TH) "เริ่มแชทใหม่แล้ว" else "Started new chat")
-    }
-
-    fun runFourAgentCycle(forceExecute: Boolean = false) {
-        scope.launch {
-            runFourAgentCycleInternal(forceExecute = forceExecute, silentToast = false)
-        }
-    }
-
-    private suspend fun runFourAgentCycleInternal(forceExecute: Boolean, silentToast: Boolean) {
-        val cur = _state.value
-        if (cur.cycleRunning) return
-        val isTh = cur.lang == AppLang.TH
-        _state.update { it.copy(cycleRunning = true) }
-
-        val q = computeQuantConfluence(cur)
-        val bias = q.bias
-        val conf = q.confidence
-        val tpPct = q.tpPct
-        val slPct = q.slPct
-        val notionalUsd = q.notionalUsd
-        val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
-        val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
-        val estRiskUsd = notionalUsd * (slPct / 100.0)
-
-        val duplicateSameSide = cur.positions.any {
-            it.symbol.equals(cur.activeDisplaySymbol, ignoreCase = true) && it.side == bias
-        }
-        val corrGuard = if (bias == "neutral") null else QuantPaperEngine.evaluatePortfolioCorrelationGuard(
-            equity = cur.equity,
-            symbol = cur.activeDisplaySymbol,
-            side = bias,
-            proposedNotionalUsd = notionalUsd,
-            positions = cur.positions.map {
-                PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
-            },
-        )
-        val corrBlocked = corrGuard != null && !corrGuard.allowed && !duplicateSameSide
-        val riskOk = bias != "neutral" &&
-            !cur.killSwitchOn &&
-            !duplicateSameSide &&
-            !corrBlocked &&
-            cur.riskHud.dailyHeadroom > estRiskUsd &&
-            cur.riskHud.maxHeadroom > estRiskUsd
-
-        var aiNote: String? = null
-        var usedModel = "on-device-4-agent"
-        var usedProv = "local-quant"
-        if (geminiApiKey.isNotBlank()) {
-            val persona = cur.aiPersona
-            val targetLang = persona.resolvedLanguage(cur.lang)
-            val gRes = market.askGeminiAutoDirect(
-                apiKey = geminiApiKey,
-                systemInstruction = "${persona.buildPersonaDirective(cur.lang)} Summarize the trade thesis in 2 concise, complete sentences in ${targetLang.englishName} grounded strictly in the provided numbers (do not truncate mid-sentence).",
-                prompt = "${cur.activeDisplaySymbol} (${cur.activeTimeframe}) px=${formatPrice(cur.activePrice)} bias=${bias.uppercase()} ($conf%, ${q.breakdown}) Sup=${formatPrice(q.support)} Res=${formatPrice(q.resistance)} ATR=${formatPrice(q.atrPct, 2)}% SL=${formatPrice(slPrice)} TP=${formatPrice(tpPrice)}",
-                langCode = targetLang.code,
-                voiceName = persona.voiceName,
-                tier = StandaloneMarketClient.GeminiTaskTier.PULSE_SIMPLE,
-            )
-            if (gRes.text != null) {
-                aiNote = gRes.text.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(420)
-                usedModel = gRes.modelUsed
-                usedProv = gRes.providerUsed
-            }
-        }
-
-        val analystSummary = aiNote ?: if (isTh) {
-            "ทิศทาง ${bias.uppercase()} ($conf%) • ${q.breakdown}"
-        } else {
-            "Bias ${bias.uppercase()} ($conf%) • ${q.breakdown}"
-        }
-
-        var nextProposal: TradeProposalItem? = _state.value.pendingProposal
-        val finalAct: String
-        val execSummary: String
-        when {
-            cur.autonomyMode == "paused" && !forceExecute -> {
-                finalAct = "paused"
-                execSummary = if (isTh) "โหมดหยุดพัก — วิเคราะห์อย่างเดียว ไม่ส่งออเดอร์" else "Paused mode — analysis only, execution halted"
-                nextProposal = null
-            }
-            duplicateSameSide -> {
-                finalAct = "hold"
-                execSummary = if (isTh) "ถือสถานะ ${bias.uppercase()} ${cur.activeDisplaySymbol} อยู่แล้ว — ป้องกันเปิดออเดอร์ซ้ำ" else "Already holding ${bias.uppercase()} ${cur.activeDisplaySymbol} — duplicate entry prevented"
-                nextProposal = null
-            }
-            corrBlocked -> {
-                finalAct = "blocked"
-                val cg = corrGuard!!
-                execSummary = when (cg.reason) {
-                    "PORTFOLIO_GROSS_EXPOSURE_CAP" ->
-                        if (isTh) "บล็อก: สัดส่วนพอร์ตรวม $${formatPrice(cg.projectedGrossExposureUsd, 0)} เกินเพดาน $${formatPrice(cg.maxGrossExposureUsd, 0)}"
-                        else "Blocked: Gross exposure $${formatPrice(cg.projectedGrossExposureUsd, 0)} exceeds $${formatPrice(cg.maxGrossExposureUsd, 0)} cap"
-                    "CORRELATED_EXPOSURE_CAP" ->
-                        if (isTh) "บล็อก: ความเสี่ยงกลุ่ม ${cg.targetCluster} ${bias.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} เกินเพดาน $${formatPrice(cg.maxClusterExposureUsd, 0)}"
-                        else "Blocked: Correlated ${cg.targetCluster} ${bias.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} exceeds $${formatPrice(cg.maxClusterExposureUsd, 0)} cap"
-                    else ->
-                        if (isTh) "บล็อก: ถือสินทรัพย์กลุ่มเดียวกัน (${cg.targetCluster} ${bias.uppercase()}) อยู่แล้ว — ป้องกันความเสี่ยงซ้อนทับ"
-                        else "Blocked: Already holding correlated ${cg.targetCluster} ${bias.uppercase()} position — avoiding stacked risk"
-                }
-                nextProposal = null
-            }
-            !riskOk -> {
-                finalAct = if (bias == "neutral") "hold" else "blocked"
-                execSummary = if (bias == "neutral") {
-                    if (isTh) "ตลาดแกว่งตัว (${q.breakdown}) — รอดูความชัดเจน" else "Sideways chop (${q.breakdown}) — holding flat"
-                } else {
-                    if (isTh) "ถูกบล็อกโดยด่านความเสี่ยง (Est. Risk $${formatPrice(estRiskUsd, 0)} / Kill Switch)" else "Blocked by Prop Risk Gate / Kill Switch"
-                }
-                nextProposal = null
-            }
-            cur.autonomyMode == "full-auto" || forceExecute -> {
-                val executed = submitOrder(if (bias == "long") "buy" else "sell", notionalUsd, tpPct, slPct)
-                finalAct = if (executed) "executed" else "blocked"
-                execSummary = if (executed) {
-                    if (isTh) {
-                        "Full-Auto เปิดออเดอร์จำลอง ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)"
-                    } else {
-                        "Full-Auto executed paper ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)"
-                    }
-                } else {
-                    if (isTh) "คำสั่งไม่ผ่านด่านความเสี่ยง Prop Risk Gate" else "Order rejected by Prop Risk Gate"
-                }
-                nextProposal = null
-            }
-            else -> {
-                // Co-Pilot mode: create real interactive Approval Proposal card with ATR-sized SL/TP!
-                finalAct = "proposed"
-                execSummary = if (isTh) {
-                    "Co-Pilot สร้างแผน ${bias.uppercase()} ขนาด $${formatPrice(notionalUsd, 0)} (R:R 2:1) รอคุณกดยืนยันด้านบน"
-                } else {
-                    "Co-Pilot prepared ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (2:1 R:R) — awaiting your approval"
-                }
-                nextProposal = TradeProposalItem(
-                    id = "prop-${currentTimeMillis()}",
-                    symbol = cur.activeSymbol,
-                    displaySymbol = cur.activeDisplaySymbol,
-                    timeframe = cur.activeTimeframe,
-                    side = if (bias == "long") "buy" else "sell",
-                    confidence = conf,
-                    entryPrice = cur.activePrice,
-                    takeProfitPrice = tpPrice,
-                    stopLossPrice = slPrice,
-                    tpPct = tpPct,
-                    slPct = slPct,
-                    notionalUsd = notionalUsd,
-                    reason = analystSummary,
-                    createdAt = if (isTh) "เมื่อสักครู่" else "just now",
-                )
-            }
-        }
-
-        // Read post-execution state so Stage 4 Coach reflects any newly opened paper trade!
-        val postExec = _state.value
-        val run = AgentRunItem(
-            id = "run-${currentTimeMillis()}",
-            startedAt = if (isTh) "เมื่อสักครู่" else "just now",
-            symbol = cur.activeDisplaySymbol,
-            providerUsed = usedProv,
-            modelUsed = usedModel,
-            finalAction = finalAct,
-            orderSummary = "${finalAct.uppercase()} ${bias.uppercase()} ($conf%) @ ${formatPrice(cur.activePrice)}",
-            stages = listOf(
-                AgentStageItem("analyst", if (isTh) "1. นักวิเคราะห์ตลาด (Analyst)" else "1. Market Analyst", "ok", analystSummary),
-                AgentStageItem(
-                    "risk-officer",
-                    if (isTh) "2. ด่านความเสี่ยง (Risk Officer)" else "2. Risk Officer",
-                    if (riskOk) "ok" else "blocked",
-                    if (isTh) "ขนาด $${formatPrice(notionalUsd, 0)} (เสี่ยง ~$${formatPrice(estRiskUsd, 0)}) • วงเงินคงเหลือ $${formatPrice(postExec.riskHud.dailyHeadroom, 0)} • SL ${formatPrice(slPrice)}"
-                    else "Size $${formatPrice(notionalUsd, 0)} (Risk ~$${formatPrice(estRiskUsd, 0)}) • Daily Headroom $${formatPrice(postExec.riskHud.dailyHeadroom, 0)} • SL ${formatPrice(slPrice)}",
-                ),
-                AgentStageItem(
-                    "execution",
-                    if (isTh) "3. ฝ่ายส่งคำสั่ง (Execution)" else "3. Execution",
-                    when (finalAct) {
-                        "executed" -> "ok"
-                        "proposed" -> "pending"
-                        else -> "skipped"
-                    },
-                    execSummary,
-                ),
-                AgentStageItem(
-                    "coach",
-                    if (isTh) "4. โค้ชประเมินผล (Coach)" else "4. Performance Coach",
-                    "ok",
-                    if (isTh) "ออเดอร์ที่เปิดอยู่: ${postExec.positions.size} | ปิดแล้ว: ${postExec.journal.closedTrades} | พอร์ต $${formatPrice(postExec.equity, 0)}"
-                    else "Open: ${postExec.positions.size} | Closed: ${postExec.journal.closedTrades} | Equity $${formatPrice(postExec.equity, 0)}",
-                ),
-            ),
-        )
-        _state.update { st ->
-            st.copy(
-                agentRuns = listOf(run) + st.agentRuns.take(14),
-                pendingProposal = nextProposal,
-                cycleRunning = false,
-                liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)),
-            )
-        }
-        AppLog.i(LogTags.QUANT, "4-Agent Cycle finished | ${run.symbol} -> ${run.orderSummary} (autonomy=${cur.autonomyMode}, score=${q.score}, notional=$notionalUsd, proposal=${nextProposal != null})")
-        if (!silentToast) {
-            showToast("4-Agent: ${run.orderSummary}")
-        }
-    }
-
-    fun triggerLivePulseNow(toggleLoop: Boolean? = null) {
-        if (toggleLoop != null) {
-            toggleAutoBotLoop(toggleLoop)
-            return
-        }
-        scope.launch { executeSinglePulse() }
-    }
-
-    private suspend fun executeSinglePulse() {
-        if (_state.value.pulseRunning) return
-        _state.update { it.copy(pulseRunning = true) }
-        val cur = _state.value
-        val isTh = cur.lang == AppLang.TH
-        val q = computeQuantConfluence(cur)
-        val bias = q.bias
-        val conf = q.confidence
-        var summary = if (isTh) {
-            "ชีพจรสด ${cur.activeDisplaySymbol} @ ${formatPrice(cur.activePrice)} • ${bias.uppercase()} ($conf%) • ${q.breakdown}"
-        } else {
-            "Live Pulse ${cur.activeDisplaySymbol} @ ${formatPrice(cur.activePrice)} • ${bias.uppercase()} ($conf%) • ${q.breakdown}"
-        }
-        var prov = "local-quant"
-        var mod = "on-device-pulse"
-        var tok = 0
-
-        if (geminiApiKey.isNotBlank()) {
-            val persona = cur.aiPersona
-            val targetLang = persona.resolvedLanguage(cur.lang)
-            val res = market.askGeminiAutoDirect(
-                apiKey = geminiApiKey,
-                systemInstruction = "${persona.buildPersonaDirective(cur.lang)} Give a concise 1-2 sentence trading desk pulse alert in ${targetLang.englishName} grounded strictly in the provided telemetry.",
-                prompt = "${cur.activeDisplaySymbol} (${cur.activeTimeframe}) @ ${formatPrice(cur.activePrice)}, bias=${bias.uppercase()} ($conf%), ${q.breakdown}, Sup=${formatPrice(q.support)}, Res=${formatPrice(q.resistance)}. Summarize bias and key focus.",
-                langCode = targetLang.code,
-                voiceName = persona.voiceName,
-                tier = StandaloneMarketClient.GeminiTaskTier.PULSE_SIMPLE,
-            )
-            if (res.text != null) {
-                summary = res.text.trim().take(360)
-                prov = res.providerUsed
-                mod = res.modelUsed
-                tok = res.tokensUsed
-            }
-        }
-
-        val insight = LiveInsightItem(
-            id = "p-${currentTimeMillis()}",
-            at = if (isTh) "เมื่อสักครู่" else "just now",
-            symbol = cur.activeDisplaySymbol,
-            price = cur.activePrice,
-            bias = bias,
-            confidence = conf,
-            summary = summary,
-            providerUsed = prov,
-            modelUsed = mod,
-            tokensUsed = tok,
-        )
-        AppLog.i(LogTags.QUANT, "Live Pulse OK | ${insight.symbol} ${insight.bias.uppercase()} (${insight.confidence}%) model=$mod tok=$tok")
-        _state.update { st ->
-            st.copy(
-                pulseRunning = false,
-                liveInsights = listOf(insight) + st.liveInsights.take(24),
-                liveSession = st.liveSession.copy(
-                    pulseCount = st.liveSession.pulseCount + 1,
-                    tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec),
-                ),
-            )
-        }
-        showToast("${insight.symbol} ${insight.bias.uppercase()} (${insight.confidence}%)")
-    }
-
-    fun testGeminiConnection(@Suppress("UNUSED_PARAMETER") liveModel: String, apiKeyInput: String, onResult: (Boolean, String) -> Unit) {
-        val keyToTest = apiKeyInput.trim().ifEmpty { geminiApiKey.trim() }
-        AppLog.i(LogTags.GEMINI, "testGeminiConnection clicked | router=AutoFreeTier key=${maskSecret(keyToTest)}")
-        if (keyToTest.isEmpty()) {
-            onResult(false, if (_state.value.lang == AppLang.TH) "กรุณาวาง GEMINI_API_KEY ก่อนทดสอบ" else "Please paste GEMINI_API_KEY first")
-            return
-        }
-        scope.launch {
-            val res = market.askGeminiAutoDirect(
-                apiKey = keyToTest,
-                systemInstruction = "Reply with OK in 2 words.",
-                prompt = "Ping",
-                langCode = _state.value.lang.code,
-                tier = StandaloneMarketClient.GeminiTaskTier.PULSE_SIMPLE,
-            )
-            _state.update { it.copy(liveSession = it.liveSession.copy(tpm = market.getTpmStatus(it.liveSession.pulseIntervalSec))) }
-            if (res.text != null) {
-                AppLog.i(LogTags.GEMINI, "testGeminiConnection SUCCESS | ${res.providerUsed}/${res.modelUsed} (${res.tokensUsed} tok)")
-                onResult(true, "✓ Auto Router OK: ${res.modelUsed} (${res.tokensUsed} tok)")
-            } else {
-                AppLog.e(LogTags.GEMINI, "testGeminiConnection FAILED | ${res.errorDetail}")
-                onResult(false, res.errorDetail ?: "Connection failed")
-            }
-        }
-    }
-
-    fun saveGeminiSettings(@Suppress("UNUSED_PARAMETER") liveModel: String, tpmCap: Int, apiKey: String) {
-        val cleanTpm = tpmCap.coerceAtLeast(5_000)
-        if (apiKey.isNotBlank()) {
-            geminiApiKey = apiKey.trim()
-            LocalPrefs.putString("gemini_api_key", geminiApiKey)
-        }
-        LocalPrefs.putString("live_model", "auto")
-        LocalPrefs.putString("tpm_cap", cleanTpm.toString())
-        market.setTpmLimit(cleanTpm)
-        AppLog.i(LogTags.APP, "saveGeminiSettings | router=AutoFreeTier tpmCap=$cleanTpm key=${maskSecret(geminiApiKey)}")
-
-        _state.update { cur ->
-            cur.copy(
-                liveSession = cur.liveSession.copy(
-                    connected = geminiApiKey.isNotBlank(),
-                    provider = if (geminiApiKey.isNotBlank()) "gemini-auto" else "local-quant",
-                    model = "Auto Free-Tier",
-                    transport = "auto-router",
-                    hasApiKey = geminiApiKey.isNotBlank(),
-                    tpm = market.getTpmStatus(cur.liveSession.pulseIntervalSec),
-                ),
-            )
-        }
-        scope.launch {
-            memoryEngine.backfillEmbeddings()
-            refreshMemoryStats()
-        }
-        showToast(
-            if (geminiApiKey.isNotBlank()) "Saved Auto Free-Tier Router ($cleanTpm TPM)"
-            else "Saved ($cleanTpm TPM · Local Quant Mode)",
-        )
-    }
+    // ── Delegated Live Voice & Quant Chat (`QuantSessionCoordinator`) ────────
+    fun startLiveVoiceCall() = quantSession.startLiveVoiceCall()
+    fun stopLiveVoiceCall() = quantSession.stopLiveVoiceCall()
+    fun toggleLiveVoiceMute() = quantSession.toggleLiveVoiceMute()
+    fun interruptLiveVoice() = quantSession.interruptLiveVoice()
+    fun sendVoiceQuickPrompt(text: String) = quantSession.sendVoiceQuickPrompt(text)
+    fun toggleAutoReadReplies() = quantSession.toggleAutoReadReplies()
+    fun toggleReadMessageAloud(messageId: String, content: String) = quantSession.toggleReadMessageAloud(messageId, content)
+    fun sendQuantMessage(text: String) = quantSession.sendQuantMessage(text)
+    fun togglePinChatMessage(messageId: String) = quantSession.togglePinChatMessage(messageId)
+    fun notifyTranscriptCopied() = quantSession.notifyTranscriptCopied()
+    fun clearQuantChat() = quantSession.clearQuantChat()
 
     // ── Indicator Library & Custom `.pine` Script Management ────────────────
     private fun loadActiveIndicators(): Set<String> {
@@ -2572,197 +1379,11 @@ class TradingStore {
         showToast("✓ ${s.alertsExportCopied}")
     }
 
-    fun checkForAppUpdate(silent: Boolean = false) {
-        val curUpd = _state.value.appUpdate
-        if (curUpd.status == AppUpdateStatus.CHECKING || curUpd.status == AppUpdateStatus.DOWNLOADING) return
-        val curVer = PlatformAppUpdater.currentVersionName()
-        val curCode = PlatformAppUpdater.currentVersionCode()
-        _state.update {
-            it.copy(
-                appUpdate = it.appUpdate.copy(
-                    currentVersion = curVer,
-                    currentVersionCode = curCode,
-                    status = AppUpdateStatus.CHECKING,
-                    errorMessage = null,
-                ),
-            )
-        }
-        scope.launch {
-            val res = market.fetchLatestGitHubRelease()
-            val now = currentTimeMillis()
-            res.onSuccess { rel ->
-                val hasNewer = AppUpdateHelper.isUpdateAvailable(curVer, rel.versionName)
-                AppLog.i(
-                    LogTags.APP,
-                    "AppUpdate check OK | current=$curVer latest=${rel.tagName} updateAvailable=$hasNewer apk=${rel.apkName}",
-                )
-                _state.update {
-                    it.copy(
-                        appUpdate = it.appUpdate.copy(
-                            currentVersion = curVer,
-                            currentVersionCode = curCode,
-                            status = if (hasNewer) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.UP_TO_DATE,
-                            latestRelease = rel,
-                            downloadedFilePath = if (hasNewer) it.appUpdate.downloadedFilePath else null,
-                            errorMessage = null,
-                            lastCheckedMs = now,
-                        ),
-                    )
-                }
-                if (hasNewer) {
-                    val msg = when (_state.value.lang) {
-                        AppLang.TH -> "พบเวอร์ชันใหม่ ${rel.tagName} บน GitHub Releases!"
-                        AppLang.EN -> "New update ${rel.tagName} available on GitHub Releases!"
-                        AppLang.ZH -> "发现 GitHub Releases 新版本 ${rel.tagName}!"
-                        AppLang.VI -> "Có bản cập nhật mới ${rel.tagName} trên GitHub Releases!"
-                        AppLang.ID -> "Pembaruan baru ${rel.tagName} tersedia di GitHub Releases!"
-                    }
-                    showToast(msg)
-                } else if (!silent) {
-                    val msg = when (_state.value.lang) {
-                        AppLang.TH -> "แอปเป็นเวอร์ชันล่าสุดแล้ว (v$curVer)"
-                        AppLang.EN -> "Already on the latest version (v$curVer)"
-                        AppLang.ZH -> "已是最新版本 (v$curVer)"
-                        AppLang.VI -> "Bạn đang dùng bản mới nhất (v$curVer)"
-                        AppLang.ID -> "Sudah versi terbaru (v$curVer)"
-                    }
-                    showToast(msg)
-                }
-            }.onFailure { err ->
-                AppLog.w(LogTags.APP, "AppUpdate check failed: ${err.message}")
-                _state.update {
-                    it.copy(
-                        appUpdate = it.appUpdate.copy(
-                            status = if (silent && it.appUpdate.latestRelease == null) AppUpdateStatus.IDLE else AppUpdateStatus.ERROR,
-                            errorMessage = err.message ?: "Update check failed",
-                            lastCheckedMs = now,
-                        ),
-                    )
-                }
-                if (!silent) {
-                    showToast(
-                        when (_state.value.lang) {
-                            AppLang.TH -> "ตรวจอัปเดตไม่สำเร็จ: ${err.message ?: "เครือข่ายขัดข้อง"}"
-                            AppLang.EN -> "Update check failed: ${err.message ?: "Network error"}"
-                            AppLang.ZH -> "检查更新失败: ${err.message ?: "网络错误"}"
-                            AppLang.VI -> "Kiểm tra cập nhật thất bại: ${err.message ?: "Lỗi mạng"}"
-                            AppLang.ID -> "Gagal memeriksa pembaruan: ${err.message ?: "Kesalahan jaringan"}"
-                        },
-                    )
-                }
-            }
-        }
-    }
-
-    fun downloadAndInstallAppUpdate() {
-        val upd = _state.value.appUpdate
-        if (upd.status == AppUpdateStatus.DOWNLOADING) return
-        val rel = upd.latestRelease ?: run {
-            checkForAppUpdate(silent = false)
-            return
-        }
-        if (!AppUpdateHelper.isUpdateAvailable(upd.currentVersion, rel.versionName)) {
-            AppLog.i(LogTags.APP, "AppUpdate download skipped — already on latest version (${upd.currentVersion} >= ${rel.versionName})")
-            return
-        }
-        val apkUrl = rel.apkDownloadUrl
-        if (apkUrl.isNullOrBlank()) {
-            PlatformAppUpdater.openUrl(rel.htmlUrl)
-            return
-        }
-        val apkName = rel.apkName ?: "PersonalAIBot-Trading-${rel.tagName}.apk"
-        _state.update {
-            it.copy(
-                appUpdate = it.appUpdate.copy(
-                    status = AppUpdateStatus.DOWNLOADING,
-                    downloadProgress = 0f,
-                    downloadedBytes = 0L,
-                    totalBytes = rel.apkSizeBytes,
-                    errorMessage = null,
-                ),
-            )
-        }
-        scope.launch {
-            val res = PlatformAppUpdater.downloadApk(apkUrl, apkName) { downloaded, total, pct ->
-                _state.update {
-                    it.copy(
-                        appUpdate = it.appUpdate.copy(
-                            status = AppUpdateStatus.DOWNLOADING,
-                            downloadedBytes = downloaded,
-                            totalBytes = if (total > 0L) total else rel.apkSizeBytes,
-                            downloadProgress = pct,
-                        ),
-                    )
-                }
-            }
-            res.onSuccess { path ->
-                _state.update {
-                    it.copy(
-                        appUpdate = it.appUpdate.copy(
-                            status = AppUpdateStatus.READY_TO_INSTALL,
-                            downloadProgress = 1f,
-                            downloadedFilePath = path,
-                            errorMessage = null,
-                        ),
-                    )
-                }
-                installDownloadedApk()
-            }.onFailure { err ->
-                AppLog.e(LogTags.APP, "AppUpdate APK download failed: ${err.message}", err)
-                _state.update {
-                    it.copy(
-                        appUpdate = it.appUpdate.copy(
-                            status = AppUpdateStatus.ERROR,
-                            errorMessage = err.message ?: "APK download failed",
-                        ),
-                    )
-                }
-                showToast(
-                    when (_state.value.lang) {
-                        AppLang.TH -> "ดาวน์โหลด APK ไม่สำเร็จ: ${err.message}"
-                        AppLang.EN -> "APK download failed: ${err.message}"
-                        AppLang.ZH -> "APK 下载失败: ${err.message}"
-                        AppLang.VI -> "Tải APK thất bại: ${err.message}"
-                        AppLang.ID -> "Gagal mengunduh APK: ${err.message}"
-                    },
-                )
-            }
-        }
-    }
-
-    fun installDownloadedApk() {
-        val path = _state.value.appUpdate.downloadedFilePath ?: return
-        if (!PlatformAppUpdater.canRequestPackageInstalls()) {
-            PlatformAppUpdater.openInstallUnknownSourcesSettings()
-            showToast(
-                when (_state.value.lang) {
-                    AppLang.TH -> "กรุณาเปิดสิทธิ์ 'ติดตั้งแอปที่ไม่รู้จัก' แล้วกดติดตั้งอีกครั้ง"
-                    AppLang.EN -> "Enable 'Install unknown apps' permission, then tap Install again"
-                    AppLang.ZH -> "请开启“安装未知应用”权限后再次点击安装"
-                    AppLang.VI -> "Hãy bật quyền 'Cài đặt ứng dụng không xác định' rồi chạm Cài đặt lại"
-                    AppLang.ID -> "Aktifkan izin 'Pasang aplikasi tidak dikenal', lalu ketuk Pasang lagi"
-                },
-            )
-            return
-        }
-        val launched = PlatformAppUpdater.installApk(path)
-        if (!launched) {
-            showToast(
-                when (_state.value.lang) {
-                    AppLang.TH -> "ไม่สามารถเปิดหน้าติดตั้ง APK ได้ กรุณาลองใหม่"
-                    AppLang.EN -> "Could not launch APK installer — please retry"
-                    AppLang.ZH -> "无法启动 APK 安装程序，请重试"
-                    AppLang.VI -> "Không thể mở trình cài đặt APK — vui lòng thử lại"
-                    AppLang.ID -> "Tidak dapat membuka pemasang APK — silakan coba lagi"
-                },
-            )
-        }
-    }
-
-    fun openGitHubReleasesPage() {
-        val url = _state.value.appUpdate.latestRelease?.htmlUrl ?: AppUpdateHelper.RELEASES_PAGE_URL
-        PlatformAppUpdater.openUrl(url)
-    }
+    // ── Delegated App Updater (`AppUpdateCoordinator`) ───────────────────────
+    fun checkForAppUpdate(silent: Boolean = false) = appUpdater.checkForAppUpdate(silent)
+    fun downloadAndInstallAppUpdate() = appUpdater.downloadAndInstallAppUpdate()
+    fun installDownloadedApk() = appUpdater.installDownloadedApk()
+    fun openGitHubReleasesPage() = appUpdater.openGitHubReleasesPage()
 
     private fun evaluatePriceAlerts() {
         val cur = _state.value
