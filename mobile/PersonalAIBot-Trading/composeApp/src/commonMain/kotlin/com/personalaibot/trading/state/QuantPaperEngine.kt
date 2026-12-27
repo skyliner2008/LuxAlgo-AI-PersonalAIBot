@@ -1,7 +1,6 @@
 package com.personalaibot.trading.state
 
 import com.personalaibot.trading.indicators.IndicatorMath
-import com.personalaibot.trading.model.ClosedTradeRecord
 import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.MarketBar
 import com.personalaibot.trading.model.PositionItem
@@ -104,11 +103,11 @@ object QuantPaperEngine {
     const val DEFAULT_MAX_HOLD_1H_MS = QuantRiskGuards.DEFAULT_MAX_HOLD_1H_MS
     const val DEFAULT_MAX_HOLD_4H_MS = QuantRiskGuards.DEFAULT_MAX_HOLD_4H_MS
     const val DEFAULT_MAX_HOLD_1D_MS = QuantRiskGuards.DEFAULT_MAX_HOLD_1D_MS
-    const val CRYPTO_FUNDING_INTERVAL_MS = QuantRiskGuards.CRYPTO_FUNDING_INTERVAL_MS
-    const val CRYPTO_FUNDING_BPS_PER_INTERVAL = QuantRiskGuards.CRYPTO_FUNDING_BPS_PER_INTERVAL
-    const val FX_ROLLOVER_UTC_HOUR = QuantRiskGuards.FX_ROLLOVER_UTC_HOUR
-    const val FX_SWAP_BPS_PER_NIGHT = QuantRiskGuards.FX_SWAP_BPS_PER_NIGHT
-    const val METALS_SWAP_BPS_PER_NIGHT = QuantRiskGuards.METALS_SWAP_BPS_PER_NIGHT
+    const val CRYPTO_FUNDING_INTERVAL_MS = QuantPortfolioAccounting.CRYPTO_FUNDING_INTERVAL_MS
+    const val CRYPTO_FUNDING_BPS_PER_INTERVAL = QuantPortfolioAccounting.CRYPTO_FUNDING_BPS_PER_INTERVAL
+    const val FX_ROLLOVER_UTC_HOUR = QuantPortfolioAccounting.FX_ROLLOVER_UTC_HOUR
+    const val FX_SWAP_BPS_PER_NIGHT = QuantPortfolioAccounting.FX_SWAP_BPS_PER_NIGHT
+    const val METALS_SWAP_BPS_PER_NIGHT = QuantPortfolioAccounting.METALS_SWAP_BPS_PER_NIGHT
     const val DEFAULT_REGIME_CONFIRM_BARS = QuantRiskGuards.DEFAULT_REGIME_CONFIRM_BARS
     const val DEFAULT_MIN_INSTRUMENT_NOTIONAL_USD = QuantInstrumentPrecision.DEFAULT_MIN_NOTIONAL_USD
     fun resolveInstrumentPrecision(rawSymbol: String) = QuantInstrumentPrecision.resolveSpec(rawSymbol)
@@ -148,11 +147,11 @@ object QuantPaperEngine {
     fun resolveDefaultMaxHoldMs(timeframe: String) = QuantRiskGuards.resolveDefaultMaxHoldMs(timeframe)
     fun evaluateTimeStopExit(openedAtMs: Long?, nowMs: Long, maxHoldMs: Long?, unrealizedR: Double? = null, minProgressR: Double? = null) = QuantRiskGuards.evaluateTimeStopExit(openedAtMs, nowMs, maxHoldMs, unrealizedR, minProgressR)
     fun resolveLiquidityAssetClass(rawSymbol: String) = QuantRiskGuards.resolveLiquidityAssetClass(rawSymbol)
-    fun resolveCarryAssetClass(rawSymbol: String) = QuantRiskGuards.resolveCarryAssetClass(rawSymbol)
-    fun countCryptoFundingEvents(fromMs: Long, toMs: Long) = QuantRiskGuards.countCryptoFundingEvents(fromMs, toMs)
-    fun countOvernightRolloverUnits(fromMs: Long, toMs: Long) = QuantRiskGuards.countOvernightRolloverUnits(fromMs, toMs)
-    fun computeCarryCostUsd(symbol: String, side: String, notionalUsd: Double, fromMs: Long, toMs: Long, cryptoFundingBpsPerInterval: Double = CRYPTO_FUNDING_BPS_PER_INTERVAL, fxSwapBpsPerNight: Double = FX_SWAP_BPS_PER_NIGHT, metalsSwapBpsPerNight: Double = METALS_SWAP_BPS_PER_NIGHT) = QuantRiskGuards.computeCarryCostUsd(symbol, side, notionalUsd, fromMs, toMs, cryptoFundingBpsPerInterval, fxSwapBpsPerNight, metalsSwapBpsPerNight)
-    fun applyCarryCosts(portfolio: PaperPortfolioState, nowMs: Long, lastCarryAtMs: Long) = QuantRiskGuards.applyCarryCosts(portfolio, nowMs, lastCarryAtMs)
+    fun resolveCarryAssetClass(rawSymbol: String) = QuantPortfolioAccounting.resolveCarryAssetClass(rawSymbol)
+    fun countCryptoFundingEvents(fromMs: Long, toMs: Long) = QuantPortfolioAccounting.countCryptoFundingEvents(fromMs, toMs)
+    fun countOvernightRolloverUnits(fromMs: Long, toMs: Long) = QuantPortfolioAccounting.countOvernightRolloverUnits(fromMs, toMs)
+    fun computeCarryCostUsd(symbol: String, side: String, notionalUsd: Double, fromMs: Long, toMs: Long, cryptoFundingBpsPerInterval: Double = CRYPTO_FUNDING_BPS_PER_INTERVAL, fxSwapBpsPerNight: Double = FX_SWAP_BPS_PER_NIGHT, metalsSwapBpsPerNight: Double = METALS_SWAP_BPS_PER_NIGHT) = QuantPortfolioAccounting.computeCarryCostUsd(symbol, side, notionalUsd, fromMs, toMs, cryptoFundingBpsPerInterval, fxSwapBpsPerNight, metalsSwapBpsPerNight)
+    fun applyCarryCosts(portfolio: PaperPortfolioState, nowMs: Long, lastCarryAtMs: Long) = QuantPortfolioAccounting.applyCarryCosts(portfolio, nowMs, lastCarryAtMs)
     fun stepRegimeHysteresis(confirmedRegime: String, candidateRegime: String, candidateStreak: Int, observedRegime: String, confirmBars: Int = DEFAULT_REGIME_CONFIRM_BARS) = QuantRiskGuards.stepRegimeHysteresis(confirmedRegime, candidateRegime, candidateStreak, observedRegime, confirmBars)
     fun resolveRegimeSequenceWithHysteresis(observedRegimes: List<String>, confirmBars: Int = DEFAULT_REGIME_CONFIRM_BARS) = QuantRiskGuards.resolveRegimeSequenceWithHysteresis(observedRegimes, confirmBars)
     fun resolveAssetSlippageBps(rawSymbol: String) = QuantRiskGuards.resolveAssetSlippageBps(rawSymbol)
@@ -843,235 +842,29 @@ object QuantPaperEngine {
         maxHoldMs: Long? = null,
         nowMs: Long? = null,
         timeStopMinProgressR: Double? = null,
-    ): MarkToMarketOutcome {
-        if (portfolio.positions.isEmpty()) {
-            return MarkToMarketOutcome(portfolio, emptyList())
-        }
-        var nextCash = portfolio.cash
-        var nextWins = portfolio.realizedWins
-        var nextLosses = portfolio.realizedLosses
-        var nextGrossWin = portfolio.grossWinUsd
-        var nextGrossLoss = portfolio.grossLossUsd
-        var nextClosedCount = portfolio.journal.closedTrades
-        var nextNetPnl = portfolio.journal.netPnl
-        val scaledOutIds = mutableListOf<String>()
-        val triggered = mutableListOf<Pair<String, String>>()
-        val updated = portfolio.positions.map { p ->
-            val symUpper = p.symbol.uppercase()
-            val px = priceBySymbolUpper[symUpper] ?: p.currentPrice
-            val atrForSym = trailingAtrBySymbolUpper[symUpper]
-            var effectiveStop = if (atrForSym != null && atrForSym > 0.0) {
-                computeDynamicStopUpdate(
-                    side = p.side,
-                    entryPrice = p.averageEntryPrice,
-                    currentPrice = px,
-                    currentStopLoss = p.stopLoss,
-                    atrValue = atrForSym,
-                ).nextStopLoss
-            } else {
-                p.stopLoss
-            }
-            var activeQty = p.quantity
-            val hitTp2 = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
-            val hitSlInitial = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
-            if (enablePartialTp1Runner && p.id !in partialScaledIds && p.takeProfit != null && !hitTp2 && !hitSlInitial) {
-                val tp1 = computePartialTp1Level(p.side, p.averageEntryPrice, p.takeProfit, PARTIAL_TP_FRACTION)
-                val hitTp1 = if (p.side == "long") px >= tp1 else px <= tp1
-                if (hitTp1) {
-                    val (tp1Qty, runnerQty) = splitQuantityForPartialTp(activeQty, PARTIAL_TP_FRACTION)
-                    if (tp1Qty > 1e-8 && runnerQty > 1e-8) {
-                        val tp1Diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
-                        val tp1Gross = tp1Diff * tp1Qty
-                        val entryFee1 = (tp1Qty * p.averageEntryPrice) * TAKER_FEE_RATE
-                        val exitFee1 = (tp1Qty * px) * TAKER_FEE_RATE
-                        nextCash += (tp1Gross - exitFee1)
-                        val roundTripNet1 = tp1Gross - entryFee1 - exitFee1
-                        nextNetPnl += roundTripNet1
-                        nextClosedCount += 1
-                        when {
-                            roundTripNet1 > 1e-9 -> {
-                                nextWins += 1
-                                nextGrossWin += roundTripNet1
-                            }
-                            roundTripNet1 < -1e-9 -> {
-                                nextLosses += 1
-                                nextGrossLoss += abs(roundTripNet1)
-                            }
-                        }
-                        val beStop = computeBreakevenRunnerStop(p.side, p.averageEntryPrice, BREAKEVEN_RUNNER_BUFFER_BPS)
-                        effectiveStop = if (effectiveStop != null) {
-                            if (p.side == "long") maxOf(effectiveStop, beStop) else minOf(effectiveStop, beStop)
-                        } else {
-                            beStop
-                        }
-                        activeQty = runnerQty
-                        scaledOutIds += p.id
-                    }
-                }
-            }
-            val diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
-            val pnl = diff * activeQty
-            val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
-            val hitSl = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
-            if (hitTp2) {
-                triggered.add(p.id to "TP HIT")
-            } else if (hitSl) {
-                triggered.add(p.id to if (p.id in scaledOutIds || p.id in partialScaledIds) "BE STOP HIT" else "SL HIT")
-            } else if (maxHoldMs != null && nowMs != null) {
-                val riskPerUnit = effectiveStop?.let { abs(p.averageEntryPrice - it) }?.takeIf { it.isFinite() && it > 1e-9 }
-                val unrealizedR = riskPerUnit?.let { diff / it }
-                val timeStop = evaluateTimeStopExit(
-                    openedAtMs = p.openedAtMs,
-                    nowMs = nowMs,
-                    maxHoldMs = maxHoldMs,
-                    unrealizedR = unrealizedR,
-                    minProgressR = timeStopMinProgressR,
-                )
-                if (timeStop.shouldExit) triggered.add(p.id to "TIME_STOP")
-            }
-            p.copy(
-                quantity = activeQty,
-                currentPrice = px,
-                marketValue = activeQty * px,
-                stopLoss = effectiveStop,
-                unrealizedPnl = pnl,
-                unrealizedPnlPct = pnlPct,
-            )
-        }
-        val unreal = updated.sumOf { it.unrealizedPnl }
-        val eq = nextCash + unreal
-        val hwm = maxOf(portfolio.highWaterMark, eq)
-        val curDdUsd = (hwm - eq).coerceAtLeast(0.0)
-        val curDdPct = if (hwm > 0.0) (curDdUsd / hwm) * 100.0 else 0.0
-        val winRate = if (nextClosedCount > 0) nextWins.toDouble() / nextClosedCount.toDouble() else portfolio.journal.winRate
-        val pf = if (scaledOutIds.isNotEmpty()) {
-            if (nextGrossLoss > 0.0) nextGrossWin / nextGrossLoss else if (nextGrossWin > 0.0) 3.0 else null
-        } else {
-            portfolio.journal.profitFactor
-        }
-        val nextState = portfolio.copy(
-            cash = nextCash,
-            realizedWins = nextWins,
-            realizedLosses = nextLosses,
-            grossWinUsd = nextGrossWin,
-            grossLossUsd = nextGrossLoss,
-            positions = updated,
-            unrealizedPnl = unreal,
-            equity = eq,
-            highWaterMark = hwm,
-            journal = portfolio.journal.copy(
-                closedTrades = nextClosedCount,
-                netPnl = nextNetPnl,
-                winRate = winRate,
-                profitFactor = pf,
-                maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
-                maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
-            ),
-            riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
-        )
-        return MarkToMarketOutcome(nextState, triggered, scaledOutIds)
-    }
+    ): MarkToMarketOutcome = QuantPortfolioAccounting.markToMarket(
+        portfolio,
+        priceBySymbolUpper,
+        dailyLossLimitUsd,
+        trailingAtrBySymbolUpper,
+        enablePartialTp1Runner,
+        partialScaledIds,
+        maxHoldMs,
+        nowMs,
+        timeStopMinProgressR,
+    )
 
-    /**
-     * Closes an open position with exact single-fee accounting:
-     * - Cash receives `unrealizedPnl - exitFee` (entry fee was already deducted from cash on open — zero double-count).
-     * - Journal & Win/Loss statistics record the full round-trip net P&L (`unrealizedPnl - entryFee - exitFee`)
-     *   so `journal.netPnl` reconciles identically with `equity - startingCapital` when flat.
-     */
     fun closePaperPosition(
         portfolio: PaperPortfolioState,
         posId: String,
         closeReason: String = "MANUAL",
         closedAtMs: Long = 0L,
         dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
-    ): ClosePositionOutcome {
-        val pos = portfolio.positions.find { it.id == posId }
-            ?: return ClosePositionOutcome(closed = false, state = portfolio)
-
-        val entryNotional = pos.quantity * pos.averageEntryPrice
-        val entryFee = entryNotional * TAKER_FEE_RATE
-        val exitFee = (pos.quantity * pos.currentPrice) * TAKER_FEE_RATE
-        val cashDelta = pos.unrealizedPnl - exitFee
-        val roundTripNetPnl = pos.unrealizedPnl - entryFee - exitFee
-        val returnPct = if (entryNotional > 0.0) (roundTripNetPnl / entryNotional) * 100.0 else 0.0
-
-        var nextWins = portfolio.realizedWins
-        var nextLosses = portfolio.realizedLosses
-        var nextGrossWin = portfolio.grossWinUsd
-        var nextGrossLoss = portfolio.grossLossUsd
-        // Match Web @luxalgo/journal-core metrics.ts: exact breakeven (within sub-nanodollar float noise) is NOT a win.
-        when {
-            roundTripNetPnl > 1e-9 -> {
-                nextWins += 1
-                nextGrossWin += roundTripNetPnl
-            }
-            roundTripNetPnl < -1e-9 -> {
-                nextLosses += 1
-                nextGrossLoss += abs(roundTripNetPnl)
-            }
-        }
-
-        val closedTotal = portfolio.journal.closedTrades + 1
-        val nextNetPnl = portfolio.journal.netPnl + roundTripNetPnl
-        val winRate = if (closedTotal > 0) nextWins.toDouble() / closedTotal.toDouble() else null
-        val pf = if (nextGrossLoss > 0.0) nextGrossWin / nextGrossLoss else if (nextGrossWin > 0.0) 3.0 else null
-        val edge = if (closedTotal >= 3 && winRate != null) {
-            ((winRate * 60.0) + ((pf ?: 1.0).coerceAtMost(3.0) / 3.0 * 40.0)).coerceIn(0.0, 100.0)
-        } else null
-
-        val nextCash = portfolio.cash + cashDelta
-        val nextPositions = portfolio.positions.filterNot { it.id == posId }
-        val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
-        val nextEquity = nextCash + nextUnreal
-        val nextHwm = maxOf(portfolio.highWaterMark, nextEquity)
-        val curDdUsd = (nextHwm - nextEquity).coerceAtLeast(0.0)
-        val curDdPct = if (nextHwm > 0.0) (curDdUsd / nextHwm) * 100.0 else 0.0
-
-        val record = ClosedTradeRecord(
-            id = "${pos.id}-$closedTotal",
-            symbol = pos.symbol,
-            side = pos.side,
-            quantity = pos.quantity,
-            entryPrice = pos.averageEntryPrice,
-            exitPrice = pos.currentPrice,
-            netPnlUsd = roundTripNetPnl,
-            returnPct = returnPct,
-            closeReason = closeReason,
-            feesUsd = entryFee + exitFee,
-            closedAtMs = closedAtMs,
-            openedAtMs = pos.openedAtMs.coerceAtLeast(0L),
-        )
-        val nextLedger = (listOf(record) + portfolio.journal.recentClosedTrades).take(MAX_CLOSED_LEDGER_SIZE)
-
-        val nextState = portfolio.copy(
-            cash = nextCash,
-            equity = nextEquity,
-            unrealizedPnl = nextUnreal,
-            highWaterMark = nextHwm,
-            realizedWins = nextWins,
-            realizedLosses = nextLosses,
-            grossWinUsd = nextGrossWin,
-            grossLossUsd = nextGrossLoss,
-            positions = nextPositions,
-            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
-            journal = portfolio.journal.copy(
-                closedTrades = closedTotal,
-                wins = nextWins,
-                netPnl = nextNetPnl,
-                winRate = winRate,
-                profitFactor = pf,
-                edgeScore = edge,
-                maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
-                maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
-                recentClosedTrades = nextLedger,
-            ),
-        )
-        return ClosePositionOutcome(
-            closed = true,
-            state = nextState,
-            closedPosition = pos,
-            realizedNetPnlUsd = roundTripNetPnl,
-            exitFeeUsd = exitFee,
-        )
-    }
+    ): ClosePositionOutcome = QuantPortfolioAccounting.closePaperPosition(
+        portfolio,
+        posId,
+        closeReason,
+        closedAtMs,
+        dailyLossLimitUsd,
+    )
 }
