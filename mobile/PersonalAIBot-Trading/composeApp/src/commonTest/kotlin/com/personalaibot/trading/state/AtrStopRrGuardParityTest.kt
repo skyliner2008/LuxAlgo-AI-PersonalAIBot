@@ -98,4 +98,39 @@ class AtrStopRrGuardParityTest {
         assertFalse(badGeom.allowed)
         assertEquals("INVALID_ORDER_GEOMETRY", badGeom.reason)
     }
+
+    @Test
+    fun halfKellyAdaptiveRiskCapMatchesWeb() {
+        val lowSample = QuantPaperEngine.computeHalfKellyRiskCap(0.55, 2.0, 1.0, sampleSize = 19)
+        assertEquals("FALLBACK_LOW_SAMPLE", lowSample.mode)
+        assertTrue(lowSample.usedFallback)
+        assertNear(0.75, lowSample.effectiveRiskPct)
+
+        val negExp = QuantPaperEngine.computeHalfKellyRiskCap(0.35, 1.5, 1.0, sampleSize = 30)
+        assertEquals("FALLBACK_NEGATIVE_EXPECTANCY", negExp.mode)
+        assertTrue(negExp.usedFallback)
+        assertNear(0.75, negExp.effectiveRiskPct)
+        assertNear(0.0, negExp.halfKellyPct)
+
+        val mid = QuantPaperEngine.computeHalfKellyRiskCap(0.42, 1.5, 1.0, sampleSize = 40)
+        assertEquals("HALF_KELLY", mid.mode)
+        assertFalse(mid.usedFallback)
+        assertFalse(mid.clampedToFloor)
+        assertFalse(mid.clampedToCeiling)
+        assertNear(1.6666666667, mid.effectiveRiskPct)
+
+        val floorHit = QuantPaperEngine.computeHalfKellyRiskCap(0.502, 1.0, 1.0, sampleSize = 25)
+        assertEquals("HALF_KELLY", floorHit.mode)
+        assertTrue(floorHit.clampedToFloor)
+        assertNear(0.25, floorHit.effectiveRiskPct)
+
+        val ceilHit = QuantPaperEngine.computeHalfKellyRiskCap(0.60, 2.0, 1.0, sampleSize = 50)
+        assertEquals("HALF_KELLY", ceilHit.mode)
+        assertTrue(ceilHit.clampedToCeiling)
+        assertNear(2.0, ceilHit.effectiveRiskPct)
+
+        val invalid = QuantPaperEngine.computeHalfKellyRiskCap(Double.NaN, 1.5, 1.0, sampleSize = 30)
+        assertEquals("FALLBACK_INVALID_STATS", invalid.mode)
+        assertNear(0.75, invalid.effectiveRiskPct)
+    }
 }

@@ -182,3 +182,126 @@ export function evaluateAtrStopAndMinRrGuard(params: {
     clamped,
   };
 }
+
+export const KELLY_MIN_SAMPLE_TRADES = 20;
+export const KELLY_MIN_RISK_PCT = 0.25;
+export const KELLY_MAX_RISK_PCT = 2.0;
+export const KELLY_DEFAULT_FRACTION = 0.5;
+export const KELLY_DEFAULT_FIXED_RISK_PCT = 0.75;
+
+export type HalfKellyMode =
+  | "HALF_KELLY"
+  | "FALLBACK_LOW_SAMPLE"
+  | "FALLBACK_NEGATIVE_EXPECTANCY"
+  | "FALLBACK_INVALID_STATS";
+
+export interface HalfKellyRiskCapResult {
+  mode: HalfKellyMode;
+  effectiveRiskPct: number;
+  rawKellyFraction: number;
+  halfKellyPct: number;
+  payoffRatio: number;
+  usedFallback: boolean;
+  clampedToFloor: boolean;
+  clampedToCeiling: boolean;
+}
+
+/**
+ * Bounded Half-Kelly adaptive position-risk cap (`minSample >= 20`, floor `0.25%`, ceiling `2.0%`).
+ * Falls back cleanly to fixed risk when sample size is insufficient, stats are invalid, or
+ * expectancy is non-positive (`f* <= 0`). Exact parity with Mobile `AtrStopRrGuard.kt`.
+ */
+export function computeHalfKellyRiskCap(params: {
+  winRate: number;
+  avgWinR: number;
+  avgLossR: number;
+  sampleSize: number;
+  fixedRiskPct?: number;
+  kellyFraction?: number;
+  minSampleTrades?: number;
+  minRiskPct?: number;
+  maxRiskPct?: number;
+}): HalfKellyRiskCapResult {
+  const minRiskPct =
+    typeof params.minRiskPct === "number" && Number.isFinite(params.minRiskPct) && params.minRiskPct > 0
+      ? params.minRiskPct
+      : KELLY_MIN_RISK_PCT;
+  const maxRiskPct =
+    typeof params.maxRiskPct === "number" && Number.isFinite(params.maxRiskPct) && params.maxRiskPct >= minRiskPct
+      ? params.maxRiskPct
+      : KELLY_MAX_RISK_PCT;
+  const rawFixed =
+    typeof params.fixedRiskPct === "number" && Number.isFinite(params.fixedRiskPct) && params.fixedRiskPct > 0
+      ? params.fixedRiskPct
+      : KELLY_DEFAULT_FIXED_RISK_PCT;
+  const safeFixed = Math.min(maxRiskPct, Math.max(minRiskPct, rawFixed));
+  const minSample =
+    typeof params.minSampleTrades === "number" && Number.isFinite(params.minSampleTrades) && params.minSampleTrades >= 1
+      ? Math.floor(params.minSampleTrades)
+      : KELLY_MIN_SAMPLE_TRADES;
+  const fraction =
+    typeof params.kellyFraction === "number" && Number.isFinite(params.kellyFraction) && params.kellyFraction > 0
+      ? Math.min(1.0, params.kellyFraction)
+      : KELLY_DEFAULT_FRACTION;
+  const sample = Number.isFinite(params.sampleSize) ? Math.floor(params.sampleSize) : 0;
+
+  if (
+    !Number.isFinite(params.winRate) || params.winRate < 0 || params.winRate > 1 ||
+    !Number.isFinite(params.avgWinR) || params.avgWinR <= 0 ||
+    !Number.isFinite(params.avgLossR) || params.avgLossR <= 0
+  ) {
+    return {
+      mode: "FALLBACK_INVALID_STATS",
+      effectiveRiskPct: safeFixed,
+      rawKellyFraction: 0,
+      halfKellyPct: 0,
+      payoffRatio: 0,
+      usedFallback: true,
+      clampedToFloor: false,
+      clampedToCeiling: false,
+    };
+  }
+
+  const payoffRatio = params.avgWinR / params.avgLossR;
+  const rawKellyFraction = params.winRate - (1.0 - params.winRate) / payoffRatio;
+
+  if (sample < minSample) {
+    return {
+      mode: "FALLBACK_LOW_SAMPLE",
+      effectiveRiskPct: safeFixed,
+      rawKellyFraction,
+      halfKellyPct: 0,
+      payoffRatio,
+      usedFallback: true,
+      clampedToFloor: false,
+      clampedToCeiling: false,
+    };
+  }
+  if (rawKellyFraction <= 0) {
+    return {
+      mode: "FALLBACK_NEGATIVE_EXPECTANCY",
+      effectiveRiskPct: safeFixed,
+      rawKellyFraction,
+      halfKellyPct: 0,
+      payoffRatio,
+      usedFallback: true,
+      clampedToFloor: false,
+      clampedToCeiling: false,
+    };
+  }
+
+  const halfKellyPct = rawKellyFraction * fraction * 100.0;
+  const clampedToFloor = halfKellyPct + 1e-9 < minRiskPct;
+  const clampedToCeiling = halfKellyPct - 1e-9 > maxRiskPct;
+  const effectiveRiskPct = Math.min(maxRiskPct, Math.max(minRiskPct, halfKellyPct));
+  return {
+    mode: "HALF_KELLY",
+    effectiveRiskPct,
+    rawKellyFraction,
+    halfKellyPct,
+    payoffRatio,
+    usedFallback: false,
+    clampedToFloor,
+    clampedToCeiling,
+  };
+}

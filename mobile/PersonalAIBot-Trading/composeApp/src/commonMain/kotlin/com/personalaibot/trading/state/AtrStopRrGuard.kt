@@ -20,12 +20,29 @@ data class AtrStopRrGuardResult(
     val clamped: Boolean,
 )
 
+data class HalfKellyRiskCapResult(
+    val mode: String,
+    val effectiveRiskPct: Double,
+    val rawKellyFraction: Double,
+    val halfKellyPct: Double,
+    val payoffRatio: Double,
+    val usedFallback: Boolean,
+    val clampedToFloor: Boolean,
+    val clampedToCeiling: Boolean,
+)
+
 /**
- * Deterministic Dynamic ATR Stop-Floor / Cap & Minimum Net Reward-to-Risk Gate.
+ * Deterministic Dynamic ATR Stop-Floor / Cap, Minimum Net Reward-to-Risk Gate,
+ * and Bounded Half-Kelly Adaptive Risk-Sizing Cap.
  * Exact parity with Web `packages/llm-router/src/stop-rr-guard.ts`.
  */
 internal object QuantAtrStopRrGuard {
     const val MIN_STOP_PCT_CRYPTO = 0.25
+    const val KELLY_MIN_SAMPLE_TRADES = 20
+    const val KELLY_MIN_RISK_PCT = 0.25
+    const val KELLY_MAX_RISK_PCT = 2.0
+    const val KELLY_DEFAULT_FRACTION = 0.5
+    const val KELLY_DEFAULT_FIXED_RISK_PCT = 0.75
     const val MIN_STOP_PCT_FX = 0.10
     const val MIN_STOP_PCT_METALS = 0.15
     const val MIN_STOP_PCT_EQUITY = 0.20
@@ -148,6 +165,58 @@ internal object QuantAtrStopRrGuard {
             grossRr = grossRr,
             netRr = netRr,
             clamped = clamped,
+        )
+    }
+
+    fun computeHalfKellyRiskCap(
+        winRate: Double,
+        avgWinR: Double,
+        avgLossR: Double,
+        sampleSize: Int,
+        fixedRiskPct: Double = KELLY_DEFAULT_FIXED_RISK_PCT,
+        kellyFraction: Double = KELLY_DEFAULT_FRACTION,
+        minSampleTrades: Int = KELLY_MIN_SAMPLE_TRADES,
+        minRiskPct: Double = KELLY_MIN_RISK_PCT,
+        maxRiskPct: Double = KELLY_MAX_RISK_PCT,
+    ): HalfKellyRiskCapResult {
+        val safeMin = if (minRiskPct.isFinite() && minRiskPct > 0.0) minRiskPct else KELLY_MIN_RISK_PCT
+        val safeMax = if (maxRiskPct.isFinite() && maxRiskPct >= safeMin) maxRiskPct else KELLY_MAX_RISK_PCT
+        val rawFixed = if (fixedRiskPct.isFinite() && fixedRiskPct > 0.0) fixedRiskPct else KELLY_DEFAULT_FIXED_RISK_PCT
+        val safeFixed = min(safeMax, max(safeMin, rawFixed))
+        val safeMinSample = if (minSampleTrades >= 1) minSampleTrades else KELLY_MIN_SAMPLE_TRADES
+        val safeFraction = if (kellyFraction.isFinite() && kellyFraction > 0.0) min(1.0, kellyFraction) else KELLY_DEFAULT_FRACTION
+
+        if (
+            !winRate.isFinite() || winRate < 0.0 || winRate > 1.0 ||
+            !avgWinR.isFinite() || avgWinR <= 0.0 ||
+            !avgLossR.isFinite() || avgLossR <= 0.0
+        ) {
+            return HalfKellyRiskCapResult("FALLBACK_INVALID_STATS", safeFixed, 0.0, 0.0, 0.0, usedFallback = true, clampedToFloor = false, clampedToCeiling = false)
+        }
+
+        val payoffRatio = avgWinR / avgLossR
+        val rawKellyFraction = winRate - (1.0 - winRate) / payoffRatio
+
+        if (sampleSize < safeMinSample) {
+            return HalfKellyRiskCapResult("FALLBACK_LOW_SAMPLE", safeFixed, rawKellyFraction, 0.0, payoffRatio, usedFallback = true, clampedToFloor = false, clampedToCeiling = false)
+        }
+        if (rawKellyFraction <= 0.0) {
+            return HalfKellyRiskCapResult("FALLBACK_NEGATIVE_EXPECTANCY", safeFixed, rawKellyFraction, 0.0, payoffRatio, usedFallback = true, clampedToFloor = false, clampedToCeiling = false)
+        }
+
+        val halfKellyPct = rawKellyFraction * safeFraction * 100.0
+        val clampedToFloor = halfKellyPct + 1e-9 < safeMin
+        val clampedToCeiling = halfKellyPct - 1e-9 > safeMax
+        val effectiveRiskPct = min(safeMax, max(safeMin, halfKellyPct))
+        return HalfKellyRiskCapResult(
+            mode = "HALF_KELLY",
+            effectiveRiskPct = effectiveRiskPct,
+            rawKellyFraction = rawKellyFraction,
+            halfKellyPct = halfKellyPct,
+            payoffRatio = payoffRatio,
+            usedFallback = false,
+            clampedToFloor = clampedToFloor,
+            clampedToCeiling = clampedToCeiling,
         )
     }
 }

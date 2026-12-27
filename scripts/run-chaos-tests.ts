@@ -39,6 +39,7 @@ import {
   classifyWebTaskCascade,
   computeBidAskSpreadBps,
   computeDynamicStopUpdate,
+  computeHalfKellyRiskCap,
   computeHtfBiasFromEmas,
   computeOpenGapBps,
   computeRecencyWeight,
@@ -1576,6 +1577,32 @@ async function main(): Promise<void> {
       dailyLockDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 36: Bounded Half-Kelly Adaptive Risk-Sizing Cap Parity (TS == Kotlin)
+    let kellyPassed = false;
+    let kellyDetail = "";
+    try {
+      const lowSample = computeHalfKellyRiskCap({ winRate: 0.55, avgWinR: 2.0, avgLossR: 1.0, sampleSize: 19 });
+      const negExp = computeHalfKellyRiskCap({ winRate: 0.35, avgWinR: 1.5, avgLossR: 1.0, sampleSize: 30 });
+      const mid = computeHalfKellyRiskCap({ winRate: 0.42, avgWinR: 1.5, avgLossR: 1.0, sampleSize: 40 });
+      const floorHit = computeHalfKellyRiskCap({ winRate: 0.502, avgWinR: 1.0, avgLossR: 1.0, sampleSize: 25 });
+      const ceilHit = computeHalfKellyRiskCap({ winRate: 0.60, avgWinR: 2.0, avgLossR: 1.0, sampleSize: 50 });
+      const invalid = computeHalfKellyRiskCap({ winRate: Number.NaN, avgWinR: 1.5, avgLossR: 1.0, sampleSize: 30 });
+      if (
+        lowSample.mode !== "FALLBACK_LOW_SAMPLE" || !lowSample.usedFallback || Math.abs(lowSample.effectiveRiskPct - 0.75) > 1e-6 ||
+        negExp.mode !== "FALLBACK_NEGATIVE_EXPECTANCY" || !negExp.usedFallback || Math.abs(negExp.effectiveRiskPct - 0.75) > 1e-6 ||
+        mid.mode !== "HALF_KELLY" || mid.usedFallback || mid.clampedToFloor || mid.clampedToCeiling || Math.abs(mid.effectiveRiskPct - 1.6666666667) > 1e-6 ||
+        floorHit.mode !== "HALF_KELLY" || !floorHit.clampedToFloor || Math.abs(floorHit.effectiveRiskPct - 0.25) > 1e-6 ||
+        ceilHit.mode !== "HALF_KELLY" || !ceilHit.clampedToCeiling || Math.abs(ceilHit.effectiveRiskPct - 2.0) > 1e-6 ||
+        invalid.mode !== "FALLBACK_INVALID_STATS" || Math.abs(invalid.effectiveRiskPct - 0.75) > 1e-6
+      ) {
+        throw new Error(`Half-Kelly mismatch: ${JSON.stringify({ lowSample, negExp, mid, floorHit, ceilHit, invalid })}`);
+      }
+      kellyPassed = true;
+      kellyDetail = `lowN=19->0.75% negExp->0.75% mid=${mid.effectiveRiskPct.toFixed(4)}% floor=0.25% ceil=2.00%.`;
+    } catch (e) {
+      kellyDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1773,6 +1800,13 @@ async function main(): Promise<void> {
         passed: dailyLockPassed,
         durationMs: 0,
         detail: dailyLockDetail,
+      },
+      {
+        id: "half-kelly-adaptive-risk-cap",
+        name: "Bounded Half-Kelly Adaptive Risk-Sizing Cap Parity (TS == Kotlin)",
+        passed: kellyPassed,
+        durationMs: 0,
+        detail: kellyDetail,
       },
     ];
 
