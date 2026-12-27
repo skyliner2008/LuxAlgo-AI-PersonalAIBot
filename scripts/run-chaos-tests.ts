@@ -13,10 +13,12 @@ import {
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
+  evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
   isFatalGeminiAuthError,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
+  resolveCorrelationCluster,
   resolveEffectiveLiveTransport,
   runMultiRegimeReplayBenchmark,
   runWalkForwardValidation,
@@ -287,6 +289,82 @@ async function main(): Promise<void> {
       geminiCascadeDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 15: Portfolio Correlation & Multi-Symbol Exposure Cap Parity (TS == Kotlin)
+    let correlationGuardPassed = false;
+    let correlationGuardDetail = "";
+    try {
+      const cBtc = resolveCorrelationCluster("BINANCE:BTCUSDT");
+      const cEth = resolveCorrelationCluster("ETH-USD");
+      const cXau = resolveCorrelationCluster("OANDA:XAUUSD");
+      const cXag = resolveCorrelationCluster("XAGUSD");
+      const cPtt = resolveCorrelationCluster("PTT.BK");
+      const cSqqq = resolveCorrelationCluster("SQQQ");
+      const cNvda = resolveCorrelationCluster("NASDAQ:NVDA");
+      if (cBtc !== "CRYPTO_MAJOR" || cEth !== "CRYPTO_MAJOR") throw new Error(`Crypto cluster mismatch: ${cBtc}/${cEth}`);
+      if (cXau !== "METALS" || cXag !== "METALS") throw new Error(`Metals cluster mismatch: ${cXau}/${cXag}`);
+      if (cPtt !== "THAI_SET") throw new Error(`Thai SET cluster mismatch: ${cPtt}`);
+      if (cSqqq === cNvda) throw new Error("Inverse ETF SQQQ must not cluster with NVDA");
+
+      const cryptoStack = evaluatePortfolioCorrelationGuard({
+        equity: 100_000,
+        symbol: "ETHUSDT",
+        side: "long",
+        proposedNotionalUsd: 20_000,
+        positions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000 }],
+      });
+      if (cryptoStack.allowed || cryptoStack.reason !== "CORRELATED_EXPOSURE_CAP") {
+        throw new Error(`Expected CORRELATED_EXPOSURE_CAP for BTC+ETH $40K: ${JSON.stringify(cryptoStack)}`);
+      }
+      const metalConflict = evaluatePortfolioCorrelationGuard({
+        equity: 100_000,
+        symbol: "XAGUSD",
+        side: "long",
+        proposedNotionalUsd: 10_000,
+        positions: [{ symbol: "XAUUSD", side: "long", notionalUsd: 10_000 }],
+      });
+      if (metalConflict.allowed || metalConflict.reason !== "CORRELATED_CLUSTER_CONFLICT") {
+        throw new Error(`Expected CORRELATED_CLUSTER_CONFLICT for XAU+XAG: ${JSON.stringify(metalConflict)}`);
+      }
+      const cryptoHedge = evaluatePortfolioCorrelationGuard({
+        equity: 100_000,
+        symbol: "ETHUSDT",
+        side: "short",
+        proposedNotionalUsd: 15_000,
+        positions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 15_000 }],
+      });
+      if (!cryptoHedge.allowed || Math.abs(cryptoHedge.projectedGrossExposureUsd - 30_000) > 1e-6) {
+        throw new Error(`Opposite-side hedge should be allowed: ${JSON.stringify(cryptoHedge)}`);
+      }
+      const grossCap = evaluatePortfolioCorrelationGuard({
+        equity: 100_000,
+        symbol: "KO",
+        side: "long",
+        proposedNotionalUsd: 20_000,
+        positions: [
+          { symbol: "BTCUSDT", side: "long", notionalUsd: 30_000 },
+          { symbol: "XAUUSD", side: "long", notionalUsd: 30_000 },
+          { symbol: "JNJ", side: "long", notionalUsd: 25_000 },
+        ],
+      });
+      if (grossCap.allowed || grossCap.reason !== "PORTFOLIO_GROSS_EXPOSURE_CAP") {
+        throw new Error(`Expected PORTFOLIO_GROSS_EXPOSURE_CAP ($105K>$100K): ${JSON.stringify(grossCap)}`);
+      }
+      const uncorrelatedOk = evaluatePortfolioCorrelationGuard({
+        equity: 100_000,
+        symbol: "SQQQ",
+        side: "long",
+        proposedNotionalUsd: 15_000,
+        positions: [{ symbol: "NVDA", side: "long", notionalUsd: 20_000 }],
+      });
+      if (!uncorrelatedOk.allowed || Math.abs(uncorrelatedOk.projectedGrossExposureUsd - 35_000) > 1e-6) {
+        throw new Error(`Uncorrelated/inverse SQQQ should be allowed: ${JSON.stringify(uncorrelatedOk)}`);
+      }
+      correlationGuardPassed = true;
+      correlationGuardDetail = `crypto=$40K->${cryptoStack.reason} metals=$20K->${metalConflict.reason} hedge=$30K->ok gross=$105K->${grossCap.reason} sqqq=ok.`;
+    } catch (e) {
+      correlationGuardDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -337,6 +415,13 @@ async function main(): Promise<void> {
         passed: geminiCascadePassed,
         durationMs: 0,
         detail: geminiCascadeDetail,
+      },
+      {
+        id: "portfolio-correlation-exposure-cap",
+        name: "Portfolio Correlation & Multi-Symbol Exposure Cap Parity (TS == Kotlin)",
+        passed: correlationGuardPassed,
+        durationMs: 0,
+        detail: correlationGuardDetail,
       },
     ];
 

@@ -1200,6 +1200,7 @@ class TradingStore {
         slPct: Double?,
         overrideDisplaySymbol: String? = null,
         overridePrice: Double? = null,
+        enforceCorrelationGuard: Boolean = true,
     ): Boolean {
         val cur = _state.value
         val targetDisplay = overrideDisplaySymbol?.takeIf { it.isNotBlank() } ?: cur.activeDisplaySymbol
@@ -1224,6 +1225,7 @@ class TradingStore {
             maxPositionNotionalUsd = cur.riskGuardrails.maxPositionNotionalUsd,
             dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
             openedAtMs = orderNowMs,
+            enforceCorrelationGuard = enforceCorrelationGuard,
         )
         if (!outcome.accepted || outcome.createdPosition == null) {
             AppLog.w(LogTags.TRADE, "submitOrder REJECTED [${outcome.rejectCode}] | $action $targetSymbol — ${outcome.rejectReason}")
@@ -2000,9 +2002,20 @@ class TradingStore {
         val duplicateSameSide = cur.positions.any {
             it.symbol.equals(cur.activeDisplaySymbol, ignoreCase = true) && it.side == bias
         }
+        val corrGuard = if (bias == "neutral") null else QuantPaperEngine.evaluatePortfolioCorrelationGuard(
+            equity = cur.equity,
+            symbol = cur.activeDisplaySymbol,
+            side = bias,
+            proposedNotionalUsd = notionalUsd,
+            positions = cur.positions.map {
+                PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
+            },
+        )
+        val corrBlocked = corrGuard != null && !corrGuard.allowed && !duplicateSameSide
         val riskOk = bias != "neutral" &&
             !cur.killSwitchOn &&
             !duplicateSameSide &&
+            !corrBlocked &&
             cur.riskHud.dailyHeadroom > estRiskUsd &&
             cur.riskHud.maxHeadroom > estRiskUsd
 
@@ -2045,6 +2058,22 @@ class TradingStore {
             duplicateSameSide -> {
                 finalAct = "hold"
                 execSummary = if (isTh) "ถือสถานะ ${bias.uppercase()} ${cur.activeDisplaySymbol} อยู่แล้ว — ป้องกันเปิดออเดอร์ซ้ำ" else "Already holding ${bias.uppercase()} ${cur.activeDisplaySymbol} — duplicate entry prevented"
+                nextProposal = null
+            }
+            corrBlocked -> {
+                finalAct = "blocked"
+                val cg = corrGuard!!
+                execSummary = when (cg.reason) {
+                    "PORTFOLIO_GROSS_EXPOSURE_CAP" ->
+                        if (isTh) "บล็อก: สัดส่วนพอร์ตรวม $${formatPrice(cg.projectedGrossExposureUsd, 0)} เกินเพดาน $${formatPrice(cg.maxGrossExposureUsd, 0)}"
+                        else "Blocked: Gross exposure $${formatPrice(cg.projectedGrossExposureUsd, 0)} exceeds $${formatPrice(cg.maxGrossExposureUsd, 0)} cap"
+                    "CORRELATED_EXPOSURE_CAP" ->
+                        if (isTh) "บล็อก: ความเสี่ยงกลุ่ม ${cg.targetCluster} ${bias.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} เกินเพดาน $${formatPrice(cg.maxClusterExposureUsd, 0)}"
+                        else "Blocked: Correlated ${cg.targetCluster} ${bias.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} exceeds $${formatPrice(cg.maxClusterExposureUsd, 0)} cap"
+                    else ->
+                        if (isTh) "บล็อก: ถือสินทรัพย์กลุ่มเดียวกัน (${cg.targetCluster} ${bias.uppercase()}) อยู่แล้ว — ป้องกันความเสี่ยงซ้อนทับ"
+                        else "Blocked: Already holding correlated ${cg.targetCluster} ${bias.uppercase()} position — avoiding stacked risk"
+                }
                 nextProposal = null
             }
             !riskOk -> {

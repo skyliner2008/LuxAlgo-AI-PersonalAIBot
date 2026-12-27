@@ -28,6 +28,25 @@ data class CircuitBreakerResult(
     val cooldownRemainingMs: Long,
 )
 
+data class PortfolioExposurePosition(
+    val symbol: String,
+    val side: String,
+    val notionalUsd: Double,
+)
+
+data class PortfolioCorrelationGuardResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val targetCluster: String,
+    val currentGrossExposureUsd: Double,
+    val projectedGrossExposureUsd: Double,
+    val maxGrossExposureUsd: Double,
+    val currentClusterExposureUsd: Double,
+    val projectedClusterExposureUsd: Double,
+    val maxClusterExposureUsd: Double,
+    val sameSideClusterPositions: Int,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -95,6 +114,133 @@ object QuantPaperEngine {
     const val MAX_CLOSED_LEDGER_SIZE = 50
     const val DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
     const val DEFAULT_COOLDOWN_MS = 30L * 60_000L
+    const val DEFAULT_MAX_GROSS_EXPOSURE_PCT = 100.0
+    const val DEFAULT_MAX_CLUSTER_EXPOSURE_PCT = 35.0
+    const val DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS = 1
+
+    private val CLUSTER_FX_ANTI_USD = setOf("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "EURUSDT", "GBPUSDT")
+    private val CLUSTER_FX_LONG_USD = setOf("USDJPY", "USDCHF", "USDCAD", "USDTHB", "USDSGD", "USDCNH")
+    private val CLUSTER_CRYPTO_MAJOR = setOf(
+        "BTC", "ETH", "SOL", "BNB", "AVAX", "ADA", "XRP", "DOGE", "MATIC", "POL",
+        "DOT", "LINK", "LTC", "BCH", "SUI", "TON", "ARB", "OP", "NEAR", "TRX",
+    )
+    private val CLUSTER_METALS = setOf(
+        "XAU", "XAG", "GOLD", "SILVER", "XPT", "XPD", "GLD", "SLV", "GC", "GC1", "SI", "SI1",
+    )
+    private val CLUSTER_US_TECH_MEGA = setOf(
+        "NVDA", "AMD", "AVGO", "TSM", "SMCI", "INTC", "MU", "QCOM", "ARM",
+        "AAPL", "MSFT", "GOOG", "GOOGL", "META", "AMZN", "TSLA", "NFLX",
+        "QQQ", "TQQQ", "SOXL", "XLK", "SMH",
+    )
+    private val CLUSTER_US_INDEX = setOf(
+        "SPY", "SPX", "SP500", "ES", "ES1", "IVV", "VOO", "DIA", "DJI", "IWM", "RUT", "NQ", "NQ1", "VTI",
+    )
+    private val CLUSTER_ENERGY = setOf(
+        "WTI", "USO", "CL", "CL1", "USOIL", "UKOIL", "BRENT", "XOM", "CVX", "XLE", "NG", "UNG",
+    )
+    private val CLUSTER_THAI_SET = setOf(
+        "PTT", "PTTEP", "PTTGC", "AOT", "DELTA", "ADVANC", "KBANK", "SCB", "BBL",
+        "CPALL", "GULF", "BDMS", "SCC", "SET", "SET50", "TDEX",
+    )
+    private val QUOTE_SUFFIXES = listOf("USDT", "USDC", "BUSD", "PERP", "USD")
+    private val BK_SUFFIX_REGEX = Regex("\\.(BK|BKK)$")
+    private val SYMBOL_SEP_REGEX = Regex("[/\\-_!\\s]")
+
+    /** Exact parity with Web `resolveCorrelationCluster`. */
+    fun resolveCorrelationCluster(rawSymbol: String): String {
+        val trimmed = rawSymbol.trim().uppercase()
+        if (trimmed.isEmpty()) return ""
+        val isThaiSet = trimmed.startsWith("SET:") || trimmed.endsWith(".BK") || trimmed.endsWith(".BKK")
+        val colonIdx = trimmed.lastIndexOf(':')
+        val afterColon = if (colonIdx >= 0) trimmed.substring(colonIdx + 1) else trimmed
+        val noBk = afterColon.replace(BK_SUFFIX_REGEX, "")
+        val compact = noBk.replace(SYMBOL_SEP_REGEX, "")
+
+        if (compact in CLUSTER_FX_ANTI_USD) return "FX_ANTI_USD"
+        if (compact in CLUSTER_FX_LONG_USD) return "FX_LONG_USD"
+        if (isThaiSet) return "THAI_SET"
+
+        var base = compact
+        for (suffix in QUOTE_SUFFIXES) {
+            if (base.endsWith(suffix) && base.length - suffix.length >= 2) {
+                base = base.substring(0, base.length - suffix.length)
+                break
+            }
+        }
+        return when {
+            base in CLUSTER_CRYPTO_MAJOR -> "CRYPTO_MAJOR"
+            base in CLUSTER_METALS -> "METALS"
+            base in CLUSTER_US_TECH_MEGA -> "US_TECH_MEGA"
+            base in CLUSTER_US_INDEX -> "US_INDEX"
+            base in CLUSTER_ENERGY -> "ENERGY"
+            base in CLUSTER_THAI_SET -> "THAI_SET"
+            else -> base
+        }
+    }
+
+    /** Exact parity with Web `evaluatePortfolioCorrelationGuard`. */
+    fun evaluatePortfolioCorrelationGuard(
+        equity: Double,
+        symbol: String,
+        side: String,
+        proposedNotionalUsd: Double,
+        positions: List<PortfolioExposurePosition>,
+        maxGrossExposurePct: Double = DEFAULT_MAX_GROSS_EXPOSURE_PCT,
+        maxClusterExposurePct: Double = DEFAULT_MAX_CLUSTER_EXPOSURE_PCT,
+        maxSameSideClusterPositions: Int = DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS,
+    ): PortfolioCorrelationGuardResult {
+        val safeEquity = if (equity.isFinite() && equity > 0.0) equity else 0.0
+        val cleanProposed = if (proposedNotionalUsd.isFinite() && proposedNotionalUsd > 0.0) proposedNotionalUsd else 0.0
+        val cleanSide = side.lowercase()
+        val targetCluster = resolveCorrelationCluster(symbol)
+        val maxGrossExposureUsd = if (maxGrossExposurePct.isFinite() && maxGrossExposurePct > 0.0) {
+            safeEquity * (maxGrossExposurePct / 100.0)
+        } else Double.POSITIVE_INFINITY
+        val maxClusterExposureUsd = if (maxClusterExposurePct.isFinite() && maxClusterExposurePct > 0.0) {
+            safeEquity * (maxClusterExposurePct / 100.0)
+        } else Double.POSITIVE_INFINITY
+
+        var currentGrossExposureUsd = 0.0
+        var currentClusterExposureUsd = 0.0
+        var sameSideClusterPositions = 0
+        for (pos in positions) {
+            if (!pos.notionalUsd.isFinite() || abs(pos.notionalUsd) <= 1e-6) continue
+            val absNotional = abs(pos.notionalUsd)
+            currentGrossExposureUsd += absNotional
+            if (targetCluster.isNotEmpty() &&
+                resolveCorrelationCluster(pos.symbol) == targetCluster &&
+                pos.side.equals(cleanSide, ignoreCase = true)
+            ) {
+                sameSideClusterPositions += 1
+                currentClusterExposureUsd += absNotional
+            }
+        }
+
+        val projectedGrossExposureUsd = currentGrossExposureUsd + cleanProposed
+        val projectedClusterExposureUsd = currentClusterExposureUsd + cleanProposed
+
+        val reason = if (cleanProposed > 0.0) {
+            when {
+                maxGrossExposureUsd.isFinite() && projectedGrossExposureUsd > maxGrossExposureUsd + 1e-6 -> "PORTFOLIO_GROSS_EXPOSURE_CAP"
+                maxClusterExposureUsd.isFinite() && projectedClusterExposureUsd > maxClusterExposureUsd + 1e-6 -> "CORRELATED_EXPOSURE_CAP"
+                maxSameSideClusterPositions > 0 && sameSideClusterPositions >= maxSameSideClusterPositions -> "CORRELATED_CLUSTER_CONFLICT"
+                else -> null
+            }
+        } else null
+
+        return PortfolioCorrelationGuardResult(
+            allowed = reason == null,
+            reason = reason,
+            targetCluster = targetCluster,
+            currentGrossExposureUsd = currentGrossExposureUsd,
+            projectedGrossExposureUsd = projectedGrossExposureUsd,
+            maxGrossExposureUsd = maxGrossExposureUsd,
+            currentClusterExposureUsd = currentClusterExposureUsd,
+            projectedClusterExposureUsd = projectedClusterExposureUsd,
+            maxClusterExposureUsd = maxClusterExposureUsd,
+            sameSideClusterPositions = sameSideClusterPositions,
+        )
+    }
 
     /** Exact parity with Web `countConsecutiveLosses` (`1e-9` breakeven stops the streak). */
     fun countConsecutiveLosses(recentNetPnlsNewestFirst: List<Double>): Int {
@@ -466,6 +612,10 @@ object QuantPaperEngine {
         enforceConsecutiveLossBreaker: Boolean = false,
         maxConsecutiveLosses: Int = DEFAULT_MAX_CONSECUTIVE_LOSSES,
         consecutiveLossCooldownMs: Long = DEFAULT_COOLDOWN_MS,
+        enforceCorrelationGuard: Boolean = false,
+        maxGrossExposurePct: Double = DEFAULT_MAX_GROSS_EXPOSURE_PCT,
+        maxClusterExposurePct: Double = DEFAULT_MAX_CLUSTER_EXPOSURE_PCT,
+        maxSameSideClusterPositions: Int = DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -544,6 +694,37 @@ object QuantPaperEngine {
                 rejectCode = "MAX_EXPOSURE",
                 rejectReason = "BLOCKED: Total open exposure exceeds 2x equity cap",
             )
+        }
+        if (enforceCorrelationGuard) {
+            val sideStr = if (action.equals("buy", ignoreCase = true)) "long" else "short"
+            val cg = evaluatePortfolioCorrelationGuard(
+                equity = portfolio.equity,
+                symbol = displaySymbol,
+                side = sideStr,
+                proposedNotionalUsd = cleanNotional,
+                positions = portfolio.positions.map {
+                    PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
+                },
+                maxGrossExposurePct = maxGrossExposurePct,
+                maxClusterExposurePct = maxClusterExposurePct,
+                maxSameSideClusterPositions = maxSameSideClusterPositions,
+            )
+            if (!cg.allowed) {
+                val msg = when (cg.reason) {
+                    "PORTFOLIO_GROSS_EXPOSURE_CAP" ->
+                        "BLOCKED: Portfolio gross exposure $${formatPrice(cg.projectedGrossExposureUsd, 0)} exceeds $${formatPrice(cg.maxGrossExposureUsd, 0)} cap"
+                    "CORRELATED_EXPOSURE_CAP" ->
+                        "BLOCKED: Correlated ${cg.targetCluster} ${sideStr.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} exceeds $${formatPrice(cg.maxClusterExposureUsd, 0)} cap"
+                    else ->
+                        "BLOCKED: Already holding ${cg.sameSideClusterPositions} correlated ${cg.targetCluster} ${sideStr.uppercase()} position(s)"
+                }
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = cg.reason ?: "CORRELATED_EXPOSURE_CAP",
+                    rejectReason = msg,
+                )
+            }
         }
 
         val safePrice = price.coerceAtLeast(0.0001)

@@ -12,6 +12,7 @@ import {
   computeHtfBiasFromEmas,
   countConsecutiveLosses,
   evaluateCircuitBreaker,
+  evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
 } from "./regime-scoring.js";
 import type {
@@ -765,7 +766,13 @@ export class MultiAgentOrchestrator {
     riskTools.push(execSnapRes.trace);
     const execSnap = execSnapRes.data as {
       equity?: { equity?: number };
-      positions?: Array<{ symbol: string; quantity: number }>;
+      positions?: Array<{
+        symbol: string;
+        quantity: number;
+        marketValue?: number;
+        currentPrice?: number;
+        averageEntryPrice?: number;
+      }>;
       guardrails?: {
         maxPositionSize?: number | { notional?: number; quantity?: number };
         unlimitedPositionSize?: boolean;
@@ -844,11 +851,50 @@ export class MultiAgentOrchestrator {
     const existingPos = (execSnap?.positions ?? []).find(
       (p) => p.symbol.toUpperCase() === symbol.toUpperCase() && Math.abs(p.quantity) > 1e-6,
     );
-    if (existingPos && ((bias === "long" && existingPos.quantity > 0) || (bias === "short" && existingPos.quantity < 0))) {
+    const sameSideExisting = Boolean(
+      existingPos && ((bias === "long" && existingPos.quantity > 0) || (bias === "short" && existingPos.quantity < 0)),
+    );
+    if (sameSideExisting && existingPos) {
       riskApproved = false;
       riskReasons.unshift(
         `Already holding ${existingPos.quantity > 0 ? "LONG" : "SHORT"} ${Math.abs(existingPos.quantity)} ${symbol} — avoiding duplicate position stacking.`,
       );
+    }
+
+    const corrGuard =
+      bias === "neutral"
+        ? null
+        : evaluatePortfolioCorrelationGuard({
+            equity,
+            symbol,
+            side: bias,
+            proposedNotionalUsd,
+            positions: (execSnap?.positions ?? [])
+              .filter((p) => Math.abs(p.quantity) > 1e-6)
+              .map((p) => ({
+                symbol: p.symbol,
+                side: p.quantity >= 0 ? ("long" as const) : ("short" as const),
+                notionalUsd:
+                  typeof p.marketValue === "number" && Number.isFinite(p.marketValue)
+                    ? Math.abs(p.marketValue)
+                    : Math.abs(p.quantity * (p.currentPrice ?? p.averageEntryPrice ?? 0)),
+              })),
+          });
+    if (corrGuard && !corrGuard.allowed && !sameSideExisting) {
+      riskApproved = false;
+      if (corrGuard.reason === "PORTFOLIO_GROSS_EXPOSURE_CAP") {
+        riskReasons.unshift(
+          `Portfolio gross exposure $${corrGuard.projectedGrossExposureUsd.toFixed(0)} exceeds $${corrGuard.maxGrossExposureUsd.toFixed(0)} cap.`,
+        );
+      } else if (corrGuard.reason === "CORRELATED_EXPOSURE_CAP") {
+        riskReasons.unshift(
+          `Correlated ${corrGuard.targetCluster} ${bias.toUpperCase()} exposure $${corrGuard.projectedClusterExposureUsd.toFixed(0)} exceeds $${corrGuard.maxClusterExposureUsd.toFixed(0)} cap.`,
+        );
+      } else {
+        riskReasons.unshift(
+          `Already holding ${corrGuard.sameSideClusterPositions} correlated ${corrGuard.targetCluster} ${bias.toUpperCase()} position(s) — avoiding stacked cluster risk.`,
+        );
+      }
     }
 
     if (bias === "neutral") {
@@ -892,6 +938,20 @@ export class MultiAgentOrchestrator {
         estimatedStopLossUsd,
         stopLoss,
         takeProfit,
+        ...(corrGuard
+          ? {
+              correlationCluster: corrGuard.targetCluster,
+              correlationReason: corrGuard.reason,
+              grossExposureUsd: Number(corrGuard.projectedGrossExposureUsd.toFixed(2)),
+              maxGrossExposureUsd: Number.isFinite(corrGuard.maxGrossExposureUsd)
+                ? Number(corrGuard.maxGrossExposureUsd.toFixed(2))
+                : null,
+              clusterExposureUsd: Number(corrGuard.projectedClusterExposureUsd.toFixed(2)),
+              maxClusterExposureUsd: Number.isFinite(corrGuard.maxClusterExposureUsd)
+                ? Number(corrGuard.maxClusterExposureUsd.toFixed(2))
+                : null,
+            }
+          : {}),
         reasons: riskReasons,
       },
     });

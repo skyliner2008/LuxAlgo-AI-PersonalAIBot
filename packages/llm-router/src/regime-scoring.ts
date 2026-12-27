@@ -34,6 +34,171 @@ export interface CircuitBreakerResult {
   cooldownRemainingMs: number;
 }
 
+export const DEFAULT_MAX_GROSS_EXPOSURE_PCT = 100;
+export const DEFAULT_MAX_CLUSTER_EXPOSURE_PCT = 35;
+export const DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS = 1;
+
+export interface PortfolioExposurePosition {
+  symbol: string;
+  side: "long" | "short";
+  notionalUsd: number;
+}
+
+export type CorrelationGuardReason =
+  | "PORTFOLIO_GROSS_EXPOSURE_CAP"
+  | "CORRELATED_CLUSTER_CONFLICT"
+  | "CORRELATED_EXPOSURE_CAP";
+
+export interface PortfolioCorrelationGuardResult {
+  allowed: boolean;
+  reason: CorrelationGuardReason | null;
+  targetCluster: string;
+  currentGrossExposureUsd: number;
+  projectedGrossExposureUsd: number;
+  maxGrossExposureUsd: number;
+  currentClusterExposureUsd: number;
+  projectedClusterExposureUsd: number;
+  maxClusterExposureUsd: number;
+  sameSideClusterPositions: number;
+}
+
+const CLUSTER_FX_ANTI_USD = new Set(["EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "EURUSDT", "GBPUSDT"]);
+const CLUSTER_FX_LONG_USD = new Set(["USDJPY", "USDCHF", "USDCAD", "USDTHB", "USDSGD", "USDCNH"]);
+const CLUSTER_CRYPTO_MAJOR = new Set([
+  "BTC", "ETH", "SOL", "BNB", "AVAX", "ADA", "XRP", "DOGE", "MATIC", "POL",
+  "DOT", "LINK", "LTC", "BCH", "SUI", "TON", "ARB", "OP", "NEAR", "TRX",
+]);
+const CLUSTER_METALS = new Set([
+  "XAU", "XAG", "GOLD", "SILVER", "XPT", "XPD", "GLD", "SLV", "GC", "GC1", "SI", "SI1",
+]);
+const CLUSTER_US_TECH_MEGA = new Set([
+  "NVDA", "AMD", "AVGO", "TSM", "SMCI", "INTC", "MU", "QCOM", "ARM",
+  "AAPL", "MSFT", "GOOG", "GOOGL", "META", "AMZN", "TSLA", "NFLX",
+  "QQQ", "TQQQ", "SOXL", "XLK", "SMH",
+]);
+const CLUSTER_US_INDEX = new Set([
+  "SPY", "SPX", "SP500", "ES", "ES1", "IVV", "VOO", "DIA", "DJI", "IWM", "RUT", "NQ", "NQ1", "VTI",
+]);
+const CLUSTER_ENERGY = new Set([
+  "WTI", "USO", "CL", "CL1", "USOIL", "UKOIL", "BRENT", "XOM", "CVX", "XLE", "NG", "UNG",
+]);
+const CLUSTER_THAI_SET = new Set([
+  "PTT", "PTTEP", "PTTGC", "AOT", "DELTA", "ADVANC", "KBANK", "SCB", "BBL",
+  "CPALL", "GULF", "BDMS", "SCC", "SET", "SET50", "TDEX",
+]);
+const QUOTE_SUFFIXES = ["USDT", "USDC", "BUSD", "PERP", "USD"] as const;
+
+/**
+ * Maps exchange-prefixed / quoted symbols to canonical correlation clusters
+ * (exact parity with Mobile `QuantPaperEngine.resolveCorrelationCluster`).
+ */
+export function resolveCorrelationCluster(rawSymbol: string): string {
+  const trimmed = rawSymbol.trim().toUpperCase();
+  if (!trimmed) return "";
+  const isThaiSet = trimmed.startsWith("SET:") || trimmed.endsWith(".BK") || trimmed.endsWith(".BKK");
+  const colonIdx = trimmed.lastIndexOf(":");
+  const afterColon = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed;
+  const noBk = afterColon.replace(/\.(BK|BKK)$/, "");
+  const compact = noBk.replace(/[/\-_!\s]/g, "");
+
+  if (CLUSTER_FX_ANTI_USD.has(compact)) return "FX_ANTI_USD";
+  if (CLUSTER_FX_LONG_USD.has(compact)) return "FX_LONG_USD";
+  if (isThaiSet) return "THAI_SET";
+
+  let base = compact;
+  for (const suffix of QUOTE_SUFFIXES) {
+    if (base.endsWith(suffix) && base.length - suffix.length >= 2) {
+      base = base.slice(0, base.length - suffix.length);
+      break;
+    }
+  }
+  if (CLUSTER_CRYPTO_MAJOR.has(base)) return "CRYPTO_MAJOR";
+  if (CLUSTER_METALS.has(base)) return "METALS";
+  if (CLUSTER_US_TECH_MEGA.has(base)) return "US_TECH_MEGA";
+  if (CLUSTER_US_INDEX.has(base)) return "US_INDEX";
+  if (CLUSTER_ENERGY.has(base)) return "ENERGY";
+  if (CLUSTER_THAI_SET.has(base)) return "THAI_SET";
+  return base;
+}
+
+/**
+ * Prevents stacking correlated same-direction exposure across symbols
+ * (e.g., BTCUSDT LONG + ETHUSDT LONG, or XAUUSD LONG + XAGUSD LONG) and
+ * enforces a configurable portfolio gross-exposure cap (exact parity with Mobile).
+ */
+export function evaluatePortfolioCorrelationGuard(params: {
+  equity: number;
+  symbol: string;
+  side: "long" | "short";
+  proposedNotionalUsd: number;
+  positions: readonly PortfolioExposurePosition[];
+  maxGrossExposurePct?: number;
+  maxClusterExposurePct?: number;
+  maxSameSideClusterPositions?: number;
+}): PortfolioCorrelationGuardResult {
+  const {
+    equity,
+    symbol,
+    side,
+    proposedNotionalUsd,
+    positions,
+    maxGrossExposurePct = DEFAULT_MAX_GROSS_EXPOSURE_PCT,
+    maxClusterExposurePct = DEFAULT_MAX_CLUSTER_EXPOSURE_PCT,
+    maxSameSideClusterPositions = DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS,
+  } = params;
+  const safeEquity = Number.isFinite(equity) && equity > 0 ? equity : 0;
+  const cleanProposed = Number.isFinite(proposedNotionalUsd) && proposedNotionalUsd > 0 ? proposedNotionalUsd : 0;
+  const targetCluster = resolveCorrelationCluster(symbol);
+  const maxGrossExposureUsd =
+    Number.isFinite(maxGrossExposurePct) && maxGrossExposurePct > 0
+      ? safeEquity * (maxGrossExposurePct / 100)
+      : Infinity;
+  const maxClusterExposureUsd =
+    Number.isFinite(maxClusterExposurePct) && maxClusterExposurePct > 0
+      ? safeEquity * (maxClusterExposurePct / 100)
+      : Infinity;
+
+  let currentGrossExposureUsd = 0;
+  let currentClusterExposureUsd = 0;
+  let sameSideClusterPositions = 0;
+  for (const pos of positions) {
+    if (!Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) continue;
+    const absNotional = Math.abs(pos.notionalUsd);
+    currentGrossExposureUsd += absNotional;
+    if (targetCluster && resolveCorrelationCluster(pos.symbol) === targetCluster && pos.side === side) {
+      sameSideClusterPositions += 1;
+      currentClusterExposureUsd += absNotional;
+    }
+  }
+
+  const projectedGrossExposureUsd = currentGrossExposureUsd + cleanProposed;
+  const projectedClusterExposureUsd = currentClusterExposureUsd + cleanProposed;
+
+  let reason: CorrelationGuardReason | null = null;
+  if (cleanProposed > 0) {
+    if (Number.isFinite(maxGrossExposureUsd) && projectedGrossExposureUsd > maxGrossExposureUsd + 1e-6) {
+      reason = "PORTFOLIO_GROSS_EXPOSURE_CAP";
+    } else if (Number.isFinite(maxClusterExposureUsd) && projectedClusterExposureUsd > maxClusterExposureUsd + 1e-6) {
+      reason = "CORRELATED_EXPOSURE_CAP";
+    } else if (maxSameSideClusterPositions > 0 && sameSideClusterPositions >= maxSameSideClusterPositions) {
+      reason = "CORRELATED_CLUSTER_CONFLICT";
+    }
+  }
+
+  return {
+    allowed: reason === null,
+    reason,
+    targetCluster,
+    currentGrossExposureUsd,
+    projectedGrossExposureUsd,
+    maxGrossExposureUsd,
+    currentClusterExposureUsd,
+    projectedClusterExposureUsd,
+    maxClusterExposureUsd,
+    sameSideClusterPositions,
+  };
+}
+
 /**
  * Counts leading consecutive losing round-trip trades (exact `1e-9` breakeven parity with Mobile).
  * Input must be ordered newest-first; stops on the first win (`> 1e-9`) or breakeven.
