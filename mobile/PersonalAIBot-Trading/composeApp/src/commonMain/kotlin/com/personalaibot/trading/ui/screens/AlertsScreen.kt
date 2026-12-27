@@ -1,7 +1,5 @@
 package com.personalaibot.trading.ui.screens
 
-import com.personalaibot.trading.ui.alerts.*
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,17 +28,11 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,11 +48,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
@@ -68,14 +58,21 @@ import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
-import com.personalaibot.trading.theme.formatPrice
+import com.personalaibot.trading.ui.alerts.AlertDecisionMarkLogCard
+import com.personalaibot.trading.ui.alerts.AlertEditorDialog
+import com.personalaibot.trading.ui.alerts.AlertFormattedRow
+import com.personalaibot.trading.ui.alerts.AlertInsightLogCard
+import com.personalaibot.trading.ui.alerts.AlertsHealthBannerCard
+import com.personalaibot.trading.ui.alerts.ClearTriggeredAlertsDialog
+import com.personalaibot.trading.ui.alerts.EmptyAlertsCard
 
 /**
  * Screen 4: Alerts (การแจ้งเตือน):
  *  - Bold header + circular "+" create button
  *  - Scrollable status filter strip: All | Active | Triggered | Paused | AI/Logs (with live counts)
  *  - Live notification / Gemini Live Pulse status card
- *  - Per-row Edit target price/condition/note dialog & 1-tap Re-Arm pill for triggered alerts
+ *  - Collapsible health panel (`ui/alerts/AlertHealthPanel.kt`)
+ *  - Formatted alert rows, AI/decision logs, and confirmation dialog (`ui/alerts/AlertRowAndLogs.kt`)
  */
 @Composable
 fun AlertsScreen(
@@ -214,7 +211,7 @@ fun AlertsScreen(
             .background(VelaColors.ObsidianBg)
             .statusBarsPadding(),
     ) {
-        // Header: title + "+" circle button
+        // Header: title + export/create icon buttons
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -509,525 +506,23 @@ fun AlertsScreen(
             if (selectedSegment in 0..3) {
                 if (state.alerts.isNotEmpty()) {
                     item(key = "alerts-health-banner") {
-                        val health = remember(
-                            state.alerts,
-                            state.activeSymbol,
-                            state.activeDisplaySymbol,
-                            state.activePrice,
-                            state.watchlist,
-                        ) {
-                            AlertHealthHelper.summarize(state.alerts) { sym ->
-                                AlertAuditHelper.resolveMatchedPrice(sym, state)
-                            }
-                        }
-                        val near = health.nearest
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(VelaColors.SurfaceCard)
-                                .border(0.8.dp, if (audit.hasIssues) VelaColors.WarnAmber.copy(alpha = 0.45f) else VelaColors.BorderSubtle, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "${when (state.lang) {
-                                            AppLang.TH -> "ใช้งาน"
-                                            AppLang.EN -> "ACT"
-                                            AppLang.ZH -> "生效"
-                                            AppLang.VI -> "BẬT"
-                                            AppLang.ID -> "AKT"
-                                        }} ${health.active}",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.BullBright,
-                                    )
-                                    Text(
-                                        text = "${when (state.lang) {
-                                            AppLang.TH -> "ถึงเป้า"
-                                            AppLang.EN -> "HIT"
-                                            AppLang.ZH -> "触发"
-                                            AppLang.VI -> "CHẠM"
-                                            AppLang.ID -> "PICU"
-                                        }} ${health.triggered}",
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.WarnAmber,
-                                    )
-                                    if (health.duplicateTargetCount > 0) {
-                                        Text(
-                                            text = "${when (state.lang) {
-                                                AppLang.TH -> "ซ้ำ"
-                                                AppLang.EN -> "DUP"
-                                                AppLang.ZH -> "重复"
-                                                AppLang.VI -> "TRÙNG"
-                                                AppLang.ID -> "DUP"
-                                            }} ${health.duplicateTargetCount}",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = VelaColors.BearBright,
-                                        )
-                                    }
-                                    if (filterHealth.totalNearCount > 0) {
-                                        Text(
-                                            text = AlertFilterHealthHelper.nearPillText(filterHealth.totalNearCount, state.lang),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = VelaColors.AccentCyan,
-                                        )
-                                    }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (near != null) {
-                                        val arrow = if (near.condition == "ABOVE") "▲" else "▼"
-                                        val nearColor = if (near.condition == "ABOVE") VelaColors.WarnAmber else VelaColors.AccentCyan
-                                        Text(
-                                            text = "$arrow ${near.symbol.take(8)} ${AlertHealthHelper.formatDistancePct(near.distancePct)}",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = nearColor,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    val alertToggleLabel = when (state.lang) {
-                                        AppLang.TH -> if (healthDetailsExpanded) "ซ่อน ▲" else "รายละเอียด ▼"
-                                        AppLang.EN -> if (healthDetailsExpanded) "Hide ▲" else "Details ▼"
-                                        AppLang.ZH -> if (healthDetailsExpanded) "收起 ▲" else "详情 ▼"
-                                        AppLang.VI -> if (healthDetailsExpanded) "Ẩn ▲" else "Chi tiết ▼"
-                                        AppLang.ID -> if (healthDetailsExpanded) "Tutup ▲" else "Detail ▼"
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (healthDetailsExpanded) VelaColors.AccentCyan.copy(alpha = 0.14f) else VelaColors.SurfaceElevated)
-                                            .border(
-                                                0.7.dp,
-                                                if (healthDetailsExpanded) VelaColors.AccentCyan.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
-                                                RoundedCornerShape(6.dp),
-                                            )
-                                            .clickable { healthDetailsExpanded = !healthDetailsExpanded }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(
-                                            text = alertToggleLabel,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (healthDetailsExpanded) VelaColors.AccentCyan else VelaColors.TextSecondary,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (healthDetailsExpanded) {
-                            if (sideBalance.totalActive > 0) {
-                                val biasColor = when (sideBalance.bias) {
-                                    AlertSideBias.UPSIDE_HEAVY -> VelaColors.BullBright
-                                    AlertSideBias.DOWNSIDE_HEAVY -> VelaColors.BearBright
-                                    else -> VelaColors.TextSecondary
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertSideBalanceHelper.ratioText(sideBalance),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(VelaColors.SurfaceElevated),
-                                    ) {
-                                        if (sideBalance.aboveCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(sideBalance.aboveCount.toFloat())
-                                                    .height(4.dp)
-                                                    .background(VelaColors.BullBright),
-                                            )
-                                        }
-                                        if (sideBalance.belowCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(sideBalance.belowCount.toFloat())
-                                                    .height(4.dp)
-                                                    .background(VelaColors.BearBright),
-                                            )
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(biasColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = if (sideBalance.isOneSided) {
-                                                "${AlertSideBalanceHelper.biasBadgeLabel(sideBalance.bias, state.lang)} · ${AlertSideBalanceHelper.oneSidedHint(state.lang)}"
-                                            } else {
-                                                AlertSideBalanceHelper.biasBadgeLabel(sideBalance.bias, state.lang)
-                                            },
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = biasColor,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (priorityMix.totalActive > 0) {
-                                val mixColor = when (priorityMix.state) {
-                                    AlertPriorityState.CONCENTRATED -> VelaColors.WarnAmber
-                                    AlertPriorityState.SINGLE_SIDED -> VelaColors.AccentCyan
-                                    AlertPriorityState.DIVERSIFIED, AlertPriorityState.EMPTY -> VelaColors.TextSecondary
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertPriorityMixHelper.compactText(priorityMix, state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(mixColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = AlertPriorityMixHelper.badgeLabel(priorityMix.state, state.lang),
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = mixColor,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (targetDensity.totalActive >= 2) {
-                                val densColor = when (targetDensity.state) {
-                                    AlertDensityState.REDUNDANT -> VelaColors.BearBright
-                                    AlertDensityState.COMPACT -> VelaColors.WarnAmber
-                                    AlertDensityState.CLEAN, AlertDensityState.EMPTY -> VelaColors.BullBright
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertTargetDensityHelper.compactText(targetDensity, state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(densColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = AlertTargetDensityHelper.badgeLabel(targetDensity.state, state.lang),
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = densColor,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (coverageGap.state != AlertCoverageGapState.EMPTY) {
-                                val gapColor = when (coverageGap.state) {
-                                    AlertCoverageGapState.WATCH_GAP -> VelaColors.WarnAmber
-                                    AlertCoverageGapState.COVERED, AlertCoverageGapState.EMPTY -> VelaColors.BullBright
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertCoverageGapHelper.compactText(coverageGap, state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(gapColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = AlertCoverageGapHelper.badgeLabel(coverageGap.state, state.lang),
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = gapColor,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (distanceBuckets.totalActive > 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertDistanceBucketHelper.sectionLabel(state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                    if (distanceBuckets.pricedTotal > 0) {
-                                        Row(
-                                            modifier = Modifier
-                                                .width(44.dp)
-                                                .height(4.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(VelaColors.SurfaceElevated),
-                                        ) {
-                                            if (distanceBuckets.crossedCount > 0) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(distanceBuckets.crossedCount.toFloat())
-                                                        .height(4.dp)
-                                                        .background(VelaColors.BearBright),
-                                                )
-                                            }
-                                            if (distanceBuckets.nearCount > 0) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(distanceBuckets.nearCount.toFloat())
-                                                        .height(4.dp)
-                                                        .background(VelaColors.WarnAmber),
-                                                )
-                                            }
-                                            if (distanceBuckets.midCount > 0) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(distanceBuckets.midCount.toFloat())
-                                                        .height(4.dp)
-                                                        .background(VelaColors.AccentCyan),
-                                                )
-                                            }
-                                            if (distanceBuckets.farCount > 0) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(distanceBuckets.farCount.toFloat())
-                                                        .height(4.dp)
-                                                        .background(VelaColors.TextSecondary.copy(alpha = 0.45f)),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = AlertDistanceBucketHelper.compactCountsText(distanceBuckets, state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = if (distanceBuckets.isHotCluster) VelaColors.WarnAmber else VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (distanceBuckets.isHotCluster) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(VelaColors.WarnAmber.copy(alpha = 0.16f))
-                                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                                        ) {
-                                            Text(
-                                                text = AlertDistanceBucketHelper.hotBadgeLabel(state.lang),
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = VelaColors.WarnAmber,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (staleAge.hasCleanupHints) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertStaleAgeHelper.bannerText(staleAge, state.lang),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.WarnAmber,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(VelaColors.WarnAmber.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = AlertStaleAgeHelper.cleanupBadgeLabel(state.lang),
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = VelaColors.WarnAmber,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (rearmSummary.triggeredCount > 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertRearmReadyHelper.bannerText(rearmSummary, state.lang),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = when {
-                                            rearmSummary.willRefireCount > 0 -> VelaColors.BearBright
-                                            rearmSummary.readyCount > 0 -> VelaColors.BullBright
-                                            else -> VelaColors.TextSecondary
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (rearmSummary.readyIds.isNotEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(VelaColors.BullPillBg)
-                                                .border(0.6.dp, VelaColors.BullBright.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    rearmSummary.readyIds.forEach { onRearmAlert(it) }
-                                                }
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(
-                                                text = AlertRearmReadyHelper.rearmReadyLabel(rearmSummary.readyIds.size, state.lang),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = VelaColors.BullBright,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (audit.hasIssues) {
-                                val crossedPauseIds = AlertBatchAuditHelper.crossedIdsToPause(state.alerts, audit)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = AlertAuditHelper.bannerText(audit, state.lang),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = if (audit.crossedCount > 0) VelaColors.BearBright else VelaColors.WarnAmber,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (crossedPauseIds.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color(0x28F59E0B))
-                                                    .clickable {
-                                                        crossedPauseIds.forEach { onToggleAlert(it) }
-                                                    }
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    text = AlertBatchAuditHelper.pauseCrossedLabel(crossedPauseIds.size, state.lang),
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = VelaColors.WarnAmber,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                        if (audit.staleTriggeredCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(VelaColors.BearPillBg)
-                                                    .clickable { showClearConfirm = true }
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    text = AlertAuditHelper.clearStaleLabel(state.lang),
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = VelaColors.BearBright,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                        }
+                        AlertsHealthBannerCard(
+                            state = state,
+                            audit = audit,
+                            filterHealth = filterHealth,
+                            rearmSummary = rearmSummary,
+                            sideBalance = sideBalance,
+                            priorityMix = priorityMix,
+                            targetDensity = targetDensity,
+                            coverageGap = coverageGap,
+                            distanceBuckets = distanceBuckets,
+                            staleAge = staleAge,
+                            healthDetailsExpanded = healthDetailsExpanded,
+                            onToggleExpanded = { healthDetailsExpanded = !healthDetailsExpanded },
+                            onRearmAlert = onRearmAlert,
+                            onToggleAlert = onToggleAlert,
+                            onRequestClearStale = { showClearConfirm = true },
+                        )
                     }
                 }
                 item(key = "alerts-search-bar") {
@@ -1261,94 +756,12 @@ fun AlertsScreen(
                     }
                 } else {
                     items(filteredAlerts, key = { it.id }) { alert ->
-                        val dec = if (alert.targetPrice < 10.0) 5 else 2
-                        val formattedPrice = formatPrice(alert.targetPrice, dec)
-                        val condLabel = if (alert.condition.equals("BELOW", ignoreCase = true)) {
-                            strings.chartAlertBelow
-                        } else {
-                            strings.chartAlertAbove
-                        }
-                        val statusBadge = when {
-                            alert.triggered -> "${strings.alertsTabTriggered} · $condLabel $formattedPrice"
-                            !alert.active -> "${strings.alertsTabPaused} · $formattedPrice"
-                            else -> "$condLabel $formattedPrice"
-                        }
-                        val badgeTint = when {
-                            alert.triggered -> VelaColors.WarnAmber
-                            !alert.active -> VelaColors.TextSecondary
-                            alert.condition.equals("ABOVE", ignoreCase = true) -> VelaColors.BullBright
-                            else -> VelaColors.BearBright
-                        }
-                        val badgeBg = when {
-                            alert.triggered -> Color(0x28F59E0B)
-                            !alert.active -> VelaColors.SurfaceElevated
-                            alert.condition.equals("ABOVE", ignoreCase = true) -> VelaColors.BullPillBg
-                            else -> VelaColors.BearPillBg
-                        }
-                        val auditFlag = AlertAuditHelper.flagFor(alert.id, audit)
-                        val auditBadge = when (auditFlag) {
-                            AlertAuditFlag.CROSSED -> AlertAuditHelper.crossedBadgeLabel(state.lang)
-                            AlertAuditFlag.STALE_TRIGGERED -> AlertAuditHelper.staleBadgeLabel(state.lang)
-                            null -> null
-                        }
-                        val auditColor = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearBright else VelaColors.WarnAmber
-                        val auditBg = if (auditFlag == AlertAuditFlag.CROSSED) VelaColors.BearPillBg else Color(0x28F59E0B)
-                        val proximity = AlertProximityHelper.evaluate(
+                        AlertFormattedRow(
                             alert = alert,
-                            livePrice = AlertAuditHelper.resolveMatchedPrice(alert.symbol, state),
-                        )
-                        val proxBadge = if (proximity != null && proximity.tier != AlertProximityTier.CROSSED) {
-                            AlertProximityHelper.badgeLabel(proximity, state.lang)
-                        } else {
-                            null
-                        }
-                        val proxColor = when (proximity?.tier) {
-                            AlertProximityTier.NEAR -> VelaColors.AccentCyan
-                            AlertProximityTier.NORMAL -> VelaColors.TextSecondary
-                            else -> VelaColors.TextMuted
-                        }
-                        val proxBg = if (proximity?.tier == AlertProximityTier.NEAR) {
-                            Color(0x2222D3EE)
-                        } else {
-                            VelaColors.SurfaceElevated
-                        }
-                        val rearmEval = rearmSummary.evalsById[alert.id]
-                        val rearmPill = if (rearmEval != null) {
-                            AlertRearmReadyHelper.rowPillLabel(rearmEval, state.lang)
-                        } else {
-                            null
-                        }
-                        val rearmPillColor = when (rearmEval?.status) {
-                            AlertRearmStatus.READY -> VelaColors.BullBright
-                            AlertRearmStatus.CLOSE -> VelaColors.WarnAmber
-                            AlertRearmStatus.WILL_REFIRE -> VelaColors.BearBright
-                            else -> VelaColors.TextMuted
-                        }
-                        val rearmPillBg = when (rearmEval?.status) {
-                            AlertRearmStatus.READY -> VelaColors.BullPillBg
-                            AlertRearmStatus.CLOSE -> Color(0x28F59E0B)
-                            AlertRearmStatus.WILL_REFIRE -> VelaColors.BearPillBg
-                            else -> VelaColors.SurfaceElevated
-                        }
-                        AlertRowCard(
-                            symbol = alert.symbol,
-                            badge = statusBadge,
-                            badgeColor = badgeTint,
-                            badgeBg = badgeBg,
-                            subtitle = alert.note,
-                            isTriggered = alert.triggered,
-                            isNear = proximity?.isNear == true,
-                            auditBadge = auditBadge,
-                            auditBadgeColor = auditColor,
-                            auditBadgeBg = auditBg,
-                            proximityBadge = proxBadge,
-                            proximityBadgeColor = proxColor,
-                            proximityBadgeBg = proxBg,
-                            rearmLabel = strings.alertsRearmBtn,
-                            rearmReadyBadge = rearmPill,
-                            rearmReadyColor = rearmPillColor,
-                            rearmReadyBg = rearmPillBg,
-                            editCd = strings.alertsEditTitle,
+                            state = state,
+                            strings = strings,
+                            audit = audit,
+                            rearmSummary = rearmSummary,
                             onToggle = { onToggleAlert(alert.id) },
                             onRearm = { onRearmAlert(alert.id) },
                             onEdit = { editingAlert = alert },
@@ -1361,43 +774,10 @@ fun AlertsScreen(
                     item { EmptyAlertsCard(strings = strings) }
                 } else {
                     items(state.liveInsights, key = { it.id }) { ins ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(VelaColors.SurfaceCard)
-                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                .padding(14.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    "${ins.symbol} · ${ins.bias.uppercase()} (${ins.confidence}%)",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (ins.bias == "long") VelaColors.BullBright else if (ins.bias == "short") VelaColors.BearBright else VelaColors.AccentCyan,
-                                )
-                                Text(ins.modelUsed, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = VelaColors.TextMuted)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(ins.summary, fontSize = 13.sp, lineHeight = 19.sp, color = VelaColors.TextPrimary)
-                        }
+                        AlertInsightLogCard(ins = ins)
                     }
                     items(state.decisionMarks.take(15), key = { it.id }) { mark ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(VelaColors.SurfaceCard)
-                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                        ) {
-                            Text("${mark.title} @ ${formatPrice(mark.price)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
-                            Spacer(Modifier.height(3.dp))
-                            Text(mark.summary, fontSize = 12.sp, color = VelaColors.TextSecondary)
-                        }
+                        AlertDecisionMarkLogCard(mark = mark)
                     }
                 }
             }
@@ -1443,59 +823,14 @@ fun AlertsScreen(
     }
 
     if (showClearConfirm) {
-        Dialog(onDismissRequest = { showClearConfirm = false }) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = VelaColors.SurfaceCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, VelaColors.BorderStrong, RoundedCornerShape(20.dp)),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = strings.alertsClearConfirmTitle,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = VelaColors.TextPrimary,
-                    )
-                    Text(
-                        text = "${strings.alertsClearConfirmBody} (${counts.triggered})",
-                        fontSize = 13.sp,
-                        color = VelaColors.TextSecondary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(VelaColors.SurfaceElevated)
-                                .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                .clickable { showClearConfirm = false }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(strings.alertsCancel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = VelaColors.TextPrimary)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(VelaColors.BearRed)
-                                .clickable {
-                                    showClearConfirm = false
-                                    onClearTriggered()
-                                }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(strings.alertsClearTriggered, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                    }
-                }
-            }
-        }
+        ClearTriggeredAlertsDialog(
+            triggeredCount = counts.triggered,
+            strings = strings,
+            onConfirm = {
+                showClearConfirm = false
+                onClearTriggered()
+            },
+            onDismiss = { showClearConfirm = false },
+        )
     }
 }
