@@ -9,7 +9,6 @@ import com.personalaibot.trading.memory.GeminiCloudEmbeddingProvider
 import com.personalaibot.trading.memory.PlatformOnnxRuntime
 import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.ChatMessageItem
-import com.personalaibot.trading.model.GeminiVoiceCatalog
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.model.ToolTraceItem
@@ -17,6 +16,7 @@ import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
+import com.personalaibot.trading.storage.LocalPrefsBackupCodec
 import com.personalaibot.trading.theme.formatPrice
 import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
 import com.personalaibot.trading.voice.GeminiLiveSpeechReader
@@ -168,16 +168,7 @@ internal class QuantSessionCoordinator(
     }
 
     fun saveAiPersona(persona: AiPersonaConfig) {
-        val clean = persona.copy(
-            agentName = persona.agentName.trim().ifBlank { "PersonalAIBot" },
-            userName = persona.userName.trim(),
-            voiceName = GeminiVoiceCatalog.sanitize(persona.voiceName),
-            gender = if (persona.gender in setOf("male", "female", "neutral")) persona.gender else "male",
-            politeness = if (persona.politeness in setOf("khrap", "kha", "casual")) persona.politeness else "khrap",
-            aiLanguage = persona.aiLanguage.trim().lowercase().ifBlank { "auto" },
-            tradingStyle = persona.tradingStyle.trim().ifBlank { "SMC / ICT 15m" },
-            riskRule = persona.riskRule.trim().ifBlank { "Max 1% risk/trade" },
-        )
+        val clean = LocalPrefsBackupCodec.sanitizePersona(persona)
         LocalPrefs.putString("persona_agent_name", clean.agentName)
         LocalPrefs.putString("persona_user_name", clean.userName)
         LocalPrefs.putString("persona_voice", clean.voiceName)
@@ -742,15 +733,17 @@ internal class QuantSessionCoordinator(
     }
 
     companion object {
-        fun loadPersonaConfig(): AiPersonaConfig = AiPersonaConfig(
-            agentName = LocalPrefs.getString("persona_agent_name", "PersonalAIBot").ifBlank { "PersonalAIBot" },
-            userName = LocalPrefs.getString("persona_user_name", ""),
-            voiceName = GeminiVoiceCatalog.sanitize(LocalPrefs.getString("persona_voice", "Fola")),
-            gender = LocalPrefs.getString("persona_gender", "male").let { if (it in setOf("male", "female", "neutral")) it else "male" },
-            politeness = LocalPrefs.getString("persona_politeness", "khrap").let { if (it in setOf("khrap", "kha", "casual")) it else "khrap" },
-            aiLanguage = LocalPrefs.getString("persona_ai_lang", "auto").ifBlank { "auto" },
-            tradingStyle = LocalPrefs.getString("persona_trading_style", "SMC / ICT 15m").ifBlank { "SMC / ICT 15m" },
-            riskRule = LocalPrefs.getString("persona_risk_rule", "Max 1% risk/trade").ifBlank { "Max 1% risk/trade" },
+        fun loadPersonaConfig(): AiPersonaConfig = LocalPrefsBackupCodec.sanitizePersona(
+            AiPersonaConfig(
+                agentName = LocalPrefs.getString("persona_agent_name", "PersonalAIBot"),
+                userName = LocalPrefs.getString("persona_user_name", ""),
+                voiceName = LocalPrefs.getString("persona_voice", "Fola"),
+                gender = LocalPrefs.getString("persona_gender", "male"),
+                politeness = LocalPrefs.getString("persona_politeness", "khrap"),
+                aiLanguage = LocalPrefs.getString("persona_ai_lang", "auto"),
+                tradingStyle = LocalPrefs.getString("persona_trading_style", "SMC / ICT 15m"),
+                riskRule = LocalPrefs.getString("persona_risk_rule", "Max 1% risk/trade"),
+            ),
         )
     }
 }

@@ -30,10 +30,10 @@ import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.ui.screens.AlertsHelper
 import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
-import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
+import com.personalaibot.trading.storage.LocalPrefsBackupCodec
 import com.personalaibot.trading.update.AppUpdateState
 import com.personalaibot.trading.update.PlatformAppUpdater
 import com.personalaibot.trading.theme.formatPrice
@@ -266,8 +266,9 @@ class TradingStore {
     private fun loadWatchlist(): List<WatchlistItem> {
         val raw = LocalPrefs.getString("watchlist_v1", "")
         if (raw.isNotBlank()) {
-            val parsed = runCatching { json.decodeFromString<List<WatchlistItem>>(raw) }.getOrNull()
-            if (!parsed.isNullOrEmpty()) return WatchlistOrderHelper.sortPinnedFirst(parsed)
+            val (parsed, dropped) = LocalPrefsBackupCodec.decodeWatchlist(raw, json)
+            if (dropped > 0) AppLog.w(LogTags.APP, "Recovered watchlist_v1 (dropped=$dropped corrupt entries)")
+            if (parsed.isNotEmpty()) return parsed
         }
         return SeedMarketData.defaultWatchlist()
     }
@@ -279,8 +280,9 @@ class TradingStore {
     private fun loadAlerts(): List<PriceAlertItem> {
         val raw = LocalPrefs.getString("alerts_v1", "")
         if (raw.isNotBlank()) {
-            val parsed = runCatching { json.decodeFromString<List<PriceAlertItem>>(raw) }.getOrNull()
-            if (parsed != null) return parsed
+            val (parsed, dropped) = LocalPrefsBackupCodec.decodeAlerts(raw, json)
+            if (dropped > 0) AppLog.w(LogTags.APP, "Recovered alerts_v1 (dropped=$dropped corrupt entries)")
+            return parsed
         }
         return emptyList()
     }
@@ -646,9 +648,9 @@ class TradingStore {
     private fun loadRiskGuardrails(): RiskGuardrailsConfig {
         val raw = LocalPrefs.getString("risk_guardrails_v1", "")
         if (raw.isBlank()) return RiskGuardrailsConfig()
-        return runCatching {
-            QuantPaperEngine.sanitizeGuardrails(json.decodeFromString<RiskGuardrailsConfig>(raw))
-        }.getOrDefault(RiskGuardrailsConfig())
+        val (cfg, degraded) = LocalPrefsBackupCodec.decodeRiskGuardrails(raw, json)
+        if (degraded) AppLog.w(LogTags.TRADE, "Recovered risk_guardrails_v1 from partial/corrupt JSON")
+        return cfg
     }
 
     private fun persistRiskGuardrails(cfg: RiskGuardrailsConfig) {

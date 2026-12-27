@@ -15,6 +15,7 @@ import com.personalaibot.trading.network.ChartHistoryPaginationHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
+import com.personalaibot.trading.storage.LocalPrefsBackupCodec
 import com.personalaibot.trading.storage.PlatformFilePicker
 import com.personalaibot.trading.ui.screens.ChartMtfHelper
 import com.personalaibot.trading.ui.screens.WatchlistOrderHelper
@@ -529,20 +530,15 @@ internal class ChartAndWatchlistCoordinator(
     }
 
     companion object {
-        fun loadActiveIndicators(): Set<String> {
-            val raw = LocalPrefs.getString("active_indicators_v1", "")
-            if (raw.isBlank()) return setOf("ema-20-50", "volume")
-            return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        }
+        fun loadActiveIndicators(): Set<String> =
+            LocalPrefsBackupCodec.decodeActiveIndicators(LocalPrefs.getString("active_indicators_v1", ""))
 
         fun loadCustomPineScripts(json: Json): List<CustomPineScript> {
             val raw = LocalPrefs.getString("custom_pine_scripts_v1", "")
             if (raw.isBlank()) return emptyList()
-            return try {
-                json.decodeFromString<List<CustomPineScript>>(raw)
-            } catch (_: Exception) {
-                emptyList()
-            }
+            val (parsed, dropped) = LocalPrefsBackupCodec.decodeCustomPineScripts(raw, json)
+            if (dropped > 0) AppLog.w(LogTags.APP, "Recovered custom_pine_scripts_v1 (dropped=$dropped corrupt entries)")
+            return parsed
         }
     }
 }

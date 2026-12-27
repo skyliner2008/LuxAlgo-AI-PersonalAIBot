@@ -1,6 +1,7 @@
 package com.personalaibot.trading.ui.screens
 
 import com.personalaibot.trading.i18n.AppLang
+import com.personalaibot.trading.storage.LocalPrefsBackupCodec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -106,19 +107,8 @@ object WatchlistNotesHelper {
             .associate { it.key to it.value }
     }
 
-    fun decodeNotes(raw: String?): Map<String, WatchlistSymbolNote> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return try {
-            val decoded = codec.decodeFromString(mapSerializer, raw)
-            var cleaned: Map<String, WatchlistSymbolNote> = emptyMap()
-            for ((k, v) in decoded) {
-                cleaned = upsertNote(cleaned, k, v.tags, v.note, v.updatedAtMs)
-            }
-            cleaned
-        } catch (_: Throwable) {
-            emptyMap()
-        }
-    }
+    fun decodeNotes(raw: String?): Map<String, WatchlistSymbolNote> =
+        LocalPrefsBackupCodec.decodeWatchlistNotes(raw, codec).first
 
     fun encodeNotes(notes: Map<String, WatchlistSymbolNote>): String {
         val filtered = LinkedHashMap<String, WatchlistSymbolNote>()
