@@ -24,6 +24,41 @@ data class MarginGuardResult(
     val projectedMarginLevelPct: Double?,
 )
 
+data class DeleveragePositionInput(
+    val id: String,
+    val symbol: String,
+    val side: String,
+    val notionalUsd: Double,
+    val unrealizedPnlUsd: Double,
+)
+
+data class DeleverageAction(
+    val positionId: String,
+    val symbol: String,
+    val side: String,
+    val notionalUsd: Double,
+    val unrealizedPnlUsd: Double,
+    val initialMarginUsd: Double,
+    val maintenanceMarginUsd: Double,
+    val reason: String,
+)
+
+data class DeleverageWaterfallResult(
+    val status: String,
+    val equity: Double,
+    val usedInitialMarginUsd: Double,
+    val maintenanceMarginUsd: Double,
+    val marginRatioPct: Double?,
+    val maintenanceThresholdPct: Double,
+    val warningThresholdPct: Double,
+    val actions: List<DeleverageAction>,
+    val remainingPositionsCount: Int,
+    val postDeleverageInitialMarginUsd: Double,
+    val postDeleverageMaintenanceMarginUsd: Double,
+    val postDeleverageMarginRatioPct: Double?,
+    val releasedInitialMarginUsd: Double,
+)
+
 /**
  * Deterministic asset-class leverage-cap, maintenance-margin & liquidation-buffer pre-trade guard.
  * Exact `<= 1e-6` parity with Web `packages/llm-router/src/margin-guard.ts`.
@@ -105,6 +140,113 @@ internal object QuantMarginGuard {
             liquidationBufferUsd = liquidationBufferUsd,
             liquidationBufferPct = liquidationBufferPct,
             projectedMarginLevelPct = projectedMarginLevelPct,
+        )
+    }
+
+    /**
+     * Exact parity with Web `evaluateForcedDeleverageWaterfall`: monitors equity vs maintenance
+     * threshold (`50%`) and warning (`65%`), closing largest unrealized loss first then highest
+     * initial margin release until equity clears remaining maintenance.
+     */
+    fun evaluateForcedDeleverageWaterfall(
+        equity: Double,
+        positions: List<DeleveragePositionInput>,
+        maintenanceMarginRatio: Double = DEFAULT_MAINTENANCE_MARGIN_RATIO,
+        warningMarginRatio: Double? = null,
+    ): DeleverageWaterfallResult {
+        val safeEquity = if (equity.isFinite() && equity > 0.0) equity else 0.0
+        val safeMaintRatio = if (maintenanceMarginRatio.isFinite() && maintenanceMarginRatio > 0.0 && maintenanceMarginRatio <= 1.0) {
+            maintenanceMarginRatio
+        } else {
+            DEFAULT_MAINTENANCE_MARGIN_RATIO
+        }
+        val safeWarnRatio = if (warningMarginRatio != null && warningMarginRatio.isFinite() && warningMarginRatio >= safeMaintRatio) {
+            warningMarginRatio
+        } else {
+            safeMaintRatio * 1.3
+        }
+
+        val active = positions
+            .filter { it.notionalUsd.isFinite() && abs(it.notionalUsd) > 1e-6 }
+            .map { p ->
+                val absNotional = abs(p.notionalUsd)
+                val pnl = if (p.unrealizedPnlUsd.isFinite()) p.unrealizedPnlUsd else 0.0
+                val init = absNotional / resolveMaxLeverage(p.symbol)
+                DeleverageAction(
+                    positionId = p.id,
+                    symbol = p.symbol,
+                    side = p.side.trim().lowercase(),
+                    notionalUsd = absNotional,
+                    unrealizedPnlUsd = pnl,
+                    initialMarginUsd = init,
+                    maintenanceMarginUsd = init * safeMaintRatio,
+                    reason = if (pnl < -1e-6) "LARGEST_UNREALIZED_LOSS" else "HIGHEST_MARGIN_RELEASE",
+                )
+            }
+
+        val usedInit = active.sumOf { it.initialMarginUsd }
+        val totalMaint = usedInit * safeMaintRatio
+        val maintPct = safeMaintRatio * 100.0
+        val warnPct = safeWarnRatio * 100.0
+
+        if (usedInit <= 1e-9) {
+            return DeleverageWaterfallResult("HEALTHY", safeEquity, 0.0, 0.0, null, maintPct, warnPct, emptyList(), 0, 0.0, 0.0, null, 0.0)
+        }
+        val marginRatioPct = (safeEquity / usedInit) * 100.0
+        if (safeEquity > totalMaint + 1e-9) {
+            val warn = safeEquity <= usedInit * safeWarnRatio + 1e-9
+            return DeleverageWaterfallResult(
+                status = if (warn) "MARGIN_CALL_WARNING" else "HEALTHY",
+                equity = safeEquity,
+                usedInitialMarginUsd = usedInit,
+                maintenanceMarginUsd = totalMaint,
+                marginRatioPct = marginRatioPct,
+                maintenanceThresholdPct = maintPct,
+                warningThresholdPct = warnPct,
+                actions = emptyList(),
+                remainingPositionsCount = active.size,
+                postDeleverageInitialMarginUsd = usedInit,
+                postDeleverageMaintenanceMarginUsd = totalMaint,
+                postDeleverageMarginRatioPct = marginRatioPct,
+                releasedInitialMarginUsd = 0.0,
+            )
+        }
+
+        val sorted = active.sortedWith(Comparator { a, b ->
+            when {
+                abs(a.unrealizedPnlUsd - b.unrealizedPnlUsd) > 1e-9 -> a.unrealizedPnlUsd.compareTo(b.unrealizedPnlUsd)
+                abs(b.initialMarginUsd - a.initialMarginUsd) > 1e-9 -> b.initialMarginUsd.compareTo(a.initialMarginUsd)
+                else -> a.positionId.compareTo(b.positionId)
+            }
+        })
+
+        val actions = mutableListOf<DeleverageAction>()
+        var remainingInit = usedInit
+        var releasedInit = 0.0
+        for (pos in sorted) {
+            actions.add(pos)
+            remainingInit = (remainingInit - pos.initialMarginUsd).coerceAtLeast(0.0)
+            releasedInit += pos.initialMarginUsd
+            val remainingMaint = remainingInit * safeMaintRatio
+            if (remainingInit <= 1e-9 || safeEquity > remainingMaint + 1e-9) break
+        }
+        val remainingCount = (active.size - actions.size).coerceAtLeast(0)
+        val postMaint = remainingInit * safeMaintRatio
+        val postRatio = if (remainingInit > 1e-9) (safeEquity / remainingInit) * 100.0 else null
+        return DeleverageWaterfallResult(
+            status = if (remainingCount == 0) "FULL_LIQUIDATION" else "DELEVERAGE_REQUIRED",
+            equity = safeEquity,
+            usedInitialMarginUsd = usedInit,
+            maintenanceMarginUsd = totalMaint,
+            marginRatioPct = marginRatioPct,
+            maintenanceThresholdPct = maintPct,
+            warningThresholdPct = warnPct,
+            actions = actions,
+            remainingPositionsCount = remainingCount,
+            postDeleverageInitialMarginUsd = remainingInit,
+            postDeleverageMaintenanceMarginUsd = postMaint,
+            postDeleverageMarginRatioPct = postRatio,
+            releasedInitialMarginUsd = releasedInit,
         )
     }
 }

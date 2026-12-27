@@ -121,6 +121,7 @@ object QuantPaperEngine {
     const val DEFAULT_MAINTENANCE_MARGIN_RATIO = QuantMarginGuard.DEFAULT_MAINTENANCE_MARGIN_RATIO
     fun resolveMaxLeverage(rawSymbol: String) = QuantMarginGuard.resolveMaxLeverage(rawSymbol)
     fun evaluateMarginLiquidationGuard(equity: Double, symbol: String, proposedNotionalUsd: Double, positions: List<MarginPositionInput>, requestedLeverage: Double? = null, maintenanceMarginRatio: Double = DEFAULT_MAINTENANCE_MARGIN_RATIO) = QuantMarginGuard.evaluateMarginLiquidationGuard(equity, symbol, proposedNotionalUsd, positions, requestedLeverage, maintenanceMarginRatio)
+    fun evaluateForcedDeleverageWaterfall(equity: Double, positions: List<DeleveragePositionInput>, maintenanceMarginRatio: Double = DEFAULT_MAINTENANCE_MARGIN_RATIO, warningMarginRatio: Double? = null) = QuantMarginGuard.evaluateForcedDeleverageWaterfall(equity, positions, maintenanceMarginRatio, warningMarginRatio)
     const val DEFAULT_ORDER_RATE_LIMIT_MAX = QuantRiskGuards.DEFAULT_ORDER_RATE_LIMIT_MAX
     const val DEFAULT_ORDER_RATE_WINDOW_MS = QuantRiskGuards.DEFAULT_ORDER_RATE_WINDOW_MS
     const val DEFAULT_DUPLICATE_INTENT_WINDOW_MS = QuantRiskGuards.DEFAULT_DUPLICATE_INTENT_WINDOW_MS

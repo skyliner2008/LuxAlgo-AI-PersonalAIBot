@@ -48,6 +48,7 @@ import {
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
   evaluateDailyTradeCapAndProfitLock,
+  evaluateForcedDeleverageWaterfall,
   evaluateAtrStopAndMinRrGuard,
   evaluateClusterNetDeltaGuard,
   evaluateIntradayHwmThrottle,
@@ -2050,6 +2051,45 @@ async function main(): Promise<void> {
       tifDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 46: Cross-Platform Margin-Maintenance Auto-Deleverage & Forced-Liquidation Waterfall Parity (TS == Kotlin)
+    let deleveragePassed = false;
+    let deleverageDetail = "";
+    try {
+      const positions = [
+        { id: "p1", symbol: "BTCUSDT", side: "long" as const, notionalUsd: 30_000, unrealizedPnlUsd: -1_200 },
+        { id: "p2", symbol: "AAPL", side: "long" as const, notionalUsd: 20_000, unrealizedPnlUsd: -400 },
+        { id: "p3", symbol: "EURUSD", side: "short" as const, notionalUsd: 20_000, unrealizedPnlUsd: 100 },
+      ];
+      const healthy = evaluateForcedDeleverageWaterfall({ equity: 18_000, positions });
+      const warning = evaluateForcedDeleverageWaterfall({ equity: 13_000, positions });
+      const oneStep = evaluateForcedDeleverageWaterfall({ equity: 9_000, positions });
+      const twoStep = evaluateForcedDeleverageWaterfall({ equity: 5_000, positions });
+      const fullLiq = evaluateForcedDeleverageWaterfall({ equity: 500, positions });
+      const tied = evaluateForcedDeleverageWaterfall({
+        equity: 1_000,
+        positions: [
+          { id: "small", symbol: "EURUSD", side: "long", notionalUsd: 20_000, unrealizedPnlUsd: 0 },
+          { id: "big", symbol: "AAPL", side: "long", notionalUsd: 20_000, unrealizedPnlUsd: 0 },
+        ],
+      });
+      if (
+        healthy.status !== "HEALTHY" || healthy.actions.length !== 0 ||
+        warning.status !== "MARGIN_CALL_WARNING" || warning.actions.length !== 0 ||
+        oneStep.status !== "DELEVERAGE_REQUIRED" || oneStep.actions.map((a) => a.positionId).join(",") !== "p1" ||
+        oneStep.remainingPositionsCount !== 2 || Math.abs((oneStep.postDeleverageMarginRatioPct ?? 0) - 75.0) > 1e-6 ||
+        twoStep.status !== "DELEVERAGE_REQUIRED" || twoStep.actions.map((a) => a.positionId).join(",") !== "p1,p2" ||
+        twoStep.remainingPositionsCount !== 1 || Math.abs((twoStep.postDeleverageMarginRatioPct ?? 0) - 250.0) > 1e-6 ||
+        fullLiq.status !== "FULL_LIQUIDATION" || fullLiq.remainingPositionsCount !== 0 || fullLiq.postDeleverageMarginRatioPct !== null ||
+        tied.actions[0]?.positionId !== "big" || tied.actions[0]?.reason !== "HIGHEST_MARGIN_RELEASE"
+      ) {
+        throw new Error(`Forced deleverage mismatch: ${JSON.stringify({ healthy, warning, oneStep, twoStep, fullLiq, tied })}`);
+      }
+      deleveragePassed = true;
+      deleverageDetail = `healthy=$18K warn=$13K 1step=[p1]->75% 2step=[p1,p2]->250%(p3kept) full=$500 tie=big.`;
+    } catch (e) {
+      deleverageDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2317,6 +2357,13 @@ async function main(): Promise<void> {
         passed: tifPassed,
         durationMs: 0,
         detail: tifDetail,
+      },
+      {
+        id: "forced-deleverage-waterfall",
+        name: "Margin-Maintenance Auto-Deleverage & Forced-Liquidation Waterfall Parity (TS == Kotlin)",
+        passed: deleveragePassed,
+        durationMs: 0,
+        detail: deleverageDetail,
       },
     ];
 
