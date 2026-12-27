@@ -2,11 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DAILY_RPD_COOLDOWN_MS,
+  RATE_LIMIT_COOLDOWN_MS,
+  TIMEOUT_COOLDOWN_MS,
+  TRANSIENT_SERVER_COOLDOWN_MS,
+  classifyGeminiErrorCooldownMs,
+  classifyWebTaskCascade,
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
   countConsecutiveLosses,
+  earliestGeminiRetrySec,
   evaluateCircuitBreaker,
   evaluateQuantRegimeSignal,
+  isFatalGeminiAuthError,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
   resolveEffectiveLiveTransport,
@@ -243,6 +251,42 @@ async function main(): Promise<void> {
       walkForwardDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 14: Web Free-Tier Gemini Quota/RPD/429/503 Cooldown & Cascade Parity (TS == Kotlin)
+    let geminiCascadePassed = false;
+    let geminiCascadeDetail = "";
+    try {
+      if (classifyGeminiErrorCooldownMs("429 Rate limit exceeded (20 requests per day on Free Tier)") !== DAILY_RPD_COOLDOWN_MS) {
+        throw new Error("Daily RPD cooldown mismatch");
+      }
+      if (classifyGeminiErrorCooldownMs("HTTP 429 RESOURCE_EXHAUSTED quota exceeded") !== RATE_LIMIT_COOLDOWN_MS) {
+        throw new Error("429 cooldown mismatch");
+      }
+      if (classifyGeminiErrorCooldownMs("Request timed out after 14s") !== TIMEOUT_COOLDOWN_MS) {
+        throw new Error("Timeout cooldown mismatch");
+      }
+      if (classifyGeminiErrorCooldownMs("HTTP 502 Bad Gateway") !== TRANSIENT_SERVER_COOLDOWN_MS) {
+        throw new Error("502 cooldown mismatch");
+      }
+      if (classifyGeminiErrorCooldownMs("HTTP 401 API_KEY_INVALID") !== 0 || !isFatalGeminiAuthError("HTTP 403 permission_denied")) {
+        throw new Error("Fatal auth guard mismatch");
+      }
+      const deepCascade = classifyWebTaskCascade("Analyze SMC order block and liquidity sweep 4-agent strategy");
+      if (deepCascade[0] !== "gemini-3.5-flash-lite") {
+        throw new Error(`Expected 500-RPD flash-lite first in deep cascade, got ${deepCascade[0]}`);
+      }
+      const now = 1_000_000;
+      const cm = new Map<string, number>([
+        ["gemini-3.5-flash-lite", now + 12_500],
+        ["gemini-helium", now + 900_000],
+      ]);
+      const retrySec = earliestGeminiRetrySec(deepCascade, cm, now);
+      if (retrySec !== 13) throw new Error(`Expected earliest retry 13s, got ${retrySec}`);
+      geminiCascadePassed = true;
+      geminiCascadeDetail = `RPD=15m 429=60s TO=45s 50x=30s deepFirst=${deepCascade[0]} retryHint=${retrySec}s.`;
+    } catch (e) {
+      geminiCascadeDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -286,6 +330,13 @@ async function main(): Promise<void> {
         passed: walkForwardPassed,
         durationMs: 0,
         detail: walkForwardDetail,
+      },
+      {
+        id: "gemini-free-tier-failover-cooldown",
+        name: "Web Gemini Free-Tier RPD/429/503 Cooldown & Cascade Parity (TS == Kotlin)",
+        passed: geminiCascadePassed,
+        durationMs: 0,
+        detail: geminiCascadeDetail,
       },
     ];
 
