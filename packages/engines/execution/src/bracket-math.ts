@@ -265,3 +265,137 @@ export function evaluateQuantizedTrailingStop(params: {
     quantizedStepsMoved: steps,
   };
 }
+
+export type OrderTimeInForce = "GTC" | "IOC" | "FOK";
+export type OrderFillOrderType = "limit" | "stop" | "market";
+export type OrderFillStatus =
+  | "FILLED"
+  | "PARTIAL_RESTING"
+  | "PARTIAL_CANCELED"
+  | "UNFILLED_RESTING"
+  | "UNFILLED_CANCELED"
+  | "REJECTED_FOK"
+  | "INVALID_ORDER";
+
+export interface OrderFillEvaluationResult {
+  status: OrderFillStatus;
+  timeInForce: OrderTimeInForce;
+  triggered: boolean;
+  requestedQty: number;
+  filledQty: number;
+  restingQty: number;
+  canceledQty: number;
+  fillRatio: number;
+  fillPrice: number | null;
+  reason: string | null;
+}
+
+function round8HalfUp(value: number): number {
+  return Math.floor(value * 1e8 + 0.5) / 1e8;
+}
+
+/**
+ * Deterministic limit/stop/market partial-fill & Time-In-Force (`GTC / IOC / FOK`) evaluator:
+ * - `GTC` rests unfilled residual cleanly
+ * - `IOC` cancels unfilled residual immediately after partial/zero fill
+ * - `FOK` rejects the entire order whenever bar liquidity `< 100%` or order is untriggered
+ * Exact `<= 1e-6` parity with Mobile `QuantPaperEngine.evaluateOrderFillAndTif`.
+ */
+export function evaluateOrderFillAndTif(params: {
+  side: "buy" | "sell" | "long" | "short";
+  orderType?: OrderFillOrderType;
+  timeInForce?: OrderTimeInForce;
+  requestedQty: number;
+  limitPrice: number;
+  barOpen: number;
+  barHigh: number;
+  barLow: number;
+  availableLiquidityQty?: number | null;
+}): OrderFillEvaluationResult {
+  const tifRaw = (params.timeInForce ?? "GTC").trim().toUpperCase();
+  const timeInForce: OrderTimeInForce = tifRaw === "IOC" || tifRaw === "FOK" ? tifRaw : "GTC";
+  const orderType: OrderFillOrderType = params.orderType ?? "limit";
+  const s = params.side.trim().toLowerCase();
+  const isBuy = s === "buy" || s === "long";
+  const { requestedQty, limitPrice, barOpen, barHigh, barLow } = params;
+
+  const invalid = (): OrderFillEvaluationResult => ({
+    status: "INVALID_ORDER",
+    timeInForce,
+    triggered: false,
+    requestedQty: Number.isFinite(requestedQty) ? requestedQty : 0,
+    filledQty: 0,
+    restingQty: 0,
+    canceledQty: 0,
+    fillRatio: 0,
+    fillPrice: null,
+    reason: "INVALID_ORDER_PARAMS",
+  });
+
+  if (
+    !Number.isFinite(requestedQty) || requestedQty <= 0 ||
+    !Number.isFinite(barHigh) || !Number.isFinite(barLow) || barHigh <= 0 || barLow <= 0 || barHigh + 1e-9 < barLow ||
+    (orderType !== "market" && (!Number.isFinite(limitPrice) || limitPrice <= 0))
+  ) {
+    return invalid();
+  }
+
+  const req = round8HalfUp(requestedQty);
+  const hasOpen = Number.isFinite(barOpen) && barOpen > 0;
+  let triggered = false;
+  let fillPrice: number | null = null;
+  if (orderType === "market") {
+    triggered = true;
+    fillPrice = hasOpen ? barOpen : (Number.isFinite(limitPrice) && limitPrice > 0 ? limitPrice : barHigh);
+  } else if (orderType === "limit") {
+    if (isBuy && barLow <= limitPrice + 1e-9) {
+      triggered = true;
+      fillPrice = hasOpen ? Math.min(limitPrice, barOpen) : limitPrice;
+    } else if (!isBuy && barHigh >= limitPrice - 1e-9) {
+      triggered = true;
+      fillPrice = hasOpen ? Math.max(limitPrice, barOpen) : limitPrice;
+    }
+  } else {
+    if (isBuy && barHigh >= limitPrice - 1e-9) {
+      triggered = true;
+      fillPrice = hasOpen ? Math.max(limitPrice, barOpen) : limitPrice;
+    } else if (!isBuy && barLow <= limitPrice + 1e-9) {
+      triggered = true;
+      fillPrice = hasOpen ? Math.min(limitPrice, barOpen) : limitPrice;
+    }
+  }
+
+  if (!triggered) {
+    if (timeInForce === "FOK") {
+      return { status: "REJECTED_FOK", timeInForce, triggered: false, requestedQty: req, filledQty: 0, restingQty: 0, canceledQty: req, fillRatio: 0, fillPrice: null, reason: "FOK_NOT_TRIGGERED" };
+    }
+    if (timeInForce === "IOC") {
+      return { status: "UNFILLED_CANCELED", timeInForce, triggered: false, requestedQty: req, filledQty: 0, restingQty: 0, canceledQty: req, fillRatio: 0, fillPrice: null, reason: "IOC_NOT_TRIGGERED" };
+    }
+    return { status: "UNFILLED_RESTING", timeInForce, triggered: false, requestedQty: req, filledQty: 0, restingQty: req, canceledQty: 0, fillRatio: 0, fillPrice: null, reason: null };
+  }
+
+  const avail =
+    typeof params.availableLiquidityQty === "number" && Number.isFinite(params.availableLiquidityQty) && params.availableLiquidityQty >= 0
+      ? round8HalfUp(params.availableLiquidityQty)
+      : req;
+  const fillable = round8HalfUp(Math.min(req, avail));
+
+  if (fillable + 1e-9 >= req) {
+    return { status: "FILLED", timeInForce, triggered: true, requestedQty: req, filledQty: req, restingQty: 0, canceledQty: 0, fillRatio: 1, fillPrice, reason: null };
+  }
+  const residual = round8HalfUp(Math.max(0, req - fillable));
+  if (timeInForce === "FOK") {
+    return { status: "REJECTED_FOK", timeInForce, triggered: true, requestedQty: req, filledQty: 0, restingQty: 0, canceledQty: req, fillRatio: 0, fillPrice: null, reason: "FOK_INSUFFICIENT_LIQUIDITY" };
+  }
+  if (timeInForce === "IOC") {
+    if (fillable > 0) {
+      return { status: "PARTIAL_CANCELED", timeInForce, triggered: true, requestedQty: req, filledQty: fillable, restingQty: 0, canceledQty: residual, fillRatio: fillable / req, fillPrice, reason: "IOC_RESIDUAL_CANCELED" };
+    }
+    return { status: "UNFILLED_CANCELED", timeInForce, triggered: true, requestedQty: req, filledQty: 0, restingQty: 0, canceledQty: req, fillRatio: 0, fillPrice: null, reason: "IOC_NO_LIQUIDITY" };
+  }
+  if (fillable > 0) {
+    return { status: "PARTIAL_RESTING", timeInForce, triggered: true, requestedQty: req, filledQty: fillable, restingQty: residual, canceledQty: 0, fillRatio: fillable / req, fillPrice, reason: null };
+  }
+  return { status: "UNFILLED_RESTING", timeInForce, triggered: true, requestedQty: req, filledQty: 0, restingQty: req, canceledQty: 0, fillRatio: 0, fillPrice: null, reason: null };
+}

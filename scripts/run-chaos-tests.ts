@@ -101,6 +101,7 @@ import {
   countCryptoFundingEvents,
   countOvernightRolloverUnits,
   createPersistentSimulator,
+  evaluateOrderFillAndTif,
   evaluateQuantizedTrailingStop,
   normalizeOrderPrecision,
   resolveCarryAssetClass,
@@ -2017,6 +2018,38 @@ async function main(): Promise<void> {
       microReplayDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 45: Cross-Platform Partial-Fill & Limit/Stop Time-In-Force (GTC/IOC/FOK) Parity (TS == Kotlin)
+    let tifPassed = false;
+    let tifDetail = "";
+    try {
+      const gapImprove = evaluateOrderFillAndTif({ side: "buy", orderType: "limit", timeInForce: "GTC", requestedQty: 10, limitPrice: 100, barOpen: 99, barHigh: 102, barLow: 98, availableLiquidityQty: 10 });
+      const gtcPart = evaluateOrderFillAndTif({ side: "buy", orderType: "limit", timeInForce: "GTC", requestedQty: 10, limitPrice: 100, barOpen: 101, barHigh: 103, barLow: 99, availableLiquidityQty: 4 });
+      const iocPart = evaluateOrderFillAndTif({ side: "buy", orderType: "limit", timeInForce: "IOC", requestedQty: 10, limitPrice: 100, barOpen: 101, barHigh: 103, barLow: 99, availableLiquidityQty: 4 });
+      const fokReject = evaluateOrderFillAndTif({ side: "buy", orderType: "limit", timeInForce: "FOK", requestedQty: 10, limitPrice: 100, barOpen: 101, barHigh: 103, barLow: 99, availableLiquidityQty: 4 });
+      const missGtc = evaluateOrderFillAndTif({ side: "sell", orderType: "limit", timeInForce: "GTC", requestedQty: 10, limitPrice: 105, barOpen: 100, barHigh: 104, barLow: 99 });
+      const missIoc = evaluateOrderFillAndTif({ side: "sell", orderType: "limit", timeInForce: "IOC", requestedQty: 10, limitPrice: 105, barOpen: 100, barHigh: 104, barLow: 99 });
+      const missFok = evaluateOrderFillAndTif({ side: "sell", orderType: "limit", timeInForce: "FOK", requestedQty: 10, limitPrice: 105, barOpen: 100, barHigh: 104, barLow: 99 });
+      const stopGap = evaluateOrderFillAndTif({ side: "sell", orderType: "stop", timeInForce: "IOC", requestedQty: 5, limitPrice: 95, barOpen: 92, barHigh: 96, barLow: 90, availableLiquidityQty: 10 });
+      const badOrder = evaluateOrderFillAndTif({ side: "buy", orderType: "limit", timeInForce: "GTC", requestedQty: -1, limitPrice: 100, barOpen: 100, barHigh: 101, barLow: 99 });
+      if (
+        gapImprove.status !== "FILLED" || Math.abs((gapImprove.fillPrice ?? 0) - 99) > 1e-6 || gapImprove.filledQty !== 10 ||
+        gtcPart.status !== "PARTIAL_RESTING" || gtcPart.filledQty !== 4 || gtcPart.restingQty !== 6 || gtcPart.canceledQty !== 0 || Math.abs(gtcPart.fillRatio - 0.4) > 1e-6 ||
+        iocPart.status !== "PARTIAL_CANCELED" || iocPart.filledQty !== 4 || iocPart.restingQty !== 0 || iocPart.canceledQty !== 6 ||
+        fokReject.status !== "REJECTED_FOK" || fokReject.filledQty !== 0 || fokReject.canceledQty !== 10 || fokReject.fillPrice !== null ||
+        missGtc.status !== "UNFILLED_RESTING" || missGtc.restingQty !== 10 ||
+        missIoc.status !== "UNFILLED_CANCELED" || missIoc.canceledQty !== 10 ||
+        missFok.status !== "REJECTED_FOK" || missFok.canceledQty !== 10 ||
+        stopGap.status !== "FILLED" || Math.abs((stopGap.fillPrice ?? 0) - 92) > 1e-6 ||
+        badOrder.status !== "INVALID_ORDER"
+      ) {
+        throw new Error(`Order fill/TIF mismatch: ${JSON.stringify({ gapImprove, gtcPart, iocPart, fokReject, missGtc, missIoc, missFok, stopGap, badOrder })}`);
+      }
+      tifPassed = true;
+      tifDetail = `gapBuy=99 GTC=4/6rest IOC=4/6cxl FOK=0/10rej stopGap=92 bad=INVALID.`;
+    } catch (e) {
+      tifDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2277,6 +2310,13 @@ async function main(): Promise<void> {
         passed: microReplayPassed,
         durationMs: 0,
         detail: microReplayDetail,
+      },
+      {
+        id: "order-partial-fill-tif",
+        name: "Partial-Fill & Limit/Stop Time-In-Force (GTC/IOC/FOK) Parity (TS == Kotlin)",
+        passed: tifPassed,
+        durationMs: 0,
+        detail: tifDetail,
       },
     ];
 
