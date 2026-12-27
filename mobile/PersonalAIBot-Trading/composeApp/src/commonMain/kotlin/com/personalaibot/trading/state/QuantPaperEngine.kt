@@ -22,6 +22,12 @@ data class DynamicStopUpdate(
     val mode: DynamicStopMode,
 )
 
+data class CircuitBreakerResult(
+    val blocked: Boolean,
+    val reason: String?,
+    val cooldownRemainingMs: Long,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -87,6 +93,55 @@ object QuantPaperEngine {
     const val MIN_NOTIONAL_USD = 50.0
     const val MAX_NOTIONAL_USD = 25_000.0
     const val MAX_CLOSED_LEDGER_SIZE = 50
+    const val DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
+    const val DEFAULT_COOLDOWN_MS = 30L * 60_000L
+
+    /** Exact parity with Web `countConsecutiveLosses` (`1e-9` breakeven stops the streak). */
+    fun countConsecutiveLosses(recentNetPnlsNewestFirst: List<Double>): Int {
+        var streak = 0
+        for (pnl in recentNetPnlsNewestFirst) {
+            if (!pnl.isFinite()) continue
+            if (pnl < -1e-9) streak += 1
+            else break
+        }
+        return streak
+    }
+
+    /** Exact parity with Web `evaluateCircuitBreaker` (daily loss priority + consecutive-loss cooldown). */
+    fun evaluateCircuitBreaker(
+        equity: Double,
+        dailyStartEquity: Double,
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
+        consecutiveLosses: Int,
+        maxConsecutiveLosses: Int = DEFAULT_MAX_CONSECUTIVE_LOSSES,
+        lastLossAtMs: Long = 0L,
+        nowMs: Long = 0L,
+        cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+    ): CircuitBreakerResult {
+        val dailyLoss = (dailyStartEquity - equity).coerceAtLeast(0.0)
+        if (dailyLossLimitUsd.isFinite() && dailyLossLimitUsd > 0.0 && dailyLoss >= dailyLossLimitUsd) {
+            return CircuitBreakerResult(blocked = true, reason = "DAILY_LOSS_LIMIT", cooldownRemainingMs = 0L)
+        }
+        if (maxConsecutiveLosses > 0 && consecutiveLosses >= maxConsecutiveLosses) {
+            if (lastLossAtMs > 0L && cooldownMs > 0L) {
+                val elapsed = (nowMs - lastLossAtMs).coerceAtLeast(0L)
+                if (elapsed < cooldownMs) {
+                    return CircuitBreakerResult(
+                        blocked = true,
+                        reason = "CONSECUTIVE_LOSS_COOLDOWN",
+                        cooldownRemainingMs = cooldownMs - elapsed,
+                    )
+                }
+                return CircuitBreakerResult(blocked = false, reason = null, cooldownRemainingMs = 0L)
+            }
+            return CircuitBreakerResult(
+                blocked = true,
+                reason = "CONSECUTIVE_LOSS_COOLDOWN",
+                cooldownRemainingMs = cooldownMs.coerceAtLeast(0L),
+            )
+        }
+        return CircuitBreakerResult(blocked = false, reason = null, cooldownRemainingMs = 0L)
+    }
 
     fun sanitizeGuardrails(raw: RiskGuardrailsConfig): RiskGuardrailsConfig {
         val daily = if (raw.maxDailyLossUsd.isFinite()) raw.maxDailyLossUsd.coerceIn(100.0, 50_000.0) else DAILY_LOSS_LIMIT_USD
@@ -327,22 +382,7 @@ object QuantPaperEngine {
         if (posInRange >= 0.85 && price > ema20) score += 10
         else if (posInRange <= 0.15 && price < ema20) score -= 10
 
-        var htfAdjustedScore = score.coerceIn(-100, 100)
-        var htfTag = ""
-        val cleanHtf = htfBias?.lowercase()
-        if (enableRegimeFilter && (cleanHtf == "long" || cleanHtf == "short") && htfAdjustedScore != 0) {
-            val ltfLong = htfAdjustedScore > 0
-            val aligned = (ltfLong && cleanHtf == "long") || (!ltfLong && cleanHtf == "short")
-            if (aligned) {
-                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) 12 else -12).coerceIn(-100, 100)
-                htfTag = " · HTF+"
-            } else {
-                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) -22 else 22).coerceIn(-100, 100)
-                htfTag = " · HTF-"
-            }
-        }
-        val rawClampedScore = htfAdjustedScore
-        // ADX(14) + Kaufman Efficiency Ratio(20) regime/chop filter prevents noisy whipsaw flips
+        // ADX(14) + Kaufman Efficiency Ratio(20/28) regime/chop filter prevents noisy whipsaw flips
         val adx14 = if (bars.size >= 28) IndicatorMath.adx(bars, 14, 14).first.lastOrNull() else null
         val er20 = if (bars.size >= 28) efficiencyRatio(closes, 20) else null
         val er28 = if (bars.size >= 29) efficiencyRatio(closes, 28) else null
@@ -352,6 +392,25 @@ object QuantPaperEngine {
             (adx14 != null && adx14 < 18.0 && effectiveEr < 0.25) || effectiveEr < 0.18
         )
         val isVolSpike = enableRegimeFilter && bars.size >= 28 && atrPct >= 2.8 && effectiveEr != null && effectiveEr < 0.28
+
+        // HTF alignment weighting: opposed penalty ALWAYS applies; lagging HTF bonus must NEVER override chop/spike suppression!
+        var htfAdjustedScore = score.coerceIn(-100, 100)
+        var htfTag = ""
+        val cleanHtf = htfBias?.lowercase()
+        if (enableRegimeFilter && (cleanHtf == "long" || cleanHtf == "short") && htfAdjustedScore != 0) {
+            val ltfLong = htfAdjustedScore > 0
+            val aligned = (ltfLong && cleanHtf == "long") || (!ltfLong && cleanHtf == "short")
+            if (aligned) {
+                if (!isChoppyRange && !isVolSpike) {
+                    htfAdjustedScore = (htfAdjustedScore + if (ltfLong) 12 else -12).coerceIn(-100, 100)
+                    htfTag = " · HTF+"
+                }
+            } else {
+                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) -22 else 22).coerceIn(-100, 100)
+                htfTag = " · HTF-"
+            }
+        }
+        val rawClampedScore = htfAdjustedScore
         val regimeFactor = when {
             isVolSpike -> 0.50
             isChoppyRange -> 0.45
@@ -404,6 +463,9 @@ object QuantPaperEngine {
         maxPositionNotionalUsd: Double = MAX_NOTIONAL_USD,
         dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
         openedAtMs: Long = 0L,
+        enforceConsecutiveLossBreaker: Boolean = false,
+        maxConsecutiveLosses: Int = DEFAULT_MAX_CONSECUTIVE_LOSSES,
+        consecutiveLossCooldownMs: Long = DEFAULT_COOLDOWN_MS,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -412,6 +474,33 @@ object QuantPaperEngine {
                 rejectCode = "KILL_SWITCH",
                 rejectReason = "Blocked by Master Kill Switch",
             )
+        }
+        if (enforceConsecutiveLossBreaker) {
+            val closed = portfolio.journal.recentClosedTrades
+            val consec = countConsecutiveLosses(closed.map { it.netPnlUsd })
+            val lastLossMs = closed.firstOrNull { it.netPnlUsd < -1e-9 }?.closedAtMs ?: 0L
+            val cb = evaluateCircuitBreaker(
+                equity = portfolio.equity,
+                dailyStartEquity = portfolio.dailyStartEquity,
+                dailyLossLimitUsd = dailyLossLimitUsd,
+                consecutiveLosses = consec,
+                maxConsecutiveLosses = maxConsecutiveLosses,
+                lastLossAtMs = lastLossMs,
+                nowMs = openedAtMs,
+                cooldownMs = consecutiveLossCooldownMs,
+            )
+            if (cb.blocked) {
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = cb.reason ?: "CIRCUIT_BREAKER",
+                    rejectReason = if (cb.reason == "DAILY_LOSS_LIMIT") {
+                        "BLOCKED: Daily loss limit reached"
+                    } else {
+                        "BLOCKED: Consecutive-loss cooldown (${consec} losses)"
+                    },
+                )
+            }
         }
         val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(MIN_NOTIONAL_USD, 100_000.0) else MAX_NOTIONAL_USD
         if (notionalUsd.isFinite() && notionalUsd > safeMaxPos) {

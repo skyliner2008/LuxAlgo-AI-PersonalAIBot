@@ -28,6 +28,75 @@ export interface DynamicStopUpdate {
   mode: DynamicStopMode;
 }
 
+export interface CircuitBreakerResult {
+  blocked: boolean;
+  reason: "DAILY_LOSS_LIMIT" | "CONSECUTIVE_LOSS_COOLDOWN" | null;
+  cooldownRemainingMs: number;
+}
+
+/**
+ * Counts leading consecutive losing round-trip trades (exact `1e-9` breakeven parity with Mobile).
+ * Input must be ordered newest-first; stops on the first win (`> 1e-9`) or breakeven.
+ */
+export function countConsecutiveLosses(recentNetPnlsNewestFirst: readonly number[]): number {
+  let streak = 0;
+  for (const pnl of recentNetPnlsNewestFirst) {
+    if (!Number.isFinite(pnl)) continue;
+    if (pnl < -1e-9) streak += 1;
+    else break;
+  }
+  return streak;
+}
+
+/**
+ * Synchronized Daily-Loss + Consecutive-Loss Cooldown circuit breaker
+ * (exact parity with Mobile `QuantPaperEngine.evaluateCircuitBreaker`).
+ */
+export function evaluateCircuitBreaker(params: {
+  equity: number;
+  dailyStartEquity: number;
+  dailyLossLimitUsd?: number;
+  consecutiveLosses: number;
+  maxConsecutiveLosses?: number;
+  lastLossAtMs?: number;
+  nowMs?: number;
+  cooldownMs?: number;
+}): CircuitBreakerResult {
+  const {
+    equity,
+    dailyStartEquity,
+    dailyLossLimitUsd = 5_000,
+    consecutiveLosses,
+    maxConsecutiveLosses = 3,
+    lastLossAtMs = 0,
+    nowMs = 0,
+    cooldownMs = 30 * 60_000,
+  } = params;
+  const dailyLoss = Math.max(0, dailyStartEquity - equity);
+  if (Number.isFinite(dailyLossLimitUsd) && dailyLossLimitUsd > 0 && dailyLoss >= dailyLossLimitUsd) {
+    return { blocked: true, reason: "DAILY_LOSS_LIMIT", cooldownRemainingMs: 0 };
+  }
+  if (maxConsecutiveLosses > 0 && consecutiveLosses >= maxConsecutiveLosses) {
+    if (lastLossAtMs > 0 && cooldownMs > 0) {
+      const elapsed = Math.max(0, nowMs - lastLossAtMs);
+      if (elapsed < cooldownMs) {
+        return {
+          blocked: true,
+          reason: "CONSECUTIVE_LOSS_COOLDOWN",
+          cooldownRemainingMs: cooldownMs - elapsed,
+        };
+      }
+      return { blocked: false, reason: null, cooldownRemainingMs: 0 };
+    }
+    return {
+      blocked: true,
+      reason: "CONSECUTIVE_LOSS_COOLDOWN",
+      cooldownRemainingMs: Math.max(0, cooldownMs),
+    };
+  }
+  return { blocked: false, reason: null, cooldownRemainingMs: 0 };
+}
+
 export interface QuantRegimeSignalResult {
   bias: "long" | "short" | "neutral";
   confidence: number;
@@ -229,12 +298,15 @@ export function evaluateQuantRegimeSignal(
   let htfAlignment: "aligned" | "opposed" | "neutral" = "neutral";
 
   if (enableRegimeFilter && bias !== "neutral") {
-    // Multi-timeframe HTF trend alignment weighting (only when caller supplies HTF bias)
+    // Multi-timeframe HTF trend alignment weighting: opposed penalty ALWAYS applies;
+    // lagging HTF bonus must NEVER override choppy_range or volatility_spike dampening.
     if (input.htfBias === "long" || input.htfBias === "short") {
       if (input.htfBias === bias) {
-        confidence += 8;
         htfAlignment = "aligned";
-        reasons.push("htf-aligned");
+        if (regime !== "choppy_range" && regime !== "volatility_spike") {
+          confidence += 8;
+          reasons.push("htf-aligned");
+        }
       } else {
         confidence -= 18;
         htfAlignment = "opposed";
@@ -416,5 +488,173 @@ export function runMultiRegimeReplayBenchmark(): {
     baselineMaxDd: Number(Math.max(bullBase.maxDd, chopBase.maxDd, spikeBase.maxDd).toFixed(2)),
     filteredMaxDd: Number(Math.max(bullFilt.maxDd, chopFilt.maxDd, spikeFilt.maxDd).toFixed(2)),
     trendKept: bullFilt.trades > 0 && bullFilt.netPnl >= bullBase.netPnl - 1e-6,
+  };
+}
+
+export interface WalkForwardFoldResult {
+  fold: number;
+  selectedConfidence: number;
+  oosBaselineTrades: number;
+  oosFilteredTrades: number;
+  oosBaselinePnl: number;
+  oosFilteredPnl: number;
+  oosBaselineMaxDd: number;
+  oosFilteredMaxDd: number;
+  breakerTrips: number;
+}
+
+export interface WalkForwardValidationSummary {
+  folds: WalkForwardFoldResult[];
+  selectedThresholds: number[];
+  thresholdSpread: number;
+  oosBaselinePnl: number;
+  oosFilteredPnl: number;
+  oosBaselineMaxDd: number;
+  oosFilteredMaxDd: number;
+  totalBreakerTrips: number;
+}
+
+/**
+ * Rolling 3-fold Walk-Forward Out-of-Sample validation across concatenated
+ * trend -> chop -> reversal -> gap regimes (zero look-ahead to test windows).
+ */
+export function runWalkForwardValidation(): WalkForwardValidationSummary {
+  const bars: OhlcBarLike[] = [];
+  const meta: Array<{ adx: number; signal: "buy" | "sell" | null; rating: string; rsi: number; htf: "long" | "short" | "neutral" }> = [];
+  let px = 100;
+  const push = (delta: number, wick: number, adx: number, signal: "buy" | "sell" | null, rating: string, rsi: number, htf: "long" | "short" | "neutral") => {
+    px = Math.max(15, px + delta);
+    bars.push({ high: px + wick, low: Math.max(1, px - wick), close: px });
+    meta.push({ adx, signal, rating, rsi, htf });
+  };
+  // 1) Uptrend (0..89)
+  for (let i = 0; i < 90; i += 1) push(i % 6 === 0 ? -0.3 : 0.65, 0.35, 30, i % 5 === 0 ? "buy" : null, "STRONG_BUY", 62, "long");
+  // 2) Choppy range (90..179)
+  for (let i = 0; i < 90; i += 1) {
+    const target = px - (px - 150) * 0.25 + Math.sin(i * 0.55) * 3.4 + Math.sin(i * 1.6) * 0.9;
+    push(target - px, 0.9, 13, i % 2 === 0 ? "buy" : "sell", "NEUTRAL", 50, "neutral");
+  }
+  // 3) Reversal downtrend (180..269)
+  for (let i = 0; i < 90; i += 1) push(i % 6 === 0 ? 0.35 : -0.7, 0.4, 29, i % 4 === 0 ? "buy" : "sell", i < 20 ? "BUY" : "STRONG_SELL", 38, "short");
+  // 4) Gap shocks (270..359)
+  for (let i = 0; i < 90; i += 1) {
+    const gap = i % 10 === 0 ? (i % 20 === 0 ? -6.5 : 5.5) : (i % 2 === 0 ? 2.2 : -2.6);
+    push(gap, 1.5, 16, i % 2 === 0 ? "buy" : "sell", "NEUTRAL", 49, "neutral");
+  }
+
+  const feeRate = 0.0004;
+  const runSlice = (start: number, end: number, minConf: number, enableProtections: boolean) => {
+    let equity = 100_000;
+    let peak = equity;
+    let maxDd = 0;
+    let trades = 0;
+    let breakerTrips = 0;
+    const recentPnls: number[] = [];
+    let lastLossBar = -999;
+    let pos: { side: "long" | "short"; entry: number; qty: number; sl: number; tp: number } | null = null;
+    for (let i = start; i < end; i += 1) {
+      const cur = bars[i]!;
+      const m = meta[i]!;
+      const atr = i >= 14 ? Math.max(0.5, cur.close * 0.015) : 1.5;
+      if (pos) {
+        if (enableProtections) {
+          pos.sl = computeDynamicStopUpdate({ side: pos.side, entryPrice: pos.entry, currentPrice: cur.close, currentStopLoss: pos.sl, atrValue: atr }).nextStopLoss ?? pos.sl;
+        }
+        const hitTp = pos.side === "long" ? cur.close >= pos.tp : cur.close <= pos.tp;
+        const hitSl = pos.side === "long" ? cur.close <= pos.sl : cur.close >= pos.sl;
+        if (hitTp || hitSl || i === end - 1) {
+          const ret = pos.side === "long" ? (cur.close - pos.entry) / pos.entry : (pos.entry - cur.close) / pos.entry;
+          const pnl = ret * pos.entry * pos.qty - pos.entry * pos.qty * feeRate * 2;
+          equity += pnl;
+          peak = Math.max(peak, equity);
+          maxDd = Math.max(maxDd, peak - equity);
+          recentPnls.unshift(pnl);
+          if (pnl < -1e-9) lastLossBar = i;
+          pos = null;
+        }
+        continue;
+      }
+      if (enableProtections) {
+        const cb = evaluateCircuitBreaker({
+          equity,
+          dailyStartEquity: 100_000,
+          dailyLossLimitUsd: 5_000,
+          consecutiveLosses: countConsecutiveLosses(recentPnls),
+          maxConsecutiveLosses: 3,
+          lastLossAtMs: lastLossBar >= 0 ? lastLossBar * 900_000 : 0,
+          nowMs: i * 900_000,
+          cooldownMs: 3 * 900_000,
+        });
+        if (cb.blocked) {
+          breakerTrips += 1;
+          continue;
+        }
+      }
+      const sig = evaluateQuantRegimeSignal(
+        {
+          pineAction: m.signal,
+          tvRating: m.rating,
+          tvRsi: m.rsi,
+          tvAdx: m.adx,
+          whaleMatchesSymbol: false,
+          bullWhales: 0,
+          bearWhales: 0,
+          bars: bars.slice(Math.max(0, i - 35), i + 1),
+          htfBias: enableProtections ? m.htf : null,
+        },
+        enableProtections,
+      );
+      if (sig.bias !== "neutral" && sig.confidence >= minConf) {
+        const sl = sig.bias === "long" ? cur.close * 0.985 : cur.close * 1.015;
+        const tp = sig.bias === "long" ? cur.close * 1.03 : cur.close * 0.97;
+        pos = { side: sig.bias, entry: cur.close, qty: 10_000 / cur.close, sl, tp };
+        trades += 1;
+      }
+    }
+    return { trades, netPnl: Number((equity - 100_000).toFixed(2)), maxDd: Number(maxDd.toFixed(2)), breakerTrips };
+  };
+
+  const candidates = [55, 60, 65];
+  const folds: WalkForwardFoldResult[] = [];
+  for (let f = 0; f < 3; f += 1) {
+    const trainStart = 35 + f * 60;
+    const trainEnd = trainStart + 90;
+    const testStart = trainEnd;
+    const testEnd = Math.min(bars.length, testStart + 60);
+    let bestThr = 60;
+    let bestObj = -Infinity;
+    for (const c of candidates) {
+      const tr = runSlice(trainStart, trainEnd, c, true);
+      const obj = tr.netPnl - 0.5 * tr.maxDd;
+      if (obj > bestObj) {
+        bestObj = obj;
+        bestThr = c;
+      }
+    }
+    const oosBase = runSlice(testStart, testEnd, bestThr, false);
+    const oosFilt = runSlice(testStart, testEnd, bestThr, true);
+    folds.push({
+      fold: f + 1,
+      selectedConfidence: bestThr,
+      oosBaselineTrades: oosBase.trades,
+      oosFilteredTrades: oosFilt.trades,
+      oosBaselinePnl: oosBase.netPnl,
+      oosFilteredPnl: oosFilt.netPnl,
+      oosBaselineMaxDd: oosBase.maxDd,
+      oosFilteredMaxDd: oosFilt.maxDd,
+      breakerTrips: oosFilt.breakerTrips,
+    });
+  }
+
+  const selectedThresholds = folds.map((x) => x.selectedConfidence);
+  return {
+    folds,
+    selectedThresholds,
+    thresholdSpread: Math.max(...selectedThresholds) - Math.min(...selectedThresholds),
+    oosBaselinePnl: Number(folds.reduce((a, b) => a + b.oosBaselinePnl, 0).toFixed(2)),
+    oosFilteredPnl: Number(folds.reduce((a, b) => a + b.oosFilteredPnl, 0).toFixed(2)),
+    oosBaselineMaxDd: Number(Math.max(...folds.map((x) => x.oosBaselineMaxDd)).toFixed(2)),
+    oosFilteredMaxDd: Number(Math.max(...folds.map((x) => x.oosFilteredMaxDd)).toFixed(2)),
+    totalBreakerTrips: folds.reduce((a, b) => a + b.breakerTrips, 0),
   };
 }

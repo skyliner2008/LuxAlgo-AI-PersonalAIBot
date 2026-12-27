@@ -4,11 +4,14 @@ import { join } from "node:path";
 import {
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  countConsecutiveLosses,
+  evaluateCircuitBreaker,
   evaluateQuantRegimeSignal,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
   resolveEffectiveLiveTransport,
   runMultiRegimeReplayBenchmark,
+  runWalkForwardValidation,
   sanitizeGeminiLiveModel,
   TpmBudgetGovernor,
 } from "../packages/llm-router/src/index.js";
@@ -207,6 +210,39 @@ async function main(): Promise<void> {
       dynStopHtfDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 13: Walk-Forward OOS Validation & Drawdown/Consecutive-Loss Circuit-Breaker Parity
+    let walkForwardPassed = false;
+    let walkForwardDetail = "";
+    try {
+      if (countConsecutiveLosses([-10, -25, -5, 100, -50]) !== 3) throw new Error("countConsecutiveLosses mismatch");
+      if (countConsecutiveLosses([-10, 0, -5]) !== 1) throw new Error("breakeven must break loss streak");
+      const t0 = 1_704_067_200_000;
+      const cbDaily = evaluateCircuitBreaker({ equity: 94_900, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 4, lastLossAtMs: t0, nowMs: t0 + 60_000 });
+      if (!cbDaily.blocked || cbDaily.reason !== "DAILY_LOSS_LIMIT") throw new Error("Daily loss must take priority");
+      const cbHold = evaluateCircuitBreaker({ equity: 99_000, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 3, lastLossAtMs: t0, nowMs: t0 + 10 * 60_000 });
+      if (!cbHold.blocked || cbHold.reason !== "CONSECUTIVE_LOSS_COOLDOWN" || cbHold.cooldownRemainingMs !== 20 * 60_000) {
+        throw new Error(`Cooldown mismatch: ${JSON.stringify(cbHold)}`);
+      }
+      const cbResumed = evaluateCircuitBreaker({ equity: 99_000, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 3, lastLossAtMs: t0, nowMs: t0 + 30 * 60_000 });
+      if (cbResumed.blocked) throw new Error("Cooldown must expire at 30m");
+
+      const wf = runWalkForwardValidation();
+      if (wf.folds.length !== 3) throw new Error(`Expected 3 folds, got ${wf.folds.length}`);
+      if (wf.oosFilteredPnl < wf.oosBaselinePnl) {
+        throw new Error(`OOS filtered PnL regressed: ${wf.oosFilteredPnl} < ${wf.oosBaselinePnl}`);
+      }
+      if (wf.oosFilteredMaxDd > wf.oosBaselineMaxDd + 1e-6) {
+        throw new Error(`OOS maxDD regressed: ${wf.oosFilteredMaxDd} > ${wf.oosBaselineMaxDd}`);
+      }
+      if (wf.thresholdSpread > 10) {
+        throw new Error(`Parameter instability: thresholds=${JSON.stringify(wf.selectedThresholds)}`);
+      }
+      walkForwardPassed = true;
+      walkForwardDetail = `3-fold OOS PnL $${wf.oosBaselinePnl}->$${wf.oosFilteredPnl}, maxDD $${wf.oosBaselineMaxDd}->$${wf.oosFilteredMaxDd}, thr=${wf.selectedThresholds.join("/")}, cbTrips=${wf.totalBreakerTrips}.`;
+    } catch (e) {
+      walkForwardDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -243,6 +279,13 @@ async function main(): Promise<void> {
         passed: dynStopHtfPassed,
         durationMs: 0,
         detail: dynStopHtfDetail,
+      },
+      {
+        id: "walk-forward-oos-and-circuit-breaker",
+        name: "Walk-Forward 3-Fold OOS Validation & Circuit-Breaker Parity (TS == Kotlin)",
+        passed: walkForwardPassed,
+        durationMs: 0,
+        detail: walkForwardDetail,
       },
     ];
 

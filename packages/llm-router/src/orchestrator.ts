@@ -10,6 +10,8 @@ import { runLlmWithTools, sanitizeGeminiModel } from "./router.js";
 import {
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  countConsecutiveLosses,
+  evaluateCircuitBreaker,
   evaluateQuantRegimeSignal,
 } from "./regime-scoring.js";
 import type {
@@ -807,9 +809,37 @@ export class MultiAgentOrchestrator {
     const gateRes = await this.invokeTool("risk_check_pretrade", { estimatedStopLossUsd });
     riskTools.push(gateRes.trace);
     const gate = gateRes.data as { approved?: boolean; reasons?: string[]; dailyHeadroom?: number; maxHeadroom?: number } | null;
+    const coachRes = await this.invokeTool("journal_get_overview", {});
+    const j = coachRes.data as {
+      metrics?: { closedTrades?: number; netPnl?: number; winRate?: number | null };
+      edgeScore?: { score?: number | null };
+      recentTrades?: Array<{ status?: string; closedAt?: string; netPnl?: number }>;
+    } | null;
 
     let riskApproved = Boolean(gate?.approved);
     const riskReasons: string[] = [...(gate?.reasons ?? [])];
+
+    const closedRecent = (j?.recentTrades ?? []).filter((t) => t.status !== "open" && typeof t.netPnl === "number");
+    const consecLosses = countConsecutiveLosses(closedRecent.map((t) => t.netPnl as number));
+    const latestLossMs = closedRecent.find((t) => (t.netPnl ?? 0) < -1e-9)?.closedAt
+      ? Date.parse(closedRecent.find((t) => (t.netPnl ?? 0) < -1e-9)!.closedAt!)
+      : 0;
+    const breaker = evaluateCircuitBreaker({
+      equity,
+      dailyStartEquity: equity + Math.max(0, 5_000 - (gate?.dailyHeadroom ?? 5_000)),
+      dailyLossLimitUsd: 5_000,
+      consecutiveLosses: consecLosses,
+      maxConsecutiveLosses: 3,
+      lastLossAtMs: Number.isFinite(latestLossMs) ? latestLossMs : 0,
+      nowMs: Date.now(),
+      cooldownMs: 30 * 60_000,
+    });
+    if (breaker.blocked && breaker.reason === "CONSECUTIVE_LOSS_COOLDOWN") {
+      riskApproved = false;
+      riskReasons.unshift(
+        `Consecutive-loss circuit breaker active (${consecLosses} losses, cooldown ${Math.ceil(breaker.cooldownRemainingMs / 60_000)}m remaining).`,
+      );
+    }
 
     const existingPos = (execSnap?.positions ?? []).find(
       (p) => p.symbol.toUpperCase() === symbol.toUpperCase() && Math.abs(p.quantity) > 1e-6,
@@ -944,11 +974,6 @@ export class MultiAgentOrchestrator {
     }
 
     // ── STAGE 4: REFLECTION COACH AGENT (journal-core Edge Score v2) ───────────
-    const coachRes = await this.invokeTool("journal_get_overview", {});
-    const j = coachRes.data as {
-      metrics?: { closedTrades?: number; netPnl?: number; winRate?: number | null };
-      edgeScore?: { score?: number | null };
-    } | null;
     const closedCount = j?.metrics?.closedTrades ?? 0;
     const coachSummary =
       closedCount > 0
