@@ -11,8 +11,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,30 +22,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -62,11 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
@@ -75,9 +59,6 @@ import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
 import com.personalaibot.trading.theme.VelaColors
-import com.personalaibot.trading.theme.formatPercent
-import com.personalaibot.trading.theme.formatPrice
-import com.personalaibot.trading.ui.components.AssetEmblem
 import kotlin.math.round
 
 enum class MarketSessionKind {
@@ -307,21 +288,6 @@ fun WatchlistScreen(
     val visibleItems = remember(filteredItems, nowUtcMs, openNowOnly) {
         WatchlistSpreadAuditHelper.filterOpenNow(filteredItems, nowUtcMs, openNowOnly)
     }
-    val wideSpreadCount = remember(filteredItems) {
-        WatchlistSpreadAuditHelper.countWideSpreads(filteredItems)
-    }
-    val highFrictionCount = remember(filteredItems) {
-        WatchlistCostRatioHelper.countHighFriction(filteredItems)
-    }
-    val liquidityWindow = remember(nowUtcMs) {
-        WatchlistLiquidityWindowHelper.evaluate(nowUtcMs)
-    }
-    val ratingSkew = remember(filteredItems) {
-        WatchlistRatingSkewHelper.summarize(filteredItems)
-    }
-    val volSkew = remember(filteredItems) {
-        WatchlistVolatilitySkewHelper.summarize(filteredItems)
-    }
 
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
@@ -519,311 +485,17 @@ fun WatchlistScreen(
             }
         }
 
-        // Market Breadth & Top Movers Summary Strip (zero extra API calls)
-        if (filteredItems.isNotEmpty()) {
-            val breadth = remember(filteredItems, nowUtcMs) {
-                WatchlistMoversHelper.summarize(filteredItems, nowUtcMs)
-            }
-            if (breadth.total > 0) {
-                val openLabel = when (state.lang) {
-                    AppLang.TH -> "เปิด"
-                    AppLang.EN -> "Open"
-                    AppLang.ZH -> "开市"
-                    AppLang.VI -> "Mở"
-                    AppLang.ID -> "Buka"
-                }
-                val adLabel = when (state.lang) {
-                    AppLang.TH -> "ขึ้น/ลง"
-                    AppLang.EN -> "A/D"
-                    AppLang.ZH -> "涨跌比"
-                    AppLang.VI -> "A/D"
-                    AppLang.ID -> "A/D"
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(VelaColors.SurfaceCard)
-                        .border(0.7.dp, VelaColors.BorderSubtle, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "▲ ${breadth.advancers}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = VelaColors.BullBright,
-                            )
-                            Text(
-                                text = "▼ ${breadth.decliners}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = VelaColors.BearBright,
-                            )
-                            Text(
-                                text = "$adLabel ${WatchlistMoversHelper.formatRatio(breadth)}",
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = VelaColors.TextSecondary,
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (openNowOnly) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated)
-                                    .border(
-                                        0.7.dp,
-                                        if (openNowOnly) VelaColors.AccentCyan else VelaColors.BorderSubtle,
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .clickable { openNowOnly = !openNowOnly }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "$openLabel ${breadth.openSessions}/${filteredItems.size}",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = if (openNowOnly) FontWeight.Bold else FontWeight.Medium,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (openNowOnly) VelaColors.AccentCyan else VelaColors.TextSecondary,
-                                )
-                            }
-                            val wlDetailCount =
-                                (if (liquidityWindow != null) 1 else 0) +
-                                    (if (ratingSkew.state != WatchlistRatingSkewState.EMPTY) 1 else 0) +
-                                    (if (volSkew.state != WatchlistVolSkewState.EMPTY) 1 else 0) +
-                                    (if (wideSpreadCount > 0) 1 else 0) +
-                                    (if (highFrictionCount > 0) 1 else 0) +
-                                    (if (breadth.topGainer != null || breadth.topLoser != null) 1 else 0)
-                            if (wlDetailCount > 0) {
-                                val toggleLabel = when (state.lang) {
-                                    AppLang.TH -> if (breadthExpanded) "ซ่อน ▲" else "รายละเอียด +$wlDetailCount"
-                                    AppLang.EN -> if (breadthExpanded) "Hide ▲" else "Details +$wlDetailCount"
-                                    AppLang.ZH -> if (breadthExpanded) "收起 ▲" else "详情 +$wlDetailCount"
-                                    AppLang.VI -> if (breadthExpanded) "Ẩn ▲" else "Chi tiết +$wlDetailCount"
-                                    AppLang.ID -> if (breadthExpanded) "Tutup ▲" else "Detail +$wlDetailCount"
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (breadthExpanded) VelaColors.AccentCyan.copy(alpha = 0.14f) else VelaColors.SurfaceElevated)
-                                        .border(
-                                            0.7.dp,
-                                            if (breadthExpanded) VelaColors.AccentCyan.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
-                                            RoundedCornerShape(6.dp),
-                                        )
-                                        .clickable { breadthExpanded = !breadthExpanded }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = toggleLabel,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (breadthExpanded) VelaColors.AccentCyan else VelaColors.TextSecondary,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(VelaColors.BorderSubtle),
-                    ) {
-                        if (breadth.advancers > 0) {
-                            Box(modifier = Modifier.weight(breadth.advancers.toFloat()).height(3.dp).background(VelaColors.BullBright))
-                        }
-                        if (breadth.flat > 0) {
-                            Box(modifier = Modifier.weight(breadth.flat.toFloat()).height(3.dp).background(VelaColors.TextMuted.copy(alpha = 0.5f)))
-                        }
-                        if (breadth.decliners > 0) {
-                            Box(modifier = Modifier.weight(breadth.decliners.toFloat()).height(3.dp).background(VelaColors.BearBright))
-                        }
-                    }
-                    if (breadthExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (liquidityWindow != null) {
-                                val liqColor = when {
-                                    liquidityWindow.isPeakLiquidity -> VelaColors.BullBright
-                                    liquidityWindow.isThinLiquidity -> VelaColors.WarnAmber
-                                    else -> VelaColors.AccentCyan
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(liqColor.copy(alpha = 0.14f))
-                                        .border(0.6.dp, liqColor.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = WatchlistLiquidityWindowHelper.pillText(liquidityWindow.kind, state.lang),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = liqColor,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (ratingSkew.state != WatchlistRatingSkewState.EMPTY) {
-                                val rColor = when (ratingSkew.state) {
-                                    WatchlistRatingSkewState.BULLISH -> VelaColors.BullBright
-                                    WatchlistRatingSkewState.BEARISH -> VelaColors.BearBright
-                                    WatchlistRatingSkewState.MIXED, WatchlistRatingSkewState.EMPTY -> VelaColors.TextSecondary
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(rColor.copy(alpha = 0.14f))
-                                        .border(0.6.dp, rColor.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = WatchlistRatingSkewHelper.pillText(ratingSkew, state.lang),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = rColor,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (volSkew.state != WatchlistVolSkewState.EMPTY) {
-                                val vColor = when (volSkew.state) {
-                                    WatchlistVolSkewState.OUTLIER_SPIKE -> VelaColors.WarnAmber
-                                    WatchlistVolSkewState.ACTIVE -> VelaColors.AccentCyan
-                                    WatchlistVolSkewState.CALM, WatchlistVolSkewState.EMPTY -> VelaColors.TextSecondary
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(vColor.copy(alpha = 0.14f))
-                                        .border(0.6.dp, vColor.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = WatchlistVolatilitySkewHelper.pillText(volSkew, state.lang),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = vColor,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (wideSpreadCount > 0) {
-                                Text(
-                                    text = WatchlistSpreadAuditHelper.wideCountLabel(wideSpreadCount, state.lang),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = VelaColors.BearBright,
-                                )
-                            }
-                            if (highFrictionCount > 0) {
-                                Text(
-                                    text = WatchlistCostRatioHelper.highFrictionCountLabel(highFrictionCount, state.lang),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = VelaColors.WarnAmber,
-                                )
-                            }
-                        }
-                    }
-                    if (breadthExpanded && (breadth.topGainer != null || breadth.topLoser != null)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            breadth.topGainer?.let { g ->
-                                val item = filteredItems.firstOrNull { it.symbol == g.symbol }
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(VelaColors.BullBright.copy(alpha = 0.10f))
-                                        .clickable(enabled = item != null) { item?.let(onOpenSymbol) }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = g.displayTitle.take(10),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = VelaColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = WatchlistMoversHelper.formatSignedPct(g.changePct),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.BullBright,
-                                    )
-                                }
-                            }
-                            breadth.topLoser?.let { l ->
-                                val item = filteredItems.firstOrNull { it.symbol == l.symbol }
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(VelaColors.BearBright.copy(alpha = 0.10f))
-                                        .clickable(enabled = item != null) { item?.let(onOpenSymbol) }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = l.displayTitle.take(10),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = VelaColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = WatchlistMoversHelper.formatSignedPct(l.changePct),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VelaColors.BearBright,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Market Breadth & Top Movers Summary Strip (extracted to WatchlistBreadthCard.kt)
+        WatchlistBreadthCard(
+            filteredItems = filteredItems,
+            nowUtcMs = nowUtcMs,
+            lang = state.lang,
+            openNowOnly = openNowOnly,
+            breadthExpanded = breadthExpanded,
+            onToggleOpenNow = { openNowOnly = !openNowOnly },
+            onToggleExpanded = { breadthExpanded = !breadthExpanded },
+            onOpenSymbol = onOpenSymbol,
+        )
 
         // Table Column Header: "สัญลักษณ์" | Sync clock | "ล่าสุด · %เปลี่ยน"
         Row(
