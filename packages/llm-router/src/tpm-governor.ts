@@ -115,17 +115,27 @@ export class TpmBudgetGovernor {
 
   /** Reconcile an earlier conservative pre-flight reservation against real server-reported usage. */
   reconcile(estimatedTokens: number, actualTokens: number, now = Date.now()): TpmGovernorStatus {
-    const delta = Math.round(actualTokens - estimatedTokens);
+    const safeEst = Number.isFinite(estimatedTokens) ? Math.max(0, estimatedTokens) : 0;
+    const safeActual = Number.isFinite(actualTokens) ? Math.max(0, actualTokens) : 0;
+    const delta = Math.round(safeActual - safeEst);
     this.prune(now);
     if (delta > 0) {
       this.events.push({ at: now, tokens: delta, kind: "usage" });
       this.totalTokensLifetime += delta;
     } else if (delta < 0 && this.events.length > 0) {
-      // Credit back over-estimated tokens from the latest entry without dropping below 0
-      const latest = this.events[this.events.length - 1]!;
-      const credit = Math.min(latest.tokens, Math.abs(delta));
-      latest.tokens -= credit;
-      this.totalTokensLifetime = Math.max(0, this.totalTokensLifetime - credit);
+      // Drain credit backwards across active window events so overlapping turns never leak phantom tokens.
+      // Preserve `kind: "request"` entries (even at 0 tokens) so requestsLastMin remains accurate.
+      let remainingCredit = Math.abs(delta);
+      let totalCredited = 0;
+      for (let i = this.events.length - 1; i >= 0 && remainingCredit > 0; i--) {
+        const ev = this.events[i]!;
+        if (ev.tokens <= 0) continue;
+        const credit = Math.min(ev.tokens, remainingCredit);
+        ev.tokens -= credit;
+        remainingCredit -= credit;
+        totalCredited += credit;
+      }
+      this.totalTokensLifetime = Math.max(0, this.totalTokensLifetime - totalCredited);
     }
     return this.getStatus(15, now);
   }

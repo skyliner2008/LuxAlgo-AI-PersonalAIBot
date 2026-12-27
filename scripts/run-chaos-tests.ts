@@ -68,10 +68,13 @@ import {
   findSupersededMemoryIds,
   flushAudioBufferOnBargeIn,
   isFatalGeminiAuthError,
+  isGeminiModelOnCooldown,
   isInFridayPreCloseWindow,
   normalizeLiveThinkingLevel,
+  noteGeminiModelCooldown,
   pcm24kChunksToWavBase64,
   rankAgentMemories,
+  resetGeminiModelCooldowns,
   resolveAssetSlippageBps,
   resolveBaselineAtrPct,
   resolveCorrelationCluster,
@@ -2090,6 +2093,106 @@ async function main(): Promise<void> {
       deleverageDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 47: Web Gemini Live 65K TPM Sliding-Window, Reconcile, Model-Cascade & Timer-Leak Stress Audit
+    let tpmCascadePassed = false;
+    let tpmCascadeDetail = "";
+    try {
+      const t0 = 1_800_000_000_000;
+      const gov = new TpmBudgetGovernor(65_000);
+      let admitted = 0;
+      let firstCompactAt = -1;
+      let firstBlockedAt = -1;
+      let blockWaitMs = 0;
+      for (let i = 0; i < 62; i++) {
+        const now = t0 + i * 200;
+        const chk = gov.canSpend(1_000, now);
+        if (chk.compactMode && firstCompactAt === -1) firstCompactAt = i;
+        if (!chk.allowed) {
+          if (firstBlockedAt === -1) {
+            firstBlockedAt = i;
+            blockWaitMs = chk.waitMs;
+          }
+          continue;
+        }
+        gov.record(1_000, "request", now);
+        admitted += 1;
+      }
+      const satStatus = gov.getStatus(15, t0 + 12_400);
+      const midRoll = gov.getStatus(15, t0 + 62_000); // first 11 requests (at t0..t0+2000) expired
+      const fullRoll = gov.getStatus(15, t0 + 75_000);
+
+      // Overlapping turn reconcile: Turn A reserves 2000, Turn B reserves 500, Turn A settles at 400
+      const ovGov = new TpmBudgetGovernor(65_000);
+      ovGov.record(2_000, "request", t0);
+      ovGov.record(500, "request", t0 + 100);
+      const afterOv = ovGov.reconcile(2_000, 400, t0 + 200);
+      const afterNeg = ovGov.reconcile(500, -500, t0 + 300);
+
+      // Model-cascade cooldown skipping & auto-recovery
+      resetGeminiModelCooldowns();
+      const deep = classifyWebTaskCascade("Run 360 SMC order block strategy analysis with FVG & liquidity sweep");
+      noteGeminiModelCooldown("gemini-3.5-flash-lite", "HTTP 429 rate_limit", t0);
+      noteGeminiModelCooldown("gemini-3.1-flash-lite", "HTTP 503 overloaded", t0);
+      noteGeminiModelCooldown("gemini-helium", "Quota exceeded per day (RPD)", t0);
+      noteGeminiModelCooldown("gemini-4-hydrogen", "Request timed out", t0);
+      const authCd = noteGeminiModelCooldown("gemma-4-31b-it", "HTTP 401 API_KEY_INVALID", t0);
+      const availAt10s = deep.filter((m) => isGeminiModelOnCooldown(m, t0 + 10_000) === null);
+      const retryAt10s = earliestGeminiRetrySec(deep, undefined, t0 + 10_000);
+      const at30sFlash31 = isGeminiModelOnCooldown("gemini-3.1-flash-lite", t0 + 30_001);
+      const at30sFlash35 = isGeminiModelOnCooldown("gemini-3.5-flash-lite", t0 + 30_001);
+      const at60sFlash35 = isGeminiModelOnCooldown("gemini-3.5-flash-lite", t0 + 60_001);
+      const at60sHyd = isGeminiModelOnCooldown("gemini-4-hydrogen", t0 + 60_001);
+      const at60sHelium = isGeminiModelOnCooldown("gemini-helium", t0 + 60_001);
+      const at15mHelium = isGeminiModelOnCooldown("gemini-helium", t0 + DAILY_RPD_COOLDOWN_MS + 1);
+      resetGeminiModelCooldowns();
+
+      // Zero orphaned timers across tool timeouts & GeminiLiveSessionManager disconnect
+      const activeResFn = (process as NodeJS.Process & { getActiveResourcesInfo?: () => string[] }).getActiveResourcesInfo;
+      const countTimers = () => (activeResFn ? activeResFn.call(process).filter((r) => r === "Timeout").length : 0);
+      const timersBefore = countTimers();
+      for (let i = 0; i < 20; i++) {
+        const fast = await executeToolWithTimeout("qa_fast", async () => i, 5_000);
+        if (!fast.ok || fast.result !== i) throw new Error(`Fast tool failed on iteration ${i}`);
+      }
+      const boom = await executeToolWithTimeout("qa_boom", async () => { throw new Error("boom"); }, 5_000);
+      const slow = await executeToolWithTimeout("qa_slow", () => new Promise(() => {}), 25);
+      const timersAfter = countTimers();
+      const liveMgr = new GeminiLiveSessionManager({ tpmLimit: 65_000, getTools: () => [] });
+      await liveMgr.disconnect();
+      const lc = liveMgr.getLifecycleState();
+
+      if (
+        admitted !== 58 || firstCompactAt !== 48 || firstBlockedAt !== 58 || blockWaitMs <= 0 ||
+        !satStatus.compactMode || satStatus.usedTpm !== 58_000 ||
+        midRoll.usedTpm >= satStatus.usedTpm || midRoll.usedTpm !== 47_000 ||
+        fullRoll.usedTpm !== 0 || fullRoll.throttled || fullRoll.compactMode || fullRoll.remainingTpm !== 65_000 || fullRoll.requestsLastMin !== 0 ||
+        afterOv.usedTpm !== 900 || afterOv.requestsLastMin !== 2 || afterOv.totalTokensLifetime !== 900 ||
+        afterNeg.usedTpm !== 400 ||
+        deep.length !== 6 || authCd !== 0 ||
+        availAt10s.join(",") !== "gemma-4-31b-it,gemma-4-26b-a4b-it" ||
+        retryAt10s !== 20 ||
+        at30sFlash31 !== null || at30sFlash35 === null ||
+        at60sFlash35 !== null || at60sHyd !== null || at60sHelium === null || at15mHelium !== null ||
+        boom.ok || boom.timedOut || !slow.timedOut ||
+        timersAfter > timersBefore ||
+        lc.hasReconnectTimer || lc.hasPendingTurnTimers || lc.connected || lc.connecting || lc.sessionEpoch !== 1
+      ) {
+        throw new Error(
+          `TPM/cascade stress mismatch: ${JSON.stringify({
+            admitted, firstCompactAt, firstBlockedAt, blockWaitMs,
+            satUsed: satStatus.usedTpm, midUsed: midRoll.usedTpm, fullUsed: fullRoll.usedTpm,
+            afterOv: afterOv.usedTpm, afterNeg: afterNeg.usedTpm,
+            availAt10s, retryAt10s, authCd, timersBefore, timersAfter, lc,
+          })}`,
+        );
+      }
+      tpmCascadePassed = true;
+      tpmCascadeDetail = `admit=58/62(compact@48,wait=${blockWaitMs}ms) roll=58K->47K->0 ovRec=900(neg=400) cascade=6->2(retry=${retryAt10s}s,30/60/15m=ok) timers=${timersBefore}->${timersAfter}(liveClean=ok).`;
+    } catch (e) {
+      resetGeminiModelCooldowns();
+      tpmCascadeDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2364,6 +2467,13 @@ async function main(): Promise<void> {
         passed: deleveragePassed,
         durationMs: 0,
         detail: deleverageDetail,
+      },
+      {
+        id: "tpm-cascade-stress-timer-audit",
+        name: "Gemini Live 65K TPM Sliding-Window, Reconcile, Model-Cascade & Timer-Leak Stress Audit",
+        passed: tpmCascadePassed,
+        durationMs: 0,
+        detail: tpmCascadeDetail,
       },
     ];
 
