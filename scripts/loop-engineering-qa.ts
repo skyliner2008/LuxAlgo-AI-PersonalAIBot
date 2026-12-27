@@ -23,10 +23,18 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+import {
+  DEFAULT_MAX_BUFFERED_BYTES,
+  DEFAULT_PENDING_TICK_CAP,
+  createWsBroadcaster,
+  type WsClientLike,
+} from "../apps/terminal/server/ws-broadcaster.js";
 import { createPersistentSimulator } from "../packages/engines/execution/src/persistent-simulator.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
 import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import {
+  MAX_BAR_CACHE_ENTRIES,
+  MAX_LAST_PRICES_ENTRIES,
   MarketFeedHub,
   MarketProviderCircuitBreaker,
   PROVIDER_BINANCE,
@@ -7485,6 +7493,106 @@ async function main() {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  await check("WsBackpressure", "Live Market-Feed Cache Bounds, 200 tps Tick Coalescing & Dead/Slow Socket Pruning", async () => {
+    const makeClient = (opts?: { readyState?: number; bufferedAmount?: number; throwOnSend?: boolean; throwOnPing?: boolean }) => {
+      const sent: string[] = [];
+      let terminated = false;
+      let closed = false;
+      let pings = 0;
+      const client: WsClientLike = {
+        readyState: opts?.readyState ?? 1,
+        OPEN: 1,
+        bufferedAmount: opts?.bufferedAmount ?? 0,
+        send(data: string) {
+          if (opts?.throwOnSend) throw new Error("EPIPE");
+          sent.push(data);
+        },
+        ping() {
+          if (opts?.throwOnPing) throw new Error("ping failed");
+          pings += 1;
+        },
+        terminate() {
+          terminated = true;
+        },
+        close() {
+          closed = true;
+        },
+      };
+      return { client, sent, isTerminated: () => terminated, isClosed: () => closed, getPings: () => pings };
+    };
+
+    // 1. 200 ticks/sec burst across 4 symbols -> coalesced to 4 latest-price frames
+    const hub = createWsBroadcaster({ coalesceMs: 5_000, maxBufferedBytes: DEFAULT_MAX_BUFFERED_BYTES, maxPendingTicks: DEFAULT_PENDING_TICK_CAP });
+    const healthy = makeClient();
+    const slow = makeClient({ bufferedAmount: DEFAULT_MAX_BUFFERED_BYTES + 1024 });
+    const dead = makeClient({ readyState: 3 });
+    const broken = makeClient({ throwOnSend: true });
+    const stale = makeClient();
+    for (const c of [healthy, slow, dead, broken, stale]) hub.addClient(c.client);
+
+    const syms = ["BTCUSDT", "ETHUSDT", "XAUUSD", "EURUSD"];
+    for (let i = 1; i <= 200; i++) {
+      const sym = syms[(i - 1) % syms.length]!;
+      hub.enqueueTick({ type: "tick", payload: { symbol: sym, price: i }, at: "2026-12-28T04:00:00Z" });
+    }
+    const midStats = hub.getStats();
+    const flushed = hub.flushTicks();
+    const afterBurst = hub.getStats();
+    const received = healthy.sent.map((s) => JSON.parse(s) as { type: string; payload: { symbol: string; price: number } });
+    const bySym = new Map(received.map((m) => [m.payload.symbol, m.payload.price]));
+    if (
+      midStats.coalescedTicks !== 196 || midStats.pendingTickQueue !== 4 ||
+      flushed !== 4 || afterBurst.pendingTickQueue !== 0 || afterBurst.flushedTicks !== 4 ||
+      afterBurst.slowClientsPruned !== 1 || afterBurst.deadClientsPruned !== 1 || afterBurst.sendErrors !== 1 ||
+      !slow.isTerminated() || !broken.isTerminated() ||
+      bySym.get("BTCUSDT") !== 197 || bySym.get("ETHUSDT") !== 198 || bySym.get("XAUUSD") !== 199 || bySym.get("EURUSD") !== 200
+    ) {
+      throw new Error(`Burst/pruning mismatch: mid=${JSON.stringify(midStats)} after=${JSON.stringify(afterBurst)} prices=${JSON.stringify([...bySym])}`);
+    }
+
+    // 2. Heartbeat watchdog prunes stale client while alive client survives & receives immediate kill_switch
+    hub.sweepHeartbeats(); // marks both healthy & stale false and sends ping
+    hub.markAlive(healthy.client);
+    hub.sweepHeartbeats(); // prunes stale, keeps healthy
+    hub.broadcast({ type: "kill_switch", payload: { armed: true }, at: "2026-12-28T04:00:01Z" });
+    const lastEvt = JSON.parse(healthy.sent[healthy.sent.length - 1]!) as { type: string };
+    const afterSweep = hub.getStats();
+    if (!stale.isTerminated() || afterSweep.activeClients !== 1 || afterSweep.deadClientsPruned !== 2 || lastEvt.type !== "kill_switch") {
+      throw new Error(`Watchdog mismatch: staleTerm=${stale.isTerminated()} stats=${JSON.stringify(afterSweep)} last=${lastEvt.type}`);
+    }
+
+    // 3. Symbol-flood cap bounds pendingTickQueue <= maxPendingTicks
+    for (let i = 0; i < 300; i++) {
+      hub.enqueueTick({ type: "tick", payload: { symbol: `FLOOD${i}`, price: i }, at: "2026-12-28T04:00:02Z" });
+    }
+    const floodStats = hub.getStats();
+    hub.closeAll();
+    const closedStats = hub.getStats();
+    if (
+      floodStats.pendingTickQueue !== DEFAULT_PENDING_TICK_CAP ||
+      floodStats.droppedTicks !== 300 - DEFAULT_PENDING_TICK_CAP ||
+      closedStats.pendingTickQueue !== 0 || closedStats.hasFlushTimer || !healthy.isClosed()
+    ) {
+      throw new Error(`Flood/close mismatch: flood=${JSON.stringify(floodStats)} closed=${JSON.stringify(closedStats)}`);
+    }
+
+    // 4. MarketFeedHub cache bounds prevent unbounded growth across arbitrary symbol sweeps
+    const bus = new KernelEventBus();
+    const feed = new MarketFeedHub({ bus, initialMode: "synthetic-us", initialSymbol: "AAPL" });
+    for (let i = 0; i < 90; i++) {
+      await feed.getBars(`TESTSYM${i}`, "1m", 15);
+    }
+    const cacheStats = feed.getCacheStats();
+    if (
+      cacheStats.barCacheSize > MAX_BAR_CACHE_ENTRIES ||
+      cacheStats.dataSourceSize > MAX_BAR_CACHE_ENTRIES ||
+      cacheStats.lastPricesSize > MAX_LAST_PRICES_ENTRIES
+    ) {
+      throw new Error(`MarketFeedHub cache overflow: ${JSON.stringify(cacheStats)}`);
+    }
+    return `burst=200->4(coalesced=196) flood=300->cap${floodStats.pendingTickQueue}(drop=${floodStats.droppedTicks}) pruned=slow1/dead2/err1 cache=${cacheStats.barCacheSize}/${MAX_BAR_CACHE_ENTRIES}`;
   });
 
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {

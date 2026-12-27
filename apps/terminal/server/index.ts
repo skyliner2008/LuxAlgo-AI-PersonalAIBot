@@ -3,11 +3,11 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
-import { WebSocketServer, type WebSocket } from "ws";
-import type { TerminalWsEvent } from "@luxalgo-ai/shared";
+import { WebSocketServer } from "ws";
 import { createApiApp } from "./api.js";
 import { LuxAlgoKernel, resolveDefaultKernelConfig } from "./kernel.js";
 import { handleUnifiedMcpRequest } from "./mcp.js";
+import { createWsBroadcaster } from "./ws-broadcaster.js";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -112,8 +112,7 @@ async function main(): Promise<void> {
   }
 
   const wss = new WebSocketServer({ noServer: true });
-  const clients = new Set<WebSocket>();
-  const aliveFlags = new WeakMap<WebSocket, boolean>();
+  const broadcaster = createWsBroadcaster();
 
   httpServer.on("upgrade", (req, socket, head) => {
     const urlPath = (req.url ?? "/").split("?")[0];
@@ -125,13 +124,12 @@ async function main(): Promise<void> {
   });
 
   wss.on("connection", (ws) => {
-    clients.add(ws);
-    aliveFlags.set(ws, true);
+    broadcaster.addClient(ws);
     ws.on("pong", () => {
-      aliveFlags.set(ws, true);
+      broadcaster.markAlive(ws);
     });
     ws.on("message", (data) => {
-      aliveFlags.set(ws, true);
+      broadcaster.markAlive(ws);
       try {
         const parsed = JSON.parse(String(data)) as { type?: string };
         if (parsed?.type === "ping" && ws.readyState === ws.OPEN) {
@@ -141,41 +139,18 @@ async function main(): Promise<void> {
         // ignore non-JSON client frames
       }
     });
-    ws.on("close", () => clients.delete(ws));
-    ws.on("error", () => clients.delete(ws));
+    ws.on("close", () => broadcaster.removeClient(ws));
+    ws.on("error", () => broadcaster.removeClient(ws));
   });
 
   const wsPingInterval = setInterval(() => {
-    for (const ws of clients) {
-      if (aliveFlags.get(ws) === false) {
-        clients.delete(ws);
-        ws.terminate();
-        continue;
-      }
-      aliveFlags.set(ws, false);
-      if (ws.readyState === ws.OPEN) {
-        try {
-          ws.ping();
-        } catch {
-          clients.delete(ws);
-          ws.terminate();
-        }
-      }
-    }
+    broadcaster.sweepHeartbeats();
   }, 30_000);
   wsPingInterval.unref();
 
-  const broadcast = (event: TerminalWsEvent): void => {
-    if (clients.size === 0) return;
-    const raw = JSON.stringify(event);
-    for (const ws of clients) {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(raw);
-      }
-    }
-  };
+  const broadcast = broadcaster.broadcast;
 
-  kernel.bus.on("tick", (payload) => broadcast({ type: "tick", payload, at: new Date().toISOString() }));
+  kernel.bus.on("tick", (payload) => broadcaster.enqueueTick({ type: "tick", payload, at: new Date().toISOString() }));
   kernel.bus.on("barClosed", (payload) =>
     broadcast({ type: "bar_closed", payload: { symbol: payload.symbol, timeframe: payload.timeframe, bar: payload.bar }, at: new Date().toISOString() }),
   );
@@ -219,7 +194,7 @@ async function main(): Promise<void> {
   const shutdown = async (): Promise<void> => {
     console.log("\nShutting down LuxAlgo-AI Unified Terminal...");
     clearInterval(wsPingInterval);
-    for (const ws of clients) ws.close();
+    broadcaster.closeAll();
     wss.close();
     if (viteServer) await viteServer.close();
     httpServer.close();

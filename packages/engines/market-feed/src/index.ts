@@ -68,6 +68,25 @@ const BINANCE_REST_HOSTS = [
 ];
 
 const MAX_BARS_CACHE = 500;
+export const MAX_BAR_CACHE_ENTRIES = 64;
+export const MAX_LAST_PRICES_ENTRIES = 256;
+export const MAX_CUSTOM_SYMBOLS_ENTRIES = 256;
+export const MAX_TV_QUOTE_CACHE_ENTRIES = 128;
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+      map.set(key, value);
+      return oldest;
+    }
+  }
+  map.set(key, value);
+  return undefined;
+}
 
 type BinanceKline = [
   number, // open time
@@ -115,6 +134,22 @@ export class MarketFeedHub {
     return this.circuitBreaker.getSnapshot(nowMs);
   }
 
+  getCacheStats(): {
+    barCacheSize: number;
+    lastPricesSize: number;
+    customSymbolsSize: number;
+    tvQuoteCacheSize: number;
+    dataSourceSize: number;
+  } {
+    return {
+      barCacheSize: this.barCache.size,
+      lastPricesSize: this.lastPrices.size,
+      customSymbolsSize: this.customSymbols.size,
+      tvQuoteCacheSize: this.tvQuoteCache.size,
+      dataSourceSize: this.dataSourceByKey.size,
+    };
+  }
+
   getState(): {
     feedMode: FeedMode;
     activeSymbol: string;
@@ -145,7 +180,7 @@ export class MarketFeedHub {
   registerCustomSymbol(spec: SymbolSpec): void {
     const upper = spec.symbol.toUpperCase();
     if (SYMBOL_CATALOG.some((s) => s.symbol === upper)) return;
-    this.customSymbols.set(upper, { ...spec, symbol: upper });
+    setBoundedMap(this.customSymbols, upper, { ...spec, symbol: upper }, MAX_CUSTOM_SYMBOLS_ENTRIES);
   }
 
   getLastPrice(symbol: string): number | undefined {
@@ -244,6 +279,7 @@ export class MarketFeedHub {
       Date.now() - cached.at <= ttlMs &&
       cached.bars.length >= clampedLimit
     ) {
+      setBoundedMap(this.barCache, key, cached, MAX_BAR_CACHE_ENTRIES);
       return cached.bars.slice(-clampedLimit);
     }
 
@@ -305,8 +341,11 @@ export class MarketFeedHub {
       source = "synthetic-us";
     }
 
-    this.barCache.set(key, { at: Date.now(), bars });
-    this.dataSourceByKey.set(key, source);
+    const evictedBarKey = setBoundedMap(this.barCache, key, { at: Date.now(), bars }, MAX_BAR_CACHE_ENTRIES);
+    if (evictedBarKey !== undefined) {
+      this.dataSourceByKey.delete(evictedBarKey);
+    }
+    setBoundedMap(this.dataSourceByKey, key, source, MAX_BAR_CACHE_ENTRIES);
     const last = bars[bars.length - 1];
     if (last) {
       this.recordTickOnly(spec.symbol, timeframe, last, bars, source);
@@ -327,7 +366,7 @@ export class MarketFeedHub {
     const quote = rows[0] ?? null;
     if (quote) {
       this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
-      this.tvQuoteCache.set(tvSymbol, { at: Date.now(), quote });
+      setBoundedMap(this.tvQuoteCache, tvSymbol, { at: Date.now(), quote }, MAX_TV_QUOTE_CACHE_ENTRIES);
       return quote;
     }
     this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
@@ -542,7 +581,7 @@ export class MarketFeedHub {
       bar,
       source,
     };
-    this.lastPrices.set(symbol, tick);
+    setBoundedMap(this.lastPrices, symbol, tick, MAX_LAST_PRICES_ENTRIES);
     return tick;
   }
 
