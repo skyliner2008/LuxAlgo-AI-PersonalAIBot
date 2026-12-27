@@ -49,6 +49,7 @@ import {
   evaluateCircuitBreaker,
   evaluateDailyTradeCapAndProfitLock,
   evaluateAtrStopAndMinRrGuard,
+  evaluateClusterNetDeltaGuard,
   evaluateIntradayHwmThrottle,
   evaluateMarginLiquidationGuard,
   evaluateOrderRateLimitAndIdempotency,
@@ -1912,6 +1913,47 @@ async function main(): Promise<void> {
       scaledSlipDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 43: Cross-Platform Directional Net-Delta & Correlated-Cluster Exposure Cap Parity (TS == Kotlin)
+    let clusterDeltaPassed = false;
+    let clusterDeltaDetail = "";
+    try {
+      const cryptoPositions = [
+        { symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000 },
+        { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 10_000 },
+      ];
+      const cryptoBlock = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 10_000, positions: cryptoPositions });
+      const cryptoHedge = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "SOLUSDT", side: "short", proposedNotionalUsd: 10_000, positions: cryptoPositions });
+      const cryptoReduce = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 10_000, positions: cryptoPositions, isReduceOnly: true });
+
+      const fxPositions = [{ symbol: "EURUSD", side: "long" as const, notionalUsd: 20_000 }];
+      const fxBlock = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "USDJPY", side: "short", proposedNotionalUsd: 15_000, positions: fxPositions });
+      const fxOffset = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "USDJPY", side: "long", proposedNotionalUsd: 15_000, positions: fxPositions });
+
+      const overCapDerisk = evaluateClusterNetDeltaGuard({
+        equity: 100_000,
+        symbol: "ETHUSDT",
+        side: "short",
+        proposedNotionalUsd: 5_000,
+        positions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 45_000 }],
+      });
+      if (
+        cryptoBlock.allowed || cryptoBlock.reason !== "CLUSTER_NET_DELTA_CAP_EXCEEDED" ||
+        cryptoBlock.deltaCluster !== "CRYPTO_BETA" || Math.abs(cryptoBlock.projectedNetDeltaUsd - 40_000) > 1e-6 ||
+        Math.abs(cryptoBlock.headroomUsd - 5_000) > 1e-6 ||
+        !cryptoHedge.allowed || !cryptoHedge.isRiskReducing || Math.abs(cryptoHedge.projectedNetDeltaUsd - 20_000) > 1e-6 ||
+        !cryptoReduce.allowed || !cryptoReduce.exemptedReduceOnly ||
+        fxBlock.allowed || fxBlock.deltaCluster !== "FX_USD" || Math.abs(fxBlock.projectedNetDeltaUsd + 35_000) > 1e-6 ||
+        !fxOffset.allowed || !fxOffset.isRiskReducing || Math.abs(fxOffset.projectedNetDeltaUsd + 5_000) > 1e-6 ||
+        !overCapDerisk.allowed || !overCapDerisk.isRiskReducing || Math.abs(overCapDerisk.projectedNetDeltaUsd - 40_000) > 1e-6
+      ) {
+        throw new Error(`Cluster net-delta mismatch: ${JSON.stringify({ cryptoBlock, cryptoHedge, fxBlock, fxOffset, overCapDerisk })}`);
+      }
+      clusterDeltaPassed = true;
+      clusterDeltaDetail = `crypto=+$40K>35%(block,hr=$5K,hedge=+$20K) fxUsd=-$35K>30%(EUR+USDJPY,off=-$5K) derisk=ok reduceOnly=exempt.`;
+    } catch (e) {
+      clusterDeltaDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2158,6 +2200,13 @@ async function main(): Promise<void> {
         passed: scaledSlipPassed,
         durationMs: 0,
         detail: scaledSlipDetail,
+      },
+      {
+        id: "cluster-net-delta-cap",
+        name: "Directional Net-Delta & Correlated-Cluster Exposure Cap Parity (TS == Kotlin)",
+        passed: clusterDeltaPassed,
+        durationMs: 0,
+        detail: clusterDeltaDetail,
       },
     ];
 
