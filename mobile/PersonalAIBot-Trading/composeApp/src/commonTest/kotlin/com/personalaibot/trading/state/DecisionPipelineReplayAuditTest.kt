@@ -267,4 +267,99 @@ class DecisionPipelineReplayAuditTest {
         assertEquals(9, goldPostAdm.evaluatedStages.size)
         assertTrue(abs(goldPostAdm.netRr - (2.87 / 1.13)) <= 1e-6)
     }
+
+    @Test
+    fun tifForcedDeleverageAndClusterRebalanceReplayMatchesWeb() {
+        // Stage A: TIF routing (FOK reject, IOC partial cancel, GTC partial rest)
+        val fokRej = QuantPaperEngine.evaluateOrderFillAndTif(
+            side = "buy", orderType = "limit", timeInForce = "FOK", requestedQty = 0.6, limitPrice = 50_000.0,
+            barOpen = 50_500.0, barHigh = 50_800.0, barLow = 49_800.0, availableLiquidityQty = 0.4,
+        )
+        val iocPart = QuantPaperEngine.evaluateOrderFillAndTif(
+            side = "buy", orderType = "limit", timeInForce = "IOC", requestedQty = 0.6, limitPrice = 50_000.0,
+            barOpen = 50_500.0, barHigh = 50_800.0, barLow = 49_800.0, availableLiquidityQty = 0.4,
+        )
+        val gtcPart = QuantPaperEngine.evaluateOrderFillAndTif(
+            side = "buy", orderType = "limit", timeInForce = "GTC", requestedQty = 10.0, limitPrice = 3_000.0,
+            barOpen = 3_050.0, barHigh = 3_100.0, barLow = 2_990.0, availableLiquidityQty = 6.0,
+        )
+        val preFillBtc = iocPart.filledQty * (iocPart.fillPrice ?: 0.0)
+        val preFillEth = gtcPart.filledQty * (gtcPart.fillPrice ?: 0.0)
+        assertEquals("REJECTED_FOK", fokRej.status)
+        assertEquals(0.0, fokRej.filledQty)
+        assertTrue(abs(fokRej.canceledQty - 0.6) <= 1e-6)
+        assertEquals("PARTIAL_CANCELED", iocPart.status)
+        assertTrue(abs(iocPart.filledQty - 0.4) <= 1e-6)
+        assertTrue(abs(iocPart.canceledQty - 0.2) <= 1e-6)
+        assertTrue(abs(preFillBtc - 20_000.0) <= 1e-6)
+        assertEquals("PARTIAL_RESTING", gtcPart.status)
+        assertTrue(abs(gtcPart.filledQty - 6.0) <= 1e-6)
+        assertTrue(abs(gtcPart.restingQty - 4.0) <= 1e-6)
+        assertTrue(abs(preFillEth - 18_000.0) <= 1e-6)
+
+        val fillClusterBlock = QuantPaperEngine.evaluateClusterNetDeltaGuard(
+            equity = 100_000.0, symbol = "SOLUSDT", side = "long", proposedNotionalUsd = 5_000.0,
+            positions = listOf(
+                PortfolioExposurePosition("BTCUSDT", "long", preFillBtc),
+                PortfolioExposurePosition("ETHUSDT", "long", preFillEth),
+            ),
+        )
+        assertFalse(fillClusterBlock.allowed)
+        assertTrue(abs(fillClusterBlock.projectedNetDeltaUsd - 43_000.0) <= 1e-6)
+
+        // Stage B: Forced-deleverage waterfall + trailing-DD floor check
+        val book = listOf(
+            DeleveragePositionInput("p1", "BTCUSDT", "long", 24_000.0, -1_800.0),
+            DeleveragePositionInput("p2", "ETHUSDT", "long", 18_000.0, -600.0),
+            DeleveragePositionInput("p3", "EURUSD", "short", 20_000.0, 150.0),
+        )
+        val delev = QuantPaperEngine.evaluateForcedDeleverageWaterfall(equity = 7_000.0, positions = book)
+        assertEquals("DELEVERAGE_REQUIRED", delev.status)
+        assertEquals("p1", delev.actions.joinToString(",") { it.positionId })
+        assertEquals(2, delev.remainingPositionsCount)
+        assertTrue(abs((delev.postDeleverageMarginRatioPct ?: 0.0) - 87.5) <= 1e-6)
+
+        val ddOpen = QuantPaperEngine.evaluateTrailingDrawdownFloor(
+            mode = "trailing-locks-at-initial", initialBalance = 20_000.0, maxLossAmount = 14_000.0,
+            dailyLossLimitUsd = 14_000.0, equity = 7_000.0, dailyStartEquity = 20_000.0,
+        )
+        val ddBreach = QuantPaperEngine.evaluateTrailingDrawdownFloor(
+            mode = "trailing-locks-at-initial", initialBalance = 20_000.0, maxLossAmount = 14_000.0,
+            dailyLossLimitUsd = 14_000.0, equity = 5_900.0, dailyStartEquity = 20_000.0,
+        )
+        assertFalse(ddOpen.breached)
+        assertTrue(ddOpen.allowNewEntries)
+        assertTrue(abs(ddOpen.headroomUsd - 1_000.0) <= 1e-6)
+        assertTrue(ddBreach.breached)
+        assertFalse(ddBreach.allowNewEntries)
+        assertTrue(ddBreach.allowReduceOnly)
+
+        // Stage C: Post-deleverage cluster-delta rebalancing
+        val surviving = listOf(
+            PortfolioExposurePosition("ETHUSDT", "long", 18_000.0),
+            PortfolioExposurePosition("EURUSD", "short", 20_000.0),
+        )
+        val preDelevSolBlock = QuantPaperEngine.evaluateClusterNetDeltaGuard(
+            equity = 60_000.0, symbol = "SOLUSDT", side = "long", proposedNotionalUsd = 3_000.0,
+            positions = book.map { PortfolioExposurePosition(it.symbol, it.side, it.notionalUsd) },
+        )
+        val postDelevSolFit = QuantPaperEngine.evaluateClusterNetDeltaGuard(60_000.0, "SOLUSDT", "long", 3_000.0, surviving)
+        val postDelevSolOver = QuantPaperEngine.evaluateClusterNetDeltaGuard(60_000.0, "SOLUSDT", "long", 4_000.0, surviving)
+        val postDelevEthHedge = QuantPaperEngine.evaluateClusterNetDeltaGuard(60_000.0, "ETHUSDT", "short", 5_000.0, surviving)
+        val fxDeRisk = QuantPaperEngine.evaluateClusterNetDeltaGuard(60_000.0, "USDJPY", "short", 5_000.0, surviving)
+
+        assertFalse(preDelevSolBlock.allowed)
+        assertTrue(abs(preDelevSolBlock.headroomUsd) <= 1e-6)
+        assertTrue(postDelevSolFit.allowed)
+        assertTrue(abs(postDelevSolFit.projectedNetDeltaUsd - 21_000.0) <= 1e-6)
+        assertFalse(postDelevSolOver.allowed)
+        assertTrue(abs(postDelevSolOver.headroomUsd - 3_000.0) <= 1e-6)
+        assertTrue(postDelevEthHedge.allowed)
+        assertTrue(postDelevEthHedge.isRiskReducing)
+        assertTrue(abs(postDelevEthHedge.projectedNetDeltaUsd - 13_000.0) <= 1e-6)
+        assertTrue(fxDeRisk.allowed)
+        assertTrue(fxDeRisk.isRiskReducing)
+        assertEquals("FX_USD", fxDeRisk.deltaCluster)
+        assertTrue(abs(fxDeRisk.projectedNetDeltaUsd - 15_000.0) <= 1e-6)
+    }
 }

@@ -2288,6 +2288,94 @@ async function main(): Promise<void> {
       trailingDdDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 49: Cross-Platform TIF Partial-Fill, Forced-Deleverage & Post-Deleverage Cluster-Delta Replay Audit (TS == Kotlin)
+    let tifDelevReplayPassed = false;
+    let tifDelevReplayDetail = "";
+    try {
+      // Stage A: TIF routing (FOK reject, IOC partial cancel, GTC partial rest)
+      const fokRej = evaluateOrderFillAndTif({
+        side: "buy", orderType: "limit", timeInForce: "FOK", requestedQty: 0.6, limitPrice: 50_000,
+        barOpen: 50_500, barHigh: 50_800, barLow: 49_800, availableLiquidityQty: 0.4,
+      });
+      const iocPart = evaluateOrderFillAndTif({
+        side: "buy", orderType: "limit", timeInForce: "IOC", requestedQty: 0.6, limitPrice: 50_000,
+        barOpen: 50_500, barHigh: 50_800, barLow: 49_800, availableLiquidityQty: 0.4,
+      });
+      const gtcPart = evaluateOrderFillAndTif({
+        side: "buy", orderType: "limit", timeInForce: "GTC", requestedQty: 10, limitPrice: 3_000,
+        barOpen: 3_050, barHigh: 3_100, barLow: 2_990, availableLiquidityQty: 6,
+      });
+      const preFillNotionalBtc = iocPart.filledQty * (iocPart.fillPrice ?? 0);
+      const preFillNotionalEth = gtcPart.filledQty * (gtcPart.fillPrice ?? 0);
+      const fillClusterBlock = evaluateClusterNetDeltaGuard({
+        equity: 100_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 5_000,
+        positions: [
+          { symbol: "BTCUSDT", side: "long", notionalUsd: preFillNotionalBtc },
+          { symbol: "ETHUSDT", side: "long", notionalUsd: preFillNotionalEth },
+        ],
+      });
+
+      // Stage B: Severe drawdown triggers forced-deleverage waterfall (closes p1 BTCUSDT largest loss first)
+      const book = [
+        { id: "p1", symbol: "BTCUSDT", side: "long" as const, notionalUsd: 24_000, unrealizedPnlUsd: -1_800 },
+        { id: "p2", symbol: "ETHUSDT", side: "long" as const, notionalUsd: 18_000, unrealizedPnlUsd: -600 },
+        { id: "p3", symbol: "EURUSD", side: "short" as const, notionalUsd: 20_000, unrealizedPnlUsd: 150 },
+      ];
+      const delev = evaluateForcedDeleverageWaterfall({ equity: 7_000, positions: book });
+      const ddOpen = evaluateTrailingDrawdownFloor({
+        mode: "trailing-locks-at-initial", initialBalance: 20_000, maxLossAmount: 14_000, dailyLossLimitUsd: 14_000,
+        equity: 7_000, dailyStartEquity: 20_000,
+      });
+      const ddBreach = evaluateTrailingDrawdownFloor({
+        mode: "trailing-locks-at-initial", initialBalance: 20_000, maxLossAmount: 14_000, dailyLossLimitUsd: 14_000,
+        equity: 5_900, dailyStartEquity: 20_000,
+      });
+
+      // Stage C: Post-deleverage cluster-delta rebalancing (p1 removed -> p2 ETH $18K + p3 EURUSD short $20K survive)
+      const surviving = [
+        { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 18_000 },
+        { symbol: "EURUSD", side: "short" as const, notionalUsd: 20_000 },
+      ];
+      const preDelevSolBlock = evaluateClusterNetDeltaGuard({
+        equity: 60_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 3_000,
+        positions: book.map((p) => ({ symbol: p.symbol, side: p.side, notionalUsd: p.notionalUsd })),
+      });
+      const postDelevSolFit = evaluateClusterNetDeltaGuard({
+        equity: 60_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 3_000, positions: surviving,
+      });
+      const postDelevSolOver = evaluateClusterNetDeltaGuard({
+        equity: 60_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 4_000, positions: surviving,
+      });
+      const postDelevEthHedge = evaluateClusterNetDeltaGuard({
+        equity: 60_000, symbol: "ETHUSDT", side: "short", proposedNotionalUsd: 5_000, positions: surviving,
+      });
+      const fxDeRisk = evaluateClusterNetDeltaGuard({
+        equity: 60_000, symbol: "USDJPY", side: "short", proposedNotionalUsd: 5_000, positions: surviving,
+      });
+
+      if (
+        fokRej.status !== "REJECTED_FOK" || fokRej.filledQty !== 0 || Math.abs(fokRej.canceledQty - 0.6) > 1e-6 || fokRej.fillPrice !== null ||
+        iocPart.status !== "PARTIAL_CANCELED" || Math.abs(iocPart.filledQty - 0.4) > 1e-6 || Math.abs(iocPart.canceledQty - 0.2) > 1e-6 || Math.abs(preFillNotionalBtc - 20_000) > 1e-6 ||
+        gtcPart.status !== "PARTIAL_RESTING" || Math.abs(gtcPart.filledQty - 6) > 1e-6 || Math.abs(gtcPart.restingQty - 4) > 1e-6 || Math.abs(preFillNotionalEth - 18_000) > 1e-6 ||
+        fillClusterBlock.allowed || Math.abs(fillClusterBlock.projectedNetDeltaUsd - 43_000) > 1e-6 ||
+        delev.status !== "DELEVERAGE_REQUIRED" || delev.actions.map((a) => a.positionId).join(",") !== "p1" ||
+        delev.remainingPositionsCount !== 2 || Math.abs((delev.postDeleverageMarginRatioPct ?? 0) - 87.5) > 1e-6 ||
+        ddOpen.breached || !ddOpen.allowNewEntries || Math.abs(ddOpen.headroomUsd - 1_000) > 1e-6 ||
+        !ddBreach.breached || ddBreach.allowNewEntries || !ddBreach.allowReduceOnly ||
+        preDelevSolBlock.allowed || Math.abs(preDelevSolBlock.headroomUsd) > 1e-6 ||
+        !postDelevSolFit.allowed || Math.abs(postDelevSolFit.projectedNetDeltaUsd - 21_000) > 1e-6 ||
+        postDelevSolOver.allowed || Math.abs(postDelevSolOver.headroomUsd - 3_000) > 1e-6 ||
+        !postDelevEthHedge.allowed || !postDelevEthHedge.isRiskReducing || Math.abs(postDelevEthHedge.projectedNetDeltaUsd - 13_000) > 1e-6 ||
+        !fxDeRisk.allowed || !fxDeRisk.isRiskReducing || fxDeRisk.deltaCluster !== "FX_USD" || Math.abs(fxDeRisk.projectedNetDeltaUsd - 15_000) > 1e-6
+      ) {
+        throw new Error(`TIF/deleverage replay mismatch: ${JSON.stringify({ fokRej, iocPart, gtcPart, delev, ddOpen, ddBreach, preDelevSolBlock, postDelevSolFit, postDelevSolOver, postDelevEthHedge, fxDeRisk })}`);
+      }
+      tifDelevReplayPassed = true;
+      tifDelevReplayDetail = `TIF=FOK(rej)/IOC(0.4=$20K)/GTC(6/4rest=$18K) delev=[p1]->87.5% dd=$1K->breach rebal=SOL$3K(ok)/$4K(blk) fxUsd=+$20K->+$15K.`;
+    } catch (e) {
+      tifDelevReplayDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2576,6 +2664,13 @@ async function main(): Promise<void> {
         passed: trailingDdPassed,
         durationMs: 0,
         detail: trailingDdDetail,
+      },
+      {
+        id: "tif-deleverage-rebalance-replay",
+        name: "TIF Partial-Fill, Forced-Deleverage & Post-Deleverage Cluster-Delta Replay Audit (TS == Kotlin)",
+        passed: tifDelevReplayPassed,
+        durationMs: 0,
+        detail: tifDelevReplayDetail,
       },
     ];
 
