@@ -58,6 +58,22 @@ data class SpreadAndGapGuardResult(
     val inOpenGapWindow: Boolean,
 )
 
+data class IntradayHwmThrottleResult(
+    val sessionUtcDay: Long,
+    val previousSessionUtcDay: Long,
+    val sessionReset: Boolean,
+    val effectiveIntradayHwm: Double,
+    val intradayDrawdownUsd: Double,
+    val dailyLimitUsd: Double,
+    val throttleTriggerUsd: Double,
+    val drawdownPctOfDailyLimit: Double,
+    val riskMultiplier: Double,
+    val effectiveRiskPerTradePct: Double,
+    val mode: String,
+    val throttled: Boolean,
+    val locked: Boolean,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -271,6 +287,100 @@ object QuantPaperEngine {
             openGapBps = openGapBps,
             maxOpenGapBps = maxOpenGapBps,
             inOpenGapWindow = inOpenGapWindow,
+        )
+    }
+
+    const val INTRADAY_THROTTLE_TRIGGER_RATIO = 0.5
+    const val INTRADAY_THROTTLE_RISK_MULTIPLIER = 0.5
+    const val MS_PER_UTC_DAY = 86_400_000L
+
+    /** Exact KMP-pure parity with Web `resolveUtcSessionDay`. */
+    fun resolveUtcSessionDay(timestampMs: Long): Long {
+        val q = timestampMs / MS_PER_UTC_DAY
+        val r = timestampMs % MS_PER_UTC_DAY
+        return if (r < 0L) q - 1L else q
+    }
+
+    /** Exact `<= 1e-6` parity with Web `evaluateIntradayHwmThrottle`. */
+    fun evaluateIntradayHwmThrottle(
+        equity: Double,
+        intradayHighWaterMark: Double,
+        dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
+        baseRiskPerTradePct: Double,
+        sessionStartMs: Long,
+        nowMs: Long,
+        triggerRatio: Double = INTRADAY_THROTTLE_TRIGGER_RATIO,
+        throttleRiskMultiplier: Double = INTRADAY_THROTTLE_RISK_MULTIPLIER,
+    ): IntradayHwmThrottleResult {
+        val safeEquity = if (equity.isFinite()) maxOf(0.0, equity) else 0.0
+        val safePrevHwm = if (intradayHighWaterMark.isFinite()) maxOf(0.0, intradayHighWaterMark) else safeEquity
+        val safeDailyLimit = if (dailyLossLimitUsd.isFinite() && dailyLossLimitUsd > 0.0) dailyLossLimitUsd else 0.0
+        val safeBaseRiskPct = if (baseRiskPerTradePct.isFinite() && baseRiskPerTradePct > 0.0) baseRiskPerTradePct else 0.0
+        val safeTriggerRatio = if (triggerRatio.isFinite() && triggerRatio > 0.0 && triggerRatio <= 1.0) {
+            triggerRatio
+        } else INTRADAY_THROTTLE_TRIGGER_RATIO
+        val safeThrottleMult = if (throttleRiskMultiplier.isFinite() && throttleRiskMultiplier in 0.0..1.0) {
+            throttleRiskMultiplier
+        } else INTRADAY_THROTTLE_RISK_MULTIPLIER
+
+        val sessionUtcDay = resolveUtcSessionDay(nowMs)
+        val previousSessionUtcDay = resolveUtcSessionDay(sessionStartMs)
+        val sessionReset = sessionUtcDay > previousSessionUtcDay
+        val throttleTriggerUsd = safeDailyLimit * safeTriggerRatio
+
+        if (sessionReset) {
+            return IntradayHwmThrottleResult(
+                sessionUtcDay = sessionUtcDay,
+                previousSessionUtcDay = previousSessionUtcDay,
+                sessionReset = true,
+                effectiveIntradayHwm = safeEquity,
+                intradayDrawdownUsd = 0.0,
+                dailyLimitUsd = safeDailyLimit,
+                throttleTriggerUsd = throttleTriggerUsd,
+                drawdownPctOfDailyLimit = 0.0,
+                riskMultiplier = 1.0,
+                effectiveRiskPerTradePct = safeBaseRiskPct,
+                mode = "normal",
+                throttled = false,
+                locked = false,
+            )
+        }
+
+        val effectiveIntradayHwm = maxOf(safeEquity, safePrevHwm)
+        val intradayDrawdownUsd = maxOf(0.0, effectiveIntradayHwm - safeEquity)
+        val drawdownPctOfDailyLimit = if (safeDailyLimit > 0.0) (intradayDrawdownUsd / safeDailyLimit) * 100.0 else 0.0
+
+        val mode: String
+        val riskMultiplier: Double
+        when {
+            safeDailyLimit > 0.0 && intradayDrawdownUsd >= safeDailyLimit - 1e-9 -> {
+                mode = "locked"
+                riskMultiplier = 0.0
+            }
+            safeDailyLimit > 0.0 && intradayDrawdownUsd >= throttleTriggerUsd - 1e-9 -> {
+                mode = "throttled"
+                riskMultiplier = safeThrottleMult
+            }
+            else -> {
+                mode = "normal"
+                riskMultiplier = 1.0
+            }
+        }
+
+        return IntradayHwmThrottleResult(
+            sessionUtcDay = sessionUtcDay,
+            previousSessionUtcDay = previousSessionUtcDay,
+            sessionReset = false,
+            effectiveIntradayHwm = effectiveIntradayHwm,
+            intradayDrawdownUsd = intradayDrawdownUsd,
+            dailyLimitUsd = safeDailyLimit,
+            throttleTriggerUsd = throttleTriggerUsd,
+            drawdownPctOfDailyLimit = drawdownPctOfDailyLimit,
+            riskMultiplier = riskMultiplier,
+            effectiveRiskPerTradePct = safeBaseRiskPct * riskMultiplier,
+            mode = mode,
+            throttled = mode != "normal",
+            locked = mode == "locked",
         )
     }
 

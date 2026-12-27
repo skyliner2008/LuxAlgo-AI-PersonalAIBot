@@ -4,6 +4,8 @@ import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
   DEFAULT_OPEN_GAP_WINDOW_MINUTES,
+  INTRADAY_THROTTLE_RISK_MULTIPLIER,
+  INTRADAY_THROTTLE_TRIGGER_RATIO,
   LIVE_TOOL_CALL_TIMEOUT_MS,
   MARKET_VIEW_HALF_LIFE_DAYS,
   MAX_OPEN_GAP_BPS_CRYPTO,
@@ -14,6 +16,7 @@ import {
   MAX_SPREAD_BPS_EQUITY,
   MAX_SPREAD_BPS_FX,
   MAX_SPREAD_BPS_METALS,
+  MS_PER_UTC_DAY,
   RATE_LIMIT_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
   TRANSIENT_SERVER_COOLDOWN_MS,
@@ -29,6 +32,7 @@ import {
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
+  evaluateIntradayHwmThrottle,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
   evaluateSpreadAndGapGuard,
@@ -747,6 +751,71 @@ async function main(): Promise<void> {
       spreadGapDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 22: Intraday HWM Drawdown Throttling & Daily Recovery Guard Parity (TS == Kotlin)
+    let hwmThrottlePassed = false;
+    let hwmThrottleDetail = "";
+    try {
+      const approx = (a: number, b: number, tol = 1e-6) => Math.abs(a - b) <= tol;
+      const day0Start = Date.UTC(2026, 11, 27, 0, 0, 0);
+      const day0Mid = day0Start + 6 * 3_600_000;
+      const day1Open = day0Start + MS_PER_UTC_DAY;
+      const rally = evaluateIntradayHwmThrottle({
+        equity: 102_000,
+        intradayHighWaterMark: 100_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: day0Start,
+        nowMs: day0Mid,
+      });
+      const below50 = evaluateIntradayHwmThrottle({
+        equity: 99_600,
+        intradayHighWaterMark: 102_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: day0Start,
+        nowMs: day0Mid,
+      });
+      const at50 = evaluateIntradayHwmThrottle({
+        equity: 99_500,
+        intradayHighWaterMark: 102_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: day0Start,
+        nowMs: day0Mid,
+      });
+      const at100 = evaluateIntradayHwmThrottle({
+        equity: 97_000,
+        intradayHighWaterMark: 102_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: day0Start,
+        nowMs: day0Mid,
+      });
+      const nextUtc = evaluateIntradayHwmThrottle({
+        equity: 99_500,
+        intradayHighWaterMark: 102_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: day0Start,
+        nowMs: day1Open,
+      });
+      if (
+        INTRADAY_THROTTLE_TRIGGER_RATIO !== 0.5 ||
+        INTRADAY_THROTTLE_RISK_MULTIPLIER !== 0.5 ||
+        rally.mode !== "normal" || !approx(rally.effectiveIntradayHwm, 102_000) || !approx(rally.riskMultiplier, 1.0) ||
+        below50.mode !== "normal" || !approx(below50.drawdownPctOfDailyLimit, 48.0) || !approx(below50.effectiveRiskPerTradePct, 1.0) ||
+        at50.mode !== "throttled" || !at50.throttled || at50.locked || !approx(at50.intradayDrawdownUsd, 2_500) || !approx(at50.riskMultiplier, 0.5) || !approx(at50.effectiveRiskPerTradePct, 0.5) ||
+        at100.mode !== "locked" || !at100.locked || !approx(at100.riskMultiplier, 0.0) || !approx(at100.effectiveRiskPerTradePct, 0.0) ||
+        !nextUtc.sessionReset || nextUtc.mode !== "normal" || !approx(nextUtc.effectiveIntradayHwm, 99_500) || !approx(nextUtc.intradayDrawdownUsd, 0) || !approx(nextUtc.riskMultiplier, 1.0)
+      ) {
+        throw new Error(`HWM throttle mismatch: ${JSON.stringify({ rally, below50, at50, at100, nextUtc })}`);
+      }
+      hwmThrottlePassed = true;
+      hwmThrottleDetail = `hwm=102k 48%->1.0x 50%->0.5x(0.5%) 100%->0.0x(locked) nextUTC->reset(99.5k,1.0x).`;
+    } catch (e) {
+      hwmThrottleDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -846,6 +915,13 @@ async function main(): Promise<void> {
         passed: spreadGapPassed,
         durationMs: 0,
         detail: spreadGapDetail,
+      },
+      {
+        id: "intraday-hwm-throttle-guard",
+        name: "Intraday HWM Drawdown Throttling & Daily Recovery Parity (TS == Kotlin)",
+        passed: hwmThrottlePassed,
+        durationMs: 0,
+        detail: hwmThrottleDetail,
       },
     ];
 

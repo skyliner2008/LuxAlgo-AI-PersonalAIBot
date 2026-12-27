@@ -315,6 +315,131 @@ export function evaluateSpreadAndGapGuard(params: {
   };
 }
 
+export const INTRADAY_THROTTLE_TRIGGER_RATIO = 0.5;
+export const INTRADAY_THROTTLE_RISK_MULTIPLIER = 0.5;
+export const MS_PER_UTC_DAY = 86_400_000;
+
+export type IntradayThrottleMode = "normal" | "throttled" | "locked";
+
+export interface IntradayHwmThrottleResult {
+  sessionUtcDay: number;
+  previousSessionUtcDay: number;
+  sessionReset: boolean;
+  effectiveIntradayHwm: number;
+  intradayDrawdownUsd: number;
+  dailyLimitUsd: number;
+  throttleTriggerUsd: number;
+  drawdownPctOfDailyLimit: number;
+  riskMultiplier: number;
+  effectiveRiskPerTradePct: number;
+  mode: IntradayThrottleMode;
+  throttled: boolean;
+  locked: boolean;
+}
+
+/**
+ * Deterministic UTC session day index (`floor(timestampMs / 86_400_000)`).
+ */
+export function resolveUtcSessionDay(timestampMs: number): number {
+  if (!Number.isFinite(timestampMs)) return 0;
+  return Math.floor(timestampMs / MS_PER_UTC_DAY);
+}
+
+/**
+ * Intraday High-Water-Mark drawdown throttle & UTC session recovery guard
+ * (exact `<= 1e-6` parity with Mobile `QuantPaperEngine.evaluateIntradayHwmThrottle`).
+ * - Auto-halves `riskPerTradePct` (`0.5x`) once intraday drawdown from session HWM reaches `50%` of daily limit.
+ * - Locks new risk (`0.0x`) once intraday drawdown reaches `100%` of daily limit.
+ * - Resets HWM & restores `1.0x` risk cleanly when advancing into a new UTC session day.
+ */
+export function evaluateIntradayHwmThrottle(params: {
+  equity: number;
+  intradayHighWaterMark: number;
+  dailyLossLimitUsd?: number;
+  baseRiskPerTradePct: number;
+  sessionStartMs: number;
+  nowMs: number;
+  triggerRatio?: number;
+  throttleRiskMultiplier?: number;
+}): IntradayHwmThrottleResult {
+  const {
+    equity,
+    intradayHighWaterMark,
+    dailyLossLimitUsd = 5_000,
+    baseRiskPerTradePct,
+    sessionStartMs,
+    nowMs,
+    triggerRatio = INTRADAY_THROTTLE_TRIGGER_RATIO,
+    throttleRiskMultiplier = INTRADAY_THROTTLE_RISK_MULTIPLIER,
+  } = params;
+
+  const safeEquity = Number.isFinite(equity) ? Math.max(0, equity) : 0;
+  const safePrevHwm = Number.isFinite(intradayHighWaterMark) ? Math.max(0, intradayHighWaterMark) : safeEquity;
+  const safeDailyLimit = Number.isFinite(dailyLossLimitUsd) && dailyLossLimitUsd > 0 ? dailyLossLimitUsd : 0;
+  const safeBaseRiskPct = Number.isFinite(baseRiskPerTradePct) && baseRiskPerTradePct > 0 ? baseRiskPerTradePct : 0;
+  const safeTriggerRatio =
+    Number.isFinite(triggerRatio) && triggerRatio > 0 && triggerRatio <= 1
+      ? triggerRatio
+      : INTRADAY_THROTTLE_TRIGGER_RATIO;
+  const safeThrottleMult =
+    Number.isFinite(throttleRiskMultiplier) && throttleRiskMultiplier >= 0 && throttleRiskMultiplier <= 1
+      ? throttleRiskMultiplier
+      : INTRADAY_THROTTLE_RISK_MULTIPLIER;
+
+  const sessionUtcDay = resolveUtcSessionDay(nowMs);
+  const previousSessionUtcDay = resolveUtcSessionDay(sessionStartMs);
+  const sessionReset = sessionUtcDay > previousSessionUtcDay;
+  const throttleTriggerUsd = safeDailyLimit * safeTriggerRatio;
+
+  if (sessionReset) {
+    return {
+      sessionUtcDay,
+      previousSessionUtcDay,
+      sessionReset: true,
+      effectiveIntradayHwm: safeEquity,
+      intradayDrawdownUsd: 0,
+      dailyLimitUsd: safeDailyLimit,
+      throttleTriggerUsd,
+      drawdownPctOfDailyLimit: 0,
+      riskMultiplier: 1.0,
+      effectiveRiskPerTradePct: safeBaseRiskPct,
+      mode: "normal",
+      throttled: false,
+      locked: false,
+    };
+  }
+
+  const effectiveIntradayHwm = Math.max(safeEquity, safePrevHwm);
+  const intradayDrawdownUsd = Math.max(0, effectiveIntradayHwm - safeEquity);
+  const drawdownPctOfDailyLimit = safeDailyLimit > 0 ? (intradayDrawdownUsd / safeDailyLimit) * 100 : 0;
+
+  let mode: IntradayThrottleMode = "normal";
+  let riskMultiplier = 1.0;
+  if (safeDailyLimit > 0 && intradayDrawdownUsd >= safeDailyLimit - 1e-9) {
+    mode = "locked";
+    riskMultiplier = 0.0;
+  } else if (safeDailyLimit > 0 && intradayDrawdownUsd >= throttleTriggerUsd - 1e-9) {
+    mode = "throttled";
+    riskMultiplier = safeThrottleMult;
+  }
+
+  return {
+    sessionUtcDay,
+    previousSessionUtcDay,
+    sessionReset: false,
+    effectiveIntradayHwm,
+    intradayDrawdownUsd,
+    dailyLimitUsd: safeDailyLimit,
+    throttleTriggerUsd,
+    drawdownPctOfDailyLimit,
+    riskMultiplier,
+    effectiveRiskPerTradePct: safeBaseRiskPct * riskMultiplier,
+    mode,
+    throttled: mode !== "normal",
+    locked: mode === "locked",
+  };
+}
+
 export interface PortfolioCorrelationGuardResult {
   allowed: boolean;
   reason: CorrelationGuardReason | null;
