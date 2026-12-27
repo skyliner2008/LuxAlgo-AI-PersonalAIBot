@@ -6859,6 +6859,50 @@ async function main() {
     }
   });
 
+  await check("ApiValidation", "Modular Route Split & Strict HTTP 400 Input Validation", async () => {
+    const stubKernel = {
+      market: { getState: () => ({ activeSymbol: "BTCUSDT", activeTimeframe: "15m" }) },
+      execution: { getActiveVenueId: () => "simulator", listWatchAccounts: () => [] },
+      getTools: () => [],
+      getAutonomyMode: () => "co-pilot",
+    } as unknown as LuxAlgoKernel;
+    const app = createApiApp(stubKernel);
+    const badCases: Array<[string, RequestInit?]> = [
+      ["/market/bars?limit=-5"],
+      ["/market/bars?limit=9999"],
+      ["/market/bars?symbol=BAD%20SYM%3BDROP"],
+      ["/market/bars?timeframe=2y"],
+      ["/market/tradingview/search?market=mars"],
+      ["/intel/whale/recent?limit=-10"],
+      ["/execution/signals?limit=0"],
+      ["/execution/orders/bad..id", { method: "DELETE" }],
+      ["/execution/order", { method: "POST", body: "{not-json" }],
+      ["/risk/simulate", { method: "POST", body: JSON.stringify({ winRate: 1.5, paths: 200 }) }],
+      ["/risk/simulate", { method: "POST", body: JSON.stringify({ paths: 500000 }) }],
+      ["/journal/calendar?year=1800&month=13"],
+      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "   " }) }],
+      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "x".repeat(8500) }) }],
+      ["/autonomy", { method: "POST", body: JSON.stringify({ mode: "yolo" }) }],
+      ["/pine/strategies", { method: "POST", body: JSON.stringify({ id: "bad/id", source: "plot(close)" }) }],
+      ["/alerts", { method: "POST", body: JSON.stringify({ symbol: "BTCUSDT", targetPrice: -10, condition: "above" }) }],
+      ["/execution/simulator/reset", { method: "POST", body: JSON.stringify({ startingEquity: -500 }) }],
+    ];
+    for (const [path, init] of badCases) {
+      const res = await app.request(path, {
+        ...init,
+        headers: init?.body ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
+      });
+      if (res.status !== 400) {
+        throw new Error(`Expected HTTP 400 for ${path}, got ${res.status}`);
+      }
+    }
+    const healthRes = await app.request("/health");
+    if (healthRes.status !== 200) {
+      throw new Error(`Expected HTTP 200 for /health, got ${healthRes.status}`);
+    }
+    return `cases=${badCases.length}/18->400 routes=market+intel+execution+agents health=200`;
+  });
+
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws";
     const msgCount = await new Promise<number>((resolve, reject) => {
