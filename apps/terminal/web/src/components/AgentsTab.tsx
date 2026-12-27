@@ -52,6 +52,7 @@ import { auditAgentConsensus } from "../agentConsensusAudit";
 import { computeAgentTriggerYield } from "../agentTriggerYield";
 import { computeAgentSymbolFocus } from "../agentSymbolFocus";
 import { computeAgentOutcomeAudit } from "../agentOutcomeAudit";
+import { CollapsibleAuditSection } from "./CollapsibleAuditSection";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -1231,6 +1232,12 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       )}
                     </div>
                   )}
+                  <CollapsibleAuditSection
+                    storageKey="luxalgo.ag.deepFunnel"
+                    title={t("ag.deepFunnel.title")}
+                    count={4}
+                    compact
+                  >
                   {consensusAudit.tier !== "empty" && (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 font-mono text-[10px] tabular-nums">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400">
@@ -1425,6 +1432,7 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                       </span>
                     </div>
                   )}
+                  </CollapsibleAuditSection>
                 </div>
               )}
 
@@ -1585,6 +1593,12 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                 </div>
               )}
 
+              <div className="mb-3">
+                <CollapsibleAuditSection
+                  storageKey="luxalgo.ag.deepTel"
+                  title={t("ag.deepTel.title")}
+                  count={3}
+                >
               {providerAudit.totalRuns > 0 && (
                 <div className="mb-3 rounded-lg border border-slate-800/80 bg-[#090c13] p-2.5 font-mono text-[10.5px] tabular-nums">
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
@@ -1845,6 +1859,8 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                     </div>
                   </div>
                 </div>
+              </div>
+                </CollapsibleAuditSection>
               </div>
 
               {pulseCadence.sampleCount > 0 && (

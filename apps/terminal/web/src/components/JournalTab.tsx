@@ -32,6 +32,7 @@ import { computeJournalHoldEfficiency } from "../journalHoldEfficiency";
 import { computeJournalWeekdaySkew } from "../journalWeekdaySkew";
 import { computeJournalSizingDiscipline } from "../journalSizingDiscipline";
 import { computeJournalMistakeCost } from "../journalMistakeCost";
+import { CollapsibleAuditSection } from "./CollapsibleAuditSection";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -645,6 +646,11 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
           </div>
         )}
 
+        <CollapsibleAuditSection
+          storageKey="luxalgo.jrn.deepDiagnostics"
+          title={t("jrn.deepDiag.title")}
+          count={6}
+        >
         {/* Top-3 Best/Worst Outlier & Tail-Risk Audit */}
         {outlierAudit.totalClosed > 0 && (
           <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
@@ -996,6 +1002,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
             </div>
           </div>
         )}
+        </CollapsibleAuditSection>
 
         {/* Daily P&L Calendar Strip (UTC) */}
         <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
