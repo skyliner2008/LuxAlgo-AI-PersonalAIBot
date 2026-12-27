@@ -344,6 +344,53 @@ fun MenuScreen(
                             }
                         }
                     }
+                    val alertHygiene = remember(state.alerts) {
+                        MenuAlertHygieneHelper.summarize(state.alerts)
+                    }
+                    if (alertHygiene.totalAlerts > 0) {
+                        val hygColor = when (alertHygiene.tier) {
+                            AlertHygieneTier.CLEAN -> VelaColors.BullBright
+                            AlertHygieneTier.CLUTTERED -> VelaColors.BearBright
+                            AlertHygieneTier.NEEDS_NOTES -> VelaColors.WarnAmber
+                            AlertHygieneTier.EMPTY -> VelaColors.TextSecondary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VelaColors.SurfaceElevated)
+                                .border(0.6.dp, hygColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = MenuAlertHygieneHelper.pillText(alertHygiene, state.lang),
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = VelaColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(hygColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = MenuAlertHygieneHelper.badgeText(alertHygiene.tier, state.lang),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = hygColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
