@@ -12,13 +12,28 @@ data class SessionBlackoutGuardResult(
     val exemptedReduceOnly: Boolean,
 )
 
+data class DailyActivityLockResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val tradesToday: Int,
+    val maxDailyTrades: Int,
+    val remainingTrades: Int,
+    val dailyReturnPct: Double,
+    val profitTargetPct: Double?,
+    val utcDayIndex: Long,
+    val exemptedReduceOnly: Boolean,
+)
+
 /**
- * Deterministic pre-trade News-Blackout (`±15m` UTC event buffer) and FX Rollover (`21:55–22:05 UTC`)
- * spread-spike exclusion guard, with reduce-only exemption so exits are never trapped.
+ * Deterministic pre-trade News-Blackout (`±15m` UTC event buffer), FX Rollover (`21:55–22:05 UTC`),
+ * daily max-trades cap (`12`/UTC day), and daily profit-target lockout (`+3%` optional equity lock),
+ * with reduce-only exemption so exits are never trapped.
  * Exact parity with Web `packages/llm-router/src/session-guards.ts`.
  */
 internal object QuantSessionBlackoutGuard {
     const val DEFAULT_NEWS_BLACKOUT_BUFFER_MS = 15L * 60_000L
+    const val DEFAULT_MAX_DAILY_TRADES = 12
+    const val DEFAULT_DAILY_PROFIT_TARGET_PCT = 3.0
     const val FX_ROLLOVER_BLACKOUT_START_MIN = 21 * 60 + 55 // 21:55 UTC
     const val FX_ROLLOVER_BLACKOUT_END_MIN = 22 * 60 + 5    // 22:05 UTC
     private const val MS_PER_UTC_DAY = 86_400_000L
@@ -101,6 +116,89 @@ internal object QuantSessionBlackoutGuard {
             inNewsBlackout = false,
             inFxRollover = false,
             remainingBlackoutMs = 0L,
+            exemptedReduceOnly = false,
+        )
+    }
+
+    fun evaluateDailyTradeCapAndProfitLock(
+        equity: Double,
+        dailyStartEquity: Double,
+        dailyTradeTimestampsMs: List<Long>,
+        nowMs: Long,
+        maxDailyTrades: Int = DEFAULT_MAX_DAILY_TRADES,
+        profitTargetPct: Double? = DEFAULT_DAILY_PROFIT_TARGET_PCT,
+        isReduceOnly: Boolean = false,
+    ): DailyActivityLockResult {
+        val safeMaxTrades = if (maxDailyTrades >= 1) maxDailyTrades else DEFAULT_MAX_DAILY_TRADES
+        val safeTargetPct = when {
+            profitTargetPct == null -> null
+            profitTargetPct.isFinite() && profitTargetPct > 0.0 -> profitTargetPct
+            else -> null
+        }
+        val utcDayIndex = QuantRiskGuards.resolveUtcSessionDay(nowMs)
+        var tradesToday = 0
+        for (ts in dailyTradeTimestampsMs) {
+            if (ts > 0L && QuantRiskGuards.resolveUtcSessionDay(ts) == utcDayIndex) {
+                tradesToday += 1
+            }
+        }
+        val remainingTrades = (safeMaxTrades - tradesToday).coerceAtLeast(0)
+        val dailyReturnPct = if (equity.isFinite() && dailyStartEquity.isFinite() && dailyStartEquity > 0.0) {
+            ((equity - dailyStartEquity) / dailyStartEquity) * 100.0
+        } else {
+            0.0
+        }
+        val profitLocked = safeTargetPct != null && dailyReturnPct + 1e-9 >= safeTargetPct
+        val capReached = tradesToday >= safeMaxTrades
+
+        if (isReduceOnly) {
+            return DailyActivityLockResult(
+                allowed = true,
+                reason = null,
+                tradesToday = tradesToday,
+                maxDailyTrades = safeMaxTrades,
+                remainingTrades = remainingTrades,
+                dailyReturnPct = dailyReturnPct,
+                profitTargetPct = safeTargetPct,
+                utcDayIndex = utcDayIndex,
+                exemptedReduceOnly = profitLocked || capReached,
+            )
+        }
+        if (profitLocked) {
+            return DailyActivityLockResult(
+                allowed = false,
+                reason = "DAILY_PROFIT_TARGET_LOCKED",
+                tradesToday = tradesToday,
+                maxDailyTrades = safeMaxTrades,
+                remainingTrades = remainingTrades,
+                dailyReturnPct = dailyReturnPct,
+                profitTargetPct = safeTargetPct,
+                utcDayIndex = utcDayIndex,
+                exemptedReduceOnly = false,
+            )
+        }
+        if (capReached) {
+            return DailyActivityLockResult(
+                allowed = false,
+                reason = "DAILY_MAX_TRADES_REACHED",
+                tradesToday = tradesToday,
+                maxDailyTrades = safeMaxTrades,
+                remainingTrades = remainingTrades,
+                dailyReturnPct = dailyReturnPct,
+                profitTargetPct = safeTargetPct,
+                utcDayIndex = utcDayIndex,
+                exemptedReduceOnly = false,
+            )
+        }
+        return DailyActivityLockResult(
+            allowed = true,
+            reason = null,
+            tradesToday = tradesToday,
+            maxDailyTrades = safeMaxTrades,
+            remainingTrades = remainingTrades,
+            dailyReturnPct = dailyReturnPct,
+            profitTargetPct = safeTargetPct,
+            utcDayIndex = utcDayIndex,
             exemptedReduceOnly = false,
         )
     }

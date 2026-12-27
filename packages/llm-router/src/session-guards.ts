@@ -4,7 +4,11 @@
  * Exact parity with Mobile `SessionBlackoutGuard.kt`.
  */
 
-import { resolveLiquidityAssetClass, type LiquidityAssetClass } from "./risk-guards.js";
+import {
+  resolveLiquidityAssetClass,
+  resolveUtcSessionDay,
+  type LiquidityAssetClass,
+} from "./risk-guards.js";
 
 export const DEFAULT_NEWS_BLACKOUT_BUFFER_MS = 15 * 60_000;
 export const FX_ROLLOVER_BLACKOUT_START_MIN = 21 * 60 + 55; // 21:55 UTC
@@ -108,6 +112,119 @@ export function evaluateSessionBlackoutGuard(params: {
     inNewsBlackout: false,
     inFxRollover: false,
     remainingBlackoutMs: 0,
+    exemptedReduceOnly: false,
+  };
+}
+
+export const DEFAULT_MAX_DAILY_TRADES = 12;
+export const DEFAULT_DAILY_PROFIT_TARGET_PCT = 3.0;
+
+export type DailyActivityLockReason = "DAILY_MAX_TRADES_REACHED" | "DAILY_PROFIT_TARGET_LOCKED";
+
+export interface DailyActivityLockResult {
+  allowed: boolean;
+  reason: DailyActivityLockReason | null;
+  tradesToday: number;
+  maxDailyTrades: number;
+  remainingTrades: number;
+  dailyReturnPct: number;
+  profitTargetPct: number | null;
+  utcDayIndex: number;
+  exemptedReduceOnly: boolean;
+}
+
+/**
+ * Portfolio-wide daily max-trade count (`12`/UTC day) and optional daily profit-target lockout
+ * (`+3%` equity lock protecting funded gains, with `reduceOnly` closes always exempted).
+ * Exact parity with Mobile `SessionBlackoutGuard.kt`.
+ */
+export function evaluateDailyTradeCapAndProfitLock(params: {
+  equity: number;
+  dailyStartEquity: number;
+  dailyTradeTimestampsMs: readonly number[];
+  nowMs: number;
+  maxDailyTrades?: number;
+  profitTargetPct?: number | null;
+  isReduceOnly?: boolean;
+}): DailyActivityLockResult {
+  const maxTrades =
+    typeof params.maxDailyTrades === "number" && Number.isFinite(params.maxDailyTrades) && params.maxDailyTrades >= 1
+      ? Math.floor(params.maxDailyTrades)
+      : DEFAULT_MAX_DAILY_TRADES;
+  const targetPct =
+    params.profitTargetPct === null
+      ? null
+      : typeof params.profitTargetPct === "number" && Number.isFinite(params.profitTargetPct)
+        ? params.profitTargetPct > 0
+          ? params.profitTargetPct
+          : null
+        : DEFAULT_DAILY_PROFIT_TARGET_PCT;
+
+  const utcDayIndex = resolveUtcSessionDay(params.nowMs);
+  let tradesToday = 0;
+  for (const ts of params.dailyTradeTimestampsMs) {
+    if (Number.isFinite(ts) && ts > 0 && resolveUtcSessionDay(ts) === utcDayIndex) {
+      tradesToday += 1;
+    }
+  }
+  const remainingTrades = Math.max(0, maxTrades - tradesToday);
+  const dailyReturnPct =
+    Number.isFinite(params.equity) && Number.isFinite(params.dailyStartEquity) && params.dailyStartEquity > 0
+      ? ((params.equity - params.dailyStartEquity) / params.dailyStartEquity) * 100.0
+      : 0.0;
+
+  const profitLocked = targetPct !== null && dailyReturnPct + 1e-9 >= targetPct;
+  const capReached = tradesToday >= maxTrades;
+  const reduceOnly = params.isReduceOnly === true;
+
+  if (reduceOnly) {
+    return {
+      allowed: true,
+      reason: null,
+      tradesToday,
+      maxDailyTrades: maxTrades,
+      remainingTrades,
+      dailyReturnPct,
+      profitTargetPct: targetPct,
+      utcDayIndex,
+      exemptedReduceOnly: profitLocked || capReached,
+    };
+  }
+  if (profitLocked) {
+    return {
+      allowed: false,
+      reason: "DAILY_PROFIT_TARGET_LOCKED",
+      tradesToday,
+      maxDailyTrades: maxTrades,
+      remainingTrades,
+      dailyReturnPct,
+      profitTargetPct: targetPct,
+      utcDayIndex,
+      exemptedReduceOnly: false,
+    };
+  }
+  if (capReached) {
+    return {
+      allowed: false,
+      reason: "DAILY_MAX_TRADES_REACHED",
+      tradesToday,
+      maxDailyTrades: maxTrades,
+      remainingTrades,
+      dailyReturnPct,
+      profitTargetPct: targetPct,
+      utcDayIndex,
+      exemptedReduceOnly: false,
+    };
+  }
+  return {
+    allowed: true,
+    reason: null,
+    tradesToday,
+    maxDailyTrades: maxTrades,
+    remainingTrades,
+    dailyReturnPct,
+    profitTargetPct: targetPct,
+    utcDayIndex,
     exemptedReduceOnly: false,
   };
 }

@@ -52,4 +52,46 @@ class SessionBlackoutGuardParityTest {
         val fxAfterMs = 1_798_063_501_000L // 2026-12-23T22:05:01Z
         assertTrue(QuantPaperEngine.evaluateSessionBlackoutGuard("EURUSD", fxAfterMs).allowed)
     }
+
+    @Test
+    fun dailyTradeCapAndProfitTargetLockMatchWeb() {
+        val dayStart = 20_000L * 86_400_000L
+        val prevDayEnd = dayStart - 1_000L
+        val nowMs = dayStart + 3_600_000L
+        val elevenToday = (0 until 11).map { dayStart + it * 60_000L } + listOf(prevDayEnd - 5_000L, prevDayEnd)
+        val okEleven = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(101_000.0, 100_000.0, elevenToday, nowMs)
+        assertTrue(okEleven.allowed)
+        assertEquals(11, okEleven.tradesToday)
+        assertEquals(1, okEleven.remainingTrades)
+        assertEquals(20_000L, okEleven.utcDayIndex)
+        assertTrue(kotlin.math.abs(okEleven.dailyReturnPct - 1.0) <= 1e-6)
+
+        val twelveToday = elevenToday + (dayStart + 11 * 60_000L)
+        val capHit = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(101_000.0, 100_000.0, twelveToday, nowMs)
+        assertFalse(capHit.allowed)
+        assertEquals("DAILY_MAX_TRADES_REACHED", capHit.reason)
+        assertEquals(0, capHit.remainingTrades)
+
+        val capReduce = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(101_000.0, 100_000.0, twelveToday, nowMs, isReduceOnly = true)
+        assertTrue(capReduce.allowed)
+        assertTrue(capReduce.exemptedReduceOnly)
+
+        val profitLock = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(103_000.0, 100_000.0, listOf(nowMs - 60_000L), nowMs)
+        assertFalse(profitLock.allowed)
+        assertEquals("DAILY_PROFIT_TARGET_LOCKED", profitLock.reason)
+        assertTrue(kotlin.math.abs(profitLock.dailyReturnPct - 3.0) <= 1e-6)
+
+        val profitOptOut = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(103_000.0, 100_000.0, listOf(nowMs - 60_000L), nowMs, profitTargetPct = null)
+        assertTrue(profitOptOut.allowed)
+
+        val profitReduce = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(103_000.0, 100_000.0, listOf(nowMs - 60_000L), nowMs, isReduceOnly = true)
+        assertTrue(profitReduce.allowed)
+        assertTrue(profitReduce.exemptedReduceOnly)
+
+        val nextDay = QuantPaperEngine.evaluateDailyTradeCapAndProfitLock(100_000.0, 100_000.0, twelveToday, dayStart + 86_400_000L + 1_000L)
+        assertTrue(nextDay.allowed)
+        assertEquals(0, nextDay.tradesToday)
+        assertEquals(12, nextDay.remainingTrades)
+        assertEquals(20_001L, nextDay.utcDayIndex)
+    }
 }

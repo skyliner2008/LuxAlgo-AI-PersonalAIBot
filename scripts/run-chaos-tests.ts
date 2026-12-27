@@ -46,6 +46,7 @@ import {
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
+  evaluateDailyTradeCapAndProfitLock,
   evaluateAtrStopAndMinRrGuard,
   evaluateIntradayHwmThrottle,
   evaluateMarginLiquidationGuard,
@@ -1543,6 +1544,38 @@ async function main(): Promise<void> {
       liveLifecycleDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 35: Daily Max-Trades (12/UTC day) & Profit-Target Lockout (+3%) Parity (TS == Kotlin)
+    let dailyLockPassed = false;
+    let dailyLockDetail = "";
+    try {
+      const dayStart = 20_000 * 86_400_000;
+      const prevDayEnd = dayStart - 1_000;
+      const nowMs = dayStart + 3_600_000;
+      const elevenToday = [...Array.from({ length: 11 }, (_, i) => dayStart + i * 60_000), prevDayEnd - 5_000, prevDayEnd];
+      const okEleven = evaluateDailyTradeCapAndProfitLock({ equity: 101_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: elevenToday, nowMs });
+      const twelveToday = [...elevenToday, dayStart + 11 * 60_000];
+      const capHit = evaluateDailyTradeCapAndProfitLock({ equity: 101_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: twelveToday, nowMs });
+      const capReduce = evaluateDailyTradeCapAndProfitLock({ equity: 101_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: twelveToday, nowMs, isReduceOnly: true });
+      const profitLock = evaluateDailyTradeCapAndProfitLock({ equity: 103_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: [nowMs - 60_000], nowMs });
+      const profitOptOut = evaluateDailyTradeCapAndProfitLock({ equity: 103_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: [nowMs - 60_000], nowMs, profitTargetPct: null });
+      const profitReduce = evaluateDailyTradeCapAndProfitLock({ equity: 103_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: [nowMs - 60_000], nowMs, isReduceOnly: true });
+      const nextDay = evaluateDailyTradeCapAndProfitLock({ equity: 100_000, dailyStartEquity: 100_000, dailyTradeTimestampsMs: twelveToday, nowMs: dayStart + 86_400_000 + 1_000 });
+      if (
+        !okEleven.allowed || okEleven.tradesToday !== 11 || okEleven.remainingTrades !== 1 || okEleven.utcDayIndex !== 20_000 || Math.abs(okEleven.dailyReturnPct - 1.0) > 1e-6 ||
+        capHit.allowed || capHit.reason !== "DAILY_MAX_TRADES_REACHED" || capHit.remainingTrades !== 0 ||
+        !capReduce.allowed || !capReduce.exemptedReduceOnly ||
+        profitLock.allowed || profitLock.reason !== "DAILY_PROFIT_TARGET_LOCKED" || Math.abs(profitLock.dailyReturnPct - 3.0) > 1e-6 ||
+        !profitOptOut.allowed || !profitReduce.allowed || !profitReduce.exemptedReduceOnly ||
+        !nextDay.allowed || nextDay.tradesToday !== 0 || nextDay.remainingTrades !== 12 || nextDay.utcDayIndex !== 20_001
+      ) {
+        throw new Error(`Daily activity lock mismatch: ${JSON.stringify({ okEleven, capHit, profitLock, nextDay })}`);
+      }
+      dailyLockPassed = true;
+      dailyLockDetail = `cap=12/UTC(11->ok,12->lock,reduceOnly=exempt) profit=+3%(lock,optOut=ok) utcRollover=0/12.`;
+    } catch (e) {
+      dailyLockDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1733,6 +1766,13 @@ async function main(): Promise<void> {
         passed: liveLifecyclePassed,
         durationMs: 0,
         detail: liveLifecycleDetail,
+      },
+      {
+        id: "daily-trade-cap-profit-lock",
+        name: "Daily Max-Trades (12/UTC) & Profit-Target Lockout (+3%) Parity (TS == Kotlin)",
+        passed: dailyLockPassed,
+        durationMs: 0,
+        detail: dailyLockDetail,
       },
     ];
 
