@@ -42,6 +42,7 @@ import {
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
+  evaluateAtrStopAndMinRrGuard,
   evaluateIntradayHwmThrottle,
   evaluateMarginLiquidationGuard,
   evaluateOrderRateLimitAndIdempotency,
@@ -1422,6 +1423,67 @@ async function main(): Promise<void> {
       blackoutDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 33: Dynamic ATR Stop-Floor / Cap & Min Net R:R Gate Parity (TS == Kotlin)
+    let atrStopRrPassed = false;
+    let atrStopRrDetail = "";
+    try {
+      const tightCrypto = evaluateAtrStopAndMinRrGuard({
+        symbol: "BINANCE:BTCUSDT", side: "long",
+        entryPrice: 50_000, stopLossPrice: 49_900, takeProfitPrice: 51_000,
+      });
+      const clampedCrypto = evaluateAtrStopAndMinRrGuard({
+        symbol: "BTCUSDT", side: "buy",
+        entryPrice: 50_000, stopLossPrice: 49_900, takeProfitPrice: 51_000,
+        autoClampStop: true,
+      });
+      const tightFx = evaluateAtrStopAndMinRrGuard({
+        symbol: "EURUSD", side: "short",
+        entryPrice: 1.10, stopLossPrice: 1.10055, takeProfitPrice: 1.0978,
+      });
+      const feeEatenFx = evaluateAtrStopAndMinRrGuard({
+        symbol: "FX:EURUSD", side: "short",
+        entryPrice: 1.10, stopLossPrice: 1.1022, takeProfitPrice: 1.0956,
+      });
+      const wideReject = evaluateAtrStopAndMinRrGuard({
+        symbol: "BTCUSDT", side: "long",
+        entryPrice: 50_000, stopLossPrice: 47_000, takeProfitPrice: 60_000,
+      });
+      const wideClamp = evaluateAtrStopAndMinRrGuard({
+        symbol: "BTCUSDT", side: "long",
+        entryPrice: 50_000, stopLossPrice: 47_000, takeProfitPrice: 60_000,
+        autoClampStop: true,
+      });
+      const atrWide = evaluateAtrStopAndMinRrGuard({
+        symbol: "BTCUSDT", side: "long",
+        entryPrice: 50_000, stopLossPrice: 49_500, takeProfitPrice: 52_000,
+        atrValue: 500, atrMultiplier: 1.5, autoClampStop: true,
+      });
+      const badGeom = evaluateAtrStopAndMinRrGuard({
+        symbol: "BTCUSDT", side: "long",
+        entryPrice: 50_000, stopLossPrice: 50_100, takeProfitPrice: 52_000,
+      });
+      if (
+        tightCrypto.allowed || tightCrypto.reason !== "STOP_BELOW_FLOOR" || Math.abs(tightCrypto.minStopPct - 0.25) > 1e-6 ||
+        !clampedCrypto.allowed || !clampedCrypto.clamped || Math.abs(clampedCrypto.effectiveStopPrice - 49_875) > 1e-6 ||
+        Math.abs(clampedCrypto.netRr - 1.86 / 0.39) > 1e-6 ||
+        tightFx.allowed || tightFx.reason !== "STOP_BELOW_FLOOR" || Math.abs(tightFx.minStopPct - 0.10) > 1e-6 ||
+        feeEatenFx.allowed || feeEatenFx.reason !== "RR_BELOW_MIN_NET" || Math.abs(feeEatenFx.grossRr - 2.0) > 1e-6 ||
+        Math.abs(feeEatenFx.netRr - 1.0) > 1e-6 ||
+        wideReject.allowed || wideReject.reason !== "STOP_ABOVE_CAP" ||
+        !wideClamp.allowed || !wideClamp.clamped || Math.abs(wideClamp.effectiveStopPrice - 47_500) > 1e-6 ||
+        Math.abs(wideClamp.netRr - 19.86 / 5.14) > 1e-6 ||
+        !atrWide.allowed || !atrWide.clamped || Math.abs(atrWide.effectiveStopPct - 1.5) > 1e-6 ||
+        Math.abs(atrWide.netRr - 3.86 / 1.64) > 1e-6 ||
+        badGeom.allowed || badGeom.reason !== "INVALID_ORDER_GEOMETRY"
+      ) {
+        throw new Error(`ATR stop/R:R mismatch: ${JSON.stringify({ tightCrypto, clampedCrypto, feeEatenFx, wideClamp, atrWide, badGeom })}`);
+      }
+      atrStopRrPassed = true;
+      atrStopRrDetail = `floors=0.25%/0.10% cap=5% fxNetRR=2.0->1.0(blocked<1.5) atrExpand=1.0->1.5% netRr=${atrWide.netRr.toFixed(4)}.`;
+    } catch (e) {
+      atrStopRrDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1598,6 +1660,13 @@ async function main(): Promise<void> {
         passed: blackoutPassed,
         durationMs: 0,
         detail: blackoutDetail,
+      },
+      {
+        id: "atr-stop-floor-cap-min-rr",
+        name: "Dynamic ATR Stop-Floor/Cap & Min Net R:R Gate Parity (TS == Kotlin)",
+        passed: atrStopRrPassed,
+        durationMs: 0,
+        detail: atrStopRrDetail,
       },
     ];
 

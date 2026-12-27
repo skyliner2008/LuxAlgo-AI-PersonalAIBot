@@ -129,6 +129,8 @@ object QuantPaperEngine {
     const val DEFAULT_NEWS_BLACKOUT_BUFFER_MS = QuantSessionBlackoutGuard.DEFAULT_NEWS_BLACKOUT_BUFFER_MS
     fun isInFxRolloverBlackoutWindow(timestampMs: Long) = QuantSessionBlackoutGuard.isInFxRolloverBlackoutWindow(timestampMs)
     fun evaluateSessionBlackoutGuard(symbol: String, nowMs: Long, newsEventTimestampsMs: List<Long> = emptyList(), blackoutBufferMs: Long = DEFAULT_NEWS_BLACKOUT_BUFFER_MS, isReduceOnly: Boolean = false) = QuantSessionBlackoutGuard.evaluateSessionBlackoutGuard(symbol, nowMs, newsEventTimestampsMs, blackoutBufferMs, isReduceOnly)
+    fun resolveMinStopPct(rawSymbol: String) = QuantAtrStopRrGuard.resolveMinStopPct(rawSymbol)
+    fun evaluateAtrStopAndMinRrGuard(symbol: String, side: String, entryPrice: Double, stopLossPrice: Double, takeProfitPrice: Double, atrValue: Double? = null, atrMultiplier: Double = QuantAtrStopRrGuard.DEFAULT_ATR_STOP_MULTIPLIER, minRrRatio: Double = QuantAtrStopRrGuard.DEFAULT_MIN_NET_RR, roundTripFeeBps: Double = QuantAtrStopRrGuard.DEFAULT_ROUND_TRIP_FEE_BPS, roundTripSlippageBps: Double? = null, maxStopPct: Double = QuantAtrStopRrGuard.MAX_STOP_DISTANCE_PCT, autoClampStop: Boolean = false) = QuantAtrStopRrGuard.evaluateAtrStopAndMinRrGuard(symbol, side, entryPrice, stopLossPrice, takeProfitPrice, atrValue, atrMultiplier, minRrRatio, roundTripFeeBps, roundTripSlippageBps, maxStopPct, autoClampStop)
     fun resolveMaxSpreadBps(rawSymbol: String) = QuantRiskGuards.resolveMaxSpreadBps(rawSymbol)
     fun resolveMaxOpenGapBps(rawSymbol: String) = QuantRiskGuards.resolveMaxOpenGapBps(rawSymbol)
     fun computeBidAskSpreadBps(bid: Double?, ask: Double?) = QuantRiskGuards.computeBidAskSpreadBps(bid, ask)

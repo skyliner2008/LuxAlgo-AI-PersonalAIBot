@@ -1,5 +1,6 @@
 /** Pure pre-trade risk guards extracted from regime-scoring.ts (Cycle 330). */
 export * from "./session-guards.js";
+export * from "./stop-rr-guard.js";
 
 export interface CircuitBreakerResult {
   blocked: boolean;

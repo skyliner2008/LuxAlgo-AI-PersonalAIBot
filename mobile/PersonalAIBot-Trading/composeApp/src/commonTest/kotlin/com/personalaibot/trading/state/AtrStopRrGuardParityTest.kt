@@ -1,0 +1,101 @@
+package com.personalaibot.trading.state
+
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AtrStopRrGuardParityTest {
+
+    private fun assertNear(expected: Double, actual: Double, eps: Double = 1e-6) {
+        assertTrue(abs(expected - actual) <= eps, "Expected $expected, got $actual (eps=$eps)")
+    }
+
+    @Test
+    fun enforcesStopFloorCapAtrExpansionAndNetMinRrParity() {
+        // 1. Crypto tight stop (0.20% < 0.25% floor) rejected when autoClampStop=false
+        val tightCrypto = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BINANCE:BTCUSDT", side = "long",
+            entryPrice = 50_000.0, stopLossPrice = 49_900.0, takeProfitPrice = 51_000.0,
+        )
+        assertFalse(tightCrypto.allowed)
+        assertEquals("STOP_BELOW_FLOOR", tightCrypto.reason)
+        assertNear(0.25, tightCrypto.minStopPct)
+        assertNear(0.20, tightCrypto.rawStopPct)
+
+        // 2. Crypto auto-clamp raises stop to 0.25% floor & computes exact net R:R
+        val clampedCrypto = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BTCUSDT", side = "buy",
+            entryPrice = 50_000.0, stopLossPrice = 49_900.0, takeProfitPrice = 51_000.0,
+            autoClampStop = true,
+        )
+        assertTrue(clampedCrypto.allowed)
+        assertNull(clampedCrypto.reason)
+        assertTrue(clampedCrypto.clamped)
+        assertNear(0.25, clampedCrypto.effectiveStopPct)
+        assertNear(49_875.0, clampedCrypto.effectiveStopPrice)
+        assertNear(0.14, clampedCrypto.roundTripCostPct)
+        assertNear(1.86 / 0.39, clampedCrypto.netRr)
+
+        // 3. FX tight stop (0.05% < 0.10% floor) rejected
+        val tightFx = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "EURUSD", side = "short",
+            entryPrice = 1.10, stopLossPrice = 1.10055, takeProfitPrice = 1.0978,
+        )
+        assertFalse(tightFx.allowed)
+        assertEquals("STOP_BELOW_FLOOR", tightFx.reason)
+        assertNear(0.10, tightFx.minStopPct)
+
+        // 4. Gross R:R = 2.0 degrades to net R:R = 1.0 after 10bp FX cost -> rejected!
+        val feeEatenFx = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "FX:EURUSD", side = "short",
+            entryPrice = 1.10, stopLossPrice = 1.1022, takeProfitPrice = 1.0956,
+        )
+        assertFalse(feeEatenFx.allowed)
+        assertEquals("RR_BELOW_MIN_NET", feeEatenFx.reason)
+        assertNear(2.0, feeEatenFx.grossRr)
+        assertNear(0.10, feeEatenFx.roundTripCostPct)
+        assertNear(1.0, feeEatenFx.netRr)
+
+        // 5. Stop above 5.0% cap rejected strictly and clamped when opted in
+        val wideReject = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BTCUSDT", side = "long",
+            entryPrice = 50_000.0, stopLossPrice = 47_000.0, takeProfitPrice = 60_000.0,
+        )
+        assertFalse(wideReject.allowed)
+        assertEquals("STOP_ABOVE_CAP", wideReject.reason)
+
+        val wideClamp = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BTCUSDT", side = "long",
+            entryPrice = 50_000.0, stopLossPrice = 47_000.0, takeProfitPrice = 60_000.0,
+            autoClampStop = true,
+        )
+        assertTrue(wideClamp.allowed)
+        assertTrue(wideClamp.clamped)
+        assertNear(5.0, wideClamp.effectiveStopPct)
+        assertNear(47_500.0, wideClamp.effectiveStopPrice)
+        assertNear(19.86 / 5.14, wideClamp.netRr)
+
+        // 6. ATR expansion widens 1.0% SL -> 1.5% (1.5 * ATR=500)
+        val atrWide = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BTCUSDT", side = "long",
+            entryPrice = 50_000.0, stopLossPrice = 49_500.0, takeProfitPrice = 52_000.0,
+            atrValue = 500.0, atrMultiplier = 1.5, autoClampStop = true,
+        )
+        assertTrue(atrWide.allowed)
+        assertTrue(atrWide.clamped)
+        assertNear(1.5, atrWide.effectiveStopPct)
+        assertNear(49_250.0, atrWide.effectiveStopPrice)
+        assertNear(3.86 / 1.64, atrWide.netRr)
+
+        // 7. Invalid geometry rejected cleanly
+        val badGeom = QuantPaperEngine.evaluateAtrStopAndMinRrGuard(
+            symbol = "BTCUSDT", side = "long",
+            entryPrice = 50_000.0, stopLossPrice = 50_100.0, takeProfitPrice = 52_000.0,
+        )
+        assertFalse(badGeom.allowed)
+        assertEquals("INVALID_ORDER_GEOMETRY", badGeom.reason)
+    }
+}
