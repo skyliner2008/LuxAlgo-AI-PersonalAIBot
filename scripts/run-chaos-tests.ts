@@ -37,6 +37,7 @@ import {
 import { exportWorkspaceBackup, restoreWorkspaceBackup } from "../apps/terminal/server/backup.js";
 import { runSafetyChaosSuite } from "../apps/terminal/server/chaos.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+import { createPersistentSimulator } from "../packages/engines/execution/src/persistent-simulator.js";
 
 async function main(): Promise<void> {
   console.log("\n=== LuxAlgo-AI Milestone 4 — Automated Safety, Chaos & Backup Suite ===\n");
@@ -465,6 +466,106 @@ async function main(): Promise<void> {
       memoryPolicyDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 18: End-to-End 4-Asset Strategy Replay Parity Suite (BTC / XAU / EURUSD / AAPL)
+    let multiAssetReplayPassed = false;
+    let multiAssetReplayDetail = "";
+    try {
+      const assets = [
+        { raw: "BINANCE:BTCUSDT", side: "buy" as const, entry: 50_000, expBps: 3.0, expFill: 50_015.0, atrPct: 9.0, expScale: 0.5, ema: [50_000, 49_500, 48_000] as const, expHtf: "long" },
+        { raw: "OANDA:XAUUSD", side: "sell" as const, entry: 2_600, expBps: 2.5, expFill: 2_599.35, atrPct: 1.5, expScale: 1.0, ema: [2_600, 2_620, 2_650] as const, expHtf: "short" },
+        { raw: "EUR/USD", side: "buy" as const, entry: 1.08, expBps: 1.0, expFill: 1.080108, atrPct: 0.6, expScale: 1.0, ema: [1.08, 1.082, 1.085] as const, expHtf: "short" },
+        { raw: "AAPL", side: "buy" as const, entry: 220, expBps: 2.0, expFill: 220.044, atrPct: 12.0, expScale: 0.25, ema: [220, 218, 221] as const, expHtf: "neutral" },
+      ];
+      for (const a of assets) {
+        const bps = resolveAssetSlippageBps(a.raw);
+        const fill = applySlippageToFillPrice(a.entry, a.side, bps);
+        const scale = computeVolatilityScaleFactor({ atrPct: a.atrPct, baselineAtrPct: resolveBaselineAtrPct(a.raw) });
+        const htf = computeHtfBiasFromEmas(a.ema[0], a.ema[1], a.ema[2]);
+        if (Math.abs(bps - a.expBps) > 1e-6 || Math.abs(fill - a.expFill) > 1e-6 || Math.abs(scale - a.expScale) > 1e-6 || htf !== a.expHtf) {
+          throw new Error(`Asset ${a.raw} parity mismatch: bps=${bps} fill=${fill} scale=${scale} htf=${htf}`);
+        }
+      }
+      // Regime + HTF alignment + chop dampening
+      const btcAligned = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvRsi: 55, tvAdx: 28, htfBias: "long", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 }, true);
+      const eurOpposed = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "NEUTRAL", tvRsi: 55, tvAdx: 24, htfBias: "short", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 }, true);
+      const chopBars = Array.from({ length: 30 }, (_, i) => ({ time: 1_700_000_000 + i * 60, open: 220, high: 221, low: 219, close: i % 2 === 0 ? 220.4 : 219.6, volume: 100 }));
+      const aaplChop = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "NEUTRAL", tvRsi: 50, tvAdx: 12, htfBias: "neutral", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, bars: chopBars }, true);
+      if (btcAligned.htfAlignment !== "aligned" || btcAligned.confidence < 75 || eurOpposed.htfAlignment !== "opposed" || eurOpposed.confidence >= 60 || !aaplChop.chopDampened) {
+        throw new Error(`Regime parity failed: btc=${btcAligned.confidence} eur=${eurOpposed.confidence} aaplChop=${aaplChop.chopDampened}`);
+      }
+      // Dynamic ATR breakeven / trailing / monotonic hold across BTC, XAU, EURUSD
+      const btcBe = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 51_115, currentStopLoss: 48_500, atrValue: 1_000 });
+      const btcTrail = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 52_515, currentStopLoss: btcBe.nextStopLoss, atrValue: 1_000 });
+      const btcHold = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 51_800, currentStopLoss: btcTrail.nextStopLoss, atrValue: 1_000 });
+      const xauBe = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_577.35, currentStopLoss: 2_640, atrValue: 20 });
+      const xauTrail = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_549.35, currentStopLoss: xauBe.nextStopLoss, atrValue: 20 });
+      const xauHold = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_560, currentStopLoss: xauTrail.nextStopLoss, atrValue: 20 });
+      const eurTrail = computeDynamicStopUpdate({ side: "long", entryPrice: 1.080108, currentPrice: 1.090108, currentStopLoss: 1.074, atrValue: 0.005 });
+      if (
+        btcBe.mode !== "breakeven" || Math.abs((btcBe.nextStopLoss ?? 0) - 50_055.012) > 1e-6 ||
+        btcTrail.mode !== "trailing" || Math.abs((btcTrail.nextStopLoss ?? 0) - 51_315.0) > 1e-6 ||
+        btcHold.mode !== "unchanged" || Math.abs((btcHold.nextStopLoss ?? 0) - 51_315.0) > 1e-6 ||
+        xauBe.mode !== "breakeven" || Math.abs((xauBe.nextStopLoss ?? 0) - 2_597.27052) > 1e-6 ||
+        xauTrail.mode !== "trailing" || Math.abs((xauTrail.nextStopLoss ?? 0) - 2_573.35) > 1e-6 ||
+        xauHold.mode !== "unchanged" || Math.abs((xauHold.nextStopLoss ?? 0) - 2_573.35) > 1e-6 ||
+        eurTrail.mode !== "trailing" || Math.abs((eurTrail.nextStopLoss ?? 0) - 1.084108) > 1e-6
+      ) {
+        throw new Error(`Dynamic stop parity mismatch`);
+      }
+      // Portfolio correlation cap & gross exposure guard
+      const openBook = [
+        { symbol: "BTCUSDT", side: "long" as const, notionalUsd: 25_000 },
+        { symbol: "XAUUSD", side: "short" as const, notionalUsd: 20_000 },
+        { symbol: "EURUSD", side: "long" as const, notionalUsd: 15_000 },
+        { symbol: "AAPL", side: "long" as const, notionalUsd: 25_000 },
+      ];
+      const ethBlk = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "ETHUSDT", side: "long", proposedNotionalUsd: 10_000, positions: openBook });
+      const msftBlk = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "MSFT", side: "long", proposedNotionalUsd: 20_000, positions: openBook });
+      const xauHedge = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "XAUUSD", side: "long", proposedNotionalUsd: 10_000, positions: openBook });
+      if (ethBlk.reason !== "CORRELATED_CLUSTER_CONFLICT" || msftBlk.reason !== "PORTFOLIO_GROSS_EXPOSURE_CAP" || !xauHedge.allowed) {
+        throw new Error(`Correlation cap mismatch: eth=${ethBlk.reason} msft=${msftBlk.reason} xau=${xauHedge.allowed}`);
+      }
+      // Circuit breaker & consecutive-loss cooldown
+      const streak = countConsecutiveLosses([-400, -350, -500, 900]);
+      const cbCool = evaluateCircuitBreaker({ equity: 98_750, dailyStartEquity: 100_000, consecutiveLosses: streak, lastLossAtMs: 1_000_000, nowMs: 1_600_000 });
+      const cbClear = evaluateCircuitBreaker({ equity: 98_750, dailyStartEquity: 100_000, consecutiveLosses: streak, lastLossAtMs: 1_000_000, nowMs: 3_100_000 });
+      const cbDaily = evaluateCircuitBreaker({ equity: 94_900, dailyStartEquity: 100_000, consecutiveLosses: 0 });
+      if (streak !== 3 || !cbCool.blocked || cbCool.cooldownRemainingMs !== 1_200_000 || cbClear.blocked || cbDaily.reason !== "DAILY_LOSS_LIMIT") {
+        throw new Error(`Circuit breaker mismatch: streak=${streak} cool=${cbCool.cooldownRemainingMs} clear=${cbClear.blocked} daily=${cbDaily.reason}`);
+      }
+      // Real SQLite PersistentSimulator 4-asset OCO lifecycle: zero NaN, zero dust, zero orphaned legs
+      const replaySim = createPersistentSimulator({
+        id: "replay-sim",
+        dbPath: join(tempRoot, "replay-sim.db"),
+        startingEquity: 100_000,
+        defaultFillPrice: 100,
+        currency: "USD",
+        enableLiquiditySlippage: true,
+      });
+      try {
+        await replaySim.placeOrder({ clientOrderId: "r-btc", symbol: "BTCUSDT", side: "buy", type: "market", quantity: 0.2, referencePrice: 50_000, bracket: { takeProfitPrice: 52_000, stopLossPrice: 48_500 } });
+        await replaySim.placeOrder({ clientOrderId: "r-xau", symbol: "XAUUSD", side: "sell", type: "market", quantity: 5, referencePrice: 2_600, bracket: { takeProfitPrice: 2_540, stopLossPrice: 2_630 } });
+        await replaySim.placeOrder({ clientOrderId: "r-eur", symbol: "EURUSD", side: "buy", type: "market", quantity: 10_000, referencePrice: 1.08, bracket: { takeProfitPrice: 1.09, stopLossPrice: 1.074 } });
+        await replaySim.placeOrder({ clientOrderId: "r-aapl", symbol: "AAPL", side: "buy", type: "market", quantity: 40, referencePrice: 220, bracket: { takeProfitPrice: 228, stopLossPrice: 214 } });
+        replaySim.updatePrice("BTCUSDT", 52_100);
+        replaySim.updatePrice("XAUUSD", 2_635);
+        replaySim.updatePrice("EURUSD", 1.091);
+        replaySim.updatePrice("AAPL", 229);
+        const remPos = await replaySim.getPositions();
+        const remOpen = await replaySim.listOrders({ status: "open" });
+        const eq = await replaySim.getEquity();
+        if (remPos.length !== 0 || remOpen.length !== 0 || !Number.isFinite(eq.equity) || !Number.isFinite(eq.cash)) {
+          throw new Error(`Replay OCO cleanup failed: pos=${remPos.length} openOrders=${remOpen.length} eq=${eq.equity}`);
+        }
+        multiAssetReplayPassed = true;
+        multiAssetReplayDetail = `4/4 assets (BTC/XAU/EURUSD/AAPL) <=1e-6 parity, pos=0 openLegs=0 dust=0 eq=$${eq.equity.toFixed(2)}.`;
+      } finally {
+        replaySim.closeDb();
+      }
+    } catch (e) {
+      multiAssetReplayDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -536,6 +637,13 @@ async function main(): Promise<void> {
         passed: memoryPolicyPassed,
         durationMs: 0,
         detail: memoryPolicyDetail,
+      },
+      {
+        id: "multi-asset-replay-parity",
+        name: "End-to-End 4-Asset Strategy Replay Parity Suite (BTC/XAU/EURUSD/AAPL)",
+        passed: multiAssetReplayPassed,
+        durationMs: 0,
+        detail: multiAssetReplayDetail,
       },
     ];
 
