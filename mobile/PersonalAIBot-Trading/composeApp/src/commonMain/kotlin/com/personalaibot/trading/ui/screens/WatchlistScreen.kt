@@ -316,6 +316,9 @@ fun WatchlistScreen(
     val ratingSkew = remember(filteredItems) {
         WatchlistRatingSkewHelper.summarize(filteredItems)
     }
+    val volSkew = remember(filteredItems) {
+        WatchlistVolatilitySkewHelper.summarize(filteredItems)
+    }
 
     val maxAbsMove = remember(filteredItems) {
         WatchlistFilterHelper.computeReferenceMaxMove(filteredItems)
@@ -619,6 +622,29 @@ fun WatchlistScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace,
                                         color = rColor,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (volSkew.state != WatchlistVolSkewState.EMPTY) {
+                                val vColor = when (volSkew.state) {
+                                    WatchlistVolSkewState.OUTLIER_SPIKE -> VelaColors.WarnAmber
+                                    WatchlistVolSkewState.ACTIVE -> VelaColors.AccentCyan
+                                    WatchlistVolSkewState.CALM, WatchlistVolSkewState.EMPTY -> VelaColors.TextSecondary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(vColor.copy(alpha = 0.14f))
+                                        .border(0.6.dp, vColor.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = WatchlistVolatilitySkewHelper.pillText(volSkew, state.lang),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = vColor,
                                         maxLines = 1,
                                     )
                                 }
