@@ -163,6 +163,7 @@ class TradingStore {
     private var pulseJob: Job? = null
     private var autoBotJob: Job? = null
     private var liveFeedJob: Job? = null
+    private var consecutiveMarketFailures: Int = 0
     private var searchJob: Job? = null
     private var barLoadSeq: Long = 0L
     private var mtfLoadSeq: Long = 0L
@@ -632,13 +633,13 @@ class TradingStore {
         }
     }
 
-    /** Periodic standalone direct market refresh (Binance + TradingView Scanner) straight from the phone! */
+    /** Periodic standalone direct market refresh with adaptive offline backoff (8s -> 16s -> 32s -> 60s cap). */
     private fun startStandaloneLiveMarketLoop() {
         liveFeedJob?.cancel()
         liveFeedJob = scope.launch {
             while (isActive) {
                 refreshWatchlistQuotesNow(silent = true)
-                delay(8_000L)
+                delay(MarketAndOfflineCoordinator.nextMarketPollDelayMs(consecutiveMarketFailures))
             }
         }
     }
@@ -666,20 +667,10 @@ class TradingStore {
                 }
 
                 if (updates.isNotEmpty()) {
+                    consecutiveMarketFailures = 0
                     val syncMs = currentTimeMillis()
                     _state.update { cur ->
-                        val nextList = cur.watchlist.map { item ->
-                            val q = updates[item.symbol.uppercase()] ?: updates[item.symbol.uppercase().substringAfter(":")]
-                            if (q != null && q.price.isFinite() && q.price > 0.0) {
-                                item.copy(
-                                    price = q.price,
-                                    changePct = if (q.changePct.isFinite()) q.changePct else item.changePct,
-                                    rating = q.rating ?: item.rating,
-                                    bid = q.bid,
-                                    ask = q.ask,
-                                )
-                            } else item
-                        }
+                        val nextList = MarketAndOfflineCoordinator.mergeQuoteUpdates(cur.watchlist, updates)
                         val activeQ = (updates[cur.activeSymbol.uppercase()] ?: updates[cur.activeSymbol.uppercase().substringAfter(":")])
                             ?.takeIf { it.price.isFinite() && it.price > 0.0 }
                         val nextActivePrice = activeQ?.price ?: cur.activePrice
@@ -715,15 +706,18 @@ class TradingStore {
                         }
                         showToast(msg)
                     }
-                } else if (!silent) {
-                    val msg = when (_state.value.lang) {
-                        AppLang.TH -> "ไม่สามารถเชื่อมต่อเน็ต ใช้ข้อมูลในเครื่อง"
-                        AppLang.EN -> "Network offline — using local data"
-                        AppLang.ZH -> "网络离线 — 使用本地数据"
-                        AppLang.VI -> "Ngoại tuyến — đang dùng dữ liệu cục bộ"
-                        AppLang.ID -> "Offline — menggunakan data lokal"
+                } else {
+                    consecutiveMarketFailures = (consecutiveMarketFailures + 1).coerceAtMost(6)
+                    if (!silent) {
+                        val msg = when (_state.value.lang) {
+                            AppLang.TH -> "ไม่สามารถเชื่อมต่อเน็ต ใช้ข้อมูลในเครื่อง"
+                            AppLang.EN -> "Network offline — using local data"
+                            AppLang.ZH -> "网络离线 — 使用本地数据"
+                            AppLang.VI -> "Ngoại tuyến — đang dùng dữ liệu cục bộ"
+                            AppLang.ID -> "Offline — menggunakan data lokal"
+                        }
+                        showToast(msg)
                     }
-                    showToast(msg)
                 }
             } finally {
                 if (!silent) {
@@ -927,35 +921,8 @@ class TradingStore {
         }
     }
 
-    private fun buildWatchlistItemFromSearch(res: TradingViewSearchResult): WatchlistItem {
-        val upper = res.symbol.uppercase()
-        val decimals = if (res.close >= 50.0) 2 else if (res.close >= 5.0) 3 else 5
-        val cats = mutableListOf(WatchlistCategory.MY_WATCHLIST)
-        when {
-            res.market == "crypto" || upper.contains("USDT") || upper.startsWith("BINANCE:") -> cats.add(WatchlistCategory.CRYPTO_MAJORS)
-            res.market == "thailand" || upper.startsWith("SET:") -> cats.add(WatchlistCategory.SET_THAILAND)
-            res.market == "forex" || res.market == "cfd" || upper.startsWith("FX:") || upper.contains("XAU") -> cats.add(WatchlistCategory.FOREX_GOLD)
-            else -> cats.add(WatchlistCategory.US_TECH)
-        }
-        val assetClass = when {
-            WatchlistCategory.CRYPTO_MAJORS in cats -> "crypto"
-            WatchlistCategory.FOREX_GOLD in cats -> if (upper.contains("XAU")) "commodity" else "forex"
-            else -> "equity"
-        }
-        return WatchlistItem(
-            symbol = upper,
-            displayTitle = res.ticker.ifEmpty { upper.substringAfter(":") },
-            subtitle = res.description.ifEmpty { "${res.exchange.ifEmpty { upper.substringBefore(":") }} · Live" },
-            exchange = res.exchange.ifEmpty { upper.substringBefore(":", "LIVE") },
-            feedMode = res.market.ifEmpty { "tradingview" },
-            assetClass = assetClass,
-            price = if (res.close > 0.0) res.close else 100.0,
-            changePct = res.changePct ?: 0.0,
-            decimals = decimals,
-            categories = cats.distinct(),
-            rating = res.rating,
-        )
-    }
+    private fun buildWatchlistItemFromSearch(res: TradingViewSearchResult): WatchlistItem =
+        MarketAndOfflineCoordinator.buildWatchlistItemFromSearch(res)
 
     /** Add or remove a search result in the Watchlist WITHOUT forcing navigation away from search. */
     fun toggleWatchlistFromSearch(res: TradingViewSearchResult) {
@@ -2344,20 +2311,8 @@ class TradingStore {
         }
     }
 
-    private fun compactPineForStorage(src: String): String {
-        val lines = src.lines()
-        val kept = buildString {
-            lines.forEachIndexed { idx, line ->
-                if (idx == 0 && line.trimStart().startsWith("//@version")) {
-                    appendLine(line)
-                } else {
-                    val trimmed = line.substringBefore("//").trimEnd()
-                    if (trimmed.isNotBlank()) appendLine(trimmed)
-                }
-            }
-        }
-        return kept.take(180_000)
-    }
+    private fun compactPineForStorage(src: String): String =
+        MarketAndOfflineCoordinator.compactPineForStorage(src)
 
     fun toggleIndicator(indicatorId: String) {
         val cur = _state.value.activeIndicatorIds
@@ -2446,35 +2401,38 @@ class TradingStore {
         showToast("Deleted custom Pine script")
     }
 
-    // ── On-Device Price Alerts ───────────────────────────────────────────────
+    // ── On-Device Price Alerts (delegated to AlertMutationsCoordinator) ─────
     fun addPriceAlert(symbol: String, condition: String, targetPrice: Double, note: String) {
-        if (!targetPrice.isFinite() || targetPrice <= 0.0) {
+        val res = AlertMutationsCoordinator.createAlert(
+            existing = _state.value.alerts,
+            symbol = symbol,
+            fallbackSymbol = _state.value.activeSymbol,
+            condition = condition,
+            targetPrice = targetPrice,
+            note = note,
+            alertId = "al-${currentTimeMillis()}-${++alertIdSeq}",
+        ) ?: run {
             showToast(stringsFor(_state.value.lang).alertsInvalidPrice)
             return
         }
-        val normSym = symbol.trim().uppercase().ifBlank { _state.value.activeSymbol }
-        val normCond = condition.trim().uppercase().let { if (it == "BELOW") "BELOW" else "ABOVE" }
-        val dec = if (targetPrice < 10.0) 5 else 2
-        val alert = PriceAlertItem(
-            id = "al-${currentTimeMillis()}-${++alertIdSeq}",
-            symbol = normSym,
-            condition = normCond,
-            targetPrice = targetPrice,
-            note = note.trim().ifBlank { "$normSym $normCond ${formatPrice(targetPrice, dec)}" },
-            active = true,
-            triggered = false,
-        )
-        val next = listOf(alert) + _state.value.alerts
+        val (next, alert) = res
+        val dec = if (alert.targetPrice < 10.0) 5 else 2
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
-        showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(targetPrice, dec)}")
+        showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(alert.targetPrice, dec)}")
     }
 
     fun addPriceAlertLadder(symbol: String, levels: List<AlertLadderLevel>, skippedCount: Int = 0) {
-        val normSym = symbol.trim().uppercase().ifBlank { _state.value.activeSymbol }
-        val validLevels = levels.filter { it.targetPrice.isFinite() && it.targetPrice > 0.0 }
         val lang = _state.value.lang
-        if (validLevels.isEmpty()) {
+        val nowMs = currentTimeMillis()
+        val (next, created) = AlertMutationsCoordinator.createAlertLadder(
+            existing = _state.value.alerts,
+            symbol = symbol,
+            fallbackSymbol = _state.value.activeSymbol,
+            levels = levels,
+            idFactory = { "al-$nowMs-${++alertIdSeq}" },
+        )
+        if (created.isEmpty()) {
             val msg = when (lang) {
                 AppLang.TH -> "มีแจ้งเตือน S/R ครบทุกระดับแล้ว"
                 AppLang.EN -> "All S/R ladder alerts already exist"
@@ -2485,22 +2443,6 @@ class TradingStore {
             showToast(msg)
             return
         }
-        val nowMs = currentTimeMillis()
-        val created = validLevels.map { lv ->
-            val normCond = if (lv.condition.equals("BELOW", ignoreCase = true)) "BELOW" else "ABOVE"
-            val dec = if (lv.targetPrice < 10.0) 5 else 2
-            val fmtPx = formatPrice(lv.targetPrice, dec)
-            PriceAlertItem(
-                id = "al-$nowMs-${++alertIdSeq}",
-                symbol = normSym,
-                condition = normCond,
-                targetPrice = lv.targetPrice,
-                note = AlertLadderHelper.buildLadderNote(normSym, lv, fmtPx),
-                active = true,
-                triggered = false,
-            )
-        }
-        val next = created.reversed() + _state.value.alerts
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
         val added = created.size
@@ -2515,18 +2457,13 @@ class TradingStore {
     }
 
     fun toggleAlert(id: String) {
-        val next = _state.value.alerts.map { if (it.id == id) AlertsHelper.toggleOrRearm(it) else it }
+        val next = AlertMutationsCoordinator.toggleAlert(_state.value.alerts, id)
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
     }
 
     fun rearmAlert(id: String) {
-        var rearmed: PriceAlertItem? = null
-        val next = _state.value.alerts.map {
-            if (it.id == id) {
-                AlertsHelper.rearm(it).also { updated -> rearmed = updated }
-            } else it
-        }
+        val (next, rearmed) = AlertMutationsCoordinator.rearmAlert(_state.value.alerts, id)
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
         rearmed?.let {
@@ -2542,21 +2479,16 @@ class TradingStore {
             showToast(s.alertsInvalidPrice)
             return
         }
-        var updatedItem: PriceAlertItem? = null
-        val next = _state.value.alerts.map { al ->
-            if (al.id == id) {
-                AlertsHelper.applyEdit(al, condition, targetPrice, note)?.also { updatedItem = it } ?: al
-            } else al
-        }
+        val (next, updatedItem) = AlertMutationsCoordinator.updateAlert(_state.value.alerts, id, condition, targetPrice, note)
         if (updatedItem == null) return
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
         val dec = if (targetPrice < 10.0) 5 else 2
-        showToast("${s.alertsSaveBtn}: ${updatedItem!!.symbol} ${updatedItem!!.condition} ${formatPrice(targetPrice, dec)}")
+        showToast("${s.alertsSaveBtn}: ${updatedItem.symbol} ${updatedItem.condition} ${formatPrice(targetPrice, dec)}")
     }
 
     fun deleteAlert(id: String) {
-        val next = _state.value.alerts.filterNot { it.id == id }
+        val next = AlertMutationsCoordinator.deleteAlert(_state.value.alerts, id)
         _state.update { it.copy(alerts = next) }
         persistAlerts(next)
     }
@@ -2808,25 +2740,11 @@ class TradingStore {
         val priceBySym = cur.watchlist.associate { it.symbol.uppercase() to it.price } +
             mapOf(cur.activeSymbol.uppercase() to cur.activePrice, cur.activeDisplaySymbol.uppercase() to cur.activePrice)
 
-        var firedAlert: PriceAlertItem? = null
-        val updated = cur.alerts.map { al ->
-            if (!al.active || al.triggered) al
-            else {
-                val px = priceBySym[al.symbol.uppercase()] ?: return@map al
-                val hit = (al.condition == "ABOVE" && px >= al.targetPrice) ||
-                    (al.condition == "BELOW" && px <= al.targetPrice)
-                if (hit) {
-                    val f = al.copy(triggered = true, active = false)
-                    firedAlert = f
-                    f
-                } else al
-            }
-        }
-        if (firedAlert != null) {
-            AppLog.i(LogTags.TRADE, "Price Alert TRIGGERED | ${firedAlert!!.symbol} ${firedAlert!!.condition} ${firedAlert!!.targetPrice}")
-            _state.update { it.copy(alerts = updated) }
-            persistAlerts(updated)
-            showToast("ALERT TRIGGERED: ${firedAlert!!.note}")
-        }
+        val outcome = AlertMutationsCoordinator.evaluateTriggers(cur.alerts, priceBySym)
+        val fired = outcome.firedAlert ?: return
+        AppLog.i(LogTags.TRADE, "Price Alert TRIGGERED | ${fired.symbol} ${fired.condition} ${fired.targetPrice}")
+        _state.update { it.copy(alerts = outcome.nextAlerts) }
+        persistAlerts(outcome.nextAlerts)
+        showToast("ALERT TRIGGERED: ${fired.note}")
     }
 }
