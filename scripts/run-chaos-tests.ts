@@ -37,7 +37,14 @@ import {
 import { exportWorkspaceBackup, restoreWorkspaceBackup } from "../apps/terminal/server/backup.js";
 import { runSafetyChaosSuite } from "../apps/terminal/server/chaos.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
-import { createPersistentSimulator } from "../packages/engines/execution/src/persistent-simulator.js";
+import {
+  BREAKEVEN_RUNNER_BUFFER_BPS,
+  PARTIAL_TP_FRACTION,
+  computeBreakevenRunnerStop,
+  computePartialTp1Level,
+  createPersistentSimulator,
+  splitQuantityForPartialTp,
+} from "../packages/engines/execution/src/persistent-simulator.js";
 
 async function main(): Promise<void> {
   console.log("\n=== LuxAlgo-AI Milestone 4 — Automated Safety, Chaos & Backup Suite ===\n");
@@ -566,6 +573,69 @@ async function main(): Promise<void> {
       multiAssetReplayDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 19: Partial Take-Profit (TP1 50%) & Breakeven (+8bp) Runner Parity (TS == Kotlin)
+    let partialTpPassed = false;
+    let partialTpDetail = "";
+    try {
+      const btcTp1 = computePartialTp1Level("buy", 50_000, 54_000, PARTIAL_TP_FRACTION);
+      const btcBe = computeBreakevenRunnerStop("buy", 50_000, BREAKEVEN_RUNNER_BUFFER_BPS);
+      const xauTp1 = computePartialTp1Level("sell", 2_600, 2_520, PARTIAL_TP_FRACTION);
+      const xauBe = computeBreakevenRunnerStop("sell", 2_600, BREAKEVEN_RUNNER_BUFFER_BPS);
+      const [q1, q2] = splitQuantityForPartialTp(0.33333333, PARTIAL_TP_FRACTION);
+      if (
+        Math.abs(btcTp1 - 52_000) > 1e-6 ||
+        Math.abs(btcBe - 50_040) > 1e-6 ||
+        Math.abs(xauTp1 - 2_560) > 1e-6 ||
+        Math.abs(xauBe - 2_597.92) > 1e-6 ||
+        Math.abs(q1 + q2 - 0.33333333) > 1e-8
+      ) {
+        throw new Error(`Partial TP math mismatch: btc=${btcTp1}/${btcBe} xau=${xauTp1}/${xauBe} split=${q1}+${q2}`);
+      }
+      const pSim = createPersistentSimulator({
+        id: "partial-tp-sim",
+        dbPath: join(tempRoot, "partial-tp-sim.db"),
+        startingEquity: 100_000,
+        defaultFillPrice: 100,
+        currency: "USD",
+        enablePartialTp1Runner: true,
+      });
+      try {
+        // Case 1: BTC long TP1 -> SL ratchets to +8bp BE & resizes 0.5 -> TP2 closes flat
+        await pSim.placeOrder({ clientOrderId: "pt-btc", symbol: "BTCUSDT", side: "buy", type: "market", quantity: 1.0, referencePrice: 50_000, bracket: { takeProfitPrice: 54_000, stopLossPrice: 48_000 } });
+        pSim.updatePrice("BTCUSDT", 52_050);
+        const btcPosMid = (await pSim.getPositions()).find((p) => p.symbol === "BTCUSDT");
+        const btcSlMid = (await pSim.listOrders({ status: "open" })).find((o) => o.clientOrderId === "pt-btc:sl");
+        if (!btcPosMid || Math.abs(btcPosMid.quantity - 0.5) > 1e-6 || !btcSlMid || Math.abs(btcSlMid.quantity - 0.5) > 1e-6 || Math.abs((btcSlMid.stopPrice ?? 0) - 50_040) > 1e-6) {
+          throw new Error(`BTC TP1 mid-state mismatch: pos=${JSON.stringify(btcPosMid)} sl=${JSON.stringify(btcSlMid)}`);
+        }
+        pSim.updatePrice("BTCUSDT", 54_050);
+        // Case 2: XAU short TP1 -> BE stop hit cancels TP2 cleanly
+        await pSim.placeOrder({ clientOrderId: "pt-xau", symbol: "XAUUSD", side: "sell", type: "market", quantity: 10, referencePrice: 2_600, bracket: { takeProfitPrice: 2_520, stopLossPrice: 2_640 } });
+        pSim.updatePrice("XAUUSD", 2_559);
+        const xauSlMid = (await pSim.listOrders({ status: "open" })).find((o) => o.clientOrderId === "pt-xau:sl");
+        if (!xauSlMid || Math.abs(xauSlMid.quantity - 5) > 1e-6 || Math.abs((xauSlMid.stopPrice ?? 0) - 2_597.92) > 1e-6) {
+          throw new Error(`XAU TP1 BE stop mismatch: ${JSON.stringify(xauSlMid)}`);
+        }
+        pSim.updatePrice("XAUUSD", 2_598);
+        // Case 3: EURUSD long Initial SL before TP1 cancels both TP1 and TP2 cleanly
+        await pSim.placeOrder({ clientOrderId: "pt-eur", symbol: "EURUSD", side: "buy", type: "market", quantity: 10_000, referencePrice: 1.08, bracket: { takeProfitPrice: 1.10, stopLossPrice: 1.07 } });
+        pSim.updatePrice("EURUSD", 1.069);
+
+        const endPos = await pSim.getPositions();
+        const endOpen = await pSim.listOrders({ status: "open" });
+        const eq = await pSim.getEquity();
+        if (endPos.length !== 0 || endOpen.length !== 0 || !Number.isFinite(eq.equity)) {
+          throw new Error(`Partial TP cleanup failed: pos=${endPos.length} open=${endOpen.length} eq=${eq.equity}`);
+        }
+        partialTpPassed = true;
+        partialTpDetail = `BTC tp1=52000 be=50040->TP2, XAU tp1=2560 be=2597.92->BE, EUR SL->cancelBoth pos=0 open=0 eq=$${eq.equity.toFixed(2)}.`;
+      } finally {
+        pSim.closeDb();
+      }
+    } catch (e) {
+      partialTpDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -644,6 +714,13 @@ async function main(): Promise<void> {
         passed: multiAssetReplayPassed,
         durationMs: 0,
         detail: multiAssetReplayDetail,
+      },
+      {
+        id: "partial-tp1-breakeven-runner",
+        name: "Partial Take-Profit (TP1 50%) & Breakeven (+8bp) Runner Parity (TS == Kotlin)",
+        passed: partialTpPassed,
+        durationMs: 0,
+        detail: partialTpDetail,
       },
     ];
 

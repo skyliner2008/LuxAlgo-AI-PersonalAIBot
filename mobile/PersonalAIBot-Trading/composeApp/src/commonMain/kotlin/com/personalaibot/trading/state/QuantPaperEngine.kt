@@ -89,6 +89,7 @@ data class OrderSubmitOutcome(
 data class MarkToMarketOutcome(
     val state: PaperPortfolioState,
     val triggeredCloses: List<Pair<String, String>>,
+    val scaledOutIds: List<String> = emptyList(),
 )
 
 data class ClosePositionOutcome(
@@ -118,6 +119,49 @@ object QuantPaperEngine {
     const val DEFAULT_MAX_CLUSTER_EXPOSURE_PCT = 35.0
     const val DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS = 1
     const val VOL_SCALE_TRIGGER_MULTIPLIER = 2.5
+    const val PARTIAL_TP_FRACTION = 0.5
+    const val BREAKEVEN_RUNNER_BUFFER_BPS = 8.0
+
+    /** Exact parity with Web `computePartialTp1Level`. */
+    fun computePartialTp1Level(
+        side: String,
+        entryPrice: Double,
+        finalTpPrice: Double,
+        fraction: Double = PARTIAL_TP_FRACTION,
+    ): Double {
+        if (!entryPrice.isFinite() || !finalTpPrice.isFinite() || entryPrice <= 0.0 || finalTpPrice <= 0.0) {
+            return finalTpPrice
+        }
+        val f = if (fraction.isFinite()) fraction.coerceIn(0.05, 0.95) else PARTIAL_TP_FRACTION
+        val raw = entryPrice + (finalTpPrice - entryPrice) * f
+        val isLong = side.equals("long", ignoreCase = true) || side.equals("buy", ignoreCase = true)
+        return if (isLong) minOf(finalTpPrice, raw) else maxOf(finalTpPrice, raw)
+    }
+
+    /** Exact parity with Web `computeBreakevenRunnerStop` (`+8bp` fee-covered buffer). */
+    fun computeBreakevenRunnerStop(
+        side: String,
+        entryPrice: Double,
+        feeBufferBps: Double = BREAKEVEN_RUNNER_BUFFER_BPS,
+    ): Double {
+        if (!entryPrice.isFinite() || entryPrice <= 0.0) return entryPrice
+        val bps = if (feeBufferBps.isFinite() && feeBufferBps >= 0.0) feeBufferBps else BREAKEVEN_RUNNER_BUFFER_BPS
+        val mult = bps / 10_000.0
+        val isLong = side.equals("long", ignoreCase = true) || side.equals("buy", ignoreCase = true)
+        return if (isLong) entryPrice * (1.0 + mult) else entryPrice * (1.0 - mult)
+    }
+
+    /** Exact parity with Web `splitQuantityForPartialTp` (8dp rounded, zero rounding dust). */
+    fun splitQuantityForPartialTp(
+        quantity: Double,
+        fraction: Double = PARTIAL_TP_FRACTION,
+    ): Pair<Double, Double> {
+        if (!quantity.isFinite() || quantity <= 0.0) return 0.0 to 0.0
+        val f = if (fraction.isFinite()) fraction.coerceIn(0.05, 0.95) else PARTIAL_TP_FRACTION
+        val tp1Qty = kotlin.math.round(quantity * f * 1e8) / 1e8
+        val runnerQty = kotlin.math.round((quantity - tp1Qty) * 1e8) / 1e8
+        return tp1Qty to runnerQty
+    }
     const val VOL_SCALE_MIN_FACTOR = 0.25
 
     /** Exact parity with Web `resolveLiquidityAssetClass`. */
@@ -834,16 +878,26 @@ object QuantPaperEngine {
         priceBySymbolUpper: Map<String, Double>,
         dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
         trailingAtrBySymbolUpper: Map<String, Double> = emptyMap(),
+        enablePartialTp1Runner: Boolean = false,
+        partialScaledIds: Set<String> = emptySet(),
     ): MarkToMarketOutcome {
         if (portfolio.positions.isEmpty()) {
             return MarkToMarketOutcome(portfolio, emptyList())
         }
+        var nextCash = portfolio.cash
+        var nextWins = portfolio.realizedWins
+        var nextLosses = portfolio.realizedLosses
+        var nextGrossWin = portfolio.grossWinUsd
+        var nextGrossLoss = portfolio.grossLossUsd
+        var nextClosedCount = portfolio.journal.closedTrades
+        var nextNetPnl = portfolio.journal.netPnl
+        val scaledOutIds = mutableListOf<String>()
         val triggered = mutableListOf<Pair<String, String>>()
         val updated = portfolio.positions.map { p ->
             val symUpper = p.symbol.uppercase()
             val px = priceBySymbolUpper[symUpper] ?: p.currentPrice
             val atrForSym = trailingAtrBySymbolUpper[symUpper]
-            val effectiveStop = if (atrForSym != null && atrForSym > 0.0) {
+            var effectiveStop = if (atrForSym != null && atrForSym > 0.0) {
                 computeDynamicStopUpdate(
                     side = p.side,
                     entryPrice = p.averageEntryPrice,
@@ -854,38 +908,91 @@ object QuantPaperEngine {
             } else {
                 p.stopLoss
             }
+            var activeQty = p.quantity
+            val hitTp2 = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
+            val hitSlInitial = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
+            if (enablePartialTp1Runner && p.id !in partialScaledIds && p.takeProfit != null && !hitTp2 && !hitSlInitial) {
+                val tp1 = computePartialTp1Level(p.side, p.averageEntryPrice, p.takeProfit, PARTIAL_TP_FRACTION)
+                val hitTp1 = if (p.side == "long") px >= tp1 else px <= tp1
+                if (hitTp1) {
+                    val (tp1Qty, runnerQty) = splitQuantityForPartialTp(activeQty, PARTIAL_TP_FRACTION)
+                    if (tp1Qty > 1e-8 && runnerQty > 1e-8) {
+                        val tp1Diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
+                        val tp1Gross = tp1Diff * tp1Qty
+                        val entryFee1 = (tp1Qty * p.averageEntryPrice) * TAKER_FEE_RATE
+                        val exitFee1 = (tp1Qty * px) * TAKER_FEE_RATE
+                        nextCash += (tp1Gross - exitFee1)
+                        val roundTripNet1 = tp1Gross - entryFee1 - exitFee1
+                        nextNetPnl += roundTripNet1
+                        nextClosedCount += 1
+                        when {
+                            roundTripNet1 > 1e-9 -> {
+                                nextWins += 1
+                                nextGrossWin += roundTripNet1
+                            }
+                            roundTripNet1 < -1e-9 -> {
+                                nextLosses += 1
+                                nextGrossLoss += abs(roundTripNet1)
+                            }
+                        }
+                        val beStop = computeBreakevenRunnerStop(p.side, p.averageEntryPrice, BREAKEVEN_RUNNER_BUFFER_BPS)
+                        effectiveStop = if (effectiveStop != null) {
+                            if (p.side == "long") maxOf(effectiveStop, beStop) else minOf(effectiveStop, beStop)
+                        } else {
+                            beStop
+                        }
+                        activeQty = runnerQty
+                        scaledOutIds += p.id
+                    }
+                }
+            }
             val diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
-            val pnl = diff * p.quantity
+            val pnl = diff * activeQty
             val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
-            val hitTp = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
             val hitSl = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
-            if (hitTp) triggered.add(p.id to "TP HIT")
-            else if (hitSl) triggered.add(p.id to "SL HIT")
+            if (hitTp2) triggered.add(p.id to "TP HIT")
+            else if (hitSl) triggered.add(p.id to if (p.id in scaledOutIds || p.id in partialScaledIds) "BE STOP HIT" else "SL HIT")
             p.copy(
+                quantity = activeQty,
                 currentPrice = px,
-                marketValue = p.quantity * px,
+                marketValue = activeQty * px,
                 stopLoss = effectiveStop,
                 unrealizedPnl = pnl,
                 unrealizedPnlPct = pnlPct,
             )
         }
         val unreal = updated.sumOf { it.unrealizedPnl }
-        val eq = portfolio.cash + unreal
+        val eq = nextCash + unreal
         val hwm = maxOf(portfolio.highWaterMark, eq)
         val curDdUsd = (hwm - eq).coerceAtLeast(0.0)
         val curDdPct = if (hwm > 0.0) (curDdUsd / hwm) * 100.0 else 0.0
+        val winRate = if (nextClosedCount > 0) nextWins.toDouble() / nextClosedCount.toDouble() else portfolio.journal.winRate
+        val pf = if (scaledOutIds.isNotEmpty()) {
+            if (nextGrossLoss > 0.0) nextGrossWin / nextGrossLoss else if (nextGrossWin > 0.0) 3.0 else null
+        } else {
+            portfolio.journal.profitFactor
+        }
         val nextState = portfolio.copy(
+            cash = nextCash,
+            realizedWins = nextWins,
+            realizedLosses = nextLosses,
+            grossWinUsd = nextGrossWin,
+            grossLossUsd = nextGrossLoss,
             positions = updated,
             unrealizedPnl = unreal,
             equity = eq,
             highWaterMark = hwm,
             journal = portfolio.journal.copy(
+                closedTrades = nextClosedCount,
+                netPnl = nextNetPnl,
+                winRate = winRate,
+                profitFactor = pf,
                 maxDrawdownUsd = maxOf(portfolio.journal.maxDrawdownUsd, curDdUsd),
                 maxDrawdownPct = maxOf(portfolio.journal.maxDrawdownPct, curDdPct),
             ),
             riskHud = computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
         )
-        return MarkToMarketOutcome(nextState, triggered)
+        return MarkToMarketOutcome(nextState, triggered, scaledOutIds)
     }
 
     /**

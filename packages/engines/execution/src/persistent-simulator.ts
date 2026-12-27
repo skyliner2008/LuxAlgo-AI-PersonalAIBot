@@ -25,6 +25,10 @@ type SimOrder = PortOrder & {
   trailAmount?: number;
   trailPercent?: number;
   ocoSiblingId?: string;
+  ocoCancelIds?: string[];
+  runnerStopOrderId?: string;
+  runnerQty?: number;
+  runnerBeStopPrice?: number;
   parentId?: string;
   bracketSpec?: BracketSpec | undefined;
 };
@@ -47,7 +51,51 @@ export interface PersistentSimulatorOptions {
   currency: string;
   /** When true, market/stop/trailing_stop fills apply adverse asset-class liquidity slippage (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */
   enableLiquiditySlippage?: boolean;
+  /** When true, bracket orders split TP into 50% TP1 (moves SL to +8bp breakeven on remaining 50%) + 50% TP2 runner. */
+  enablePartialTp1Runner?: boolean;
   onFill?: (order: PortOrder) => void;
+}
+
+export const PARTIAL_TP_FRACTION = 0.5;
+export const BREAKEVEN_RUNNER_BUFFER_BPS = 8.0;
+
+/** Computes TP1 price partway between entry and final TP2 (exact parity with Mobile `QuantPaperEngine`). */
+export function computePartialTp1Level(
+  side: "buy" | "sell",
+  entryPrice: number,
+  finalTpPrice: number,
+  fraction = PARTIAL_TP_FRACTION,
+): number {
+  if (!Number.isFinite(entryPrice) || !Number.isFinite(finalTpPrice) || entryPrice <= 0 || finalTpPrice <= 0) {
+    return finalTpPrice;
+  }
+  const f = Math.max(0.05, Math.min(0.95, Number.isFinite(fraction) ? fraction : PARTIAL_TP_FRACTION));
+  const raw = entryPrice + (finalTpPrice - entryPrice) * f;
+  return side === "buy" ? Math.min(finalTpPrice, raw) : Math.max(finalTpPrice, raw);
+}
+
+/** Computes fee-covered breakeven stop for the remaining runner (`+8bp` default; exact parity with Mobile). */
+export function computeBreakevenRunnerStop(
+  side: "buy" | "sell",
+  entryPrice: number,
+  feeBufferBps = BREAKEVEN_RUNNER_BUFFER_BPS,
+): number {
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return entryPrice;
+  const bps = Number.isFinite(feeBufferBps) && feeBufferBps >= 0 ? feeBufferBps : BREAKEVEN_RUNNER_BUFFER_BPS;
+  const mult = bps / 10_000;
+  return side === "buy" ? entryPrice * (1 + mult) : entryPrice * (1 - mult);
+}
+
+/** Splits quantity into `[tp1Qty, runnerQty]` rounded to 8dp with zero rounding dust. */
+export function splitQuantityForPartialTp(
+  quantity: number,
+  fraction = PARTIAL_TP_FRACTION,
+): [number, number] {
+  if (!Number.isFinite(quantity) || quantity <= 0) return [0, 0];
+  const f = Math.max(0.05, Math.min(0.95, Number.isFinite(fraction) ? fraction : PARTIAL_TP_FRACTION));
+  const tp1Qty = Number((quantity * f).toFixed(8));
+  const runnerQty = Number((quantity - tp1Qty).toFixed(8));
+  return [tp1Qty, runnerQty];
 }
 
 const SIM_CRYPTO_BASES = new Set([
@@ -233,7 +281,72 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     parent.bracketSpec = undefined;
     const exitSide = parent.side === "buy" ? "sell" : "buy";
     const quantity = parent.filledQuantity;
+    const entryRef = parent.filledAvgPrice ?? prices.get(parent.symbol) ?? options.defaultFillPrice;
     const legs: SimOrder[] = [];
+
+    if (
+      options.enablePartialTp1Runner &&
+      spec.takeProfitPrice !== undefined &&
+      spec.stopLossPrice !== undefined &&
+      entryRef > 0
+    ) {
+      const [tp1Qty, runnerQty] = splitQuantityForPartialTp(quantity, PARTIAL_TP_FRACTION);
+      if (tp1Qty > 1e-8 && runnerQty > 1e-8) {
+        const tp1Price = Number(
+          computePartialTp1Level(parent.side, entryRef, spec.takeProfitPrice, PARTIAL_TP_FRACTION).toFixed(8),
+        );
+        const beStopPrice = Number(
+          computeBreakevenRunnerStop(parent.side, entryRef, BREAKEVEN_RUNNER_BUFFER_BPS).toFixed(8),
+        );
+        const tp1Leg = makeOrder(
+          {
+            symbol: parent.symbol,
+            side: exitSide,
+            type: "limit",
+            quantity: tp1Qty,
+            limitPrice: tp1Price,
+            timeInForce: "gtc",
+            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp1`,
+          },
+          parent.id,
+        );
+        const tp2Leg = makeOrder(
+          {
+            symbol: parent.symbol,
+            side: exitSide,
+            type: "limit",
+            quantity: runnerQty,
+            limitPrice: spec.takeProfitPrice,
+            timeInForce: "gtc",
+            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp2`,
+          },
+          parent.id,
+        );
+        const slLeg = makeOrder(
+          {
+            symbol: parent.symbol,
+            side: exitSide,
+            type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
+            quantity,
+            stopPrice: spec.stopLossPrice,
+            ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
+            timeInForce: "gtc",
+            clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
+          },
+          parent.id,
+        );
+        tp1Leg.runnerStopOrderId = slLeg.id;
+        tp1Leg.runnerQty = runnerQty;
+        tp1Leg.runnerBeStopPrice = beStopPrice;
+        tp2Leg.ocoSiblingId = slLeg.id;
+        slLeg.ocoSiblingId = tp2Leg.id;
+        slLeg.ocoCancelIds = [tp1Leg.id, tp2Leg.id];
+        legs.push(tp1Leg, tp2Leg, slLeg);
+        parent.legs = legs.map(publicOrder);
+        return;
+      }
+    }
+
     if (spec.takeProfitPrice !== undefined) {
       legs.push(
         makeOrder(
@@ -303,6 +416,32 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       const sibling = orders.get(order.ocoSiblingId);
       if (sibling && (sibling.status === "open" || sibling.status === "pending")) {
         sibling.status = "canceled";
+      }
+    }
+    if (order.ocoCancelIds && order.ocoCancelIds.length > 0) {
+      for (const cancelId of order.ocoCancelIds) {
+        const target = orders.get(cancelId);
+        if (target && (target.status === "open" || target.status === "pending")) {
+          target.status = "canceled";
+        }
+      }
+    }
+    if (order.runnerStopOrderId) {
+      const slOrder = orders.get(order.runnerStopOrderId);
+      if (slOrder && (slOrder.status === "open" || slOrder.status === "pending")) {
+        if (order.runnerQty !== undefined && order.runnerQty > 0) {
+          slOrder.quantity = order.runnerQty;
+        }
+        if (order.runnerBeStopPrice !== undefined && order.runnerBeStopPrice > 0) {
+          const prevStop = slOrder.stopPrice;
+          if (slOrder.side === "sell") {
+            slOrder.stopPrice = prevStop !== undefined ? Math.max(prevStop, order.runnerBeStopPrice) : order.runnerBeStopPrice;
+          } else {
+            slOrder.stopPrice = prevStop !== undefined ? Math.min(prevStop, order.runnerBeStopPrice) : order.runnerBeStopPrice;
+          }
+        }
+        // Once TP1 fills, SL only guards the remaining runner alongside TP2
+        slOrder.ocoCancelIds = slOrder.ocoSiblingId ? [slOrder.ocoSiblingId] : undefined;
       }
     }
     spawnBracketLegs(order);
