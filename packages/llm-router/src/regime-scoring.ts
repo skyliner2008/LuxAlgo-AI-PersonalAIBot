@@ -49,6 +49,95 @@ export type CorrelationGuardReason =
   | "CORRELATED_CLUSTER_CONFLICT"
   | "CORRELATED_EXPOSURE_CAP";
 
+export type LiquidityAssetClass = "crypto" | "fx" | "metals" | "equity";
+
+export const VOL_SCALE_TRIGGER_MULTIPLIER = 2.5;
+export const VOL_SCALE_MIN_FACTOR = 0.25;
+
+/**
+ * Classifies symbols into liquidity/slippage profiles matching Mobile `QuantPaperEngine`
+ * (`crypto 3bp`, `metals 2.5bp`, `fx 1bp`, `equity 2bp`).
+ */
+export function resolveLiquidityAssetClass(rawSymbol: string): LiquidityAssetClass {
+  const cluster = resolveCorrelationCluster(rawSymbol);
+  if (cluster === "CRYPTO_MAJOR") return "crypto";
+  if (cluster === "METALS") return "metals";
+  if (cluster === "FX_ANTI_USD" || cluster === "FX_LONG_USD") return "fx";
+  return "equity";
+}
+
+export function resolveAssetSlippageBps(rawSymbol: string): number {
+  switch (resolveLiquidityAssetClass(rawSymbol)) {
+    case "crypto":
+      return 3.0;
+    case "metals":
+      return 2.5;
+    case "fx":
+      return 1.0;
+    case "equity":
+      return 2.0;
+  }
+}
+
+export function resolveBaselineAtrPct(rawSymbol: string): number {
+  switch (resolveLiquidityAssetClass(rawSymbol)) {
+    case "crypto":
+      return 1.8;
+    case "metals":
+      return 0.9;
+    case "fx":
+      return 0.5;
+    case "equity":
+      return 1.2;
+  }
+}
+
+export function applySlippageToFillPrice(
+  price: number,
+  side: "buy" | "sell" | "long" | "short",
+  slippageBps: number,
+): number {
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(slippageBps) || slippageBps <= 0) {
+    return price;
+  }
+  const rate = slippageBps / 10_000;
+  const isBuy = side === "buy" || side === "long";
+  return isBuy ? price * (1 + rate) : price * (1 - rate);
+}
+
+/**
+ * Volatility-normalized sizing scalar:
+ * - Normal volatility (`atrPct / baselineAtrPct <= triggerMultiplier`): `1.0`
+ * - Elevated volatility (`> triggerMultiplier`): scales down inversely to ratio, floored at `minScale`.
+ */
+export function computeVolatilityScaleFactor(params: {
+  atrPct: number;
+  baselineAtrPct: number;
+  triggerMultiplier?: number;
+  minScale?: number;
+}): number {
+  const {
+    atrPct,
+    baselineAtrPct,
+    triggerMultiplier = VOL_SCALE_TRIGGER_MULTIPLIER,
+    minScale = VOL_SCALE_MIN_FACTOR,
+  } = params;
+  if (
+    !Number.isFinite(atrPct) ||
+    !Number.isFinite(baselineAtrPct) ||
+    !Number.isFinite(triggerMultiplier) ||
+    !Number.isFinite(minScale) ||
+    atrPct <= 0 ||
+    baselineAtrPct <= 0 ||
+    triggerMultiplier <= 0
+  ) {
+    return 1.0;
+  }
+  const ratio = atrPct / baselineAtrPct;
+  if (ratio <= triggerMultiplier) return 1.0;
+  return Math.max(minScale, Math.min(1.0, triggerMultiplier / ratio));
+}
+
 export interface PortfolioCorrelationGuardResult {
   allowed: boolean;
   reason: CorrelationGuardReason | null;

@@ -45,7 +45,45 @@ export interface PersistentSimulatorOptions {
   startingEquity: number;
   defaultFillPrice: number;
   currency: string;
+  /** When true, market/stop/trailing_stop fills apply adverse asset-class liquidity slippage (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */
+  enableLiquiditySlippage?: boolean;
   onFill?: (order: PortOrder) => void;
+}
+
+const SIM_CRYPTO_BASES = new Set([
+  "BTC", "ETH", "SOL", "BNB", "AVAX", "ADA", "XRP", "DOGE", "MATIC", "POL",
+  "DOT", "LINK", "LTC", "BCH", "SUI", "TON", "ARB", "OP", "NEAR", "TRX",
+]);
+const SIM_METALS_BASES = new Set(["XAU", "XAG", "GOLD", "SILVER", "XPT", "XPD", "GLD", "SLV", "GC", "GC1", "SI", "SI1"]);
+const SIM_FX_PAIRS = new Set([
+  "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "EURUSDT", "GBPUSDT",
+  "USDJPY", "USDCHF", "USDCAD", "USDTHB", "USDSGD", "USDCNH",
+]);
+
+/** Asset-class liquidity slippage profile matching `@luxalgo-ai/llm-router` & Mobile `QuantPaperEngine`. */
+export function resolveAssetSlippageBps(rawSymbol: string): number {
+  const trimmed = rawSymbol.trim().toUpperCase();
+  if (!trimmed) return 2.0;
+  const colonIdx = trimmed.lastIndexOf(":");
+  const afterColon = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed;
+  const compact = afterColon.replace(/\.(BK|BKK)$/, "").replace(/[/\-_!\s]/g, "");
+  if (SIM_FX_PAIRS.has(compact)) return 1.0;
+  let base = compact;
+  for (const suffix of ["USDT", "USDC", "BUSD", "PERP", "USD"]) {
+    if (base.endsWith(suffix) && base.length - suffix.length >= 2) {
+      base = base.slice(0, base.length - suffix.length);
+      break;
+    }
+  }
+  if (SIM_CRYPTO_BASES.has(base)) return 3.0;
+  if (SIM_METALS_BASES.has(base)) return 2.5;
+  return 2.0;
+}
+
+export function applySlippageToFillPrice(price: number, side: "buy" | "sell", slippageBps: number): number {
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(slippageBps) || slippageBps <= 0) return price;
+  const rate = slippageBps / 10_000;
+  return side === "buy" ? price * (1 + rate) : price * (1 - rate);
 }
 
 export interface ModifyOrderPatch {
@@ -273,9 +311,13 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
   };
 
   const fillPriceAt = (order: SimOrder, price: number): number | undefined => {
+    const withSlip = (px: number): number =>
+      options.enableLiquiditySlippage
+        ? applySlippageToFillPrice(px, order.side, resolveAssetSlippageBps(order.symbol))
+        : px;
     switch (order.type) {
       case "market":
-        return price;
+        return withSlip(price);
       case "limit": {
         const limit = order.limitPrice!;
         if (order.side === "buy" ? price <= limit : price >= limit) return price;
@@ -283,7 +325,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       }
       case "stop": {
         const stop = order.stopPrice!;
-        if (order.side === "buy" ? price >= stop : price <= stop) return price;
+        if (order.side === "buy" ? price >= stop : price <= stop) return withSlip(price);
         return undefined;
       }
       case "stop_limit": {
@@ -300,7 +342,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         const distance = order.trailAmount ?? (order.watermark * (order.trailPercent ?? 0)) / 100;
         const stop = order.side === "sell" ? order.watermark - distance : order.watermark + distance;
         order.stopPrice = Number(stop.toFixed(8));
-        if (order.side === "sell" ? price <= stop : price >= stop) return price;
+        if (order.side === "sell" ? price <= stop : price >= stop) return withSlip(price);
         return undefined;
       }
     }

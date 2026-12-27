@@ -6,10 +6,12 @@ import {
   RATE_LIMIT_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
   TRANSIENT_SERVER_COOLDOWN_MS,
+  applySlippageToFillPrice,
   classifyGeminiErrorCooldownMs,
   classifyWebTaskCascade,
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  computeVolatilityScaleFactor,
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
@@ -18,6 +20,8 @@ import {
   isFatalGeminiAuthError,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
+  resolveAssetSlippageBps,
+  resolveBaselineAtrPct,
   resolveCorrelationCluster,
   resolveEffectiveLiveTransport,
   runMultiRegimeReplayBenchmark,
@@ -365,6 +369,35 @@ async function main(): Promise<void> {
       correlationGuardDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 16: Volatility-Scaled Sizing & Asset-Class Liquidity Slippage Parity (TS == Kotlin)
+    let volSlippagePassed = false;
+    let volSlippageDetail = "";
+    try {
+      if (resolveAssetSlippageBps("BINANCE:BTCUSDT") !== 3.0) throw new Error("BTC slippage != 3bp");
+      if (resolveAssetSlippageBps("OANDA:XAUUSD") !== 2.5) throw new Error("XAU slippage != 2.5bp");
+      if (resolveAssetSlippageBps("EUR/USD") !== 1.0) throw new Error("EURUSD slippage != 1bp");
+      if (resolveAssetSlippageBps("NVDA") !== 2.0) throw new Error("NVDA slippage != 2bp");
+      const buyBtc = applySlippageToFillPrice(50_000, "buy", 3.0);
+      const sellBtc = applySlippageToFillPrice(50_000, "sell", 3.0);
+      const buyXau = applySlippageToFillPrice(2_000, "buy", 2.5);
+      const sellEur = applySlippageToFillPrice(1.1, "sell", 1.0);
+      const buyNvda = applySlippageToFillPrice(100, "buy", 2.0);
+      if (Math.abs(buyBtc - 50_015) > 1e-6 || Math.abs(sellBtc - 49_985) > 1e-6) throw new Error("BTC slip price mismatch");
+      if (Math.abs(buyXau - 2_000.5) > 1e-6 || Math.abs(sellEur - 1.09989) > 1e-6 || Math.abs(buyNvda - 100.02) > 1e-6) {
+        throw new Error(`Slippage golden mismatch: xau=${buyXau} eur=${sellEur} nvda=${buyNvda}`);
+      }
+      const sNormal = computeVolatilityScaleFactor({ atrPct: 2.4, baselineAtrPct: resolveBaselineAtrPct("NVDA") });
+      const sHigh = computeVolatilityScaleFactor({ atrPct: 9.0, baselineAtrPct: resolveBaselineAtrPct("BTCUSDT") });
+      const sExtreme = computeVolatilityScaleFactor({ atrPct: 25.0, baselineAtrPct: resolveBaselineAtrPct("NVDA") });
+      if (Math.abs(sNormal - 1.0) > 1e-6 || Math.abs(sHigh - 0.5) > 1e-6 || Math.abs(sExtreme - 0.25) > 1e-6) {
+        throw new Error(`Vol scale mismatch: normal=${sNormal} high=${sHigh} extreme=${sExtreme}`);
+      }
+      volSlippagePassed = true;
+      volSlippageDetail = `bps=3/2.5/1/2 buyBTC=${buyBtc} sellEUR=${sellEur.toFixed(5)} scale=1.0->0.5->0.25(floor).`;
+    } catch (e) {
+      volSlippageDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -422,6 +455,13 @@ async function main(): Promise<void> {
         passed: correlationGuardPassed,
         durationMs: 0,
         detail: correlationGuardDetail,
+      },
+      {
+        id: "volatility-sizing-liquidity-slippage",
+        name: "Volatility-Scaled Sizing & Liquidity-Aware Slippage Parity (TS == Kotlin)",
+        passed: volSlippagePassed,
+        durationMs: 0,
+        detail: volSlippageDetail,
       },
     ];
 

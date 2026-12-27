@@ -117,6 +117,56 @@ object QuantPaperEngine {
     const val DEFAULT_MAX_GROSS_EXPOSURE_PCT = 100.0
     const val DEFAULT_MAX_CLUSTER_EXPOSURE_PCT = 35.0
     const val DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS = 1
+    const val VOL_SCALE_TRIGGER_MULTIPLIER = 2.5
+    const val VOL_SCALE_MIN_FACTOR = 0.25
+
+    /** Exact parity with Web `resolveLiquidityAssetClass`. */
+    fun resolveLiquidityAssetClass(rawSymbol: String): String = when (resolveCorrelationCluster(rawSymbol)) {
+        "CRYPTO_MAJOR" -> "crypto"
+        "METALS" -> "metals"
+        "FX_ANTI_USD", "FX_LONG_USD" -> "fx"
+        else -> "equity"
+    }
+
+    /** Exact parity with Web `resolveAssetSlippageBps` (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */
+    fun resolveAssetSlippageBps(rawSymbol: String): Double = when (resolveLiquidityAssetClass(rawSymbol)) {
+        "crypto" -> 3.0
+        "metals" -> 2.5
+        "fx" -> 1.0
+        else -> 2.0
+    }
+
+    /** Exact parity with Web `resolveBaselineAtrPct`. */
+    fun resolveBaselineAtrPct(rawSymbol: String): Double = when (resolveLiquidityAssetClass(rawSymbol)) {
+        "crypto" -> 1.8
+        "metals" -> 0.9
+        "fx" -> 0.5
+        else -> 1.2
+    }
+
+    /** Exact parity with Web `applySlippageToFillPrice`. */
+    fun applySlippageToFillPrice(price: Double, side: String, slippageBps: Double): Double {
+        if (!price.isFinite() || price <= 0.0 || !slippageBps.isFinite() || slippageBps <= 0.0) return price
+        val rate = slippageBps / 10_000.0
+        val isBuy = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
+        return if (isBuy) price * (1.0 + rate) else price * (1.0 - rate)
+    }
+
+    /** Exact parity with Web `computeVolatilityScaleFactor`. */
+    fun computeVolatilityScaleFactor(
+        atrPct: Double,
+        baselineAtrPct: Double,
+        triggerMultiplier: Double = VOL_SCALE_TRIGGER_MULTIPLIER,
+        minScale: Double = VOL_SCALE_MIN_FACTOR,
+    ): Double {
+        if (!atrPct.isFinite() || !baselineAtrPct.isFinite() || !triggerMultiplier.isFinite() || !minScale.isFinite()) {
+            return 1.0
+        }
+        if (atrPct <= 0.0 || baselineAtrPct <= 0.0 || triggerMultiplier <= 0.0) return 1.0
+        val ratio = atrPct / baselineAtrPct
+        if (ratio <= triggerMultiplier) return 1.0
+        return (triggerMultiplier / ratio).coerceIn(minScale, 1.0)
+    }
 
     private val CLUSTER_FX_ANTI_USD = setOf("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "EURUSDT", "GBPUSDT")
     private val CLUSTER_FX_LONG_USD = setOf("USDJPY", "USDCHF", "USDCAD", "USDTHB", "USDSGD", "USDCNH")
@@ -459,6 +509,8 @@ object QuantPaperEngine {
         maxPositionNotionalUsd: Double = 20_000.0,
         enableRegimeFilter: Boolean = true,
         htfBias: String? = null,
+        symbol: String = "",
+        applyVolatilityScaling: Boolean = false,
     ): QuantConfluenceResult {
         val price = activePrice.coerceAtLeast(0.0001)
         val closes = bars.map { it.close }
@@ -492,7 +544,10 @@ object QuantPaperEngine {
         val safeRiskPct = if (riskPerTradePct.isFinite()) riskPerTradePct.coerceIn(0.1, 5.0) else 0.75
         val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(500.0, 100_000.0) else 20_000.0
         val riskBudget = safeEquity * (safeRiskPct / 100.0)
-        val rawNotional = riskBudget / (slPct / 100.0)
+        val volScale = if (applyVolatilityScaling) {
+            computeVolatilityScaleFactor(atrPct = atrPct, baselineAtrPct = resolveBaselineAtrPct(symbol))
+        } else 1.0
+        val rawNotional = (riskBudget / (slPct / 100.0)) * volScale
         val maxCap = minOf(safeEquity * 0.25, safeMaxPos).coerceAtLeast(500.0)
         val steppedNotional = (rawNotional.coerceIn(500.0, maxCap) / 50.0).toInt() * 50.0
 
@@ -616,6 +671,7 @@ object QuantPaperEngine {
         maxGrossExposurePct: Double = DEFAULT_MAX_GROSS_EXPOSURE_PCT,
         maxClusterExposurePct: Double = DEFAULT_MAX_CLUSTER_EXPOSURE_PCT,
         maxSameSideClusterPositions: Int = DEFAULT_MAX_SAME_SIDE_CLUSTER_POSITIONS,
+        enableLiquiditySlippage: Boolean = false,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -727,7 +783,10 @@ object QuantPaperEngine {
             }
         }
 
-        val safePrice = price.coerceAtLeast(0.0001)
+        val rawPrice = price.coerceAtLeast(0.0001)
+        val safePrice = if (enableLiquiditySlippage) {
+            applySlippageToFillPrice(rawPrice, action, resolveAssetSlippageBps(displaySymbol))
+        } else rawPrice
         val qty = cleanNotional / safePrice
         val entryFee = cleanNotional * TAKER_FEE_RATE
         val isBuy = action.equals("buy", ignoreCase = true)

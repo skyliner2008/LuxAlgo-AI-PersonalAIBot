@@ -10,10 +10,13 @@ import { runLlmWithTools, sanitizeGeminiModel } from "./router.js";
 import {
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  computeVolatilityScaleFactor,
   countConsecutiveLosses,
   evaluateCircuitBreaker,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
+  resolveAssetSlippageBps,
+  resolveBaselineAtrPct,
 } from "./regime-scoring.js";
 import type {
   AgentMemoryNote,
@@ -805,7 +808,11 @@ export class MultiAgentOrchestrator {
       ? (maxPosNotional * 0.92) / Math.max(0.01, currentPrice)
       : Infinity;
     const qtyByQtyCap = Number.isFinite(maxPosQty) ? maxPosQty * 0.92 : Infinity;
-    const rawQty = Math.min(qtyByRisk, qtyByNotionalCap, qtyByQtyCap);
+    const atrPctForSizing = currentPrice > 0 ? (atrValue / currentPrice) * 100 : 0;
+    const baselineAtrPct = resolveBaselineAtrPct(symbol);
+    const volScale = computeVolatilityScaleFactor({ atrPct: atrPctForSizing, baselineAtrPct });
+    const assetSlippageBps = resolveAssetSlippageBps(symbol);
+    const rawQty = Math.min(qtyByRisk, qtyByNotionalCap, qtyByQtyCap) * volScale;
     const qtyDecimals = symbol.endsWith("USDT") ? 4 : 2;
     const qtyScale = 10 ** qtyDecimals;
     const proposedQty =
@@ -938,6 +945,8 @@ export class MultiAgentOrchestrator {
         estimatedStopLossUsd,
         stopLoss,
         takeProfit,
+        volScale: Number(volScale.toFixed(4)),
+        assetSlippageBps,
         ...(corrGuard
           ? {
               correlationCluster: corrGuard.targetCluster,
