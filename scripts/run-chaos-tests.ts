@@ -62,6 +62,7 @@ import {
   evaluateSessionBlackoutGuard,
   evaluateSpreadAndGapGuard,
   evaluateTimeStopExit,
+  evaluateTrailingDrawdownFloor,
   evaluateVolatilityLiquidityGuard,
   executeToolWithTimeout,
   extractBiasSignature,
@@ -2193,6 +2194,100 @@ async function main(): Promise<void> {
       tpmCascadeDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 48: Cross-Platform Trailing-Equity HWM Floor (trailing-locks-at-initial / static-initial) Parity (TS == Kotlin)
+    let trailingDdPassed = false;
+    let trailingDdDetail = "";
+    try {
+      const day0 = 20_000 * MS_PER_UTC_DAY;
+      const day1 = day0 + MS_PER_UTC_DAY + 60_000;
+      const staticRes = evaluateTrailingDrawdownFloor({
+        mode: "static-initial",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 115_000,
+        dailyStartEquity: 100_000,
+        sessionStartMs: day0,
+        nowMs: day0 + 3_600_000,
+      });
+      const lockStep = evaluateTrailingDrawdownFloor({
+        mode: "trailing-locks-at-initial",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 112_000,
+        dailyStartEquity: 100_000,
+        sessionStartMs: day0,
+        nowMs: day0 + 3_600_000,
+        lockOffsetAmount: 100,
+      });
+      const lockPullback = evaluateTrailingDrawdownFloor({
+        mode: "trailing-locks-at-initial",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 100_100,
+        priorPeakEquity: lockStep.peakEquity,
+        priorMaxFloor: lockStep.maxFloor,
+        dailyStartEquity: 105_100,
+        sessionStartMs: day0,
+        nowMs: day0 + 7_200_000,
+        lockOffsetAmount: 100,
+      });
+      const maxHigher = evaluateTrailingDrawdownFloor({
+        mode: "trailing-intraday-unrealized",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 101_000,
+        priorPeakEquity: 114_000,
+        priorMaxFloor: 104_000,
+        dailyStartEquity: 108_000,
+        sessionStartMs: day0,
+        nowMs: day0 + 7_200_000,
+      });
+      const eodHold = evaluateTrailingDrawdownFloor({
+        mode: "trailing-realized-eod",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 111_000,
+        priorPeakEquity: 100_000,
+        dailyStartEquity: 100_000,
+        sessionStartMs: day0,
+        nowMs: day0 + 3_600_000,
+        eodLocksAtInitial: true,
+      });
+      const eodRoll = evaluateTrailingDrawdownFloor({
+        mode: "trailing-realized-eod",
+        initialBalance: 100_000,
+        maxLossAmount: 10_000,
+        dailyLossLimitUsd: 5_000,
+        equity: 109_000,
+        priorPeakEquity: eodHold.peakEquity,
+        priorMaxFloor: eodHold.maxFloor,
+        dailyStartEquity: 100_000,
+        priorDayCloseEquity: 111_000,
+        sessionStartMs: day0,
+        nowMs: day1,
+        eodLocksAtInitial: true,
+      });
+      if (
+        Math.abs(staticRes.maxFloor - 90_000) > 1e-6 || Math.abs(staticRes.peakEquity - 100_000) > 1e-6 || staticRes.lockCap !== null || staticRes.floorLocked || Math.abs(staticRes.headroomUsd - 20_000) > 1e-6 ||
+        Math.abs(lockStep.peakEquity - 112_000) > 1e-6 || Math.abs(lockStep.maxFloor - 100_100) > 1e-6 || !lockStep.floorLocked || Math.abs(lockStep.headroomUsd - 11_900) > 1e-6 ||
+        !lockPullback.breached || !lockPullback.dailyBreached || !lockPullback.maxBreached || lockPullback.breachReason !== "daily-loss" || lockPullback.allowNewEntries || !lockPullback.allowReduceOnly ||
+        !maxHigher.breached || maxHigher.breachReason !== "max-loss" || maxHigher.lockCap !== null || maxHigher.floorLocked ||
+        Math.abs(eodHold.maxFloor - 90_000) > 1e-6 || eodHold.dayResetOccurred || eodHold.floorLocked ||
+        !eodRoll.dayResetOccurred || Math.abs(eodRoll.peakEquity - 111_000) > 1e-6 || Math.abs(eodRoll.maxFloor - 100_000) > 1e-6 || !eodRoll.floorLocked || Math.abs((eodRoll.dailyFloor ?? 0) - 106_000) > 1e-6 || Math.abs(eodRoll.headroomUsd - 3_000) > 1e-6 || eodRoll.nextSessionStartMs !== day0 + MS_PER_UTC_DAY
+      ) {
+        throw new Error(`Trailing-DD mismatch: ${JSON.stringify({ staticRes, lockStep, lockPullback, maxHigher, eodHold, eodRoll })}`);
+      }
+      trailingDdPassed = true;
+      trailingDdDetail = `static=$90K lock=$100.1K(locked) tieDaily=daily-loss tieMax=max-loss eodHold=$90K->roll=$100K(hr=$3K).`;
+    } catch (e) {
+      trailingDdDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2474,6 +2569,13 @@ async function main(): Promise<void> {
         passed: tpmCascadePassed,
         durationMs: 0,
         detail: tpmCascadeDetail,
+      },
+      {
+        id: "trailing-dd-hwm-floor-parity",
+        name: "Trailing-Equity HWM Floor (trailing-locks-at-initial / static-initial) Parity (TS == Kotlin)",
+        passed: trailingDdPassed,
+        durationMs: 0,
+        detail: trailingDdDetail,
       },
     ];
 
