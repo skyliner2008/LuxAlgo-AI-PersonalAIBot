@@ -19,6 +19,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
@@ -625,6 +627,51 @@ async function main() {
       throw new Error(`Expected bar-mutation to invalidate PineTS cache, got identical last plot=${p3Last}`);
     }
     return `cold=${coldMs.toFixed(1)}ms warm=${warmMs.toFixed(2)}ms singleflight=ok invalidatedOnTick=ok`;
+  });
+
+  await check("PineTSHeap", "SMC V15.6 Post-Run Heap Retention Fix (disposePineContext)", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    const bus = new KernelEventBus();
+    const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+    const tfMs = 15 * 60_000;
+    const base = Date.now() - 250 * tfMs;
+    let price = 2650;
+    const bars = Array.from({ length: 250 }, (_, i) => {
+      const open = price;
+      const close = open + Math.sin(i * 0.23) * 4.5 + Math.cos(i * 0.09) * 3.0;
+      price = close;
+      return {
+        time: base + i * tfMs,
+        open,
+        high: Math.max(open, close) + 2.5,
+        low: Math.min(open, close) - 2.5,
+        close,
+        volume: 1000 + (i % 7) * 200,
+      };
+    });
+    gc();
+    const beforeMb = process.memoryUsage().heapUsed / (1024 * 1024);
+    const res1 = await eng.run({
+      strategyId: "smc-mtf-ob-sweeps-v15-6",
+      symbol: "OANDA:XAUUSD",
+      timeframe: "15m",
+      bars,
+      skipCache: true,
+    });
+    gc();
+    gc();
+    const after1Mb = process.memoryUsage().heapUsed / (1024 * 1024);
+    const delta1Mb = after1Mb - beforeMb;
+    if (res1.plots.length === 0) {
+      throw new Error("SMC V15.6 returned 0 plots after disposePineContext");
+    }
+    if (delta1Mb >= 200) {
+      throw new Error(
+        `SMC V15.6 retained too much heap after disposal: before=${beforeMb.toFixed(1)}MB after=${after1Mb.toFixed(1)}MB delta=+${delta1Mb.toFixed(1)}MB (limit <200MB; pre-fix baseline was ~993MB)`,
+      );
+    }
+    return `before=${beforeMb.toFixed(1)}MB after=${after1Mb.toFixed(1)}MB delta=${delta1Mb >= 0 ? "+" : ""}${delta1Mb.toFixed(1)}MB (<200MB, vs ~993MB pre-fix) plots=${res1.plots.length} boxes=${res1.boxes?.length ?? 0} lines=${res1.lines?.length ?? 0} labels=${res1.labels?.length ?? 0}`;
   });
 
   await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
