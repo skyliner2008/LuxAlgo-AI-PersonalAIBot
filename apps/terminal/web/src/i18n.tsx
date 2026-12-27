@@ -1177,6 +1177,12 @@ export const TRANSLATIONS = {
     "jrn.size.tilted": "TILTED",
     "jrn.size.erratic": "ERRATIC",
     "jrn.size.disciplined": "DISCIPLINED",
+    "jrn.mst.title": "Mistake Cost Attribution",
+    "jrn.mst.top": "Top",
+    "jrn.mst.lossShare": "Loss Share",
+    "jrn.mst.severe": "SEVERE",
+    "jrn.mst.moderate": "MOD",
+    "jrn.mst.contained": "CONTAINED",
 
     // Agents Tab
     "ag.loading": "Loading Multi-Agent Studio...",
@@ -2769,6 +2775,12 @@ export const TRANSLATIONS = {
     "jrn.size.tilted": "เสี่ยง TILT",
     "jrn.size.erratic": "ขนาดแกว่ง",
     "jrn.size.disciplined": "มีวินัย",
+    "jrn.mst.title": "ต้นทุนจากความผิดพลาดที่แท็ก",
+    "jrn.mst.top": "หนักสุด",
+    "jrn.mst.lossShare": "สัดส่วนขาดทุน",
+    "jrn.mst.severe": "สูงมาก",
+    "jrn.mst.moderate": "ปานกลาง",
+    "jrn.mst.contained": "คุมได้ดี",
 
     // Agents Tab
     "ag.loading": "กำลังโหลดสตูดิโอ Multi-Agent...",

@@ -203,6 +203,7 @@ import { computeRiskOptimalFrontier } from "../apps/terminal/web/src/riskOptimal
 import { computeRiskPfFloor } from "../apps/terminal/web/src/riskProfitFactorFloor.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journalSizingDiscipline.js";
+import { computeJournalMistakeCost } from "../apps/terminal/web/src/journalMistakeCost.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFocus.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
@@ -6197,6 +6198,35 @@ async function main() {
       );
     }
     return `tilted=1/4(-$250,cv=${(tilted.cv * 100).toFixed(0)}%) disc=ok short=ok empty=ok`;
+  });
+
+  await check("JrnMistakeUX", "Journal Mistake-Tag Cost Attribution Strip", async () => {
+    const severe = computeJournalMistakeCost([
+      { status: "loss", netPnl: -200, annotations: { mistakes: ["FOMO", "fomo"] } }, // deduped per trade
+      { status: "loss", netPnl: -100, annotations: { mistakes: ["Late Stop"] } },
+      { status: "loss", netPnl: -100, annotations: { mistakes: [] } },
+      { status: "open", netPnl: -999, annotations: { mistakes: ["FOMO"] } }, // ignored
+    ]);
+    const contained = computeJournalMistakeCost([
+      { status: "loss", netPnl: -10, annotations: { mistakes: ["Slippage"] } },
+      { status: "loss", netPnl: -90 },
+    ]);
+    const empty = computeJournalMistakeCost([{ status: "win", netPnl: 100 }]);
+    if (
+      severe.tier !== "severe" ||
+      severe.taggedTradeCount !== 2 ||
+      severe.totalMistakeLossUsd !== 300 ||
+      Math.abs(severe.mistakeShareOfGrossLossPct - 75) > 1e-6 ||
+      severe.topMistake?.label !== "FOMO" ||
+      severe.topMistake.count !== 1 ||
+      contained.tier !== "contained" ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(
+        `Unexpected JrnMistakeUX: sev=${JSON.stringify(severe)} con=${JSON.stringify(contained)} e=${JSON.stringify(empty)}`,
+      );
+    }
+    return `severe=FOMO($200,75%share,dedup=ok) contained=ok empty=ok`;
   });
 
   await check("TrigYieldUX", "Agents Studio Trigger-Source Yield & Manual-vs-Auto Ratio Strip", async () => {

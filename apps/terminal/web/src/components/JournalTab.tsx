@@ -31,6 +31,7 @@ import { evaluateJournalPfStability } from "../journalPfStability";
 import { computeJournalHoldEfficiency } from "../journalHoldEfficiency";
 import { computeJournalWeekdaySkew } from "../journalWeekdaySkew";
 import { computeJournalSizingDiscipline } from "../journalSizingDiscipline";
+import { computeJournalMistakeCost } from "../journalMistakeCost";
 import {
   PRESET_SETUP_TAGS,
   addCustomTag,
@@ -143,6 +144,7 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
   const sideSplit = useMemo(() => computeJournalSideSplit(j.trades, 2), [j.trades]);
   const outlierAudit = useMemo(() => auditJournalOutliers(j.trades), [j.trades]);
   const sizingAudit = useMemo(() => computeJournalSizingDiscipline(j.trades), [j.trades]);
+  const mistakeCost = useMemo(() => computeJournalMistakeCost(j.trades), [j.trades]);
   const feeDrag = useMemo(
     () =>
       evaluateJournalFeeDrag({
@@ -752,6 +754,60 @@ export function JournalTab({ state, onRefresh, onToast }: JournalTabProps) {
                   : sizingAudit.tier === "erratic"
                     ? t("jrn.size.erratic")
                     : t("jrn.size.disciplined")}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Mistake-Tag Cost Attribution Strip */}
+        {mistakeCost.tier !== "empty" && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d121c] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  {t("jrn.mst.title")} ({mistakeCost.taggedTradeCount})
+                </span>
+                {mistakeCost.topMistake && (
+                  <span>
+                    {t("jrn.mst.top")}:{" "}
+                    <strong className="text-rose-300">
+                      {mistakeCost.topMistake.label}
+                    </strong>{" "}
+                    ({mistakeCost.topMistake.count}t ·{" "}
+                    {formatSignedUsdCompact(mistakeCost.topMistake.netPnlUsd)})
+                  </span>
+                )}
+                {mistakeCost.totalMistakeLossUsd > 0 && (
+                  <span>
+                    {t("jrn.mst.lossShare")}:{" "}
+                    <strong
+                      className={
+                        mistakeCost.tier === "severe"
+                          ? "text-rose-300"
+                          : mistakeCost.tier === "moderate"
+                            ? "text-amber-200"
+                            : "text-slate-200"
+                      }
+                    >
+                      {mistakeCost.mistakeShareOfGrossLossPct.toFixed(0)}%
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  mistakeCost.tier === "severe"
+                    ? "bg-rose-500/20 text-rose-300"
+                    : mistakeCost.tier === "moderate"
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {mistakeCost.tier === "severe"
+                  ? t("jrn.mst.severe")
+                  : mistakeCost.tier === "moderate"
+                    ? t("jrn.mst.moderate")
+                    : t("jrn.mst.contained")}
               </span>
             </div>
           </div>
