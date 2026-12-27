@@ -4,6 +4,11 @@ import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
   DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS,
+  DEFAULT_MAX_HOLD_15M_MS,
+  DEFAULT_MAX_HOLD_1D_MS,
+  DEFAULT_MAX_HOLD_1H_MS,
+  DEFAULT_MAX_HOLD_1M_MS,
+  DEFAULT_MAX_HOLD_4H_MS,
   DEFAULT_OPEN_GAP_WINDOW_MINUTES,
   INTRADAY_THROTTLE_RISK_MULTIPLIER,
   INTRADAY_THROTTLE_TRIGGER_RATIO,
@@ -41,6 +46,7 @@ import {
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
   evaluateSpreadAndGapGuard,
+  evaluateTimeStopExit,
   executeToolWithTimeout,
   extractBiasSignature,
   findSupersededMemoryIds,
@@ -52,6 +58,7 @@ import {
   resolveAssetSlippageBps,
   resolveBaselineAtrPct,
   resolveCorrelationCluster,
+  resolveDefaultMaxHoldMs,
   resolveEffectiveLiveTransport,
   resolveMaxOpenGapBps,
   resolveMaxQuoteAgeMs,
@@ -854,6 +861,49 @@ async function main(): Promise<void> {
       quoteFreshDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 24: Cross-Platform Max-Hold-Time / Time-Stop Auto-Exit Parity (TS == Kotlin)
+    let timeStopPassed = false;
+    let timeStopDetail = "";
+    try {
+      const opened = 1_798_329_600_000;
+      const maxHold = DEFAULT_MAX_HOLD_15M_MS;
+      const disabled = evaluateTimeStopExit({ openedAtMs: opened, nowMs: opened + maxHold + 1000, maxHoldMs: null });
+      const before = evaluateTimeStopExit({ openedAtMs: opened, nowMs: opened + maxHold - 1, maxHoldMs: maxHold });
+      const exact = evaluateTimeStopExit({ openedAtMs: opened, nowMs: opened + maxHold, maxHoldMs: maxHold });
+      const exempt = evaluateTimeStopExit({
+        openedAtMs: opened,
+        nowMs: opened + maxHold + 60_000,
+        maxHoldMs: maxHold,
+        unrealizedR: 0.5,
+        minProgressR: 0.5,
+      });
+      const stagnant = evaluateTimeStopExit({
+        openedAtMs: opened,
+        nowMs: opened + maxHold + 60_000,
+        maxHoldMs: maxHold,
+        unrealizedR: 0.2,
+        minProgressR: 0.5,
+      });
+      if (
+        resolveDefaultMaxHoldMs("1m") !== DEFAULT_MAX_HOLD_1M_MS ||
+        resolveDefaultMaxHoldMs("15m") !== DEFAULT_MAX_HOLD_15M_MS ||
+        resolveDefaultMaxHoldMs("1h") !== DEFAULT_MAX_HOLD_1H_MS ||
+        resolveDefaultMaxHoldMs("4h") !== DEFAULT_MAX_HOLD_4H_MS ||
+        resolveDefaultMaxHoldMs("1d") !== DEFAULT_MAX_HOLD_1D_MS ||
+        disabled.shouldExit || disabled.reason !== null ||
+        before.shouldExit || before.remainingMs !== 1 ||
+        !exact.shouldExit || exact.reason !== "TIME_STOP_EXPIRED" || exact.remainingMs !== 0 ||
+        exempt.shouldExit || !exempt.progressExempt || exempt.reason !== null ||
+        !stagnant.shouldExit || stagnant.reason !== "TIME_STOP_EXPIRED"
+      ) {
+        throw new Error(`Time-stop parity mismatch: ${JSON.stringify({ disabled, before, exact, exempt, stagnant })}`);
+      }
+      timeStopPassed = true;
+      timeStopDetail = `bounds=1m:30m/15m:4h/1h:24h/4h:96h/1d:14d -1ms=hold exact=TIME_STOP 0.5R=exempt 0.2R=exit.`;
+    } catch (e) {
+      timeStopDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -967,6 +1017,13 @@ async function main(): Promise<void> {
         passed: quoteFreshPassed,
         durationMs: 0,
         detail: quoteFreshDetail,
+      },
+      {
+        id: "time-stop-exit-guard",
+        name: "Max-Hold-Time / Time-Stop Auto-Exit Parity (TS == Kotlin)",
+        passed: timeStopPassed,
+        durationMs: 0,
+        detail: timeStopDetail,
       },
     ];
 

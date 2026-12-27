@@ -541,6 +541,140 @@ export function evaluateQuoteFreshnessGuard(params: {
   return { allowed: true, reason: null, timeframe, ageMs, maxAgeMs };
 }
 
+export const DEFAULT_MAX_HOLD_1M_MS = 1_800_000;
+export const DEFAULT_MAX_HOLD_15M_MS = 14_400_000;
+export const DEFAULT_MAX_HOLD_1H_MS = 86_400_000;
+export const DEFAULT_MAX_HOLD_4H_MS = 345_600_000;
+export const DEFAULT_MAX_HOLD_1D_MS = 1_209_600_000;
+
+export type TimeStopExitReason = "TIME_STOP_EXPIRED";
+
+export interface TimeStopExitResult {
+  shouldExit: boolean;
+  reason: TimeStopExitReason | null;
+  heldMs: number | null;
+  maxHoldMs: number | null;
+  remainingMs: number | null;
+  progressExempt: boolean;
+}
+
+/**
+ * Resolves default timeframe-scaled max hold window in milliseconds
+ * (exact parity with Mobile `QuantPaperEngine.resolveDefaultMaxHoldMs`):
+ * `1m->30m`, `15m->4h`, `1h->24h`, `4h->96h`, `1d->14d`.
+ */
+export function resolveDefaultMaxHoldMs(timeframe: string): number {
+  switch (timeframe.trim().toLowerCase()) {
+    case "1m":
+      return DEFAULT_MAX_HOLD_1M_MS;
+    case "3m":
+      return 3_600_000;
+    case "5m":
+      return 5_400_000;
+    case "15m":
+      return DEFAULT_MAX_HOLD_15M_MS;
+    case "30m":
+      return 28_800_000;
+    case "1h":
+    case "60m":
+      return DEFAULT_MAX_HOLD_1H_MS;
+    case "2h":
+    case "120m":
+      return 172_800_000;
+    case "4h":
+    case "240m":
+      return DEFAULT_MAX_HOLD_4H_MS;
+    case "1d":
+    case "d":
+      return DEFAULT_MAX_HOLD_1D_MS;
+    case "1w":
+    case "w":
+      return 5_184_000_000;
+    default:
+      return DEFAULT_MAX_HOLD_15M_MS;
+  }
+}
+
+/**
+ * Opt-in deterministic max-hold-time / time-stop exit rule so stagnant capital
+ * exits cleanly without waiting indefinitely for SL/TP
+ * (exact parity with Mobile `QuantPaperEngine.evaluateTimeStopExit`).
+ */
+export function evaluateTimeStopExit(params: {
+  openedAtMs: number | null | undefined;
+  nowMs: number;
+  maxHoldMs: number | null | undefined;
+  unrealizedR?: number | null;
+  minProgressR?: number | null;
+}): TimeStopExitResult {
+  const maxHold = params.maxHoldMs;
+  if (typeof maxHold !== "number" || !Number.isFinite(maxHold) || maxHold <= 0) {
+    return {
+      shouldExit: false,
+      reason: null,
+      heldMs: null,
+      maxHoldMs: null,
+      remainingMs: null,
+      progressExempt: false,
+    };
+  }
+  const opened = params.openedAtMs;
+  if (
+    typeof opened !== "number" ||
+    !Number.isFinite(opened) ||
+    opened <= 0 ||
+    !Number.isFinite(params.nowMs) ||
+    params.nowMs <= 0
+  ) {
+    return {
+      shouldExit: false,
+      reason: null,
+      heldMs: null,
+      maxHoldMs: maxHold,
+      remainingMs: null,
+      progressExempt: false,
+    };
+  }
+  const heldMs = Math.max(0, params.nowMs - opened);
+  const remainingMs = Math.max(0, maxHold - heldMs);
+  if (heldMs < maxHold) {
+    return {
+      shouldExit: false,
+      reason: null,
+      heldMs,
+      maxHoldMs: maxHold,
+      remainingMs,
+      progressExempt: false,
+    };
+  }
+  const minR = params.minProgressR;
+  const curR = params.unrealizedR;
+  if (
+    typeof minR === "number" &&
+    Number.isFinite(minR) &&
+    typeof curR === "number" &&
+    Number.isFinite(curR) &&
+    curR >= minR - 1e-9
+  ) {
+    return {
+      shouldExit: false,
+      reason: null,
+      heldMs,
+      maxHoldMs: maxHold,
+      remainingMs: 0,
+      progressExempt: true,
+    };
+  }
+  return {
+    shouldExit: true,
+    reason: "TIME_STOP_EXPIRED",
+    heldMs,
+    maxHoldMs: maxHold,
+    remainingMs: 0,
+    progressExempt: false,
+  };
+}
+
 export interface PortfolioCorrelationGuardResult {
   allowed: boolean;
   reason: CorrelationGuardReason | null;

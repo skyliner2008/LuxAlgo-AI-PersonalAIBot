@@ -82,6 +82,15 @@ data class QuoteFreshnessGuardResult(
     val maxAgeMs: Long,
 )
 
+data class TimeStopExitResult(
+    val shouldExit: Boolean,
+    val reason: String?,
+    val heldMs: Long?,
+    val maxHoldMs: Long?,
+    val remainingMs: Long?,
+    val progressExempt: Boolean,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -435,6 +444,56 @@ object QuantPaperEngine {
             return QuoteFreshnessGuardResult(false, "STALE_QUOTE_REJECTED", tf, ageMs, maxAgeMs)
         }
         return QuoteFreshnessGuardResult(true, null, tf, ageMs, maxAgeMs)
+    }
+
+    const val DEFAULT_MAX_HOLD_1M_MS = 1_800_000L
+    const val DEFAULT_MAX_HOLD_15M_MS = 14_400_000L
+    const val DEFAULT_MAX_HOLD_1H_MS = 86_400_000L
+    const val DEFAULT_MAX_HOLD_4H_MS = 345_600_000L
+    const val DEFAULT_MAX_HOLD_1D_MS = 1_209_600_000L
+
+    /** Exact parity with Web `resolveDefaultMaxHoldMs` (`1m->30m`, `15m->4h`, `1h->24h`, `4h->96h`, `1d->14d`). */
+    fun resolveDefaultMaxHoldMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
+        "1m" -> DEFAULT_MAX_HOLD_1M_MS
+        "3m" -> 3_600_000L
+        "5m" -> 5_400_000L
+        "15m" -> DEFAULT_MAX_HOLD_15M_MS
+        "30m" -> 28_800_000L
+        "1h", "60m" -> DEFAULT_MAX_HOLD_1H_MS
+        "2h", "120m" -> 172_800_000L
+        "4h", "240m" -> DEFAULT_MAX_HOLD_4H_MS
+        "1d", "d" -> DEFAULT_MAX_HOLD_1D_MS
+        "1w", "w" -> 5_184_000_000L
+        else -> DEFAULT_MAX_HOLD_15M_MS
+    }
+
+    /** Opt-in deterministic max-hold-time / time-stop exit rule (exact parity with Web `evaluateTimeStopExit`). */
+    fun evaluateTimeStopExit(
+        openedAtMs: Long?,
+        nowMs: Long,
+        maxHoldMs: Long?,
+        unrealizedR: Double? = null,
+        minProgressR: Double? = null,
+    ): TimeStopExitResult {
+        if (maxHoldMs == null || maxHoldMs <= 0L) {
+            return TimeStopExitResult(false, null, null, null, null, false)
+        }
+        if (openedAtMs == null || openedAtMs <= 0L || nowMs <= 0L) {
+            return TimeStopExitResult(false, null, null, maxHoldMs, null, false)
+        }
+        val heldMs = (nowMs - openedAtMs).coerceAtLeast(0L)
+        val remainingMs = (maxHoldMs - heldMs).coerceAtLeast(0L)
+        if (heldMs < maxHoldMs) {
+            return TimeStopExitResult(false, null, heldMs, maxHoldMs, remainingMs, false)
+        }
+        if (
+            minProgressR != null && minProgressR.isFinite() &&
+            unrealizedR != null && unrealizedR.isFinite() &&
+            unrealizedR >= minProgressR - 1e-9
+        ) {
+            return TimeStopExitResult(false, null, heldMs, maxHoldMs, 0L, true)
+        }
+        return TimeStopExitResult(true, "TIME_STOP_EXPIRED", heldMs, maxHoldMs, 0L, false)
     }
 
     /** Exact parity with Web `resolveLiquidityAssetClass`. */
@@ -1201,6 +1260,9 @@ object QuantPaperEngine {
         trailingAtrBySymbolUpper: Map<String, Double> = emptyMap(),
         enablePartialTp1Runner: Boolean = false,
         partialScaledIds: Set<String> = emptySet(),
+        maxHoldMs: Long? = null,
+        nowMs: Long? = null,
+        timeStopMinProgressR: Double? = null,
     ): MarkToMarketOutcome {
         if (portfolio.positions.isEmpty()) {
             return MarkToMarketOutcome(portfolio, emptyList())
@@ -1271,8 +1333,22 @@ object QuantPaperEngine {
             val pnl = diff * activeQty
             val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
             val hitSl = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
-            if (hitTp2) triggered.add(p.id to "TP HIT")
-            else if (hitSl) triggered.add(p.id to if (p.id in scaledOutIds || p.id in partialScaledIds) "BE STOP HIT" else "SL HIT")
+            if (hitTp2) {
+                triggered.add(p.id to "TP HIT")
+            } else if (hitSl) {
+                triggered.add(p.id to if (p.id in scaledOutIds || p.id in partialScaledIds) "BE STOP HIT" else "SL HIT")
+            } else if (maxHoldMs != null && nowMs != null) {
+                val riskPerUnit = effectiveStop?.let { abs(p.averageEntryPrice - it) }?.takeIf { it.isFinite() && it > 1e-9 }
+                val unrealizedR = riskPerUnit?.let { diff / it }
+                val timeStop = evaluateTimeStopExit(
+                    openedAtMs = p.openedAtMs,
+                    nowMs = nowMs,
+                    maxHoldMs = maxHoldMs,
+                    unrealizedR = unrealizedR,
+                    minProgressR = timeStopMinProgressR,
+                )
+                if (timeStop.shouldExit) triggered.add(p.id to "TIME_STOP")
+            }
             p.copy(
                 quantity = activeQty,
                 currentPrice = px,
