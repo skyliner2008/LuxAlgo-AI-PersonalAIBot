@@ -27,6 +27,32 @@ const LEGACY_LIVE_MODEL_PREFIXES = [
 const SUPPORTED_LIVE_MODELS = new Set(["gemini-live-1", "gemini-4-live", "gemini-live-duplex-1"]);
 
 export const LIVE_TOOL_CALL_TIMEOUT_MS = 10_000;
+export const LIVE_RECONNECT_BASE_MS = 1_000;
+export const LIVE_RECONNECT_MAX_MS = 30_000;
+export const LIVE_RECONNECT_MAX_ATTEMPTS = 5;
+
+/**
+ * Deterministic bounded exponential backoff with symmetric jitter (`1s -> 30s`)
+ * for Gemini Live WebSocket reconnection loops.
+ */
+export function computeLiveReconnectDelayMs(
+  attempt: number,
+  options?: { baseMs?: number; maxMs?: number; jitterFraction?: number; randomValue?: number },
+): number {
+  const baseMs = Number.isFinite(options?.baseMs) && (options?.baseMs ?? 0) > 0 ? options!.baseMs! : LIVE_RECONNECT_BASE_MS;
+  const maxMs = Number.isFinite(options?.maxMs) && (options?.maxMs ?? 0) >= baseMs ? options!.maxMs! : LIVE_RECONNECT_MAX_MS;
+  const jitterFraction =
+    Number.isFinite(options?.jitterFraction) && (options?.jitterFraction ?? 0) >= 0
+      ? Math.min(0.5, options!.jitterFraction!)
+      : 0.2;
+  const rand = Number.isFinite(options?.randomValue)
+    ? Math.max(0, Math.min(1, options!.randomValue!))
+    : Math.random();
+  const safeAttempt = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0));
+  const rawExp = Math.min(maxMs, baseMs * 2 ** Math.min(safeAttempt, 10));
+  const jittered = rawExp * (1 + (rand * 2 - 1) * jitterFraction);
+  return Math.round(Math.max(baseMs, Math.min(maxMs, jittered)));
+}
 
 export interface LiveToolTimeoutResult {
   ok: boolean;
@@ -212,6 +238,11 @@ export class GeminiLiveSessionManager {
   private lastActivityAt: string | null = null;
   private lastError: string | null = null;
   private reconnections = 0;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionEpoch = 0;
+  private connectPromise: Promise<LiveSessionStatus> | null = null;
+  private connectPromiseHash = "";
   private cumulativeSessionTokens = 0;
 
   private pendingTurn: PendingTurn | null = null;
@@ -242,6 +273,33 @@ export class GeminiLiveSessionManager {
 
   setPulseMeta(patch: Partial<GeminiLiveSessionManager["pulseMeta"]>): void {
     this.pulseMeta = { ...this.pulseMeta, ...patch };
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  /** Diagnostic snapshot for timer/lifecycle leak audits in automated chaos tests. */
+  getLifecycleState(): {
+    hasReconnectTimer: boolean;
+    hasPendingTurnTimers: boolean;
+    reconnectAttempts: number;
+    sessionEpoch: number;
+    connected: boolean;
+    connecting: boolean;
+  } {
+    const p = this.pendingTurn;
+    return {
+      hasReconnectTimer: this.reconnectTimer !== null,
+      hasPendingTurnTimers: Boolean(p && (p.idleTimer || p.hardTimer || p.drainTimer)),
+      reconnectAttempts: this.reconnectAttempts,
+      sessionEpoch: this.sessionEpoch,
+      connected: this.connected,
+      connecting: this.connecting,
+    };
   }
 
   getStatus(settings?: LlmSettings): LiveSessionStatus {
@@ -334,10 +392,18 @@ export class GeminiLiveSessionManager {
       return this.getStatus(settings);
     }
 
+    if (this.connectPromise && this.connectPromiseHash === nextHash) {
+      return this.connectPromise;
+    }
+
     if (this.connected) {
       await this.disconnect();
     }
 
+    this.sessionEpoch += 1;
+    const epoch = this.sessionEpoch;
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
     this.connecting = true;
     this.lastError = null;
     this.requestedModelNotice =
@@ -352,39 +418,57 @@ export class GeminiLiveSessionManager {
     this.activeLang = lang;
     this.emitStatus(settings);
 
-    try {
-      // Pin v1beta everywhere (SDK >= 3.0.0 defaults to v1 which returns 404 for Live APIs!)
-      this.ai = new GoogleGenAI({
-        apiKey,
-        apiVersion: "v1beta",
-        httpOptions: { apiVersion: "v1beta", timeout: 20_000 },
-      });
-      this.activeApiKey = apiKey;
-      this.cumulativeSessionTokens = 0;
+    const pendingConnect = (async (): Promise<LiveSessionStatus> => {
+      try {
+        // Pin v1beta everywhere (SDK >= 3.0.0 defaults to v1 which returns 404 for Live APIs!)
+        this.ai = new GoogleGenAI({
+          apiKey,
+          apiVersion: "v1beta",
+          httpOptions: { apiVersion: "v1beta", timeout: 20_000 },
+        });
+        this.activeApiKey = apiKey;
+        this.cumulativeSessionTokens = 0;
 
-      if (transport === "live-interactions") {
-        await this.openLiveInteractionsWs(systemInstruction, lang);
-      } else {
-        await this.openBidiGenerateContentWs(systemInstruction);
+        if (transport === "live-interactions") {
+          await this.openLiveInteractionsWs(systemInstruction, lang, epoch);
+        } else {
+          await this.openBidiGenerateContentWs(systemInstruction, epoch);
+        }
+
+        if (this.sessionEpoch !== epoch) {
+          throw new Error("Gemini Live connection superseded by disconnect or newer session.");
+        }
+
+        this.connected = true;
+        this.lastSettingsHash = nextHash;
+        this.lastActivityAt = new Date().toISOString();
+        this.emitStatus(settings);
+        return this.getStatus(settings);
+      } catch (err) {
+        if (this.sessionEpoch === epoch) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.lastError = msg;
+          this.connected = false;
+          this.emitStatus(settings);
+        }
+        throw err;
+      } finally {
+        if (this.sessionEpoch === epoch) {
+          this.connecting = false;
+        }
+        if (this.connectPromiseHash === nextHash) {
+          this.connectPromise = null;
+          this.connectPromiseHash = "";
+        }
       }
+    })();
 
-      this.connected = true;
-      this.lastSettingsHash = nextHash;
-      this.lastActivityAt = new Date().toISOString();
-      this.emitStatus(settings);
-      return this.getStatus(settings);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.lastError = msg;
-      this.connected = false;
-      this.emitStatus(settings);
-      throw err;
-    } finally {
-      this.connecting = false;
-    }
+    this.connectPromise = pendingConnect;
+    this.connectPromiseHash = nextHash;
+    return pendingConnect;
   }
 
-  private async openLiveInteractionsWs(systemInstruction: string, lang: "en" | "th"): Promise<void> {
+  private async openLiveInteractionsWs(systemInstruction: string, lang: "en" | "th", epoch: number): Promise<void> {
     if (!this.ai) throw new Error("GoogleGenAI client not initialized");
     const tools = this.getToolsFn();
     const liveTools = tools.map((t) => ({
@@ -422,37 +506,77 @@ export class GeminiLiveSessionManager {
       { timeout_ms: 20_000 },
     )) as unknown as LiveInteractionsConn;
 
+    if (this.sessionEpoch !== epoch) {
+      try {
+        conn.detach();
+      } catch {
+        // ignore close race
+      }
+      return;
+    }
     this.liveConn = conn;
-    void this.pumpLiveInteractionsEvents(conn);
+    void this.pumpLiveInteractionsEvents(conn, epoch);
   }
 
-  private async pumpLiveInteractionsEvents(conn: LiveInteractionsConn): Promise<void> {
+  private async pumpLiveInteractionsEvents(conn: LiveInteractionsConn, epoch: number): Promise<void> {
     try {
       for await (const raw of conn.receive()) {
-        if (this.liveConn !== conn) break;
+        if (this.liveConn !== conn || this.sessionEpoch !== epoch) break;
         const event = raw as Record<string, unknown>;
         const evType = String(event.event_type ?? "");
         this.lastActivityAt = new Date().toISOString();
 
         if (evType === "interaction.requires_reconnection") {
-          this.reconnections += 1;
           const prevId = this.interactionId;
           try {
             conn.detach();
-            if (this.ai && prevId) {
-              const nextConn = (await this.ai.interactions.connect(
-                prevId,
-                { transport: "websocket", api_version: "v1beta" },
-                { timeout_ms: 20_000 },
-              )) as unknown as LiveInteractionsConn;
-              this.liveConn = nextConn;
-              void this.pumpLiveInteractionsEvents(nextConn);
-              return;
-            }
-          } catch (reErr) {
-            this.lastError = reErr instanceof Error ? reErr.message : String(reErr);
+          } catch {
+            // ignore detach race
           }
-          continue;
+          if (this.sessionEpoch !== epoch) return;
+          this.liveConn = null;
+          this.connected = false;
+          if (this.reconnectAttempts >= LIVE_RECONNECT_MAX_ATTEMPTS || !this.ai || !prevId) {
+            const msg = `Live reconnect exhausted after ${this.reconnectAttempts}/${LIVE_RECONNECT_MAX_ATTEMPTS} attempt(s).`;
+            this.lastError = msg;
+            this.emitStatus();
+            return;
+          }
+          const delayMs = computeLiveReconnectDelayMs(this.reconnectAttempts);
+          this.reconnectAttempts += 1;
+          this.reconnections += 1;
+          this.clearReconnectTimer();
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.sessionEpoch !== epoch || this.liveConn !== null || !this.ai || !prevId) return;
+            void this.ai.interactions
+              .connect(prevId, { transport: "websocket", api_version: "v1beta" }, { timeout_ms: 20_000 })
+              .then((rawConn) => {
+                const nextConn = rawConn as unknown as LiveInteractionsConn;
+                if (this.sessionEpoch !== epoch) {
+                  try {
+                    nextConn.detach();
+                  } catch {
+                    // ignore detach race
+                  }
+                  return;
+                }
+                this.liveConn = nextConn;
+                this.connected = true;
+                this.reconnectAttempts = 0;
+                this.emitStatus();
+                void this.pumpLiveInteractionsEvents(nextConn, epoch);
+              })
+              .catch((reErr) => {
+                if (this.sessionEpoch === epoch) {
+                  this.lastError = reErr instanceof Error ? reErr.message : String(reErr);
+                  this.connected = false;
+                  this.emitStatus();
+                }
+              });
+          }, delayMs);
+          this.emitStatus();
+          return;
         }
 
         if (evType === "error") {
@@ -471,7 +595,7 @@ export class GeminiLiveSessionManager {
 
         if (evType === "function_call") {
           if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-          await this.handleLiveInteractionsFunctionCall(conn, event);
+          await this.handleLiveInteractionsFunctionCall(conn, epoch, event);
           if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
           continue;
         }
@@ -542,7 +666,7 @@ export class GeminiLiveSessionManager {
         p.reject(new Error(msg));
       }
     } finally {
-      if (this.liveConn === conn) {
+      if (this.liveConn === conn && this.sessionEpoch === epoch) {
         this.connected = false;
         this.liveConn = null;
         this.emitStatus();
@@ -550,7 +674,7 @@ export class GeminiLiveSessionManager {
     }
   }
 
-  private async handleLiveInteractionsFunctionCall(conn: LiveInteractionsConn, event: Record<string, unknown>): Promise<void> {
+  private async handleLiveInteractionsFunctionCall(conn: LiveInteractionsConn, epoch: number, event: Record<string, unknown>): Promise<void> {
     const callId = String(event.call_id ?? event.id ?? randomUUID());
     const name = String(event.name ?? "");
     const args = (event.arguments && typeof event.arguments === "object"
@@ -590,16 +714,23 @@ export class GeminiLiveSessionManager {
       });
     }
 
-    await conn.send({
-      event_type: "function_result",
-      call_id: callId,
-      name,
-      is_error: !ok,
-      result: trimmedResult,
-    });
+    if (this.liveConn !== conn || this.sessionEpoch !== epoch) return;
+    try {
+      await conn.send({
+        event_type: "function_result",
+        call_id: callId,
+        name,
+        is_error: !ok,
+        result: trimmedResult,
+      });
+    } catch (sendErr) {
+      if (this.sessionEpoch === epoch) {
+        this.lastError = sendErr instanceof Error ? sendErr.message : String(sendErr);
+      }
+    }
   }
 
-  private async openBidiGenerateContentWs(systemInstruction: string): Promise<void> {
+  private async openBidiGenerateContentWs(systemInstruction: string, epoch: number): Promise<void> {
     if (!this.ai) throw new Error("GoogleGenAI client not initialized");
     const tools = this.getToolsFn();
     const isThinkingActive = this.activeThinking !== "minimal";
@@ -632,14 +763,17 @@ export class GeminiLiveSessionManager {
         : {}),
     };
 
+    let openedSession: Session | null = null;
     const session = await this.ai.live.connect({
       model: this.activeModel,
       config: config as Parameters<typeof this.ai.live.connect>[0]["config"],
       callbacks: {
         onmessage: (msg) => {
+          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
           void this.handleBidiMessage(msg as unknown as Record<string, unknown>);
         },
         onerror: (err) => {
+          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
           const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
           this.lastError = msg;
           console.warn(`[GeminiLive] BidiWS error (${this.activeModel}): ${msg}`);
@@ -651,6 +785,7 @@ export class GeminiLiveSessionManager {
           }
         },
         onclose: () => {
+          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
           this.connected = false;
           this.bidiSession = null;
           if (this.pendingTurn) {
@@ -668,6 +803,15 @@ export class GeminiLiveSessionManager {
       },
     });
 
+    openedSession = session;
+    if (this.sessionEpoch !== epoch) {
+      try {
+        session.close();
+      } catch {
+        // ignore close race
+      }
+      return;
+    }
     this.bidiSession = session;
     this.interactionId = `bidi:${this.activeModel}`;
   }
@@ -926,6 +1070,7 @@ export class GeminiLiveSessionManager {
 
       // Reserve estimated tokens in sliding window before wire call
       this.tpm.record(estimatedTokens, "request");
+      let dispatched = false;
 
       try {
         const lang = multimodal?.lang ?? (/[\u0E00-\u0E7F]/.test(prompt) ? "th" : "en");
@@ -976,6 +1121,7 @@ export class GeminiLiveSessionManager {
 
         // Dispatch multimodal payload over active transport
         if (this.activeTransport === "live-interactions" && this.liveConn) {
+          dispatched = true;
           if (multimodal?.videoFrameBase64) {
             await this.liveConn.send({
               event_type: "input.video.append",
@@ -1017,6 +1163,7 @@ export class GeminiLiveSessionManager {
             });
           }
         } else if (this.activeTransport === "bidi-ws" && this.bidiSession) {
+          dispatched = true;
           if (multimodal?.videoFrameBase64) {
             this.bidiSession.sendRealtimeInput({
               video: {
@@ -1083,6 +1230,10 @@ export class GeminiLiveSessionManager {
           tpmStatus,
         };
       } catch (err) {
+        if (!dispatched) {
+          // Refund unused pre-flight reservation so failed connects never starve 65K TPM for 60s
+          this.tpm.reconcile(estimatedTokens, 0);
+        }
         const reason = err instanceof Error ? err.message : String(err);
         this.lastError = reason;
         // If socket broke, reset connection state so next turn reconnects cleanly
@@ -1260,6 +1411,12 @@ export class GeminiLiveSessionManager {
   }
 
   async disconnect(): Promise<void> {
+    this.sessionEpoch += 1;
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
+    this.connecting = false;
+    this.connectPromise = null;
+    this.connectPromiseHash = "";
     if (this.pendingTurn) {
       const p = this.pendingTurn;
       this.pendingTurn = null;

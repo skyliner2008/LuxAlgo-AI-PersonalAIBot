@@ -13,7 +13,11 @@ import {
   DEFAULT_REGIME_CONFIRM_BARS,
   INTRADAY_THROTTLE_RISK_MULTIPLIER,
   INTRADAY_THROTTLE_TRIGGER_RATIO,
+  GeminiLiveSessionManager,
+  LIVE_RECONNECT_MAX_ATTEMPTS,
+  LIVE_RECONNECT_MAX_MS,
   LIVE_TOOL_CALL_TIMEOUT_MS,
+  computeLiveReconnectDelayMs,
   MARKET_VIEW_HALF_LIFE_DAYS,
   MAX_OPEN_GAP_BPS_CRYPTO,
   MAX_OPEN_GAP_BPS_EQUITY,
@@ -1484,6 +1488,61 @@ async function main(): Promise<void> {
       atrStopRrDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 34: Live Engine Reconnect Backoff (1s->30s), Orphan-Timer & TPM Refund Lifecycle Audit
+    let liveLifecyclePassed = false;
+    let liveLifecycleDetail = "";
+    try {
+      const delays = [0, 1, 2, 3, 4, 5, 6].map((i) => computeLiveReconnectDelayMs(i, { randomValue: 0.5 }));
+      const expected = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+      const jitterLow = computeLiveReconnectDelayMs(2, { randomValue: 0.0 });
+      const jitterHigh = computeLiveReconnectDelayMs(2, { randomValue: 1.0 });
+      const capHigh = computeLiveReconnectDelayMs(10, { randomValue: 1.0 });
+      if (
+        delays.some((d, idx) => d !== expected[idx]) ||
+        jitterLow !== 3_200 || jitterHigh !== 4_800 ||
+        capHigh !== LIVE_RECONNECT_MAX_MS || LIVE_RECONNECT_MAX_ATTEMPTS !== 5
+      ) {
+        throw new Error(`Reconnect backoff mismatch: ${JSON.stringify({ delays, jitterLow, jitterHigh, capHigh })}`);
+      }
+      const mgr = new GeminiLiveSessionManager({ getTools: () => [] });
+      const turnRes = await mgr.runLiveTurn({
+        settings: {
+          provider: "gemini-live",
+          geminiApiKey: "",
+          liveModel: "gemini-live-1",
+          liveTransport: "live-interactions",
+          liveVoice: "Fola",
+          liveThinkingLevel: "minimal",
+          liveOutputMode: "text+audio",
+          liveTpmLimit: 65_000,
+          realtimePulseEnabled: false,
+          realtimePulseIntervalSec: 15,
+        } as Parameters<GeminiLiveSessionManager["runLiveTurn"]>[0]["settings"],
+        systemInstruction: "Audit",
+        prompt: "Ping BTCUSDT",
+        tools: [],
+      });
+      const tpmAfterFail = mgr.tpm.getStatus(15);
+      const lcAfterFail = mgr.getLifecycleState();
+      const epochBefore = lcAfterFail.sessionEpoch;
+      await mgr.disconnect();
+      const lcAfterDisc = mgr.getLifecycleState();
+      if (
+        turnRes.providerUsed !== "local-quant" ||
+        tpmAfterFail.usedTpm !== 0 ||
+        lcAfterFail.hasReconnectTimer || lcAfterFail.hasPendingTurnTimers ||
+        lcAfterDisc.sessionEpoch <= epochBefore ||
+        lcAfterDisc.hasReconnectTimer || lcAfterDisc.hasPendingTurnTimers ||
+        lcAfterDisc.connected || lcAfterDisc.connecting || lcAfterDisc.reconnectAttempts !== 0
+      ) {
+        throw new Error(`Live lifecycle mismatch: ${JSON.stringify({ turnRes: turnRes.providerUsed, usedTpm: tpmAfterFail.usedTpm, lcAfterFail, lcAfterDisc })}`);
+      }
+      liveLifecyclePassed = true;
+      liveLifecycleDetail = `backoff=1s->2s->4s->8s->16s->30s(cap) jitter=3200..4800ms maxAtt=5 failTpmRefund=0 timers=0 epochBump=ok.`;
+    } catch (e) {
+      liveLifecycleDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1667,6 +1726,13 @@ async function main(): Promise<void> {
         passed: atrStopRrPassed,
         durationMs: 0,
         detail: atrStopRrDetail,
+      },
+      {
+        id: "live-engine-reconnect-lifecycle",
+        name: "Gemini Live Reconnect Backoff (1s->30s), Orphan-Timer & TPM Refund Audit",
+        passed: liveLifecyclePassed,
+        durationMs: 0,
+        detail: liveLifecycleDetail,
       },
     ];
 
