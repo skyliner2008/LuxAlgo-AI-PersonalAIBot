@@ -106,6 +106,21 @@ data class CarryApplyOutcome(
     val totalCashDeltaUsd: Double,
 )
 
+data class RegimeHysteresisStepResult(
+    val confirmedRegime: String,
+    val candidateRegime: String,
+    val candidateStreak: Int,
+    val transitioned: Boolean,
+    val whipsawSuppressed: Boolean,
+)
+
+data class RegimeHysteresisSequenceResult(
+    val regimes: List<String>,
+    val transitionsCount: Int,
+    val whipsawSuppressedCount: Int,
+    val finalRegime: String?,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -629,6 +644,61 @@ object QuantPaperEngine {
             riskHud = computeRiskHud(nextEquity, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
         )
         return CarryApplyOutcome(nextState, nowMs, totalDelta)
+    }
+
+    const val DEFAULT_REGIME_CONFIRM_BARS = 2
+
+    /**
+     * Deterministic 2-bar regime-transition hysteresis (exact parity with Web `stepRegimeHysteresis`).
+     * Emergency `volatility_spike` enters immediately (1 bar); exiting requires `confirmBars` calm bars.
+     */
+    fun stepRegimeHysteresis(
+        confirmedRegime: String,
+        candidateRegime: String,
+        candidateStreak: Int,
+        observedRegime: String,
+        confirmBars: Int = DEFAULT_REGIME_CONFIRM_BARS,
+    ): RegimeHysteresisStepResult {
+        val requiredBars = confirmBars.coerceAtLeast(1)
+        if (observedRegime == confirmedRegime) {
+            return RegimeHysteresisStepResult(confirmedRegime, observedRegime, 0, false, false)
+        }
+        if (observedRegime == "volatility_spike") {
+            return RegimeHysteresisStepResult("volatility_spike", "volatility_spike", 0, true, false)
+        }
+        val prevStreak = candidateStreak.coerceAtLeast(0)
+        val nextStreak = if (observedRegime == candidateRegime) prevStreak + 1 else 1
+        return if (nextStreak >= requiredBars) {
+            RegimeHysteresisStepResult(observedRegime, observedRegime, 0, true, false)
+        } else {
+            RegimeHysteresisStepResult(confirmedRegime, observedRegime, nextStreak, false, true)
+        }
+    }
+
+    /** Exact parity with Web `resolveRegimeSequenceWithHysteresis`. */
+    fun resolveRegimeSequenceWithHysteresis(
+        observedRegimes: List<String>,
+        confirmBars: Int = DEFAULT_REGIME_CONFIRM_BARS,
+    ): RegimeHysteresisSequenceResult {
+        if (observedRegimes.isEmpty()) {
+            return RegimeHysteresisSequenceResult(emptyList(), 0, 0, null)
+        }
+        var confirmed = observedRegimes[0]
+        var candidate = confirmed
+        var streak = 0
+        var transitions = 0
+        var suppressed = 0
+        val out = mutableListOf(confirmed)
+        for (i in 1 until observedRegimes.size) {
+            val step = stepRegimeHysteresis(confirmed, candidate, streak, observedRegimes[i], confirmBars)
+            confirmed = step.confirmedRegime
+            candidate = step.candidateRegime
+            streak = step.candidateStreak
+            if (step.transitioned) transitions += 1
+            if (step.whipsawSuppressed) suppressed += 1
+            out += confirmed
+        }
+        return RegimeHysteresisSequenceResult(out, transitions, suppressed, confirmed)
     }
 
     /** Exact parity with Web `resolveAssetSlippageBps` (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */

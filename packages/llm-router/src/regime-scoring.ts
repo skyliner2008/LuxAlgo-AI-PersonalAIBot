@@ -1044,6 +1044,114 @@ export function classifyQuantRegime(params: {
   return "transition";
 }
 
+export const DEFAULT_REGIME_CONFIRM_BARS = 2;
+
+export interface RegimeHysteresisStepResult {
+  confirmedRegime: QuantMarketRegime;
+  candidateRegime: QuantMarketRegime;
+  candidateStreak: number;
+  transitioned: boolean;
+  whipsawSuppressed: boolean;
+}
+
+export interface RegimeHysteresisSequenceResult {
+  regimes: QuantMarketRegime[];
+  transitionsCount: number;
+  whipsawSuppressedCount: number;
+  finalRegime: QuantMarketRegime | null;
+}
+
+/**
+ * Deterministic 2-bar regime-transition hysteresis so borderline ADX/ER readings
+ * never whipsaw Auto-Bot decisions (exact parity with Mobile `QuantPaperEngine.stepRegimeHysteresis`).
+ * Emergency `volatility_spike` enters immediately (1 bar); exiting requires `confirmBars` calm bars.
+ */
+export function stepRegimeHysteresis(params: {
+  confirmedRegime: QuantMarketRegime;
+  candidateRegime: QuantMarketRegime;
+  candidateStreak: number;
+  observedRegime: QuantMarketRegime;
+  confirmBars?: number;
+}): RegimeHysteresisStepResult {
+  const requiredBars = Math.max(
+    1,
+    typeof params.confirmBars === "number" && Number.isFinite(params.confirmBars)
+      ? Math.floor(params.confirmBars)
+      : DEFAULT_REGIME_CONFIRM_BARS,
+  );
+  const { confirmedRegime, observedRegime } = params;
+
+  if (observedRegime === confirmedRegime) {
+    return {
+      confirmedRegime,
+      candidateRegime: observedRegime,
+      candidateStreak: 0,
+      transitioned: false,
+      whipsawSuppressed: false,
+    };
+  }
+  if (observedRegime === "volatility_spike") {
+    return {
+      confirmedRegime: "volatility_spike",
+      candidateRegime: "volatility_spike",
+      candidateStreak: 0,
+      transitioned: true,
+      whipsawSuppressed: false,
+    };
+  }
+  const prevStreak = Number.isFinite(params.candidateStreak) ? Math.max(0, Math.floor(params.candidateStreak)) : 0;
+  const nextStreak = observedRegime === params.candidateRegime ? prevStreak + 1 : 1;
+  if (nextStreak >= requiredBars) {
+    return {
+      confirmedRegime: observedRegime,
+      candidateRegime: observedRegime,
+      candidateStreak: 0,
+      transitioned: true,
+      whipsawSuppressed: false,
+    };
+  }
+  return {
+    confirmedRegime,
+    candidateRegime: observedRegime,
+    candidateStreak: nextStreak,
+    transitioned: false,
+    whipsawSuppressed: true,
+  };
+}
+
+/** Applies `stepRegimeHysteresis` across an ordered bar sequence of raw regimes. */
+export function resolveRegimeSequenceWithHysteresis(
+  observedRegimes: readonly QuantMarketRegime[],
+  confirmBars = DEFAULT_REGIME_CONFIRM_BARS,
+): RegimeHysteresisSequenceResult {
+  if (observedRegimes.length === 0) {
+    return { regimes: [], transitionsCount: 0, whipsawSuppressedCount: 0, finalRegime: null };
+  }
+  let confirmed = observedRegimes[0]!;
+  let candidate = confirmed;
+  let streak = 0;
+  let transitionsCount = 0;
+  let whipsawSuppressedCount = 0;
+  const regimes: QuantMarketRegime[] = [confirmed];
+
+  for (let i = 1; i < observedRegimes.length; i++) {
+    const step = stepRegimeHysteresis({
+      confirmedRegime: confirmed,
+      candidateRegime: candidate,
+      candidateStreak: streak,
+      observedRegime: observedRegimes[i]!,
+      confirmBars,
+    });
+    confirmed = step.confirmedRegime;
+    candidate = step.candidateRegime;
+    streak = step.candidateStreak;
+    if (step.transitioned) transitionsCount += 1;
+    if (step.whipsawSuppressed) whipsawSuppressedCount += 1;
+    regimes.push(confirmed);
+  }
+  return { regimes, transitionsCount, whipsawSuppressedCount, finalRegime: confirmed };
+}
+
 /**
  * Deterministic 4-Agent Analyst confluence & regime/chop filter shared in spirit
  * with Mobile `QuantPaperEngine.computeConfluence`.

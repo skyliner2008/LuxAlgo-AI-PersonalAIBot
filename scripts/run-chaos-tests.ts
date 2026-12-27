@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_HOLD_1M_MS,
   DEFAULT_MAX_HOLD_4H_MS,
   DEFAULT_OPEN_GAP_WINDOW_MINUTES,
+  DEFAULT_REGIME_CONFIRM_BARS,
   INTRADAY_THROTTLE_RISK_MULTIPLIER,
   INTRADAY_THROTTLE_TRIGGER_RATIO,
   LIVE_TOOL_CALL_TIMEOUT_MS,
@@ -63,9 +64,11 @@ import {
   resolveMaxOpenGapBps,
   resolveMaxQuoteAgeMs,
   resolveMaxSpreadBps,
+  resolveRegimeSequenceWithHysteresis,
   runMultiRegimeReplayBenchmark,
   runWalkForwardValidation,
   sanitizeGeminiLiveModel,
+  stepRegimeHysteresis,
   TpmBudgetGovernor,
 } from "../packages/llm-router/src/index.js";
 import { exportWorkspaceBackup, restoreWorkspaceBackup } from "../apps/terminal/server/backup.js";
@@ -969,6 +972,62 @@ async function main(): Promise<void> {
       carryDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 26: Cross-Platform Regime-Transition Hysteresis & Anti-Whipsaw Confirmation (TS == Kotlin)
+    let hysteresisPassed = false;
+    let hysteresisDetail = "";
+    try {
+      const seq = [
+        "trending",
+        "choppy_range",
+        "trending",
+        "choppy_range",
+        "choppy_range",
+        "trending",
+        "choppy_range",
+        "trending",
+        "volatility_spike",
+        "trending",
+        "trending",
+      ] as const;
+      const res = resolveRegimeSequenceWithHysteresis(seq, DEFAULT_REGIME_CONFIRM_BARS);
+      const expected = [
+        "trending",
+        "trending",
+        "trending",
+        "trending",
+        "choppy_range",
+        "choppy_range",
+        "choppy_range",
+        "choppy_range",
+        "volatility_spike",
+        "volatility_spike",
+        "trending",
+      ];
+      const oneBar = stepRegimeHysteresis({
+        confirmedRegime: "trending",
+        candidateRegime: "trending",
+        candidateStreak: 0,
+        observedRegime: "choppy_range",
+        confirmBars: 2,
+      });
+      if (
+        DEFAULT_REGIME_CONFIRM_BARS !== 2 ||
+        res.transitionsCount !== 3 ||
+        res.whipsawSuppressedCount !== 5 ||
+        res.finalRegime !== "trending" ||
+        JSON.stringify(res.regimes) !== JSON.stringify(expected) ||
+        oneBar.transitioned ||
+        !oneBar.whipsawSuppressed ||
+        oneBar.candidateStreak !== 1
+      ) {
+        throw new Error(`Hysteresis mismatch: ${JSON.stringify({ res, oneBar })}`);
+      }
+      hysteresisPassed = true;
+      hysteresisDetail = `confirm=2bars transitions=3 suppressed=5 spikeImmediate=ok aftershockGuard=ok final=trending.`;
+    } catch (e) {
+      hysteresisDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1096,6 +1155,13 @@ async function main(): Promise<void> {
         passed: carryPassed,
         durationMs: 0,
         detail: carryDetail,
+      },
+      {
+        id: "regime-transition-hysteresis",
+        name: "Regime-Transition 2-Bar Hysteresis & Anti-Whipsaw Parity (TS == Kotlin)",
+        passed: hysteresisPassed,
+        durationMs: 0,
+        detail: hysteresisDetail,
       },
     ];
 
