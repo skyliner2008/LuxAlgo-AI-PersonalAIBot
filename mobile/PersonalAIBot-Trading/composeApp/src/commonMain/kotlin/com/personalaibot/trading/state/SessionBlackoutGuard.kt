@@ -10,6 +10,7 @@ data class SessionBlackoutGuardResult(
     val inFxRollover: Boolean,
     val remainingBlackoutMs: Long,
     val exemptedReduceOnly: Boolean,
+    val inFridayPreClose: Boolean = false,
 )
 
 data class DailyActivityLockResult(
@@ -26,6 +27,7 @@ data class DailyActivityLockResult(
 
 /**
  * Deterministic pre-trade News-Blackout (`±15m` UTC event buffer), FX Rollover (`21:55–22:05 UTC`),
+ * Friday pre-close weekend-gap guard (`20:45–22:00 UTC` for FX/Metals/Equities, exempting 24/7 crypto),
  * daily max-trades cap (`12`/UTC day), and daily profit-target lockout (`+3%` optional equity lock),
  * with reduce-only exemption so exits are never trapped.
  * Exact parity with Web `packages/llm-router/src/session-guards.ts`.
@@ -36,9 +38,13 @@ internal object QuantSessionBlackoutGuard {
     const val DEFAULT_DAILY_PROFIT_TARGET_PCT = 3.0
     const val FX_ROLLOVER_BLACKOUT_START_MIN = 21 * 60 + 55 // 21:55 UTC
     const val FX_ROLLOVER_BLACKOUT_END_MIN = 22 * 60 + 5    // 22:05 UTC
+    const val FRIDAY_PRE_CLOSE_START_MIN = 20 * 60 + 45     // 20:45 UTC Friday
+    const val FRIDAY_PRE_CLOSE_END_MIN = 22 * 60            // 22:00 UTC Friday
     private const val MS_PER_UTC_DAY = 86_400_000L
     private const val ROLLOVER_START_MS = FX_ROLLOVER_BLACKOUT_START_MIN * 60_000L
     private const val ROLLOVER_END_MS = FX_ROLLOVER_BLACKOUT_END_MIN * 60_000L
+    private const val FRIDAY_PRE_CLOSE_START_MS = FRIDAY_PRE_CLOSE_START_MIN * 60_000L
+    private const val FRIDAY_PRE_CLOSE_END_MS = FRIDAY_PRE_CLOSE_END_MIN * 60_000L
 
     private fun utcMsOfDay(timestampMs: Long): Long =
         ((timestampMs % MS_PER_UTC_DAY) + MS_PER_UTC_DAY) % MS_PER_UTC_DAY
@@ -47,6 +53,16 @@ internal object QuantSessionBlackoutGuard {
         if (timestampMs <= 0L) return false
         val mod = utcMsOfDay(timestampMs)
         return mod in ROLLOVER_START_MS..ROLLOVER_END_MS
+    }
+
+    /** Pure epoch UTC Friday `[20:45:00.000, 22:00:00.000]` check (1970-01-01 = Thu/4; Fri = 5). */
+    fun isInFridayPreCloseWindow(timestampMs: Long): Boolean {
+        if (timestampMs <= 0L) return false
+        val utcDay = QuantRiskGuards.resolveUtcSessionDay(timestampMs)
+        val dow = ((utcDay % 7L) + 11L) % 7L
+        if (dow != 5L) return false
+        val mod = utcMsOfDay(timestampMs)
+        return mod in FRIDAY_PRE_CLOSE_START_MS..FRIDAY_PRE_CLOSE_END_MS
     }
 
     fun evaluateSessionBlackoutGuard(
@@ -75,6 +91,8 @@ internal object QuantSessionBlackoutGuard {
 
         val inFxRollover = assetClass == "fx" && isInFxRolloverBlackoutWindow(safeNow)
         val rolloverRemainingMs = if (inFxRollover) (ROLLOVER_END_MS - utcMsOfDay(safeNow)).coerceAtLeast(0L) else 0L
+        val inFridayPreClose = assetClass != "crypto" && isInFridayPreCloseWindow(safeNow)
+        val fridayRemainingMs = if (inFridayPreClose) (FRIDAY_PRE_CLOSE_END_MS - utcMsOfDay(safeNow)).coerceAtLeast(0L) else 0L
 
         if (isReduceOnly) {
             return SessionBlackoutGuardResult(
@@ -84,7 +102,8 @@ internal object QuantSessionBlackoutGuard {
                 inNewsBlackout = inNewsBlackout,
                 inFxRollover = inFxRollover,
                 remainingBlackoutMs = 0L,
-                exemptedReduceOnly = inNewsBlackout || inFxRollover,
+                exemptedReduceOnly = inNewsBlackout || inFxRollover || inFridayPreClose,
+                inFridayPreClose = inFridayPreClose,
             )
         }
         if (inNewsBlackout) {
@@ -96,8 +115,10 @@ internal object QuantSessionBlackoutGuard {
                 inFxRollover = inFxRollover,
                 remainingBlackoutMs = newsRemainingMs,
                 exemptedReduceOnly = false,
+                inFridayPreClose = inFridayPreClose,
             )
         }
+        // Check FX rollover before Friday pre-close so Friday 21:55–22:00Z FX reports the longer 22:05Z unlock.
         if (inFxRollover) {
             return SessionBlackoutGuardResult(
                 allowed = false,
@@ -107,6 +128,19 @@ internal object QuantSessionBlackoutGuard {
                 inFxRollover = true,
                 remainingBlackoutMs = rolloverRemainingMs,
                 exemptedReduceOnly = false,
+                inFridayPreClose = inFridayPreClose,
+            )
+        }
+        if (inFridayPreClose) {
+            return SessionBlackoutGuardResult(
+                allowed = false,
+                reason = "FRIDAY_WEEKEND_GAP_GUARD",
+                assetClass = assetClass,
+                inNewsBlackout = false,
+                inFxRollover = false,
+                remainingBlackoutMs = fridayRemainingMs,
+                exemptedReduceOnly = false,
+                inFridayPreClose = true,
             )
         }
         return SessionBlackoutGuardResult(
@@ -117,6 +151,7 @@ internal object QuantSessionBlackoutGuard {
             inFxRollover = false,
             remainingBlackoutMs = 0L,
             exemptedReduceOnly = false,
+            inFridayPreClose = false,
         )
     }
 

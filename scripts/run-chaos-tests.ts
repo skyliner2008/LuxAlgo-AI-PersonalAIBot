@@ -66,6 +66,7 @@ import {
   findSupersededMemoryIds,
   flushAudioBufferOnBargeIn,
   isFatalGeminiAuthError,
+  isInFridayPreCloseWindow,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
   rankAgentMemories,
@@ -1800,6 +1801,70 @@ async function main(): Promise<void> {
       pipelineReplayDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 41: Cross-Platform Friday Pre-Close Weekend-Gap Guard (20:45-22:00 UTC) Parity (TS == Kotlin)
+    let fridayGapPassed = false;
+    let fridayGapDetail = "";
+    try {
+      const thuNightMs = 1_797_541_200_000;      // 2026-12-17T21:00:00Z (Thu)
+      const friBeforeMs = 1_797_626_699_999;     // 2026-12-18T20:44:59.999Z (Fri)
+      const friStartMs = 1_797_626_700_000;      // 2026-12-18T20:45:00.000Z (Fri)
+      const friMidMs = 1_797_627_600_000;        // 2026-12-18T21:00:00.000Z (Fri)
+      const friOverlapMs = 1_797_631_080_000;    // 2026-12-18T21:58:00.000Z (Fri)
+      const friEndMs = 1_797_631_200_000;        // 2026-12-18T22:00:00.000Z (Fri)
+      const friAfterMs = 1_797_631_200_001;      // 2026-12-18T22:00:00.001Z (Fri)
+      const thuFx = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: thuNightMs });
+      const beforeFx = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: friBeforeMs });
+      const fxStart = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: friStartMs });
+      const goldStart = evaluateSessionBlackoutGuard({ symbol: "XAUUSD", nowMs: friStartMs });
+      const eqStart = evaluateSessionBlackoutGuard({ symbol: "AAPL", nowMs: friStartMs });
+      const btcFri = evaluateSessionBlackoutGuard({ symbol: "BTCUSDT", nowMs: friMidMs });
+      const goldReduce = evaluateSessionBlackoutGuard({ symbol: "XAUUSD", nowMs: friMidMs, isReduceOnly: true });
+      const fxOverlap = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: friOverlapMs });
+      const goldOverlap = evaluateSessionBlackoutGuard({ symbol: "XAUUSD", nowMs: friOverlapMs });
+      const goldEnd = evaluateSessionBlackoutGuard({ symbol: "XAUUSD", nowMs: friEndMs });
+      const goldAfter = evaluateSessionBlackoutGuard({ symbol: "XAUUSD", nowMs: friAfterMs });
+      const fxAfter = evaluateSessionBlackoutGuard({ symbol: "EURUSD", nowMs: friAfterMs });
+      const admGold = evaluatePreTradeAdmission({
+        symbol: "XAUUSD",
+        side: "long",
+        timeframe: "15m",
+        entryPrice: 2_600,
+        stopLossPrice: 2_580,
+        takeProfitPrice: 2_660,
+        proposedNotionalUsd: 10_000,
+        equity: 100_000,
+        dailyStartEquity: 100_000,
+        intradayHighWaterMark: 100_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: friMidMs - 3_600_000,
+        nowMs: friMidMs,
+        quoteTimestampMs: friMidMs - 1_000,
+      });
+      if (
+        isInFridayPreCloseWindow(thuNightMs) || isInFridayPreCloseWindow(friBeforeMs) ||
+        !isInFridayPreCloseWindow(friStartMs) || !isInFridayPreCloseWindow(friEndMs) || isInFridayPreCloseWindow(friAfterMs) ||
+        !thuFx.allowed || thuFx.inFridayPreClose ||
+        !beforeFx.allowed || beforeFx.inFridayPreClose ||
+        fxStart.allowed || fxStart.reason !== "FRIDAY_WEEKEND_GAP_GUARD" || !fxStart.inFridayPreClose || fxStart.remainingBlackoutMs !== 4_500_000 ||
+        goldStart.allowed || goldStart.reason !== "FRIDAY_WEEKEND_GAP_GUARD" || goldStart.assetClass !== "metals" || goldStart.remainingBlackoutMs !== 4_500_000 ||
+        eqStart.allowed || eqStart.reason !== "FRIDAY_WEEKEND_GAP_GUARD" || eqStart.assetClass !== "equity" || eqStart.remainingBlackoutMs !== 4_500_000 ||
+        !btcFri.allowed || btcFri.inFridayPreClose ||
+        !goldReduce.allowed || !goldReduce.exemptedReduceOnly || !goldReduce.inFridayPreClose ||
+        fxOverlap.allowed || fxOverlap.reason !== "FX_ROLLOVER_BLACKOUT" || !fxOverlap.inFxRollover || !fxOverlap.inFridayPreClose || fxOverlap.remainingBlackoutMs !== 420_000 ||
+        goldOverlap.allowed || goldOverlap.reason !== "FRIDAY_WEEKEND_GAP_GUARD" || goldOverlap.remainingBlackoutMs !== 120_000 ||
+        goldEnd.allowed || goldEnd.reason !== "FRIDAY_WEEKEND_GAP_GUARD" || goldEnd.remainingBlackoutMs !== 0 ||
+        !goldAfter.allowed || goldAfter.inFridayPreClose ||
+        fxAfter.allowed || fxAfter.reason !== "FX_ROLLOVER_BLACKOUT" ||
+        admGold.allowed || admGold.rejectedStage !== "SESSION_BLACKOUT" || admGold.reason !== "FRIDAY_WEEKEND_GAP_GUARD"
+      ) {
+        throw new Error(`Friday gap guard mismatch: ${JSON.stringify({ fxStart, goldStart, eqStart, btcFri, goldReduce, fxOverlap, goldOverlap, goldEnd, fxAfter, admGold })}`);
+      }
+      fridayGapPassed = true;
+      fridayGapDetail = `fri=20:45-22:00Z(fx/metals/eq rem=4500s) fxOverlap21:58=ROLLOVER(420s) btc247=ok reduceOnly=exempt adm=SESSION_BLACKOUT.`;
+    } catch (e) {
+      fridayGapDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2032,6 +2097,13 @@ async function main(): Promise<void> {
         passed: pipelineReplayPassed,
         durationMs: 0,
         detail: pipelineReplayDetail,
+      },
+      {
+        id: "friday-weekend-gap-guard",
+        name: "Friday Pre-Close Weekend-Gap Guard (20:45-22:00 UTC) Parity (TS == Kotlin)",
+        passed: fridayGapPassed,
+        durationMs: 0,
+        detail: fridayGapDetail,
       },
     ];
 

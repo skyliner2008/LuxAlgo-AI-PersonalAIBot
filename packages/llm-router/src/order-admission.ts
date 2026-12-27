@@ -115,7 +115,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     exemptedReduceOnly: false,
   });
 
-  // 1. Session Blackout (News ±15m & FX rollover 21:55–22:05 UTC)
+  // 1. Session Blackout (News ±15m, FX rollover 21:55–22:05 UTC & Friday pre-close 20:45–22:00 UTC)
   evaluated.push("SESSION_BLACKOUT");
   const blackout = evaluateSessionBlackoutGuard({
     symbol: input.symbol,

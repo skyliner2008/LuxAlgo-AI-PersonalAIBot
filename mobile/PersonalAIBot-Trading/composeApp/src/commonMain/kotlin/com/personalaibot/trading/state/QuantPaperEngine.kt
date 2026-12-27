@@ -127,6 +127,7 @@ object QuantPaperEngine {
     fun evaluateOrderRateLimitAndIdempotency(symbol: String, side: String, price: Double, nowMs: Long, recentIntents: List<OrderIntentRecord>, clientIntentId: String? = null, maxOrdersPerWindow: Int = DEFAULT_ORDER_RATE_LIMIT_MAX, rateWindowMs: Long = DEFAULT_ORDER_RATE_WINDOW_MS, dedupeWindowMs: Long = DEFAULT_DUPLICATE_INTENT_WINDOW_MS, priceToleranceBps: Double = QuantRiskGuards.DEFAULT_DUPLICATE_PRICE_TOLERANCE_BPS) = QuantRiskGuards.evaluateOrderRateLimitAndIdempotency(symbol, side, price, nowMs, recentIntents, clientIntentId, maxOrdersPerWindow, rateWindowMs, dedupeWindowMs, priceToleranceBps)
     const val DEFAULT_NEWS_BLACKOUT_BUFFER_MS = QuantSessionBlackoutGuard.DEFAULT_NEWS_BLACKOUT_BUFFER_MS
     fun isInFxRolloverBlackoutWindow(timestampMs: Long) = QuantSessionBlackoutGuard.isInFxRolloverBlackoutWindow(timestampMs)
+    fun isInFridayPreCloseWindow(timestampMs: Long) = QuantSessionBlackoutGuard.isInFridayPreCloseWindow(timestampMs)
     fun evaluateSessionBlackoutGuard(symbol: String, nowMs: Long, newsEventTimestampsMs: List<Long> = emptyList(), blackoutBufferMs: Long = DEFAULT_NEWS_BLACKOUT_BUFFER_MS, isReduceOnly: Boolean = false) = QuantSessionBlackoutGuard.evaluateSessionBlackoutGuard(symbol, nowMs, newsEventTimestampsMs, blackoutBufferMs, isReduceOnly)
     const val DEFAULT_MAX_DAILY_TRADES = QuantSessionBlackoutGuard.DEFAULT_MAX_DAILY_TRADES
     const val DEFAULT_DAILY_PROFIT_TARGET_PCT = QuantSessionBlackoutGuard.DEFAULT_DAILY_PROFIT_TARGET_PCT

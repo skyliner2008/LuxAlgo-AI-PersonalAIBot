@@ -1,6 +1,7 @@
 /**
- * Deterministic pre-trade News-Blackout (`±15m` UTC event buffer) and FX Rollover (`21:55–22:05 UTC`)
- * spread-spike exclusion guard, with reduce-only exemption so exits are never trapped.
+ * Deterministic pre-trade News-Blackout (`±15m` UTC event buffer), FX Rollover (`21:55–22:05 UTC`)
+ * spread-spike exclusion, and Friday pre-close weekend-gap guard (`20:45–22:00 UTC` for FX/Metals/Equities),
+ * with reduce-only and 24/7 crypto exemptions so exits are never trapped.
  * Exact parity with Mobile `SessionBlackoutGuard.kt`.
  */
 
@@ -13,11 +14,18 @@ import {
 export const DEFAULT_NEWS_BLACKOUT_BUFFER_MS = 15 * 60_000;
 export const FX_ROLLOVER_BLACKOUT_START_MIN = 21 * 60 + 55; // 21:55 UTC
 export const FX_ROLLOVER_BLACKOUT_END_MIN = 22 * 60 + 5;    // 22:05 UTC
+export const FRIDAY_PRE_CLOSE_START_MIN = 20 * 60 + 45;     // 20:45 UTC Friday
+export const FRIDAY_PRE_CLOSE_END_MIN = 22 * 60;            // 22:00 UTC Friday
 const MS_PER_UTC_DAY_SESSION = 86_400_000;
 const ROLLOVER_START_MS = FX_ROLLOVER_BLACKOUT_START_MIN * 60_000;
 const ROLLOVER_END_MS = FX_ROLLOVER_BLACKOUT_END_MIN * 60_000;
+const FRIDAY_PRE_CLOSE_START_MS = FRIDAY_PRE_CLOSE_START_MIN * 60_000;
+const FRIDAY_PRE_CLOSE_END_MS = FRIDAY_PRE_CLOSE_END_MIN * 60_000;
 
-export type SessionBlackoutReason = "NEWS_BLACKOUT_WINDOW" | "FX_ROLLOVER_BLACKOUT";
+export type SessionBlackoutReason =
+  | "NEWS_BLACKOUT_WINDOW"
+  | "FX_ROLLOVER_BLACKOUT"
+  | "FRIDAY_WEEKEND_GAP_GUARD";
 
 export interface SessionBlackoutGuardResult {
   allowed: boolean;
@@ -25,6 +33,7 @@ export interface SessionBlackoutGuardResult {
   assetClass: LiquidityAssetClass;
   inNewsBlackout: boolean;
   inFxRollover: boolean;
+  inFridayPreClose: boolean;
   remainingBlackoutMs: number;
   exemptedReduceOnly: boolean;
 }
@@ -38,6 +47,19 @@ export function isInFxRolloverBlackoutWindow(timestampMs: number): boolean {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
   const mod = utcMsOfDay(timestampMs);
   return mod >= ROLLOVER_START_MS && mod <= ROLLOVER_END_MS;
+}
+
+/**
+ * True when `timestampMs` lies on UTC Friday within `[20:45:00.000, 22:00:00.000]`.
+ * Uses pure epoch day arithmetic (1970-01-01 = Thursday, dow 4; Friday = dow 5).
+ */
+export function isInFridayPreCloseWindow(timestampMs: number): boolean {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  const utcDay = resolveUtcSessionDay(timestampMs);
+  const dow = ((utcDay % 7) + 11) % 7;
+  if (dow !== 5) return false;
+  const mod = utcMsOfDay(timestampMs);
+  return mod >= FRIDAY_PRE_CLOSE_START_MS && mod <= FRIDAY_PRE_CLOSE_END_MS;
 }
 
 /** Evaluates news-event blackout + FX rollover exclusion with optional reduce-only exemption. */
@@ -71,6 +93,8 @@ export function evaluateSessionBlackoutGuard(params: {
 
   const inFxRollover = assetClass === "fx" && isInFxRolloverBlackoutWindow(safeNow);
   const rolloverRemainingMs = inFxRollover ? Math.max(0, ROLLOVER_END_MS - utcMsOfDay(safeNow)) : 0;
+  const inFridayPreClose = assetClass !== "crypto" && isInFridayPreCloseWindow(safeNow);
+  const fridayRemainingMs = inFridayPreClose ? Math.max(0, FRIDAY_PRE_CLOSE_END_MS - utcMsOfDay(safeNow)) : 0;
 
   if (reduceOnly) {
     return {
@@ -79,8 +103,9 @@ export function evaluateSessionBlackoutGuard(params: {
       assetClass,
       inNewsBlackout,
       inFxRollover,
+      inFridayPreClose,
       remainingBlackoutMs: 0,
-      exemptedReduceOnly: inNewsBlackout || inFxRollover,
+      exemptedReduceOnly: inNewsBlackout || inFxRollover || inFridayPreClose,
     };
   }
   if (inNewsBlackout) {
@@ -90,10 +115,12 @@ export function evaluateSessionBlackoutGuard(params: {
       assetClass,
       inNewsBlackout: true,
       inFxRollover,
+      inFridayPreClose,
       remainingBlackoutMs: newsRemainingMs,
       exemptedReduceOnly: false,
     };
   }
+  // Check FX rollover before Friday pre-close so Friday 21:55–22:00Z FX reports the longer 22:05Z unlock.
   if (inFxRollover) {
     return {
       allowed: false,
@@ -101,7 +128,20 @@ export function evaluateSessionBlackoutGuard(params: {
       assetClass,
       inNewsBlackout: false,
       inFxRollover: true,
+      inFridayPreClose,
       remainingBlackoutMs: rolloverRemainingMs,
+      exemptedReduceOnly: false,
+    };
+  }
+  if (inFridayPreClose) {
+    return {
+      allowed: false,
+      reason: "FRIDAY_WEEKEND_GAP_GUARD",
+      assetClass,
+      inNewsBlackout: false,
+      inFxRollover: false,
+      inFridayPreClose: true,
+      remainingBlackoutMs: fridayRemainingMs,
       exemptedReduceOnly: false,
     };
   }
@@ -111,6 +151,7 @@ export function evaluateSessionBlackoutGuard(params: {
     assetClass,
     inNewsBlackout: false,
     inFxRollover: false,
+    inFridayPreClose: false,
     remainingBlackoutMs: 0,
     exemptedReduceOnly: false,
   };
