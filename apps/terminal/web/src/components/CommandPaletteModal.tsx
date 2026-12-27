@@ -45,11 +45,22 @@ export function CommandPaletteModal({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const shouldRestoreFocusRef = useRef(true);
 
   const filtered = useMemo(() => filterAndRankPaletteItems(items, query, 28), [items, query]);
 
   useEffect(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      previousFocusRef.current = active;
+    }
     inputRef.current?.focus();
+    return () => {
+      if (shouldRestoreFocusRef.current && previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -76,9 +87,11 @@ export function CommandPaletteModal({
         ev.preventDefault();
         const picked = filtered[activeIndex];
         if (picked) {
+          shouldRestoreFocusRef.current = false;
           onExecute(picked.id);
           onClose();
         } else if (query.trim()) {
+          shouldRestoreFocusRef.current = false;
           onOpenGlobalSearch(query.trim());
           onClose();
         }
@@ -108,7 +121,12 @@ export function CommandPaletteModal({
         if (ev.target === ev.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-700/90 bg-[#0b1019] shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("cmd.title")}
+        className="flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-700/90 bg-[#0b1019] shadow-2xl"
+      >
         {/* Search Header */}
         <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
           <Command className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -140,6 +158,7 @@ export function CommandPaletteModal({
             <button
               type="button"
               onClick={() => {
+                shouldRestoreFocusRef.current = false;
                 onOpenGlobalSearch(query.trim());
                 onClose();
               }}
@@ -163,6 +182,7 @@ export function CommandPaletteModal({
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => {
+                      shouldRestoreFocusRef.current = false;
                       onExecute(item.id);
                       onClose();
                     }}
