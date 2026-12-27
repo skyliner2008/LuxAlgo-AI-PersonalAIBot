@@ -9,12 +9,7 @@ import {
 } from "react";
 import {
   Activity,
-  Check,
   Code2,
-  Layers,
-  Search,
-  X,
-  XCircle,
 } from "lucide-react";
 import { nativeIndicatorDescriptors } from "@luxalgo/vela";
 import type {
@@ -34,35 +29,17 @@ import {
   type MtfTrendState,
 } from "../mtfAnalysis";
 import {
-  deleteCustomPineScript,
   loadCustomPineLibrary,
-  renameCustomPineScript,
-  saveCustomPineLibrary,
-  upsertCustomPineScript,
   type CustomPineScript,
 } from "../pineLibrary";
 import {
   loadPineSnapshots,
-  savePineSnapshots,
-  upsertPineSnapshot,
   type PineRunSnapshot,
 } from "../pineCompare";
-import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../pineTearsheet";
-import { computePineCalmar } from "../pineCalmarPill";
-import { computePineRegimeDensity } from "../pineRegimeDensity";
-import { computePineRecoveryTime } from "../pineRecoveryTime";
-import { computePineTradeClustering } from "../pineTradeClustering";
-import { computePineWinLossStreak } from "../pineWinLossStreak";
-import { analyzePineComplexity } from "../pineComplexity";
-import { computePineDirtyState } from "../pineDirtyGuard";
-import { evaluatePineSignalFreshness } from "../pineSignalFreshness";
-import { auditPineOpenTrades } from "../pineOpenTradeAudit";
-import { evaluatePineDiagHealth } from "../pineDiagHealth";
 import {
   appendPineLatencySample,
   loadPineLatencyHistory,
   savePineLatencyHistory,
-  summarizePineLatency,
   type PineLatencySample,
 } from "../pineLatencyHistory";
 import { type PineTemplateId } from "../pineTemplates";
@@ -84,20 +61,16 @@ import { VelaChartView } from "./VelaChartView";
 import { TerminalToolbar } from "./terminal/TerminalToolbar";
 import { OrderTicketPanel } from "./terminal/OrderTicketPanel";
 import { PineStudioDrawer } from "./terminal/PineStudioDrawer";
+import { PositionsOrdersDock, VelaIndicatorPicker } from "./terminal/TerminalChartOverlays";
+import {
+  resolveDescriptorLabel,
+  usePineLibraryHandlers,
+  usePineStudioMetrics,
+} from "./terminal/usePineStudioMetrics";
 
 const QuickAtrOrderModal = lazy(() =>
   import("./QuickAtrOrderModal").then((m) => ({ default: m.QuickAtrOrderModal })),
 );
-
-const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
-
-function resolveDescriptorLabel(title: unknown, fallback: string): string {
-  if (typeof title === "string") return title;
-  if (title && typeof title === "object" && "fallback" in title && typeof (title as { fallback?: unknown }).fallback === "string") {
-    return (title as { fallback: string }).fallback;
-  }
-  return fallback;
-}
 
 export function parsePineErrorLocation(message: string): { line: number; column?: number } | null {
   const atMatch = message.match(/\bat\s+(\d+):(\d+)\b/i);
@@ -186,7 +159,6 @@ export function TerminalTab({
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingTemplateId, setPendingTemplateId] = useState<PineTemplateId | null>(null);
   const [pineSnapshots, setPineSnapshots] = useState<PineRunSnapshot[]>(() => loadPineSnapshots());
-  const lastRecordedPineRef = useRef<unknown>(null);
   const pineFileInputRef = useRef<HTMLInputElement | null>(null);
   const pineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pineRunSeqRef = useRef(0);
@@ -447,62 +419,29 @@ export function TerminalTab({
 
   const activeLocalScript = customScripts.find((s) => s.id === selectedStrategyId) ?? null;
 
-  const handleSaveLocalScript = () => {
-    setPineLibError(null);
-    const res = upsertCustomPineScript(customScripts, {
-      ...(activeLocalScript && pineLibName.trim().toLowerCase() === activeLocalScript.name.trim().toLowerCase()
-        ? { id: activeLocalScript.id }
-        : {}),
-      name: pineLibName,
-      source: pineCode,
-    });
-    if (!res.ok) {
-      setPineLibError(t(`term.pineLib.err.${res.reason}`));
-      return;
-    }
-    setCustomScripts(res.scripts);
-    saveCustomPineLibrary(res.scripts);
-    setSelectedStrategyId(res.saved.id);
-    setPineBaselineSource(res.saved.source);
-    setPineLibName(res.saved.name);
-    onToast("ok", `${t("term.pineLib.savedToast")} ${res.saved.name}`);
-  };
-
-  const handleCommitRenameLocal = (id: string) => {
-    setPineLibError(null);
-    const res = renameCustomPineScript(customScripts, id, renameDraft);
-    if (!res.ok) {
-      setPineLibError(t(`term.pineLib.err.${res.reason}`));
-      return;
-    }
-    setCustomScripts(res.scripts);
-    saveCustomPineLibrary(res.scripts);
-    if (selectedStrategyId === id) setPineLibName(res.updated.name);
-    setRenamingId(null);
-    setRenameDraft("");
-    onToast("ok", `${t("term.pineLib.renamedToast")} ${res.updated.name}`);
-  };
-
-  const handleDeleteLocalScript = (script: CustomPineScript) => {
-    const next = deleteCustomPineScript(customScripts, script.id);
-    setCustomScripts(next);
-    saveCustomPineLibrary(next);
-    setPineLibError(null);
-    if (renamingId === script.id) {
-      setRenamingId(null);
-      setRenameDraft("");
-    }
-    if (selectedStrategyId === script.id) {
-      const fallback = state.pine.strategies[0];
-      if (fallback) {
-        setSelectedStrategyId(fallback.id);
-        setPineCode(fallback.source);
-        setPineBaselineSource(fallback.source);
-      }
-      setPineLibName("");
-    }
-    onToast("ok", `${t("term.pineLib.deletedToast")} ${script.name}`);
-  };
+  const {
+    handleSaveLocalScript,
+    handleCommitRenameLocal,
+    handleDeleteLocalScript,
+  } = usePineLibraryHandlers({
+    customScripts,
+    setCustomScripts,
+    activeLocalScript,
+    selectedStrategyId,
+    setSelectedStrategyId,
+    pineCode,
+    setPineCode,
+    setPineBaselineSource,
+    pineLibName,
+    setPineLibName,
+    setPineLibError,
+    renamingId,
+    setRenamingId,
+    renameDraft,
+    setRenameDraft,
+    fallbackStrategy: state.pine.strategies[0],
+    onToast,
+  });
 
   const handleRunPine = async () => {
     const seq = ++pineRunSeqRef.current;
@@ -641,124 +580,32 @@ export function TerminalTab({
     await onRefresh();
   };
 
-  const pineStats = state.pine.lastResult?.strategy;
-  const pineComplexity = useMemo(() => analyzePineComplexity(pineCode), [pineCode]);
-  const pineDirty = useMemo(
-    () => computePineDirtyState(pineBaselineSource, pineCode),
-    [pineBaselineSource, pineCode],
-  );
-  const pineLatencySummary = useMemo(() => summarizePineLatency(pineLatencyHistory), [pineLatencyHistory]);
-  const pineFreshness = useMemo(
-    () =>
-      evaluatePineSignalFreshness(
-        state.pine.lastResult,
-        latestTick?.time ?? Date.now(),
-      ),
-    [state.pine.lastResult, latestTick?.time],
-  );
-  const pineOpenAudit = useMemo(() => {
-    const res = state.pine.lastResult;
-    const symMatch =
-      !!res && res.symbol.toUpperCase() === activeSymbol.toUpperCase();
-    return auditPineOpenTrades(
-      res?.trades,
-      symMatch ? latestTick?.price ?? null : null,
-      latestTick?.time ?? Date.now(),
-    );
-  }, [state.pine.lastResult, activeSymbol, latestTick?.price, latestTick?.time]);
-  const pineDiagHealth = useMemo(
-    () => evaluatePineDiagHealth(state.pine.lastResult),
-    [state.pine.lastResult],
-  );
-  const pineTearsheet = useMemo(() => buildPineBacktestTearsheet(state.pine.lastResult), [state.pine.lastResult]);
-  const pineCalmar = useMemo(() => computePineCalmar(pineTearsheet), [pineTearsheet]);
-  const pineRecovery = useMemo(
-    () => computePineRecoveryTime(pineTearsheet?.equityPoints),
-    [pineTearsheet],
-  );
-  const pineClustering = useMemo(() => {
-    const res = state.pine.lastResult;
-    const matchBars =
-      !!res &&
-      res.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
-      res.timeframe === state.market.activeTimeframe
-        ? state.market.bars
-        : [];
-    return computePineTradeClustering({
-      trades: res?.trades,
-      bars: matchBars,
-      timeframe: res?.timeframe ?? state.market.activeTimeframe,
-    });
-  }, [
-    state.pine.lastResult,
-    state.market.bars,
-    state.market.activeTimeframe,
-    activeSymbol,
-  ]);
-  const pineStreak = useMemo(
-    () => computePineWinLossStreak(state.pine.lastResult?.trades),
-    [state.pine.lastResult],
-  );
-  const pineRegime = useMemo(() => {
-    const res = state.pine.lastResult;
-    const matchBars =
-      !!res &&
-      res.symbol.toUpperCase() === activeSymbol.toUpperCase() &&
-      res.timeframe === state.market.activeTimeframe
-        ? state.market.bars
-        : [];
-    return computePineRegimeDensity({
-      bars: matchBars,
-      barsEvaluated: res?.barsEvaluated ?? 0,
-      closedTrades: pineTearsheet?.closedTrades ?? 0,
-      openTrades: pineTearsheet?.openTrades ?? 0,
-    });
-  }, [
-    state.pine.lastResult,
-    state.market.activeTimeframe,
-    state.market.bars,
-    activeSymbol,
+  const {
+    pineStats,
+    pineComplexity,
+    pineDirty,
+    pineLatencySummary,
+    pineFreshness,
+    pineOpenAudit,
+    pineDiagHealth,
     pineTearsheet,
-  ]);
-  const pineSvg = useMemo(
-    () => (pineTearsheet ? buildEquitySvgGeometry(pineTearsheet.equityPoints, 280, 64) : null),
-    [pineTearsheet],
-  );
-  useEffect(() => {
-    const rawRes = state.pine.lastResult;
-    if (!rawRes || !pineTearsheet || lastRecordedPineRef.current === rawRes) return;
-    lastRecordedPineRef.current = rawRes;
-    const builtIn = state.pine.strategies.find((s) => s.id === selectedStrategyId);
-    const local = customScripts.find((c) => c.id === selectedStrategyId);
-    const strategyName = (builtIn?.name ?? local?.name ?? selectedStrategyId ?? "Pine").slice(0, 48);
-    const snap: PineRunSnapshot = {
-      id: `pine-${Date.now()}`,
-      at: new Date().toISOString(),
-      strategyName,
-      symbol: rawRes.symbol || activeSymbol,
-      timeframe: rawRes.timeframe || state.market.activeTimeframe,
-      netProfit: pineTearsheet.netProfit,
-      returnPct: pineTearsheet.returnPct,
-      profitFactor: pineTearsheet.profitFactor,
-      profitFactorInfinite: pineTearsheet.profitFactorInfinite,
-      maxDrawdownPct: pineTearsheet.maxDrawdownPct,
-      closedTrades: pineTearsheet.closedTrades,
-      winRatePct: pineTearsheet.winRatePct,
-    };
-    setPineSnapshots((prev) => {
-      const next = upsertPineSnapshot(prev, snap);
-      savePineSnapshots(next);
-      return next;
-    });
-  }, [
-    state.pine.lastResult,
-    pineTearsheet,
-    state.pine.strategies,
-    customScripts,
+    pineCalmar,
+    pineRecovery,
+    pineClustering,
+    pineStreak,
+    pineRegime,
+    pineSvg,
+  } = usePineStudioMetrics({
+    state,
+    activeSymbol,
+    latestTick,
     selectedStrategyId,
-    activeSymbol,
-    state.market.activeTimeframe,
-  ]);
+    customScripts,
+    pineCode,
+    pineBaselineSource,
+    pineLatencyHistory,
+    setPineSnapshots,
+  });
   const activePositions = state.execution.positions;
   const chartExposure = useMemo(
     () => computeChartExposureBanner(activePositions, activeSymbol, livePrice),
@@ -902,195 +749,28 @@ export function TerminalTab({
 
           {/* Vela Built-in Indicator Library Picker Overlay */}
           {showIndicatorPicker && (
-            <div className="absolute left-4 top-3 z-30 flex max-h-[78%] w-80 flex-col rounded-xl border border-cyan-500/35 bg-[#0c111b]/95 shadow-2xl backdrop-blur">
-              <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
-                  <Layers className="h-3.5 w-3.5" />
-                  Vela Indicator Library ({availableVelaIndicators.length})
-                </div>
-                <button
-                  onClick={() => setShowIndicatorPicker(false)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="space-y-1.5 border-b border-slate-800 p-2">
-                <div className="flex items-center gap-1.5 rounded border border-slate-700 bg-[#080b12] px-2 py-1">
-                  <Search className="h-3.5 w-3.5 text-slate-500" />
-                  <input
-                    type="text"
-                    value={indicatorSearch}
-                    onChange={(e) => setIndicatorSearch(e.target.value)}
-                    placeholder="Search RSI, MACD, Supertrend, VWAP, VPVR..."
-                    className="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => setIndicatorTab("active")}
-                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                      indicatorTab === "active"
-                        ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
-                        : "bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-                    }`}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    On Chart ({activeNativeIndicators.length})
-                  </button>
-                  <button
-                    onClick={() => setIndicatorTab("all")}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                      indicatorTab === "all"
-                        ? "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/50"
-                        : "bg-slate-800/70 text-slate-400 hover:bg-slate-800"
-                    }`}
-                  >
-                    All ({availableVelaIndicators.length})
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto p-1.5">
-                {filteredVelaIndicators.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-slate-500">
-                    {indicatorTab === "active" ? "No active indicators on chart" : "No matching indicators"}
-                  </div>
-                ) : (
-                  filteredVelaIndicators.map((ind) => {
-                    const active = activeNativeIndicators.includes(ind.type);
-                    return (
-                      <button
-                        key={ind.type}
-                        onClick={() => toggleNativeIndicator(ind.type)}
-                        className={`mb-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition ${
-                          active
-                            ? "bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40"
-                            : "text-slate-300 hover:bg-slate-800/80"
-                        }`}
-                      >
-                        <div className="min-w-0 pr-2">
-                          <div className="truncate font-medium">{ind.title}</div>
-                          <div className="text-[10px] text-slate-500">
-                            {ind.overlay ? "Overlay" : "Sub-Pane"} · {ind.type}
-                          </div>
-                        </div>
-                        {active ? (
-                          indicatorTab === "active" ? (
-                            <span className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
-                              <X className="h-3 w-3" /> Off
-                            </span>
-                          ) : (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-                          )
-                        ) : (
-                          <span className="shrink-0 text-[10px] text-slate-500">+ Add</span>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+            <VelaIndicatorPicker
+              availableVelaIndicators={availableVelaIndicators}
+              filteredVelaIndicators={filteredVelaIndicators}
+              activeNativeIndicators={activeNativeIndicators}
+              indicatorSearch={indicatorSearch}
+              setIndicatorSearch={setIndicatorSearch}
+              indicatorTab={indicatorTab}
+              setIndicatorTab={setIndicatorTab}
+              onToggleIndicator={toggleNativeIndicator}
+              onClose={() => setShowIndicatorPicker(false)}
+            />
           )}
         </div>
 
         {/* Bottom Dock: Live Positions & Working Brackets */}
-        <div className="h-44 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0b0e15] px-3 py-2">
-          <div className="mb-1.5 flex items-center justify-between">
-            <div className="flex items-center gap-3 text-xs font-medium text-slate-300">
-              <span>{t("term.livePositions")} ({activePositions.length})</span>
-              <span className="text-slate-600">•</span>
-              <span className="text-slate-400">{t("term.workingOrders")} ({openOrders.length})</span>
-            </div>
-            {(activePositions.length > 0 || openOrders.length > 0) && (
-              <button
-                onClick={async () => {
-                  await api.flattenAll();
-                  onToast("warn", "Flattened all positions & canceled open orders");
-                  await onRefresh();
-                }}
-                className="flex items-center gap-1 rounded bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/25"
-              >
-                <XCircle className="h-3 w-3" /> {t("term.flattenAll")}
-              </button>
-            )}
-          </div>
-
-          {activePositions.length === 0 && openOrders.length === 0 ? (
-            <div className="flex h-24 items-center justify-center rounded border border-dashed border-slate-800 text-xs text-slate-500">
-              {t("term.noPositions")}
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {activePositions.map((pos) => (
-                <div
-                  key={pos.symbol}
-                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-slate-800/90 bg-[#101521] px-2.5 py-1.5 font-mono text-xs tabular-nums"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                        pos.quantity > 0 ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
-                      }`}
-                    >
-                      {pos.quantity > 0 ? "LONG" : "SHORT"}
-                    </span>
-                    <span className="font-semibold text-slate-100">{pos.symbol}</span>
-                    <span className="whitespace-nowrap text-slate-400">Qty {Math.abs(pos.quantity)}</span>
-                    <span className="whitespace-nowrap text-slate-400">Avg ${pos.averageEntryPrice.toFixed(2)}</span>
-                    <span className="whitespace-nowrap text-slate-300">Mark ${pos.currentPrice.toFixed(2)}</span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <span className={pos.unrealizedPnl >= 0 ? "whitespace-nowrap font-semibold text-emerald-400" : "whitespace-nowrap font-semibold text-rose-400"}>
-                      {pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)} ({pos.unrealizedPnlPct}%)
-                    </span>
-                    <button
-                      onClick={() => void handleCloseSymbol(pos.symbol)}
-                      className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-rose-600/80"
-                    >
-                      {t("term.close")}
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {openOrders.map((ord) => (
-                <div
-                  key={ord.id}
-                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-slate-800/60 bg-[#0e121c] px-2.5 py-1 font-mono text-[11px] tabular-nums text-slate-300"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">
-                      {ord.clientOrderId?.endsWith(":tp")
-                        ? "OCO TP"
-                        : ord.clientOrderId?.endsWith(":sl")
-                          ? "OCO SL"
-                          : ord.type}
-                    </span>
-                    <span>{ord.side.toUpperCase()}</span>
-                    <span className="font-semibold text-slate-100">{ord.symbol}</span>
-                    <span className="text-slate-400">
-                      Qty {ord.quantity !== undefined ? Number(ord.quantity.toFixed(6)) : "—"}
-                    </span>
-                    <span className="text-slate-300">
-                      @ ${(ord.limitPrice ?? ord.stopPrice ?? 0).toFixed(2)}
-                    </span>
-                  </div>
-                  <button
-                    onClick={async () => {
-                      await api.cancelOrder(ord.id);
-                      onToast("warn", `Canceled ${ord.symbol} order`);
-                      await onRefresh();
-                    }}
-                    className="text-slate-400 hover:text-rose-400"
-                  >
-                    {t("term.cancel")}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <PositionsOrdersDock
+          activePositions={activePositions}
+          openOrders={openOrders}
+          onCloseSymbol={handleCloseSymbol}
+          onRefresh={onRefresh}
+          onToast={onToast}
+        />
       </div>
 
       {/* Right Dock: Order Ticket + PineTS Studio */}
