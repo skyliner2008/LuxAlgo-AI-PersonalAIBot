@@ -9,6 +9,7 @@ import {
   TpmBudgetGovernor,
   classifyWebTaskCascade,
   computeHalfKellyRiskCap,
+  computeMultiCurrencyPipSizing,
   earliestGeminiRetrySec,
   evaluateClusterNetDeltaGuard,
   evaluateForcedDeleverageWaterfall,
@@ -742,6 +743,32 @@ export async function runReplayAndGuardParityChecks(): Promise<ChaosCheckEntry[]
       pyramidDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 51: Cross-Platform Multi-Currency Pip-Value & Risk-Sizing Normalization Parity (TS == Kotlin)
+    let pipSizingPassed = false;
+    let pipSizingDetail = "";
+    try {
+      const eur = computeMultiCurrencyPipSizing({ symbol: "FX:EURUSD", equityUsd: 100_000, riskPct: 1.0, entryPrice: 1.1, stopLossPrice: 1.095 });
+      const jpy = computeMultiCurrencyPipSizing({ symbol: "USDJPY", equityUsd: 100_000, riskPct: 1.0, entryPrice: 150.0, stopLossPrice: 149.25 });
+      const xau = computeMultiCurrencyPipSizing({ symbol: "OANDA:XAUUSD", equityUsd: 100_000, riskPct: 1.0, entryPrice: 2_600, stopLossPrice: 2_580 });
+      const btc = computeMultiCurrencyPipSizing({ symbol: "BINANCE:BTCUSDT", equityUsd: 100_000, riskPct: 1.0, entryPrice: 50_000, stopLossPrice: 49_000 });
+      const ptt = computeMultiCurrencyPipSizing({ symbol: "SET:PTT", equityUsd: 100_000, riskPct: 1.0, entryPrice: 35.0, stopLossPrice: 33.25 });
+      const miss = computeMultiCurrencyPipSizing({ symbol: "EURGBP", equityUsd: 100_000, riskPct: 1.0, entryPrice: 0.85, stopLossPrice: 0.84 });
+      if (
+        !eur.valid || Math.abs(eur.pipValuePerLotUsd - 10) > 1e-6 || Math.abs(eur.recommendedLots - 2) > 1e-6 || Math.abs(eur.verifiedRiskUsd - 1_000) > 1e-6 ||
+        !jpy.valid || Math.abs(jpy.pipValuePerLotUsd - 1_000 / 150) > 1e-6 || Math.abs(jpy.recommendedLots - 2) > 1e-6 || Math.abs(jpy.verifiedRiskUsd - 1_000) > 1e-6 ||
+        !xau.valid || Math.abs(xau.pipValuePerLotUsd - 10) > 1e-6 || Math.abs(xau.recommendedLots - 0.5) > 1e-6 || Math.abs(xau.verifiedRiskUsd - 1_000) > 1e-6 ||
+        !btc.valid || Math.abs(btc.recommendedUnits - 1) > 1e-6 || Math.abs(btc.positionNotionalUsd - 50_000) > 1e-6 ||
+        !ptt.valid || ptt.quoteCurrency !== "THB" || Math.abs(ptt.pipValuePerLotUsd - 25 / 35) > 1e-6 || Math.abs(ptt.recommendedLots - 200) > 1e-6 || Math.abs(ptt.verifiedRiskUsd - 1_000) > 1e-6 ||
+        miss.valid || miss.reason !== "MISSING_QUOTE_TO_USD_RATE"
+      ) {
+        throw new Error(`Pip sizing mismatch: ${JSON.stringify({ eur, jpy, xau, btc, ptt, miss })}`);
+      }
+      pipSizingPassed = true;
+      pipSizingDetail = `EUR=2lot($10/p) JPY=2lot($6.67/p) XAU=0.5lot BTC=1u PTT=200lot(THB) missFX=MISSING_RATE.`;
+    } catch (e) {
+      pipSizingDetail = e instanceof Error ? e.message : String(e);
+    }
+
   return [
       {
         id: "decision-pipeline-2day-replay",
@@ -819,6 +846,13 @@ export async function runReplayAndGuardParityChecks(): Promise<ChaosCheckEntry[]
         passed: pyramidPassed,
         durationMs: 0,
         detail: pyramidDetail,
+      },
+      {
+        id: "multi-currency-pip-sizing",
+        name: "Multi-Currency Pip-Value & FX/Metal Risk-Sizing Normalization Parity (TS == Kotlin)",
+        passed: pipSizingPassed,
+        durationMs: 0,
+        detail: pipSizingDetail,
       },
   ];
 }

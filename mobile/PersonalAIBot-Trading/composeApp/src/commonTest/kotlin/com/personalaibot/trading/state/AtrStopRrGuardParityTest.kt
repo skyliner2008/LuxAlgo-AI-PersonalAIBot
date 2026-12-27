@@ -133,4 +133,48 @@ class AtrStopRrGuardParityTest {
         assertEquals("FALLBACK_INVALID_STATS", invalid.mode)
         assertNear(0.75, invalid.effectiveRiskPct)
     }
+
+    @Test
+    fun multiCurrencyPipValueAndSizingMatchesWeb() {
+        val eur = QuantPaperEngine.computeMultiCurrencyPipSizing("FX:EURUSD", 100_000.0, 1.0, 1.1000, 1.0950)
+        assertTrue(eur.valid)
+        assertEquals("USD", eur.quoteCurrency)
+        assertNear(10.0, eur.pipValuePerLotUsd)
+        assertNear(50.0, eur.stopDistancePips)
+        assertNear(2.0, eur.recommendedLots)
+        assertNear(1_000.0, eur.verifiedRiskUsd)
+
+        val jpy = QuantPaperEngine.computeMultiCurrencyPipSizing("USDJPY", 100_000.0, 1.0, 150.0, 149.25)
+        assertTrue(jpy.valid)
+        assertEquals("JPY", jpy.quoteCurrency)
+        assertNear(1_000.0 / 150.0, jpy.pipValuePerLotUsd)
+        assertNear(75.0, jpy.stopDistancePips)
+        assertNear(2.0, jpy.recommendedLots)
+        assertNear(1_000.0, jpy.verifiedRiskUsd)
+
+        val xau = QuantPaperEngine.computeMultiCurrencyPipSizing("OANDA:XAUUSD", 100_000.0, 1.0, 2_600.0, 2_580.0)
+        assertTrue(xau.valid)
+        assertNear(10.0, xau.pipValuePerLotUsd)
+        assertNear(200.0, xau.stopDistancePips)
+        assertNear(0.5, xau.recommendedLots)
+        assertNear(1_000.0, xau.verifiedRiskUsd)
+
+        val btc = QuantPaperEngine.computeMultiCurrencyPipSizing("BINANCE:BTCUSDT", 100_000.0, 1.0, 50_000.0, 49_000.0)
+        assertTrue(btc.valid)
+        assertNear(1.0, btc.pipValuePerLotUsd)
+        assertNear(1.0, btc.recommendedUnits)
+        assertNear(50_000.0, btc.positionNotionalUsd)
+
+        val ptt = QuantPaperEngine.computeMultiCurrencyPipSizing("SET:PTT", 100_000.0, 1.0, 35.0, 33.25)
+        assertTrue(ptt.valid)
+        assertEquals("THB", ptt.quoteCurrency)
+        assertNear(25.0 / 35.0, ptt.pipValuePerLotUsd)
+        assertNear(7.0, ptt.stopDistancePips)
+        assertNear(200.0, ptt.recommendedLots)
+        assertNear(1_000.0, ptt.verifiedRiskUsd)
+
+        val missingFx = QuantPaperEngine.computeMultiCurrencyPipSizing("EURGBP", 100_000.0, 1.0, 0.85, 0.84)
+        assertFalse(missingFx.valid)
+        assertEquals("MISSING_QUOTE_TO_USD_RATE", missingFx.reason)
+    }
 }

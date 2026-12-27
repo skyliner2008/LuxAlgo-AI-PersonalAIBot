@@ -31,6 +31,24 @@ data class HalfKellyRiskCapResult(
     val clampedToCeiling: Boolean,
 )
 
+data class MultiCurrencyPipSizingResult(
+    val valid: Boolean,
+    val reason: String?,
+    val normalizedSymbol: String,
+    val quoteCurrency: String,
+    val pipSize: Double,
+    val lotSize: Double,
+    val quoteToUsdRate: Double,
+    val pipValuePerUnitUsd: Double,
+    val pipValuePerLotUsd: Double,
+    val stopDistancePips: Double,
+    val riskBudgetUsd: Double,
+    val recommendedUnits: Double,
+    val recommendedLots: Double,
+    val positionNotionalUsd: Double,
+    val verifiedRiskUsd: Double,
+)
+
 /**
  * Deterministic Dynamic ATR Stop-Floor / Cap, Minimum Net Reward-to-Risk Gate,
  * and Bounded Half-Kelly Adaptive Risk-Sizing Cap.
@@ -217,6 +235,109 @@ internal object QuantAtrStopRrGuard {
             usedFallback = false,
             clampedToFloor = clampedToFloor,
             clampedToCeiling = clampedToCeiling,
+        )
+    }
+
+    private const val DEFAULT_THB_TO_USD_RATE = 1.0 / 35.0
+    private const val DEFAULT_JPY_TO_USD_RATE = 1.0 / 150.0
+    private val SIX_ALPHA_FX = Regex("^[A-Z]{6}$")
+
+    fun computeMultiCurrencyPipSizing(
+        symbol: String,
+        equityUsd: Double,
+        riskPct: Double,
+        entryPrice: Double,
+        stopLossPrice: Double,
+        quoteToUsdRateOverride: Double? = null,
+    ): MultiCurrencyPipSizingResult {
+        val raw = symbol.trim().uppercase()
+        val colonIdx = raw.lastIndexOf(':')
+        val prefix = if (colonIdx >= 0) raw.substring(0, colonIdx) else ""
+        val bare = (if (colonIdx >= 0) raw.substring(colonIdx + 1) else raw)
+            .replace(Regex("[/\\-_\\s]"), "")
+
+        var quoteCurrency = "USD"
+        var baseCurrency = ""
+        var pipSize = 0.01
+        var lotSize = 1.0
+
+        when {
+            prefix == "SET" -> {
+                quoteCurrency = "THB"
+                pipSize = 0.25
+                lotSize = 100.0
+            }
+            bare.contains("XAU") || bare.contains("GOLD") -> {
+                quoteCurrency = "USD"
+                pipSize = 0.1
+                lotSize = 100.0
+            }
+            bare.endsWith("USDT") || bare.endsWith("USDC") -> {
+                quoteCurrency = "USD"
+                pipSize = 1.0
+                lotSize = 1.0
+            }
+            SIX_ALPHA_FX.matches(bare) -> {
+                baseCurrency = bare.substring(0, 3)
+                quoteCurrency = bare.substring(3, 6)
+                pipSize = if (quoteCurrency == "JPY") 0.01 else 0.0001
+                lotSize = 100_000.0
+            }
+        }
+
+        fun invalid(reason: String) = MultiCurrencyPipSizingResult(
+            valid = false, reason = reason, normalizedSymbol = bare.ifEmpty { raw },
+            quoteCurrency = quoteCurrency, pipSize = pipSize, lotSize = lotSize,
+            quoteToUsdRate = 0.0, pipValuePerUnitUsd = 0.0, pipValuePerLotUsd = 0.0,
+            stopDistancePips = 0.0, riskBudgetUsd = 0.0, recommendedUnits = 0.0,
+            recommendedLots = 0.0, positionNotionalUsd = 0.0, verifiedRiskUsd = 0.0,
+        )
+
+        if (
+            !equityUsd.isFinite() || equityUsd <= 0.0 ||
+            !riskPct.isFinite() || riskPct <= 0.0 ||
+            !entryPrice.isFinite() || entryPrice <= 0.0 ||
+            !stopLossPrice.isFinite() || stopLossPrice <= 0.0 ||
+            abs(entryPrice - stopLossPrice) <= 1e-9
+        ) {
+            return invalid("INVALID_SIZING_INPUT")
+        }
+
+        val quoteToUsdRate = when {
+            quoteToUsdRateOverride != null && quoteToUsdRateOverride.isFinite() && quoteToUsdRateOverride > 0.0 -> quoteToUsdRateOverride
+            quoteCurrency == "USD" -> 1.0
+            quoteCurrency == "JPY" -> if (baseCurrency == "USD") 1.0 / entryPrice else DEFAULT_JPY_TO_USD_RATE
+            quoteCurrency == "THB" -> DEFAULT_THB_TO_USD_RATE
+            else -> return invalid("MISSING_QUOTE_TO_USD_RATE")
+        }
+
+        val stopDistancePrice = abs(entryPrice - stopLossPrice)
+        val pipValuePerUnitUsd = pipSize * quoteToUsdRate
+        val pipValuePerLotUsd = lotSize * pipValuePerUnitUsd
+        val stopDistancePips = stopDistancePrice / pipSize
+        val riskBudgetUsd = equityUsd * (riskPct / 100.0)
+        val lossPerUnitUsd = stopDistancePrice * quoteToUsdRate
+        val recommendedUnits = riskBudgetUsd / lossPerUnitUsd
+        val recommendedLots = recommendedUnits / lotSize
+        val positionNotionalUsd = recommendedUnits * entryPrice * quoteToUsdRate
+        val verifiedRiskUsd = stopDistancePips * pipValuePerLotUsd * recommendedLots
+
+        return MultiCurrencyPipSizingResult(
+            valid = true,
+            reason = null,
+            normalizedSymbol = bare.ifEmpty { raw },
+            quoteCurrency = quoteCurrency,
+            pipSize = pipSize,
+            lotSize = lotSize,
+            quoteToUsdRate = quoteToUsdRate,
+            pipValuePerUnitUsd = pipValuePerUnitUsd,
+            pipValuePerLotUsd = pipValuePerLotUsd,
+            stopDistancePips = stopDistancePips,
+            riskBudgetUsd = riskBudgetUsd,
+            recommendedUnits = recommendedUnits,
+            recommendedLots = recommendedLots,
+            positionNotionalUsd = positionNotionalUsd,
+            verifiedRiskUsd = verifiedRiskUsd,
         )
     }
 }
