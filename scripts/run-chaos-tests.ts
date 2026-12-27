@@ -1722,6 +1722,84 @@ async function main(): Promise<void> {
       volLiqDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 40: End-to-End 2-Day UTC Decision-Pipeline Replay Audit (TS == Kotlin <= 1e-6)
+    let pipelineReplayPassed = false;
+    let pipelineReplayDetail = "";
+    try {
+      const day0 = 20_000 * 86_400_000;
+      const tOpen = day0 + 10 * 3_600_000;
+      const expNetRr = 3.86 / 1.14;
+      const kelly = computeHalfKellyRiskCap({ winRate: 0.45, avgWinR: 2.0, avgLossR: 1.0, sampleSize: 30 });
+      const baseIn = {
+        symbol: "BTCUSDT",
+        side: "long" as const,
+        timeframe: "15m",
+        entryPrice: 50_000,
+        stopLossPrice: 49_500,
+        takeProfitPrice: 52_000,
+        proposedNotionalUsd: 10_000,
+        equity: 100_000,
+        dailyStartEquity: 100_000,
+        intradayHighWaterMark: 100_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: kelly.effectiveRiskPct,
+        sessionStartMs: day0,
+        nowMs: tOpen,
+        quoteTimestampMs: tOpen - 5_000,
+        spreadBps: 4.0,
+      };
+      const cleanAdm = evaluatePreTradeAdmission(baseIn);
+      const losses = [
+        { closedAtMs: tOpen, netPnlUsd: -100 },
+        { closedAtMs: tOpen + 600_000, netPnlUsd: -100 },
+        { closedAtMs: tOpen + 1_200_000, netPnlUsd: -100 },
+      ];
+      const cd = evaluatePostLossRecoveryGuard({ trades: losses, nowMs: tOpen + 1_800_000 });
+      const cdExit = evaluatePostLossRecoveryGuard({ trades: losses, nowMs: tOpen + 1_800_000, isReduceOnly: true });
+      const ramp = evaluatePostLossRecoveryGuard({ trades: losses, nowMs: tOpen + 3_000_000 });
+      const compAdm = evaluatePreTradeAdmission({
+        ...baseIn,
+        equity: 97_400,
+        baseRiskPerTradePct: kelly.effectiveRiskPct * ramp.riskMultiplier,
+        nowMs: tOpen + 3_000_000,
+        quoteTimestampMs: tOpen + 2_995_000,
+      });
+      const volOk = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 10_000, atrPct: 4.5, rollingBarNotionalUsd: 200_000 });
+      const volBlock = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 20_000, atrPct: 4.5, rollingBarNotionalUsd: 200_000 });
+      const volClamp = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 20_000, atrPct: 4.5, rollingBarNotionalUsd: 200_000, autoClampNotional: true });
+      const tAft = day0 + 15 * 3_600_000;
+      const twelveToday = Array.from({ length: 12 }, (_, i) => day0 + 3_600_000 + i * 60_000);
+      const capBlock = evaluatePreTradeAdmission({ ...baseIn, nowMs: tAft, quoteTimestampMs: tAft - 5_000, dailyTradeTimestampsMs: twelveToday });
+      const profBlock = evaluatePreTradeAdmission({ ...baseIn, equity: 103_000, intradayHighWaterMark: 103_000, nowMs: tAft, quoteTimestampMs: tAft - 5_000, dailyTradeTimestampsMs: [tOpen] });
+      const profExit = evaluatePreTradeAdmission({ ...baseIn, equity: 103_000, intradayHighWaterMark: 103_000, nowMs: tAft, quoteTimestampMs: tAft - 5_000, dailyTradeTimestampsMs: [tOpen], isReduceOnly: true });
+      const day1 = day0 + 86_400_000 + 1_000;
+      const recReset = evaluatePostLossRecoveryGuard({ trades: losses, nowMs: day1 });
+      const nextAdm = evaluatePreTradeAdmission({ ...baseIn, equity: 103_000, dailyStartEquity: 103_000, intradayHighWaterMark: 103_000, sessionStartMs: day0, nowMs: day1, quoteTimestampMs: day1 - 2_000, dailyTradeTimestampsMs: twelveToday });
+
+      if (
+        !kelly.clampedToCeiling || Math.abs(kelly.effectiveRiskPct - 2.0) > 1e-6 ||
+        !cleanAdm.allowed || cleanAdm.evaluatedStages.length !== 9 || Math.abs(cleanAdm.effectiveRiskPerTradePct - 2.0) > 1e-6 || Math.abs(cleanAdm.netRr - expNetRr) > 1e-6 ||
+        cd.allowed || cd.reason !== "POST_LOSS_STREAK_COOLDOWN" || cd.cooldownRemainingMs !== 1_200_000 ||
+        !cdExit.allowed || !cdExit.exemptedReduceOnly ||
+        !ramp.allowed || ramp.mode !== "RECOVERY_RAMP" || Math.abs(ramp.riskMultiplier - 0.5) > 1e-6 ||
+        !compAdm.allowed || Math.abs(compAdm.effectiveRiskMultiplier - 0.5) > 1e-6 || Math.abs(compAdm.effectiveRiskPerTradePct - 0.5) > 1e-6 ||
+        !volOk.allowed || Math.abs(volOk.finalNotionalUsd - 7_000) > 1e-6 || Math.abs((volOk.barParticipationPct ?? -1) - 3.5) > 1e-6 ||
+        volBlock.allowed || volBlock.reason !== "BAR_PARTICIPATION_CAP_EXCEEDED" ||
+        !volClamp.allowed || Math.abs(volClamp.finalNotionalUsd - 10_000) > 1e-6 ||
+        capBlock.allowed || capBlock.rejectedStage !== "DAILY_ACTIVITY_LOCK" || capBlock.reason !== "DAILY_MAX_TRADES_REACHED" || capBlock.evaluatedStages.length !== 2 ||
+        profBlock.allowed || profBlock.rejectedStage !== "DAILY_ACTIVITY_LOCK" || profBlock.reason !== "DAILY_PROFIT_TARGET_LOCKED" ||
+        !profExit.allowed || !profExit.exemptedReduceOnly ||
+        !recReset.allowed || recReset.mode !== "NORMAL" || recReset.consecutiveLosses !== 0 || Math.abs(recReset.riskMultiplier - 1.0) > 1e-6 ||
+        !nextAdm.allowed || nextAdm.evaluatedStages.length !== 9 || Math.abs(nextAdm.effectiveRiskPerTradePct - 2.0) > 1e-6 || Math.abs(nextAdm.netRr - expNetRr) > 1e-6
+      ) {
+        throw new Error(`2-day replay mismatch: ${JSON.stringify({ kelly, cleanAdm, cd, ramp, compAdm, volOk, volBlock, volClamp, capBlock, profBlock, recReset, nextAdm })}`);
+      }
+      pipelineReplayPassed = true;
+      pipelineReplayDetail = `2d-UTC kelly=2.0%->9/9(rr=${cleanAdm.netRr.toFixed(4)}) 3L+HWM=0.5% vol=0.7x/clamp=$10K cap=12/prof=+3% rollover=NORMAL/9/9.`;
+    } catch (e) {
+      pipelineReplayDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1947,6 +2025,13 @@ async function main(): Promise<void> {
         passed: volLiqPassed,
         durationMs: 0,
         detail: volLiqDetail,
+      },
+      {
+        id: "decision-pipeline-2day-replay",
+        name: "End-to-End 2-Day UTC 9-Stage Admission, Half-Kelly & Recovery Replay Audit (TS == Kotlin)",
+        passed: pipelineReplayPassed,
+        durationMs: 0,
+        detail: pipelineReplayDetail,
       },
     ];
 

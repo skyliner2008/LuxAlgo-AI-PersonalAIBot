@@ -1,7 +1,5 @@
 package com.personalaibot.trading.state
 
-import com.personalaibot.trading.memory.ArchivalFactRow
-import com.personalaibot.trading.memory.MemoryCurationHelper
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,138 +7,161 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Unified 3-session deterministic replay regression audit matching Web Chaos Check 29
- * across all core pre-trade guards, carry, time-stop, HWM throttle, and 5-layer memory.
+ * End-to-End 2-Day UTC Decision-Pipeline Replay Audit (TS == Kotlin <= 1e-6):
+ *  - Half-Kelly adaptive risk cap -> 9-stage `evaluatePreTradeAdmission`
+ *  - 3-loss cooldown -> 0.5x recovery ramp compounded with 0.5x HWM throttle
+ *  - Volatility-spike taper (0.70x) + 5% rolling bar participation cap
+ *  - Daily max-trades (12/UTC) & +3.0% profit-target lockout w/ reduceOnly exemption
+ *  - Next-day UTC rollover cleanly resetting daily trades & post-loss streak state
  */
 class DecisionPipelineReplayAuditTest {
 
     @Test
-    fun threeSessionPipelineAndMemoryReplayMatchWebTo1e6() {
-        val near = { a: Double, b: Double -> abs(a - b) <= 1e-6 }
-        val s1Start = 1_797_976_740_000L // 2026-12-22T21:59:00Z (Tue)
-        val s1After = 1_797_983_940_000L // 2026-12-22T23:59:00Z
-        val s2Start = 1_798_041_600_000L // 2026-12-23T16:00:00Z (Wed)
-        val s2Mid = 1_798_063_200_000L   // 2026-12-23T22:00:00Z (Wed rollover)
-        val s3NextDay = 1_798_128_000_000L // 2026-12-24T16:00:00Z (Thu reset)
-        val dayMs = 86_400_000L
+    fun endToEndTwoDayDecisionPipelineReplayMatchesWeb() {
+        val day0 = 20_000L * 86_400_000L
+        val tOpen = day0 + 10L * 3_600_000L // 10:00Z
+        val expectedNetRr = 3.86 / 1.14
 
-        // Session 1: Stale-quote + Spread-cap + 2-bar hysteresis + Precision + Margin admission
-        val stale = QuantPaperEngine.evaluateQuoteFreshnessGuard(
+        // 1. Half-Kelly clamps aggressive edge (0.45, 2R/1R, n=30 -> 8.75% half-Kelly) to 2.0% ceiling
+        val kelly = QuantPaperEngine.computeHalfKellyRiskCap(
+            winRate = 0.45,
+            avgWinR = 2.0,
+            avgLossR = 1.0,
+            sampleSize = 30,
+        )
+        assertTrue(kelly.clampedToCeiling)
+        assertTrue(abs(kelly.effectiveRiskPct - 2.0) <= 1e-6)
+
+        // 2. Clean 9-stage admission pass with Half-Kelly risk %
+        val baseInput = PreTradeAdmissionInput(
+            symbol = "BTCUSDT",
+            side = "long",
             timeframe = "15m",
-            quoteTimestampMs = s1Start - 301_000L,
-            nowMs = s1Start,
-        )
-        assertFalse(stale.allowed)
-        assertEquals("STALE_QUOTE_REJECTED", stale.reason)
-
-        val spread = QuantPaperEngine.evaluateSpreadAndGapGuard(
-            symbol = "BTCUSDT",
-            bid = 49_900.0,
-            ask = 50_050.0,
-        )
-        assertFalse(spread.allowed)
-        assertEquals("EXCESSIVE_SPREAD_CAP", spread.reason)
-
-        val hyst = QuantPaperEngine.resolveRegimeSequenceWithHysteresis(
-            observedRegimes = listOf("trending", "choppy_range", "trending", "volatility_spike", "trending", "trending"),
-            confirmBars = 2,
-        )
-        assertEquals(
-            listOf("trending", "trending", "trending", "volatility_spike", "volatility_spike", "trending"),
-            hyst.regimes,
-        )
-        assertEquals(2, hyst.transitionsCount)
-        assertEquals(2, hyst.whipsawSuppressedCount)
-        assertEquals("trending", hyst.finalRegime)
-
-        val prec = QuantPaperEngine.normalizeOrderPrecision("BTCUSDT", 0.20009, 50_000.126)
-        assertTrue(prec.allowed)
-        assertTrue(near(prec.roundedQuantity, 0.2))
-        assertTrue(near(prec.roundedPrice, 50_000.13))
-        assertTrue(near(prec.notionalUsd, 10_000.026))
-
-        val margin = QuantPaperEngine.evaluateMarginLiquidationGuard(
+            entryPrice = 50_000.0,
+            stopLossPrice = 49_500.0,
+            takeProfitPrice = 52_000.0,
+            proposedNotionalUsd = 10_000.0,
             equity = 100_000.0,
-            symbol = "BTCUSDT",
-            proposedNotionalUsd = prec.notionalUsd,
-            positions = emptyList(),
-        )
-        assertTrue(margin.allowed)
-        assertTrue(near(margin.requiredInitialMarginUsd, 3_333.342))
-        assertTrue(near(margin.projectedFreeMarginUsd, 96_666.658))
-
-        // Session 2: Carry (BTC 3x8h + XAU Tue 1x + Wed 3x) + Time-stop + Intraday HWM throttle
-        val btcCarry = QuantPaperEngine.computeCarryCostUsd("BTCUSDT", "buy", 10_000.0, s1After, s2Start)
-        val xauCarry = QuantPaperEngine.computeCarryCostUsd("OANDA:XAUUSD", "buy", 10_000.0, s1Start, s2Mid)
-        assertTrue(near(btcCarry.signedCashDeltaUsd, -3.0))
-        assertTrue(near(xauCarry.signedCashDeltaUsd, -3.2))
-        assertTrue(near(btcCarry.signedCashDeltaUsd + xauCarry.signedCashDeltaUsd, -6.2))
-
-        assertEquals(14_400_000L, QuantPaperEngine.resolveDefaultMaxHoldMs("15m"))
-        val tsExit = QuantPaperEngine.evaluateTimeStopExit(
-            openedAtMs = s1Start,
-            nowMs = s1Start + 18_000_000L,
-            maxHoldMs = 14_400_000L,
-            unrealizedR = 0.2,
-            minProgressR = 0.5,
-        )
-        val tsRunner = QuantPaperEngine.evaluateTimeStopExit(
-            openedAtMs = s1Start,
-            nowMs = s1Start + 18_000_000L,
-            maxHoldMs = 14_400_000L,
-            unrealizedR = 1.2,
-            minProgressR = 0.5,
-        )
-        assertTrue(tsExit.shouldExit)
-        assertEquals("TIME_STOP_EXPIRED", tsExit.reason)
-        assertFalse(tsRunner.shouldExit)
-        assertTrue(tsRunner.progressExempt)
-
-        val hwmThrottled = QuantPaperEngine.evaluateIntradayHwmThrottle(
-            equity = 97_400.0,
+            dailyStartEquity = 100_000.0,
             intradayHighWaterMark = 100_000.0,
             dailyLossLimitUsd = 5_000.0,
-            baseRiskPerTradePct = 1.0,
-            sessionStartMs = s2Start,
-            nowMs = s2Start + 3_600_000L,
+            baseRiskPerTradePct = kelly.effectiveRiskPct,
+            sessionStartMs = day0,
+            nowMs = tOpen,
+            quoteTimestampMs = tOpen - 5_000L,
+            spreadBps = 4.0,
         )
-        assertEquals("throttled", hwmThrottled.mode)
-        assertTrue(near(hwmThrottled.riskMultiplier, 0.5))
-        assertTrue(near(hwmThrottled.effectiveRiskPerTradePct, 0.5))
+        val cleanAdm = QuantPaperEngine.evaluatePreTradeAdmission(baseInput)
+        assertTrue(cleanAdm.allowed)
+        assertEquals(9, cleanAdm.evaluatedStages.size)
+        assertTrue(abs(cleanAdm.effectiveRiskPerTradePct - 2.0) <= 1e-6)
+        assertTrue(abs(cleanAdm.netRr - expectedNetRr) <= 1e-6)
 
-        // Session 3: UTC reset + 5-Layer Memory recency weighting & contradiction supersede
-        val hwmReset = QuantPaperEngine.evaluateIntradayHwmThrottle(
-            equity = 97_400.0,
-            intradayHighWaterMark = 100_000.0,
-            dailyLossLimitUsd = 5_000.0,
-            baseRiskPerTradePct = 1.0,
-            sessionStartMs = s2Start,
-            nowMs = s3NextDay,
+        // 3. Three losing trades -> 30m cooldown, then 0.5x recovery ramp compounded with 0.5x HWM throttle (= 0.5%)
+        val losses = listOf(
+            ClosedTradeOutcome(tOpen, -100.0),
+            ClosedTradeOutcome(tOpen + 600_000L, -100.0),
+            ClosedTradeOutcome(tOpen + 1_200_000L, -100.0),
         )
-        assertTrue(hwmReset.sessionReset)
-        assertEquals("normal", hwmReset.mode)
-        assertTrue(near(hwmReset.riskMultiplier, 1.0))
+        val cd = QuantRiskGuards.evaluatePostLossRecoveryGuard(losses, tOpen + 1_800_000L)
+        assertFalse(cd.allowed)
+        assertEquals("POST_LOSS_STREAK_COOLDOWN", cd.reason)
+        assertEquals(1_200_000L, cd.cooldownRemainingMs)
 
-        val wFresh = MemoryCurationHelper.computeRecencyWeight(s3NextDay - 3_600_000L, s3NextDay)
-        val wOld = MemoryCurationHelper.computeRecencyWeight(s3NextDay - 14L * dayMs, s3NextDay)
-        val wCore = MemoryCurationHelper.computeRecencyWeight(s3NextDay - 30L * dayMs, s3NextDay, exemptFromDecay = true)
-        assertTrue(near(wFresh, 0.9958826))
-        assertTrue(near(wOld, 0.25))
-        assertTrue(near(wCore, 1.0))
+        val cdExit = QuantRiskGuards.evaluatePostLossRecoveryGuard(losses, tOpen + 1_800_000L, isReduceOnly = true)
+        assertTrue(cdExit.allowed)
+        assertTrue(cdExit.exemptedReduceOnly)
 
-        val facts = listOf(
-            ArchivalFactRow(id = 101L, content = "BTCUSDT 15m SHORT rule stays protected", sourceRole = "core", importance = 0.95, timestamp = s3NextDay - 30L * dayMs),
-            ArchivalFactRow(id = 102L, content = "BTCUSDT 15m SHORT bias under EMA200", sourceRole = "sleep-cycle", importance = 0.9, timestamp = s3NextDay - 14L * dayMs),
-            ArchivalFactRow(id = 103L, content = "BTCUSDT 15m LONG fresh breakout", sourceRole = "sleep-cycle", importance = 0.8, timestamp = s3NextDay - 3_600_000L),
-            ArchivalFactRow(id = 104L, content = "BTCUSDT 4h SHORT macro bias", sourceRole = "sleep-cycle", importance = 0.8, timestamp = s3NextDay - 2L * dayMs),
+        val ramp = QuantRiskGuards.evaluatePostLossRecoveryGuard(losses, tOpen + 3_000_000L)
+        assertTrue(ramp.allowed)
+        assertEquals("RECOVERY_RAMP", ramp.mode)
+        assertTrue(abs(ramp.riskMultiplier - 0.5) <= 1e-6)
+
+        val compoundedAdm = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseInput.copy(
+                equity = 97_400.0,
+                baseRiskPerTradePct = kelly.effectiveRiskPct * ramp.riskMultiplier,
+                nowMs = tOpen + 3_000_000L,
+                quoteTimestampMs = tOpen + 2_995_000L,
+            ),
         )
-        val superseded = MemoryCurationHelper.findSupersededFactIds(
-            candidate = "BINANCE:BTCUSDT 15m LONG momentum flipped",
-            existingFacts = facts,
+        assertTrue(compoundedAdm.allowed)
+        assertTrue(abs(compoundedAdm.effectiveRiskMultiplier - 0.5) <= 1e-6)
+        assertTrue(abs(compoundedAdm.effectiveRiskPerTradePct - 0.5) <= 1e-6)
+
+        // 4. Volatility-spike taper (2.5x -> 0.70x) + 5% rolling bar participation cap
+        val volOk = QuantPaperEngine.evaluateVolatilityLiquidityGuard("BTCUSDT", 10_000.0, 4.5, rollingBarNotionalUsd = 200_000.0)
+        assertTrue(volOk.allowed)
+        assertTrue(abs(volOk.finalNotionalUsd - 7_000.0) <= 1e-6)
+        assertTrue(abs((volOk.barParticipationPct ?: -1.0) - 3.5) <= 1e-6)
+
+        val volBlock = QuantPaperEngine.evaluateVolatilityLiquidityGuard("BTCUSDT", 20_000.0, 4.5, rollingBarNotionalUsd = 200_000.0)
+        assertFalse(volBlock.allowed)
+        assertEquals("BAR_PARTICIPATION_CAP_EXCEEDED", volBlock.reason)
+
+        val volClamp = QuantPaperEngine.evaluateVolatilityLiquidityGuard("BTCUSDT", 20_000.0, 4.5, rollingBarNotionalUsd = 200_000.0, autoClampNotional = true)
+        assertTrue(volClamp.allowed)
+        assertTrue(abs(volClamp.finalNotionalUsd - 10_000.0) <= 1e-6)
+
+        // 5. Daily max-trades (12/UTC) & +3.0% profit-target lockout at stage 2 with reduceOnly exemption
+        val tAfternoon = day0 + 15L * 3_600_000L
+        val twelveToday = (0 until 12).map { day0 + 3_600_000L + it * 60_000L }
+        val capBlock = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseInput.copy(nowMs = tAfternoon, quoteTimestampMs = tAfternoon - 5_000L, dailyTradeTimestampsMs = twelveToday),
         )
-        assertEquals(listOf(102L), superseded)
-        val ranked = MemoryCurationHelper.rankKeywordMatches(facts, query = "BTCUSDT 15m", limit = 4, nowMs = s3NextDay)
-        assertEquals(101L, ranked[0].id)
-        assertEquals(103L, ranked[1].id)
+        assertFalse(capBlock.allowed)
+        assertEquals("DAILY_ACTIVITY_LOCK", capBlock.rejectedStage)
+        assertEquals("DAILY_MAX_TRADES_REACHED", capBlock.reason)
+        assertEquals(2, capBlock.evaluatedStages.size)
+
+        val profitBlock = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseInput.copy(
+                equity = 103_000.0,
+                intradayHighWaterMark = 103_000.0,
+                nowMs = tAfternoon,
+                quoteTimestampMs = tAfternoon - 5_000L,
+                dailyTradeTimestampsMs = listOf(tOpen),
+            ),
+        )
+        assertFalse(profitBlock.allowed)
+        assertEquals("DAILY_ACTIVITY_LOCK", profitBlock.rejectedStage)
+        assertEquals("DAILY_PROFIT_TARGET_LOCKED", profitBlock.reason)
+
+        val profitExit = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseInput.copy(
+                equity = 103_000.0,
+                intradayHighWaterMark = 103_000.0,
+                nowMs = tAfternoon,
+                quoteTimestampMs = tAfternoon - 5_000L,
+                dailyTradeTimestampsMs = listOf(tOpen),
+                isReduceOnly = true,
+            ),
+        )
+        assertTrue(profitExit.allowed)
+        assertTrue(profitExit.exemptedReduceOnly)
+
+        // 6. UTC day rollover resets both daily trade count AND post-loss recovery streak
+        val day1 = day0 + 86_400_000L + 1_000L
+        val recReset = QuantRiskGuards.evaluatePostLossRecoveryGuard(losses, day1)
+        assertTrue(recReset.allowed)
+        assertEquals("NORMAL", recReset.mode)
+        assertEquals(0, recReset.consecutiveLosses)
+        assertTrue(abs(recReset.riskMultiplier - 1.0) <= 1e-6)
+
+        val nextDayAdm = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseInput.copy(
+                equity = 103_000.0,
+                dailyStartEquity = 103_000.0,
+                intradayHighWaterMark = 103_000.0,
+                sessionStartMs = day0,
+                nowMs = day1,
+                quoteTimestampMs = day1 - 2_000L,
+                dailyTradeTimestampsMs = twelveToday,
+            ),
+        )
+        assertTrue(nextDayAdm.allowed)
+        assertEquals(9, nextDayAdm.evaluatedStages.size)
+        assertTrue(abs(nextDayAdm.effectiveRiskPerTradePct - 2.0) <= 1e-6)
+        assertTrue(abs(nextDayAdm.netRr - expectedNetRr) <= 1e-6)
     }
 }
