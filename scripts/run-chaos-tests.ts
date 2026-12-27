@@ -91,10 +91,12 @@ import { runSafetyChaosSuite } from "../apps/terminal/server/chaos.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import {
   BREAKEVEN_RUNNER_BUFFER_BPS,
+  MAX_SCALED_SLIPPAGE_BPS,
   PARTIAL_TP_FRACTION,
   computeBreakevenRunnerStop,
   computeCarryCostUsd,
   computePartialTp1Level,
+  computeScaledSlippage,
   countCryptoFundingEvents,
   countOvernightRolloverUnits,
   createPersistentSimulator,
@@ -1865,6 +1867,51 @@ async function main(): Promise<void> {
       fridayGapDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 42: Cross-Platform Spread & Liquidity-Scaled Slippage Escalation (<=50bp cap) Parity (TS == Kotlin)
+    let scaledSlipPassed = false;
+    let scaledSlipDetail = "";
+    try {
+      const baseBtc = computeScaledSlippage({ symbol: "BINANCE:BTCUSDT" });
+      const tightBtc = computeScaledSlippage({ symbol: "BTCUSDT", spreadBps: 1.5 });
+      const wideBtc = computeScaledSlippage({ symbol: "BTCUSDT", price: 50_000, side: "buy", spreadBps: 9.0 });
+      const goldLiq = computeScaledSlippage({
+        symbol: "OANDA:XAUUSD",
+        price: 2_000,
+        side: "sell",
+        spreadBps: 5.0,
+        orderNotionalUsd: 10_000,
+        rollingBarNotionalUsd: 200_000,
+      });
+      const eurCapped = computeScaledSlippage({
+        symbol: "EUR/USD",
+        price: 1.1,
+        side: "buy",
+        spreadBps: 80.0,
+        orderNotionalUsd: 40_000,
+        rollingBarNotionalUsd: 100_000,
+      });
+      const badEq = computeScaledSlippage({ symbol: "AAPL", spreadBps: Number.NaN, orderNotionalUsd: -500 });
+      if (
+        Math.abs(baseBtc.effectiveSlippageBps - 3.0) > 1e-6 || baseBtc.capped ||
+        Math.abs(tightBtc.spreadMultiple - 0.5) > 1e-6 || Math.abs(tightBtc.effectiveSlippageBps - 3.0) > 1e-6 ||
+        Math.abs(wideBtc.spreadMultiple - 3.0) > 1e-6 || Math.abs(wideBtc.effectiveSlippageBps - 6.0) > 1e-6 ||
+        Math.abs((wideBtc.adjustedFillPrice ?? 0) - 50_030.0) > 1e-6 ||
+        Math.abs(goldLiq.spreadMultiple - 2.0) > 1e-6 || Math.abs(goldLiq.spreadEscalationBps - 1.25) > 1e-6 ||
+        Math.abs(goldLiq.participationRatio - 0.05) > 1e-6 || Math.abs(goldLiq.liquidityImpactBps - 5.0) > 1e-6 ||
+        Math.abs(goldLiq.effectiveSlippageBps - 8.75) > 1e-6 || Math.abs((goldLiq.adjustedFillPrice ?? 0) - 1_998.25) > 1e-6 ||
+        !eurCapped.capped || Math.abs(eurCapped.rawTotalSlippageBps - 80.5) > 1e-6 ||
+        Math.abs(eurCapped.effectiveSlippageBps - MAX_SCALED_SLIPPAGE_BPS) > 1e-6 ||
+        Math.abs((eurCapped.adjustedFillPrice ?? 0) - 1.1055) > 1e-6 ||
+        Math.abs(badEq.effectiveSlippageBps - 2.0) > 1e-6 || badEq.capped
+      ) {
+        throw new Error(`Scaled slippage mismatch: ${JSON.stringify({ baseBtc, tightBtc, wideBtc, goldLiq, eurCapped, badEq })}`);
+      }
+      scaledSlipPassed = true;
+      scaledSlipDetail = `btc(3x)=6.0bp($50030) xau(2x+5%)=8.75bp($1998.25) eur(80.5->cap=50bp,$1.1055) tight=floor(3bp).`;
+    } catch (e) {
+      scaledSlipDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2104,6 +2151,13 @@ async function main(): Promise<void> {
         passed: fridayGapPassed,
         durationMs: 0,
         detail: fridayGapDetail,
+      },
+      {
+        id: "spread-liquidity-scaled-slippage",
+        name: "Spread & Liquidity-Scaled Slippage Escalation (<=50bp Cap) Parity (TS == Kotlin)",
+        passed: scaledSlipPassed,
+        durationMs: 0,
+        detail: scaledSlipDetail,
       },
     ];
 

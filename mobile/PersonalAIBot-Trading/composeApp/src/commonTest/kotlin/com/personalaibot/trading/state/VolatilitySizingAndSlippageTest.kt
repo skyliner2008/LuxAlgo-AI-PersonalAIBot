@@ -52,4 +52,52 @@ class VolatilitySizingAndSlippageTest {
         val entry = res.createdPosition!!.averageEntryPrice
         assertTrue(abs(entry - 50_015.0) <= 1e-6, "Expected 50015.0 adverse buy fill, got $entry")
     }
+
+    @Test
+    fun scaledSlippageMatchesWebGoldenVectorsAndCap() {
+        val baseBtc = QuantPaperEngine.computeScaledSlippage("BINANCE:BTCUSDT")
+        assertTrue(abs(baseBtc.effectiveSlippageBps - 3.0) <= 1e-6)
+        assertTrue(!baseBtc.capped)
+
+        val tightBtc = QuantPaperEngine.computeScaledSlippage("BTCUSDT", spreadBps = 1.5)
+        assertTrue(abs(tightBtc.spreadMultiple - 0.5) <= 1e-6)
+        assertTrue(abs(tightBtc.effectiveSlippageBps - 3.0) <= 1e-6)
+
+        val wideBtc = QuantPaperEngine.computeScaledSlippage("BTCUSDT", price = 50_000.0, side = "buy", spreadBps = 9.0)
+        assertTrue(abs(wideBtc.spreadMultiple - 3.0) <= 1e-6)
+        assertTrue(abs(wideBtc.effectiveSlippageBps - 6.0) <= 1e-6)
+        assertTrue(abs(wideBtc.adjustedFillPrice!! - 50_030.0) <= 1e-6)
+
+        val goldLiq = QuantPaperEngine.computeScaledSlippage(
+            symbol = "OANDA:XAUUSD",
+            price = 2_000.0,
+            side = "sell",
+            spreadBps = 5.0,
+            orderNotionalUsd = 10_000.0,
+            rollingBarNotionalUsd = 200_000.0,
+        )
+        assertTrue(abs(goldLiq.spreadMultiple - 2.0) <= 1e-6)
+        assertTrue(abs(goldLiq.spreadEscalationBps - 1.25) <= 1e-6)
+        assertTrue(abs(goldLiq.participationRatio - 0.05) <= 1e-6)
+        assertTrue(abs(goldLiq.liquidityImpactBps - 5.0) <= 1e-6)
+        assertTrue(abs(goldLiq.effectiveSlippageBps - 8.75) <= 1e-6)
+        assertTrue(abs(goldLiq.adjustedFillPrice!! - 1_998.25) <= 1e-6)
+
+        val eurCapped = QuantPaperEngine.computeScaledSlippage(
+            symbol = "EUR/USD",
+            price = 1.1,
+            side = "buy",
+            spreadBps = 80.0,
+            orderNotionalUsd = 40_000.0,
+            rollingBarNotionalUsd = 100_000.0,
+        )
+        assertTrue(eurCapped.capped)
+        assertTrue(abs(eurCapped.rawTotalSlippageBps - 80.5) <= 1e-6)
+        assertTrue(abs(eurCapped.effectiveSlippageBps - QuantPaperEngine.MAX_SCALED_SLIPPAGE_BPS) <= 1e-6)
+        assertTrue(abs(eurCapped.adjustedFillPrice!! - 1.1055) <= 1e-6)
+
+        val badEq = QuantPaperEngine.computeScaledSlippage("AAPL", spreadBps = Double.NaN, orderNotionalUsd = -500.0)
+        assertTrue(abs(badEq.effectiveSlippageBps - 2.0) <= 1e-6)
+        assertTrue(!badEq.capped)
+    }
 }

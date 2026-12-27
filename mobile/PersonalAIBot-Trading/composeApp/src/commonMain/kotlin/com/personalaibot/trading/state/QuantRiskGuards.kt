@@ -2,6 +2,20 @@ package com.personalaibot.trading.state
 
 import kotlin.math.abs
 
+data class ScaledSlippageResult(
+    val assetClass: String,
+    val baseSlippageBps: Double,
+    val spreadMultiple: Double,
+    val spreadEscalationBps: Double,
+    val participationRatio: Double,
+    val liquidityImpactBps: Double,
+    val rawTotalSlippageBps: Double,
+    val effectiveSlippageBps: Double,
+    val maxSlippageBps: Double,
+    val capped: Boolean,
+    val adjustedFillPrice: Double?,
+)
+
 enum class DynamicStopMode {
     UNCHANGED,
     BREAKEVEN,
@@ -511,6 +525,67 @@ internal object QuantRiskGuards {
         val rate = slippageBps / 10_000.0
         val isBuy = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
         return if (isBuy) price * (1.0 + rate) else price * (1.0 - rate)
+    }
+
+    const val MAX_SCALED_SLIPPAGE_BPS = 50.0
+    const val DEFAULT_SPREAD_SLIPPAGE_WEIGHT = 0.5
+    const val DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS = 100.0
+
+    /**
+     * Exact parity with Web `computeScaledSlippage`: spread-multiple + bar-volume participation
+     * slippage escalation, never below baseline asset-class slippage and capped `<= 50bp`.
+     */
+    fun computeScaledSlippage(
+        symbol: String,
+        price: Double? = null,
+        side: String? = null,
+        spreadBps: Double? = null,
+        baselineSpreadBps: Double? = null,
+        orderNotionalUsd: Double? = null,
+        rollingBarNotionalUsd: Double? = null,
+        spreadWeight: Double = DEFAULT_SPREAD_SLIPPAGE_WEIGHT,
+        impactCoeffBps: Double = DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS,
+        maxSlippageBps: Double = MAX_SCALED_SLIPPAGE_BPS,
+    ): ScaledSlippageResult {
+        val assetClass = resolveLiquidityAssetClass(symbol)
+        val baseSlippageBps = resolveAssetSlippageBps(symbol)
+        val safeWeight = if (spreadWeight.isFinite() && spreadWeight >= 0.0) spreadWeight else DEFAULT_SPREAD_SLIPPAGE_WEIGHT
+        val safeImpactCoeff = if (impactCoeffBps.isFinite() && impactCoeffBps >= 0.0) impactCoeffBps else DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS
+        val safeMax = if (maxSlippageBps.isFinite() && maxSlippageBps > 0.0) maxSlippageBps else MAX_SCALED_SLIPPAGE_BPS
+        val refSpread = if (baselineSpreadBps != null && baselineSpreadBps.isFinite() && baselineSpreadBps > 0.0) baselineSpreadBps else baseSlippageBps
+        val spreadMultiple = if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0 && refSpread > 0.0) spreadBps / refSpread else 1.0
+        val spreadEscalationBps = if (spreadMultiple > 1.0) baseSlippageBps * (spreadMultiple - 1.0) * safeWeight else 0.0
+        val participationRatio = if (
+            orderNotionalUsd != null && rollingBarNotionalUsd != null &&
+            orderNotionalUsd.isFinite() && rollingBarNotionalUsd.isFinite() &&
+            orderNotionalUsd > 0.0 && rollingBarNotionalUsd > 0.0
+        ) {
+            orderNotionalUsd / rollingBarNotionalUsd
+        } else {
+            0.0
+        }
+        val liquidityImpactBps = participationRatio * safeImpactCoeff
+        val rawTotal = baseSlippageBps + spreadEscalationBps + liquidityImpactBps
+        val effective = rawTotal.coerceIn(0.0, safeMax)
+        val capped = rawTotal > safeMax + 1e-9
+        val adjustedFill = if (price != null && price.isFinite() && price > 0.0 && side != null) {
+            applySlippageToFillPrice(price, side, effective)
+        } else {
+            null
+        }
+        return ScaledSlippageResult(
+            assetClass = assetClass,
+            baseSlippageBps = baseSlippageBps,
+            spreadMultiple = spreadMultiple,
+            spreadEscalationBps = spreadEscalationBps,
+            participationRatio = participationRatio,
+            liquidityImpactBps = liquidityImpactBps,
+            rawTotalSlippageBps = rawTotal,
+            effectiveSlippageBps = effective,
+            maxSlippageBps = safeMax,
+            capped = capped,
+            adjustedFillPrice = adjustedFill,
+        )
     }
 
     /** Exact parity with Web `computeVolatilityScaleFactor`. */

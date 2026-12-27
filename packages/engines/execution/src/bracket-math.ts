@@ -67,6 +67,101 @@ export function applySlippageToFillPrice(price: number, side: "buy" | "sell", sl
   return side === "buy" ? price * (1 + rate) : price * (1 - rate);
 }
 
+export const MAX_SCALED_SLIPPAGE_BPS = 50.0;
+export const DEFAULT_SPREAD_SLIPPAGE_WEIGHT = 0.5;
+export const DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS = 100.0;
+
+export interface ScaledSlippageResult {
+  assetClass: ReturnType<typeof resolveCarryAssetClass>;
+  baseSlippageBps: number;
+  spreadMultiple: number;
+  spreadEscalationBps: number;
+  participationRatio: number;
+  liquidityImpactBps: number;
+  rawTotalSlippageBps: number;
+  effectiveSlippageBps: number;
+  maxSlippageBps: number;
+  capped: boolean;
+  adjustedFillPrice: number | null;
+}
+
+/**
+ * Deterministic spread-multiple + bar-volume participation slippage escalation (bounded `<= 50bp`).
+ * Never discounts below baseline asset-class slippage and never exceeds `maxSlippageBps`.
+ * Exact `<= 1e-6` parity with Mobile `QuantPaperEngine.computeScaledSlippage`.
+ */
+export function computeScaledSlippage(params: {
+  symbol: string;
+  price?: number | null;
+  side?: "buy" | "sell" | "long" | "short";
+  spreadBps?: number | null;
+  baselineSpreadBps?: number | null;
+  orderNotionalUsd?: number | null;
+  rollingBarNotionalUsd?: number | null;
+  spreadWeight?: number;
+  impactCoeffBps?: number;
+  maxSlippageBps?: number;
+}): ScaledSlippageResult {
+  const assetClass = resolveCarryAssetClass(params.symbol);
+  const baseSlippageBps = resolveAssetSlippageBps(params.symbol);
+  const safeWeight =
+    typeof params.spreadWeight === "number" && Number.isFinite(params.spreadWeight) && params.spreadWeight >= 0
+      ? params.spreadWeight
+      : DEFAULT_SPREAD_SLIPPAGE_WEIGHT;
+  const safeImpactCoeff =
+    typeof params.impactCoeffBps === "number" && Number.isFinite(params.impactCoeffBps) && params.impactCoeffBps >= 0
+      ? params.impactCoeffBps
+      : DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS;
+  const maxSlippageBps =
+    typeof params.maxSlippageBps === "number" && Number.isFinite(params.maxSlippageBps) && params.maxSlippageBps > 0
+      ? params.maxSlippageBps
+      : MAX_SCALED_SLIPPAGE_BPS;
+  const refSpreadBps =
+    typeof params.baselineSpreadBps === "number" && Number.isFinite(params.baselineSpreadBps) && params.baselineSpreadBps > 0
+      ? params.baselineSpreadBps
+      : baseSlippageBps;
+  const spreadMultiple =
+    typeof params.spreadBps === "number" && Number.isFinite(params.spreadBps) && params.spreadBps > 0 && refSpreadBps > 0
+      ? params.spreadBps / refSpreadBps
+      : 1.0;
+  const spreadEscalationBps =
+    spreadMultiple > 1.0 ? baseSlippageBps * (spreadMultiple - 1.0) * safeWeight : 0.0;
+  const participationRatio =
+    typeof params.orderNotionalUsd === "number" &&
+    typeof params.rollingBarNotionalUsd === "number" &&
+    Number.isFinite(params.orderNotionalUsd) &&
+    Number.isFinite(params.rollingBarNotionalUsd) &&
+    params.orderNotionalUsd > 0 &&
+    params.rollingBarNotionalUsd > 0
+      ? params.orderNotionalUsd / params.rollingBarNotionalUsd
+      : 0.0;
+  const liquidityImpactBps = participationRatio * safeImpactCoeff;
+  const rawTotalSlippageBps = baseSlippageBps + spreadEscalationBps + liquidityImpactBps;
+  const effectiveSlippageBps = Math.min(maxSlippageBps, Math.max(0.0, rawTotalSlippageBps));
+  const capped = rawTotalSlippageBps > maxSlippageBps + 1e-9;
+
+  let adjustedFillPrice: number | null = null;
+  if (typeof params.price === "number" && Number.isFinite(params.price) && params.price > 0 && params.side) {
+    const normalized = params.side.trim().toLowerCase();
+    const fillSide = normalized === "buy" || normalized === "long" ? "buy" : "sell";
+    adjustedFillPrice = applySlippageToFillPrice(params.price, fillSide, effectiveSlippageBps);
+  }
+
+  return {
+    assetClass,
+    baseSlippageBps,
+    spreadMultiple,
+    spreadEscalationBps,
+    participationRatio,
+    liquidityImpactBps,
+    rawTotalSlippageBps,
+    effectiveSlippageBps,
+    maxSlippageBps,
+    capped,
+    adjustedFillPrice,
+  };
+}
+
 export interface QuantizedTrailingStopResult {
   activated: boolean;
   updated: boolean;
