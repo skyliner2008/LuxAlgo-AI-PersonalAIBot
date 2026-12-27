@@ -22,6 +22,7 @@ import {
   disposePineContext,
   disposePineInstance,
   resolvePineExecutionBudget,
+  validatePineSourceSecurity,
 } from "./pine-sandbox.js";
 import {
   fingerprintBars,
@@ -224,6 +225,7 @@ export class PineEngineService {
   }
 
   saveStrategy(id: string, source: string, enabledForLiveScan?: boolean): PineStrategyFile {
+    validatePineSourceSecurity(source);
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "custom-strategy";
     const filename = `${safeId}.pine`;
     if (!existsSync(this.strategiesDir)) {

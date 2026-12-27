@@ -117,6 +117,9 @@ export function registerMarketAndPineRoutes(api: Hono, kernel: LuxAlgoKernel): v
     if (!source.trim()) {
       throw new HttpValidationError("source must be a non-empty string.");
     }
+    if (source.includes("\0")) {
+      throw new HttpValidationError("source must not contain null bytes.");
+    }
     if (Buffer.byteLength(source, "utf8") > 1_000_000) {
       throw new HttpValidationError("source exceeds 1MB PineTS limit.");
     }
@@ -138,6 +141,9 @@ export function registerMarketAndPineRoutes(api: Hono, kernel: LuxAlgoKernel): v
         ? validateEntityId(String(body.strategyId), "strategyId")
         : undefined;
     const source = typeof body.source === "string" ? body.source : undefined;
+    if (source && source.includes("\0")) {
+      throw new HttpValidationError("source must not contain null bytes.");
+    }
     if (source && Buffer.byteLength(source, "utf8") > 1_000_000) {
       throw new HttpValidationError("source exceeds 1MB PineTS limit.");
     }

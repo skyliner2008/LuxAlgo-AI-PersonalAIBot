@@ -12,6 +12,23 @@ export interface PineExecutionBudget {
 }
 
 /**
+ * Validates Pine script source against null-byte injection and UTF-8 byte-size overflow
+ * (while preserving valid UTF-8 Thai comments & strings).
+ */
+export function validatePineSourceSecurity(source: string): void {
+  if (typeof source !== "string") {
+    throw new Error("Pine script source must be a string.");
+  }
+  if (source.includes("\0")) {
+    throw new Error("Pine script must not contain null bytes.");
+  }
+  const byteLength = Buffer.byteLength(source, "utf8");
+  if (byteLength > MAX_SOURCE_BYTES) {
+    throw new Error(`Pine script exceeds maximum allowed size (${MAX_SOURCE_BYTES} bytes).`);
+  }
+}
+
+/**
  * Validates script size & minimum bar count, then computes bounded PineTS
  * execution loop/timeout budgets (stricter defaults for ad-hoc custom scripts).
  */
@@ -23,9 +40,7 @@ export function resolvePineExecutionBudget(params: {
   maxLoops?: number;
   timeoutMs?: number;
 }): PineExecutionBudget {
-  if (params.source.length > MAX_SOURCE_BYTES) {
-    throw new Error(`Pine script exceeds maximum allowed size (${MAX_SOURCE_BYTES} bytes).`);
-  }
+  validatePineSourceSecurity(params.source);
   if (params.barsCount < 5) {
     throw new Error("Need at least 5 bars to evaluate Pine Script.");
   }
