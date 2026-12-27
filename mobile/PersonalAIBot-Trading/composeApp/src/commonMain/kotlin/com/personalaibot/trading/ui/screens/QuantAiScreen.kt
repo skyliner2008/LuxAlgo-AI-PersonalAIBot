@@ -1708,6 +1708,13 @@ private fun QuantAutoBotView(
             )
         }
 
+        item(key = "autobot-pnl-skew") {
+            AutoBotPnlSkewCard(
+                trades = state.journal.recentClosedTrades,
+                lang = state.lang,
+            )
+        }
+
         // 1. Autonomy Mode Selector + Continuous Auto-Loop Switch
         item {
             Column(
@@ -5564,6 +5571,76 @@ private fun AutoBotRegimeDriftCard(
         } else {
             Text(
                 text = AutoBotRegimeDriftHelper.metricsText(summary, lang),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                color = badgeColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBotPnlSkewCard(
+    trades: List<ClosedTradeRecord>,
+    lang: AppLang,
+) {
+    val summary = remember(trades) { AutoBotPnlSkewHelper.summarize(trades) }
+    val badgeColor = when (summary.state) {
+        PnlSkewState.LOTTERY_DRIVEN -> VelaColors.WarnAmber
+        PnlSkewState.NEGATIVE_SKEW -> VelaColors.BearBright
+        PnlSkewState.BALANCED -> VelaColors.BullBright
+        PnlSkewState.EMPTY -> VelaColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(VelaColors.SurfaceCard)
+            .border(1.dp, VelaColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AutoBotPnlSkewHelper.cardTitle(lang),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = VelaColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeColor.copy(alpha = 0.14f))
+                    .border(0.6.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = AutoBotPnlSkewHelper.stateBadge(summary.state, lang),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = badgeColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (summary.state == PnlSkewState.EMPTY) {
+            Text(
+                text = AutoBotPnlSkewHelper.emptyHint(lang),
+                fontSize = 10.sp,
+                color = VelaColors.TextMuted,
+            )
+        } else {
+            Text(
+                text = AutoBotPnlSkewHelper.metricsText(summary, lang),
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 color = badgeColor,
