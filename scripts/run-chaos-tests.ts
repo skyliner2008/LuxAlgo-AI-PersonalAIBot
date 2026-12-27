@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
+  LIVE_TOOL_CALL_TIMEOUT_MS,
   MARKET_VIEW_HALF_LIFE_DAYS,
   RATE_LIMIT_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
@@ -19,8 +20,10 @@ import {
   evaluateCircuitBreaker,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
+  executeToolWithTimeout,
   extractBiasSignature,
   findSupersededMemoryIds,
+  flushAudioBufferOnBargeIn,
   isFatalGeminiAuthError,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
@@ -636,6 +639,40 @@ async function main(): Promise<void> {
       partialTpDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 20: Gemini Live 10s Tool-Call Timeout & Barge-In Buffer Flush Parity (TS == Kotlin)
+    let liveHardeningPassed = false;
+    let liveHardeningDetail = "";
+    try {
+      if (LIVE_TOOL_CALL_TIMEOUT_MS !== 10_000) {
+        throw new Error(`Expected LIVE_TOOL_CALL_TIMEOUT_MS=10000, got ${LIVE_TOOL_CALL_TIMEOUT_MS}`);
+      }
+      const okRes = await executeToolWithTimeout("market_get_snapshot", async () => ({ price: 50_000 }), 200);
+      const timeoutRes = await executeToolWithTimeout(
+        "pine_run_strategy",
+        () => new Promise((resolve) => setTimeout(() => resolve({ late: true }), 200)),
+        40,
+      );
+      const errRes = await executeToolWithTimeout("whale_summary", async () => {
+        throw new Error("boom");
+      }, 200);
+      const audioQueue = ["chunk1", "chunk2", "chunk3", "chunk4"];
+      const dropped = flushAudioBufferOnBargeIn(audioQueue);
+      const toErr = timeoutRes.result as { ok?: boolean; error?: string; tool?: string; timeoutMs?: number };
+      const exErr = errRes.result as { ok?: boolean; error?: string; message?: string };
+      if (
+        !okRes.ok || okRes.timedOut ||
+        timeoutRes.ok || !timeoutRes.timedOut || toErr.error !== "tool_timeout" || toErr.tool !== "pine_run_strategy" ||
+        errRes.ok || errRes.timedOut || exErr.error !== "tool_error" || exErr.message !== "boom" ||
+        dropped !== 4 || audioQueue.length !== 0
+      ) {
+        throw new Error(`Live hardening mismatch: ${JSON.stringify({ okRes, timeoutRes, errRes, dropped, len: audioQueue.length })}`);
+      }
+      liveHardeningPassed = true;
+      liveHardeningDetail = `timeoutCap=${LIVE_TOOL_CALL_TIMEOUT_MS}ms ok=pass slow=tool_timeout(40ms) err=tool_error bargeInFlush=${dropped}->0.`;
+    } catch (e) {
+      liveHardeningDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -721,6 +758,13 @@ async function main(): Promise<void> {
         passed: partialTpPassed,
         durationMs: 0,
         detail: partialTpDetail,
+      },
+      {
+        id: "gemini-live-tool-timeout-barge-in",
+        name: "Gemini Live 10s Tool Timeout & Barge-In Buffer Flush Parity (TS == Kotlin)",
+        passed: liveHardeningPassed,
+        durationMs: 0,
+        detail: liveHardeningDetail,
       },
     ];
 

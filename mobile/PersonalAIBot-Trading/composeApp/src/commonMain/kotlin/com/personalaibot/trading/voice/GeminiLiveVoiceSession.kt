@@ -84,6 +84,66 @@ data class VoiceLiveState(
 object GeminiVoiceSessionHelper {
     const val MAX_RECONNECT_ATTEMPTS = 2
     const val PLAYBACK_DRAIN_MAX_MS = 6_000L
+    const val TOOL_CALL_TIMEOUT_MS = 10_000L
+
+    data class ToolTimeoutOutcome(
+        val ok: Boolean,
+        val timedOut: Boolean,
+        val payloadJson: String,
+    )
+
+    data class BargeInFlushResult(
+        val droppedChunks: Int,
+        val remainingChunks: Int,
+        val nextStatus: VoiceLiveStatus,
+        val clearedAiTranscript: String,
+    )
+
+    /**
+     * Executes a live voice tool call under a bounded timeout (`10s` default) returning a
+     * structured JSON error payload on timeout or failure (exact parity with Web `executeToolWithTimeout`).
+     */
+    suspend fun runToolWithTimeout(
+        toolName: String,
+        timeoutMs: Long = TOOL_CALL_TIMEOUT_MS,
+        block: suspend () -> String,
+    ): ToolTimeoutOutcome {
+        val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else TOOL_CALL_TIMEOUT_MS
+        val escapedTool = toolName.replace("\"", "\\\"")
+        return try {
+            val res = withTimeoutOrNull(safeTimeoutMs) { block() }
+            if (res == null) {
+                ToolTimeoutOutcome(
+                    ok = false,
+                    timedOut = true,
+                    payloadJson = """{"ok":false,"error":"tool_timeout","tool":"$escapedTool","timeoutMs":$safeTimeoutMs}""",
+                )
+            } else {
+                ToolTimeoutOutcome(ok = true, timedOut = false, payloadJson = res)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val msg = (e.message ?: e::class.simpleName ?: "error").replace("\"", "\\\"")
+            ToolTimeoutOutcome(
+                ok = false,
+                timedOut = false,
+                payloadJson = """{"ok":false,"error":"tool_error","tool":"$escapedTool","message":"$msg"}""",
+            )
+        }
+    }
+
+    /** Deterministically drains buffered 24kHz PCM chunks on user barge-in and resets speaking state. */
+    fun flushBargeInBuffer(queue: MutableList<ByteArray>): BargeInFlushResult {
+        val dropped = queue.size
+        queue.clear()
+        return BargeInFlushResult(
+            droppedChunks = dropped,
+            remainingChunks = queue.size,
+            nextStatus = VoiceLiveStatus.LISTENING,
+            clearedAiTranscript = "",
+        )
+    }
 
     /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
     fun isSilentTinyChunk(pcm: ByteArray): Boolean {

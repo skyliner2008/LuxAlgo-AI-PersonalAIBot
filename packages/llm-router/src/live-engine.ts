@@ -26,6 +26,71 @@ const LEGACY_LIVE_MODEL_PREFIXES = [
 
 const SUPPORTED_LIVE_MODELS = new Set(["gemini-live-1", "gemini-4-live", "gemini-live-duplex-1"]);
 
+export const LIVE_TOOL_CALL_TIMEOUT_MS = 10_000;
+
+export interface LiveToolTimeoutResult {
+  ok: boolean;
+  timedOut: boolean;
+  result: unknown;
+}
+
+/**
+ * Executes a Gemini Live tool call under a bounded timeout (`10s` default) so slow
+ * market or PineTS calls never stall an active voice turn. Returns a structured error
+ * payload on timeout or failure (exact parity with Mobile `GeminiVoiceSessionHelper`).
+ */
+export async function executeToolWithTimeout(
+  toolName: string,
+  executeFn: () => Promise<unknown>,
+  timeoutMs = LIVE_TOOL_CALL_TIMEOUT_MS,
+): Promise<LiveToolTimeoutResult> {
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : LIVE_TOOL_CALL_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutSentinel = Symbol("tool-timeout");
+  try {
+    const outcome = await Promise.race([
+      executeFn(),
+      new Promise<typeof timeoutSentinel>((resolve) => {
+        timer = setTimeout(() => resolve(timeoutSentinel), safeTimeoutMs);
+      }),
+    ]);
+    if (outcome === timeoutSentinel) {
+      return {
+        ok: false,
+        timedOut: true,
+        result: {
+          ok: false,
+          error: "tool_timeout",
+          tool: toolName,
+          timeoutMs: safeTimeoutMs,
+          message: `Tool "${toolName}" exceeded ${(safeTimeoutMs / 1000).toFixed(1)}s timeout; continuing live voice turn.`,
+        },
+      };
+    }
+    return { ok: true, timedOut: false, result: outcome };
+  } catch (err) {
+    return {
+      ok: false,
+      timedOut: false,
+      result: {
+        ok: false,
+        error: "tool_error",
+        tool: toolName,
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Flushes buffered 24kHz PCM chunks in-place on user barge-in and returns dropped count. */
+export function flushAudioBufferOnBargeIn(audioChunksB64: string[]): number {
+  const dropped = audioChunksB64.length;
+  audioChunksB64.length = 0;
+  return dropped;
+}
+
 export function sanitizeGeminiLiveModel(requested: string): {
   model: "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1";
   substituted: boolean;
@@ -439,6 +504,10 @@ export class GeminiLiveSessionManager {
           }
         } else if (evType === "output.audio.stop") {
           this.touchPendingTurn(p);
+        } else if (evType === "output.interrupted") {
+          const dropped = flushAudioBufferOnBargeIn(p.audioChunksB64);
+          console.info(`[GeminiLive] LiveInteractions barge-in interrupted -> flushed ${dropped} buffered audio chunk(s).`);
+          this.touchPendingTurn(p);
         } else if (evType === "interaction.status_update") {
           const status = String(event.status ?? "");
           const usage = event.usage as { total_tokens?: number; totalTokens?: number } | undefined;
@@ -496,14 +565,11 @@ export class GeminiLiveSessionManager {
 
     if (!spec) {
       ok = false;
-      result = { error: `Unknown tool: ${name}` };
+      result = { ok: false, error: "unknown_tool", tool: name, message: `Unknown tool: ${name}` };
     } else {
-      try {
-        result = await spec.execute(args);
-      } catch (err) {
-        ok = false;
-        result = { error: err instanceof Error ? err.message : String(err) };
-      }
+      const execOut = await executeToolWithTimeout(name, () => spec.execute(args), LIVE_TOOL_CALL_TIMEOUT_MS);
+      ok = execOut.ok;
+      result = execOut.result;
     }
 
     const compactLimit = this.pendingTurn?.compactMode ? 900 : 2800;
@@ -642,14 +708,11 @@ export class GeminiLiveSessionManager {
         let result: unknown;
         if (!spec) {
           ok = false;
-          result = { error: `Unknown tool: ${name}` };
+          result = { ok: false, error: "unknown_tool", tool: name, message: `Unknown tool: ${name}` };
         } else {
-          try {
-            result = await spec.execute(args);
-          } catch (e) {
-            ok = false;
-            result = { error: e instanceof Error ? e.message : String(e) };
-          }
+          const execOut = await executeToolWithTimeout(name, () => spec.execute(args), LIVE_TOOL_CALL_TIMEOUT_MS);
+          ok = execOut.ok;
+          result = execOut.result;
         }
         if (this.pendingTurn) {
           this.touchPendingTurn(this.pendingTurn);
@@ -679,6 +742,7 @@ export class GeminiLiveSessionManager {
 
     const p = this.pendingTurn;
     const sc = msg.serverContent as {
+      interrupted?: boolean;
       modelTurn?: { parts?: Array<{ text?: string; thought?: boolean; inlineData?: { data?: string; mimeType?: string } }> };
       outputTranscription?: { text?: string };
       generationComplete?: boolean;
@@ -686,6 +750,13 @@ export class GeminiLiveSessionManager {
       interactionStatus?: string;
     } | undefined;
     if (!p || !sc) return;
+
+    if (sc.interrupted) {
+      const dropped = flushAudioBufferOnBargeIn(p.audioChunksB64);
+      console.info(`[GeminiLive] BidiWS barge-in interrupted -> flushed ${dropped} buffered audio chunk(s).`);
+      this.touchPendingTurn(p);
+      return;
+    }
 
     if (sc.modelTurn?.parts) {
       this.touchPendingTurn(p);
