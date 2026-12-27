@@ -7317,6 +7317,93 @@ async function main() {
     }
   });
 
+  await check("SqliteWalAudit", "SQLite WAL Mode & idx_exec_time_id Covering Index Across 2,200 Simulated Fills", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "luxalgo-wal-audit-"));
+    try {
+      const bus = new KernelEventBus();
+      const j = new JournalEngineService({ dataDir: dir, bus, initialBalance: 100_000 });
+      const syms = ["BTCUSDT", "OANDA:XAUUSD", "EURUSD", "AAPL"] as const;
+      const classes = ["crypto", "metals", "fx", "equity"] as const;
+      const baseMs = Date.parse("2026-01-01T00:00:00.000Z");
+      const dbPath = join(dir, "journal.db");
+      const totalFills = 2_200;
+
+      let insertMs = 0;
+      const rawDb = openSqlite(dbPath);
+      try {
+        const modeRow = rawDb.prepare("PRAGMA journal_mode;").get<{ journal_mode: string }>();
+        if (modeRow?.journal_mode?.toLowerCase() !== "wal") {
+          throw new Error(`Expected WAL mode, got ${modeRow?.journal_mode}`);
+        }
+        const tInsert0 = performance.now();
+        const ins = rawDb.prepare(
+          `INSERT OR IGNORE INTO executions
+            (id, account_id, symbol, side, quantity, price, fee, executed_at, asset_class, source, content_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        rawDb.exec("BEGIN;");
+        for (let i = 0; i < totalFills; i++) {
+          const sIdx = i % syms.length;
+          ins.run(
+            `wal-f-${String(i).padStart(5, "0")}`,
+            "wal-audit",
+            syms[sIdx]!,
+            i % 2 === 0 ? "buy" : "sell",
+            sIdx === 2 ? 1000 : 1,
+            sIdx === 0 ? 50_000 : sIdx === 1 ? 2_500 : sIdx === 2 ? 1.1 : 190,
+            0.5,
+            new Date(baseMs + i * 60_000).toISOString(),
+            classes[sIdx]!,
+            "simulator",
+            `hash-wal-${i}`,
+          );
+        }
+        rawDb.exec("COMMIT;");
+        insertMs = performance.now() - tInsert0;
+
+        const planRows = rawDb
+          .prepare("EXPLAIN QUERY PLAN SELECT * FROM executions ORDER BY executed_at ASC, id ASC;")
+          .all<{ detail: string }>();
+        const planText = planRows.map((r) => r.detail).join(" | ");
+        if (!planText.includes("idx_exec_time_id") || planText.includes("TEMP B-TREE")) {
+          throw new Error(`Suboptimal query plan: ${planText}`);
+        }
+        const ckptOk = checkpointSqliteWal(rawDb, "TRUNCATE");
+        if (!ckptOk) throw new Error("WAL checkpoint TRUNCATE failed");
+      } finally {
+        rawDb.close();
+      }
+
+      const tQuery0 = performance.now();
+      const ov = j.getOverview();
+      const csv = j.exportCsv();
+      const queryMs = performance.now() - tQuery0;
+
+      // Idempotent replay check (0 duplicate rows)
+      const dup = j.recordFill({
+        id: "wal-f-00000",
+        accountId: "wal-audit",
+        orderId: "wal-o-0",
+        symbol: "BTCUSDT",
+        side: "buy",
+        quantity: 1,
+        price: 50_000,
+        fee: 0.5,
+        executedAt: new Date(baseMs).toISOString(),
+        source: "simulator",
+        assetClass: "crypto",
+      });
+      j.close();
+
+      if (dup.inserted || ov.executionCount !== totalFills || csv.trim().split("\n").length !== totalFills + 1 || queryMs > 1_500) {
+        throw new Error(`WAL audit failed: dup=${dup.inserted} execs=${ov.executionCount} queryMs=${queryMs.toFixed(1)}`);
+      }
+      return `wal=ok idx=idx_exec_time_id(noTempBTree) fills=${totalFills} insert=${insertMs.toFixed(1)}ms overview+csv=${queryMs.toFixed(1)}ms dup=0`;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws";
     const msgCount = await new Promise<number>((resolve, reject) => {

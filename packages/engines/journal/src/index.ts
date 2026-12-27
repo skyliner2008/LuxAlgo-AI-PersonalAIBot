@@ -83,6 +83,7 @@ export class JournalEngineService {
         content_hash TEXT NOT NULL UNIQUE
       );
       CREATE INDEX IF NOT EXISTS idx_exec_time ON executions(executed_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_exec_time_id ON executions(executed_at ASC, id ASC);
 
       CREATE TABLE IF NOT EXISTS trade_annotations (
         trade_key TEXT PRIMARY KEY,
