@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
+  DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS,
   DEFAULT_OPEN_GAP_WINDOW_MINUTES,
   INTRADAY_THROTTLE_RISK_MULTIPLIER,
   INTRADAY_THROTTLE_TRIGGER_RATIO,
@@ -18,6 +19,9 @@ import {
   MAX_SPREAD_BPS_METALS,
   MS_PER_UTC_DAY,
   RATE_LIMIT_COOLDOWN_MS,
+  STALE_QUOTE_MAX_AGE_15M_MS,
+  STALE_QUOTE_MAX_AGE_1H_MS,
+  STALE_QUOTE_MAX_AGE_1M_MS,
   TIMEOUT_COOLDOWN_MS,
   TRANSIENT_SERVER_COOLDOWN_MS,
   applySlippageToFillPrice,
@@ -35,6 +39,7 @@ import {
   evaluateIntradayHwmThrottle,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
+  evaluateQuoteFreshnessGuard,
   evaluateSpreadAndGapGuard,
   executeToolWithTimeout,
   extractBiasSignature,
@@ -49,6 +54,7 @@ import {
   resolveCorrelationCluster,
   resolveEffectiveLiveTransport,
   resolveMaxOpenGapBps,
+  resolveMaxQuoteAgeMs,
   resolveMaxSpreadBps,
   runMultiRegimeReplayBenchmark,
   runWalkForwardValidation,
@@ -816,6 +822,38 @@ async function main(): Promise<void> {
       hwmThrottleDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 23: Cross-Platform Stale-Quote Freshness Reject Guard Parity (TS == Kotlin)
+    let quoteFreshPassed = false;
+    let quoteFreshDetail = "";
+    try {
+      const now = 1_798_329_600_000;
+      const ok1m = evaluateQuoteFreshnessGuard({ timeframe: "1m", quoteTimestampMs: now - 90_000, nowMs: now });
+      const stale1m = evaluateQuoteFreshnessGuard({ timeframe: "1m", quoteTimestampMs: now - 90_001, nowMs: now });
+      const ok15m = evaluateQuoteFreshnessGuard({ timeframe: "15m", quoteTimestampMs: now - 300_000, nowMs: now });
+      const stale15m = evaluateQuoteFreshnessGuard({ timeframe: "15m", quoteTimestampMs: now - 300_001, nowMs: now });
+      const ok1h = evaluateQuoteFreshnessGuard({ timeframe: "1h", quoteTimestampMs: now - 900_000, nowMs: now });
+      const stale1h = evaluateQuoteFreshnessGuard({ timeframe: "1h", quoteTimestampMs: now - 900_001, nowMs: now });
+      const missingTs = evaluateQuoteFreshnessGuard({ timeframe: "1m", quoteTimestampMs: null, nowMs: now });
+      const futureSkew = evaluateQuoteFreshnessGuard({ timeframe: "1m", quoteTimestampMs: now + 35_000, nowMs: now });
+      if (
+        resolveMaxQuoteAgeMs("1m") !== STALE_QUOTE_MAX_AGE_1M_MS ||
+        resolveMaxQuoteAgeMs("15m") !== STALE_QUOTE_MAX_AGE_15M_MS ||
+        resolveMaxQuoteAgeMs("1h") !== STALE_QUOTE_MAX_AGE_1H_MS ||
+        DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS !== 30_000 ||
+        !ok1m.allowed || stale1m.allowed || stale1m.reason !== "STALE_QUOTE_REJECTED" ||
+        !ok15m.allowed || stale15m.allowed || stale15m.reason !== "STALE_QUOTE_REJECTED" ||
+        !ok1h.allowed || stale1h.allowed || stale1h.reason !== "STALE_QUOTE_REJECTED" ||
+        missingTs.allowed || missingTs.reason !== "MISSING_QUOTE_TIMESTAMP" ||
+        futureSkew.allowed || futureSkew.reason !== "FUTURE_QUOTE_CLOCK_SKEW"
+      ) {
+        throw new Error(`Quote freshness mismatch: ${JSON.stringify({ ok1m, stale1m, ok15m, stale15m, ok1h, stale1h, missingTs, futureSkew })}`);
+      }
+      quoteFreshPassed = true;
+      quoteFreshDetail = `bounds=1m:90s/15m:5m/1h:15m exact=ok +1ms=STALE missing=blk future35s=SKEW.`;
+    } catch (e) {
+      quoteFreshDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -922,6 +960,13 @@ async function main(): Promise<void> {
         passed: hwmThrottlePassed,
         durationMs: 0,
         detail: hwmThrottleDetail,
+      },
+      {
+        id: "stale-quote-freshness-guard",
+        name: "Stale-Quote Freshness Reject Guard Parity (TS == Kotlin)",
+        passed: quoteFreshPassed,
+        durationMs: 0,
+        detail: quoteFreshDetail,
       },
     ];
 

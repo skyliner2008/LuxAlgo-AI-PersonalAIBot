@@ -74,6 +74,14 @@ data class IntradayHwmThrottleResult(
     val locked: Boolean,
 )
 
+data class QuoteFreshnessGuardResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val timeframe: String,
+    val ageMs: Long?,
+    val maxAgeMs: Long,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -382,6 +390,51 @@ object QuantPaperEngine {
             throttled = mode != "normal",
             locked = mode == "locked",
         )
+    }
+
+    const val STALE_QUOTE_MAX_AGE_1M_MS = 90_000L
+    const val STALE_QUOTE_MAX_AGE_15M_MS = 300_000L
+    const val STALE_QUOTE_MAX_AGE_1H_MS = 900_000L
+    const val DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS = 30_000L
+
+    /** Exact parity with Web `resolveMaxQuoteAgeMs` (`1m->90s`, `15m->5m`, `1h->15m`). */
+    fun resolveMaxQuoteAgeMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
+        "1m" -> STALE_QUOTE_MAX_AGE_1M_MS
+        "3m" -> 180_000L
+        "5m" -> 210_000L
+        "15m" -> STALE_QUOTE_MAX_AGE_15M_MS
+        "30m" -> 600_000L
+        "1h", "60m" -> STALE_QUOTE_MAX_AGE_1H_MS
+        "2h", "120m" -> 1_800_000L
+        "4h", "240m" -> 3_600_000L
+        "1d", "d" -> 14_400_000L
+        "1w", "w" -> 86_400_000L
+        else -> STALE_QUOTE_MAX_AGE_15M_MS
+    }
+
+    /** Exact parity with Web `evaluateQuoteFreshnessGuard`. */
+    fun evaluateQuoteFreshnessGuard(
+        timeframe: String,
+        quoteTimestampMs: Long?,
+        nowMs: Long,
+        maxFutureSkewMs: Long = DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS,
+        maxAgeMsOverride: Long? = null,
+    ): QuoteFreshnessGuardResult {
+        val tf = timeframe.trim().lowercase()
+        val maxAgeMs = if (maxAgeMsOverride != null && maxAgeMsOverride > 0L) maxAgeMsOverride else resolveMaxQuoteAgeMs(tf)
+        val skewCap = if (maxFutureSkewMs >= 0L) maxFutureSkewMs else DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS
+
+        if (quoteTimestampMs == null || quoteTimestampMs <= 0L || nowMs <= 0L) {
+            return QuoteFreshnessGuardResult(false, "MISSING_QUOTE_TIMESTAMP", tf, null, maxAgeMs)
+        }
+        val ageMs = nowMs - quoteTimestampMs
+        if (ageMs < -skewCap) {
+            return QuoteFreshnessGuardResult(false, "FUTURE_QUOTE_CLOCK_SKEW", tf, ageMs, maxAgeMs)
+        }
+        if (ageMs > maxAgeMs) {
+            return QuoteFreshnessGuardResult(false, "STALE_QUOTE_REJECTED", tf, ageMs, maxAgeMs)
+        }
+        return QuoteFreshnessGuardResult(true, null, tf, ageMs, maxAgeMs)
     }
 
     /** Exact parity with Web `resolveLiquidityAssetClass`. */
@@ -942,6 +995,8 @@ object QuantPaperEngine {
         prevClose: Double? = null,
         openPrice: Double? = null,
         minutesSinceOpen: Double? = null,
+        quoteTimestampMs: Long? = null,
+        timeframe: String? = null,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -950,6 +1005,22 @@ object QuantPaperEngine {
                 rejectCode = "KILL_SWITCH",
                 rejectReason = "Blocked by Master Kill Switch",
             )
+        }
+        if (quoteTimestampMs != null && timeframe != null && openedAtMs > 0L) {
+            val qf = evaluateQuoteFreshnessGuard(timeframe = timeframe, quoteTimestampMs = quoteTimestampMs, nowMs = openedAtMs)
+            if (!qf.allowed) {
+                val msg = when (qf.reason) {
+                    "MISSING_QUOTE_TIMESTAMP" -> "BLOCKED: Missing quote timestamp for $displaySymbol ($timeframe)"
+                    "FUTURE_QUOTE_CLOCK_SKEW" -> "BLOCKED: Future clock skew on quote for $displaySymbol"
+                    else -> "BLOCKED: Stale quote ${(qf.ageMs ?: 0L) / 1000L}s exceeds ${qf.maxAgeMs / 1000L}s $timeframe cap"
+                }
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = qf.reason ?: "STALE_QUOTE_REJECTED",
+                    rejectReason = msg,
+                )
+            }
         }
         if (bid != null || ask != null || spreadBps != null || (prevClose != null && openPrice != null)) {
             val sg = evaluateSpreadAndGapGuard(

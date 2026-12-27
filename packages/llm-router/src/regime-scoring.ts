@@ -440,6 +440,107 @@ export function evaluateIntradayHwmThrottle(params: {
   };
 }
 
+export const STALE_QUOTE_MAX_AGE_1M_MS = 90_000;
+export const STALE_QUOTE_MAX_AGE_15M_MS = 300_000;
+export const STALE_QUOTE_MAX_AGE_1H_MS = 900_000;
+export const DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS = 30_000;
+
+export type QuoteFreshnessReason =
+  | "MISSING_QUOTE_TIMESTAMP"
+  | "FUTURE_QUOTE_CLOCK_SKEW"
+  | "STALE_QUOTE_REJECTED";
+
+export interface QuoteFreshnessGuardResult {
+  allowed: boolean;
+  reason: QuoteFreshnessReason | null;
+  timeframe: string;
+  ageMs: number | null;
+  maxAgeMs: number;
+}
+
+/**
+ * Resolves timeframe-scaled maximum quote freshness age in milliseconds
+ * (exact parity with Mobile `QuantPaperEngine.resolveMaxQuoteAgeMs`):
+ * `1m -> 90s`, `15m -> 5m`, `1h -> 15m`.
+ */
+export function resolveMaxQuoteAgeMs(timeframe: string): number {
+  switch (timeframe.trim().toLowerCase()) {
+    case "1m":
+      return STALE_QUOTE_MAX_AGE_1M_MS;
+    case "3m":
+      return 180_000;
+    case "5m":
+      return 210_000;
+    case "15m":
+      return STALE_QUOTE_MAX_AGE_15M_MS;
+    case "30m":
+      return 600_000;
+    case "1h":
+    case "60m":
+      return STALE_QUOTE_MAX_AGE_1H_MS;
+    case "2h":
+    case "120m":
+      return 1_800_000;
+    case "4h":
+    case "240m":
+      return 3_600_000;
+    case "1d":
+    case "d":
+      return 14_400_000;
+    case "1w":
+    case "w":
+      return 86_400_000;
+    default:
+      return STALE_QUOTE_MAX_AGE_15M_MS;
+  }
+}
+
+/**
+ * Deterministic stale-quote freshness reject guard before 4-Agent / Auto-Bot signal execution
+ * (exact parity with Mobile `QuantPaperEngine.evaluateQuoteFreshnessGuard`).
+ */
+export function evaluateQuoteFreshnessGuard(params: {
+  timeframe: string;
+  quoteTimestampMs: number | null | undefined;
+  nowMs: number;
+  maxFutureSkewMs?: number;
+  maxAgeMsOverride?: number | null;
+}): QuoteFreshnessGuardResult {
+  const timeframe = params.timeframe.trim().toLowerCase();
+  const maxAgeMs =
+    typeof params.maxAgeMsOverride === "number" &&
+    Number.isFinite(params.maxAgeMsOverride) &&
+    params.maxAgeMsOverride > 0
+      ? params.maxAgeMsOverride
+      : resolveMaxQuoteAgeMs(timeframe);
+  const skewCap =
+    typeof params.maxFutureSkewMs === "number" &&
+    Number.isFinite(params.maxFutureSkewMs) &&
+    params.maxFutureSkewMs >= 0
+      ? params.maxFutureSkewMs
+      : DEFAULT_MAX_FUTURE_QUOTE_SKEW_MS;
+
+  const qTs = params.quoteTimestampMs;
+  if (
+    typeof qTs !== "number" ||
+    !Number.isFinite(qTs) ||
+    qTs <= 0 ||
+    !Number.isFinite(params.nowMs) ||
+    params.nowMs <= 0
+  ) {
+    return { allowed: false, reason: "MISSING_QUOTE_TIMESTAMP", timeframe, ageMs: null, maxAgeMs };
+  }
+
+  const ageMs = params.nowMs - qTs;
+  if (ageMs < -skewCap) {
+    return { allowed: false, reason: "FUTURE_QUOTE_CLOCK_SKEW", timeframe, ageMs, maxAgeMs };
+  }
+  if (ageMs > maxAgeMs) {
+    return { allowed: false, reason: "STALE_QUOTE_REJECTED", timeframe, ageMs, maxAgeMs };
+  }
+  return { allowed: true, reason: null, timeframe, ageMs, maxAgeMs };
+}
+
 export interface PortfolioCorrelationGuardResult {
   allowed: boolean;
   reason: CorrelationGuardReason | null;
