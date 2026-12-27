@@ -1,30 +1,15 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  Award,
-  BookOpen,
-  Bot,
-  CandlestickChart,
-  Command,
-  Globe,
-  Radar,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldOff,
-  Sliders,
-  Sparkles,
-  Zap,
-} from "lucide-react";
-import type { AutonomyMode, FeedMode, PriceTick, TerminalWsEvent, Timeframe } from "@luxalgo-ai/shared";
-import { computeWsBackoffMs, isWsFeedStale } from "./wsReconnect";
+import { BookOpen, Bot, CandlestickChart, Radar, ShieldCheck, Sliders } from "lucide-react";
+import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import { api } from "./api";
-import { resolveGlobalHotkey, type PaletteCommandItem } from "./commandPalette";
+import type { PaletteCommandItem } from "./commandPalette";
 import { AiCommandDrawer } from "./components/AiCommandDrawer";
+import { TerminalHeader } from "./components/TerminalHeader";
 import { TerminalTab } from "./components/TerminalTab";
 import { summarizeEngineHealth } from "./diagnostics";
 import { useI18n } from "./i18n";
 import type { GlobalAppState, SystemDiagnosticsView, WorkspaceTab } from "./types";
+import { useGlobalTerminalHotkeys, useTerminalLiveStream } from "./useTerminalLiveStream";
 
 const AlertsPanelModal = lazy(() =>
   import("./components/AlertsPanelModal").then((m) => ({ default: m.AlertsPanelModal })),
@@ -74,7 +59,6 @@ export function App() {
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [latestTick, setLatestTick] = useState<PriceTick | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,155 +115,13 @@ export function App() {
     return () => clearInterval(timer);
   }, [refreshDiagnostics]);
 
-  // Unified Real-Time WebSocket (/ws) with exponential backoff, stale-feed watchdog & reconnect resync
-  useEffect(() => {
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-    let disposed = false;
-    let reconnectAttempt = 0;
-    let everConnected = false;
-    let lastMessageAtMs = 0;
-
-    const clearTimers = () => {
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
-    };
-
-    const scheduleReconnect = () => {
-      if (disposed || reconnectTimer) return;
-      const delayMs = computeWsBackoffMs(reconnectAttempt);
-      reconnectAttempt += 1;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, delayMs);
-    };
-
-    const connect = () => {
-      if (disposed) return;
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      const activeWs = ws;
-      ws.onopen = () => {
-        if (disposed) return;
-        const isReconnect = everConnected;
-        everConnected = true;
-        reconnectAttempt = 0;
-        lastMessageAtMs = Date.now();
-        setWsConnected(true);
-        // Resync missed ticks/fills/alerts after any disconnect
-        if (isReconnect) {
-          scheduleRefresh();
-          void refreshDiagnostics();
-        }
-        if (heartbeatTimer) clearInterval(heartbeatTimer);
-        heartbeatTimer = setInterval(() => {
-          if (disposed || activeWs.readyState !== WebSocket.OPEN) return;
-          if (isWsFeedStale(lastMessageAtMs, Date.now(), 60_000)) {
-            activeWs.close();
-            return;
-          }
-          try {
-            activeWs.send(JSON.stringify({ type: "ping", at: Date.now() }));
-          } catch {
-            activeWs.close();
-          }
-        }, 25_000);
-      };
-      ws.onclose = () => {
-        if (heartbeatTimer) {
-          clearInterval(heartbeatTimer);
-          heartbeatTimer = null;
-        }
-        setWsConnected(false);
-        scheduleReconnect();
-      };
-      ws.onerror = () => {
-        // Trigger clean close -> exponential reconnect path
-        if (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING) {
-          activeWs.close();
-        }
-      };
-      ws.onmessage = (ev) => {
-        lastMessageAtMs = Date.now();
-        try {
-          const msg = JSON.parse(String(ev.data)) as TerminalWsEvent | { type: "pong" };
-          if (msg.type === "pong") return;
-          if (msg.type === "tick") {
-            const tick = msg.payload as PriceTick;
-            setLatestTick(tick);
-          } else if (
-            msg.type === "fill" ||
-            msg.type === "execution_update" ||
-            msg.type === "journal_update" ||
-            msg.type === "kill_switch" ||
-            msg.type === "decision_mark" ||
-            msg.type === "mode_changed"
-          ) {
-            scheduleRefresh();
-          } else if (msg.type === "risk_update") {
-            setState((prev) =>
-              prev ? { ...prev, risk: { ...prev.risk, hud: msg.payload as GlobalAppState["risk"]["hud"] } } : prev,
-            );
-          } else if (msg.type === "pine_signal") {
-            const sig = msg.payload as { action: string; symbol: string; message: string };
-            pushToast("ok", `PineTS Signal: ${sig.action.toUpperCase()} ${sig.symbol}`);
-            scheduleRefresh();
-          } else if (msg.type === "alerts_update") {
-            scheduleRefresh();
-          } else if (msg.type === "alert_triggered") {
-            const alert = msg.payload as import("@luxalgo-ai/shared").PriceAlert;
-            const dec = alert.targetPrice < 10 ? 5 : 2;
-            const op = alert.condition === "above" ? ">=" : "<=";
-            const suffix = alert.note ? ` · ${alert.note}` : "";
-            pushToast("warn", `🔔 ${alert.symbol} ${op} ${alert.targetPrice.toFixed(dec)}${suffix}`);
-            scheduleRefresh();
-          } else if (msg.type === "live_status") {
-            setState((prev) =>
-              prev && prev.agents
-                ? {
-                    ...prev,
-                    agents: {
-                      ...prev.agents,
-                      liveStatus: msg.payload as import("./types").LiveSessionStatusView,
-                    },
-                  }
-                : prev,
-            );
-          } else if (msg.type === "live_insight") {
-            const insight = msg.payload as import("./types").LiveInsightView;
-            setState((prev) =>
-              prev && prev.agents
-                ? {
-                    ...prev,
-                    agents: {
-                      ...prev.agents,
-                      liveInsights: [insight, ...(prev.agents.liveInsights ?? []).slice(0, 19)],
-                    },
-                  }
-                : prev,
-            );
-          }
-        } catch {
-          // ignore malformed event
-        }
-      };
-    };
-
-    connect();
-    return () => {
-      disposed = true;
-      clearTimers();
-      ws?.close();
-    };
-  }, [scheduleRefresh, pushToast, refreshDiagnostics]);
+  const { wsConnected } = useTerminalLiveStream({
+    setState,
+    setLatestTick,
+    scheduleRefresh,
+    pushToast,
+    refreshDiagnostics,
+  });
 
   const handleSelectMarket = useCallback(async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
     const seq = ++selectionSeqRef.current;
@@ -312,45 +154,20 @@ export function App() {
     }
   }, [pushToast]);
 
-  // Global keyboard shortcuts (Ctrl+K / Cmd+K palette, 1-6 timeframes, D diagnostics, A alerts)
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      const action = resolveGlobalHotkey(
-        {
-          key: ev.key,
-          ctrlKey: ev.ctrlKey,
-          metaKey: ev.metaKey,
-          altKey: ev.altKey,
-          shiftKey: ev.shiftKey,
-          target: ev.target as { tagName?: string; isContentEditable?: boolean } | null,
-        },
-        {
-          paletteOpen,
-          modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen || shortcutsOpen || quickOrderOpen,
-        },
-      );
-      if (!action) return;
-      if (action.kind === "toggle_palette") {
-        ev.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if (action.kind === "timeframe") {
-        ev.preventDefault();
-        void handleSelectMarket({ timeframe: action.timeframe });
-      } else if (action.kind === "open_diagnostics") {
-        ev.preventDefault();
-        setDiagnosticsOpen(true);
-        void refreshDiagnostics();
-      } else if (action.kind === "open_alerts") {
-        ev.preventDefault();
-        setAlertsOpen(true);
-      } else if (action.kind === "open_shortcuts") {
-        ev.preventDefault();
-        setShortcutsOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertsOpen, backupOpen, diagnosticsOpen, handleSelectMarket, paletteOpen, quickOrderOpen, refreshDiagnostics, shortcutsOpen, tvSearchOpen]);
+  useGlobalTerminalHotkeys({
+    paletteOpen,
+    modalBlocking: tvSearchOpen || diagnosticsOpen || alertsOpen || backupOpen || shortcutsOpen || quickOrderOpen,
+    onTogglePalette: useCallback(() => setPaletteOpen((v) => !v), []),
+    onSelectTimeframe: useCallback((tf) => {
+      void handleSelectMarket({ timeframe: tf });
+    }, [handleSelectMarket]),
+    onOpenDiagnostics: useCallback(() => {
+      setDiagnosticsOpen(true);
+      void refreshDiagnostics();
+    }, [refreshDiagnostics]),
+    onOpenAlerts: useCallback(() => setAlertsOpen(true), []),
+    onOpenShortcuts: useCallback(() => setShortcutsOpen(true), []),
+  });
 
   const paletteItems = useMemo<PaletteCommandItem[]>(() => {
     const symbols = state?.market.symbols ?? [];
@@ -509,281 +326,30 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090b10] text-slate-100">
-      {/* Master Kill Switch Emergency Banner */}
-      {killOn && (
-        <div className="flex items-center justify-between bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4" />
-            <span>
-              {t("kill.banner")} ({state.execution.status.killSwitch.reason ?? "manual"})
-            </span>
-          </div>
-          <button
-            onClick={async () => {
-              await api.setKillSwitch(false, "Resumed from banner");
-              pushToast("ok", "Kill Switch DISARMED");
-              await refreshState();
-            }}
-            className="rounded bg-white/15 px-2.5 py-0.5 text-xs hover:bg-white/25"
-          >
-            {t("kill.disarmResume")}
-          </button>
-        </div>
-      )}
-
-      {/* Global Unified Control Strip */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-slate-800/90 bg-[#0b0f17] px-2.5">
-        {/* Left: Brand + 1-Click Feed Mode Switcher + Symbol Selector */}
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-sm shadow-emerald-500/30">
-              <Zap className="h-4 w-4" />
-            </div>
-            <div className="hidden leading-none whitespace-nowrap xl:block">
-              <div className="text-xs font-bold tracking-tight text-white">LuxAlgo-AI</div>
-              <div className="font-mono text-[9px] text-emerald-400">{t("brand.subtitle")}</div>
-            </div>
-          </div>
-
-          <div className="hidden h-5 w-px bg-slate-800 xl:block" />
-
-          {/* 1-Click Crypto Live <-> TradingView Live <-> Synthetic US Toggle */}
-          <div className="flex shrink-0 rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-[10px]">
-            <button
-              onClick={() => void handleSelectMarket({ feedMode: "crypto-live" })}
-              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
-                state.market.feedMode === "crypto-live"
-                  ? "bg-emerald-500/20 text-emerald-300"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t("feed.cryptoLive")}
-            </button>
-            <button
-              onClick={() => void handleSelectMarket({ feedMode: "tradingview" })}
-              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
-                state.market.feedMode === "tradingview"
-                  ? "bg-sky-500/25 text-sky-300"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t("feed.tradingview")}
-            </button>
-            <button
-              onClick={() => void handleSelectMarket({ feedMode: "synthetic-us" })}
-              className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
-                state.market.feedMode === "synthetic-us"
-                  ? "bg-indigo-500/25 text-indigo-300"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t("feed.syntheticUs")}
-            </button>
-          </div>
-
-          {/* Symbol Picker + TradingView Global Search Trigger */}
-          <div className="flex min-w-0 items-center gap-1">
-            <select
-              value={activeSymbol}
-              onChange={(e) => void handleSelectMarket({ symbol: e.target.value })}
-              className="max-w-[128px] truncate rounded-md border border-slate-700/90 bg-[#0e131f] px-1.5 py-1 font-mono text-[11px] font-semibold text-slate-100 focus:border-emerald-500 focus:outline-none 2xl:max-w-[165px]"
-            >
-              {modeSymbols.map((s) => (
-                <option key={s.symbol} value={s.symbol}>
-                  {s.symbol} — {s.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setTvSearchOpen(true)}
-              title={t("tv.searchTooltip")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700/90 bg-[#0e131f] text-sky-400 transition hover:border-sky-500/60 hover:bg-sky-950/40"
-            >
-              <Search className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              title={t("cmd.tooltip")}
-              aria-label={t("cmd.title")}
-              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-700/90 bg-[#0e131f] px-1.5 font-mono text-[10px] text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
-            >
-              <Command className="h-3 w-3 shrink-0" />
-              <span className="hidden 2xl:inline">Ctrl+K</span>
-            </button>
-          </div>
-
-          <div className="hidden items-baseline gap-1.5 font-mono tabular-nums sm:flex">
-            <span className="text-sm font-bold text-white">${activePrice.toFixed(activePriceDecimals)}</span>
-            <span className={`text-[11px] font-medium ${changePct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-              {changePct >= 0 ? "+" : ""}
-              {changePct}%
-            </span>
-          </div>
-        </div>
-
-        {/* Center: Live Account, Risk Floor & Edge Score HUD */}
-        <div className="hidden min-w-0 shrink items-center gap-2 font-mono text-[10.5px] tabular-nums xl:flex">
-          <button
-            type="button"
-            onClick={() => setActiveTab("execution")}
-            title={t("hud.venueTooltip")}
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-              state.execution.activeEnvironment === "live"
-                ? "bg-rose-500/25 text-rose-300 ring-1 ring-rose-500/50"
-                : state.execution.activeVenueId && state.execution.activeVenueId !== "simulator"
-                  ? "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40"
-                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-            }`}
-          >
-            {state.execution.activeVenueId === "simulator" || !state.execution.activeVenueId
-              ? "SIM"
-              : `${state.execution.activeVenueId} (${state.execution.activeEnvironment ?? "paper"})`}
-          </button>
-          <div className="whitespace-nowrap">
-            <span className="text-[10px] text-slate-500">{t("hud.equity")} </span>
-            <span className="font-bold text-slate-100">${state.execution.equity.equity.toLocaleString()}</span>
-          </div>
-          <div className="hidden whitespace-nowrap 2xl:block">
-            <span className="text-[10px] text-slate-500">{t("hud.unrealized")} </span>
-            <span className={state.execution.unrealizedPnl >= 0 ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
-              {state.execution.unrealizedPnl >= 0 ? "+" : ""}${state.execution.unrealizedPnl.toFixed(2)}
-            </span>
-          </div>
-          <div className="hidden items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0e131f] px-1.5 py-0.5 text-[10.5px] 2xl:flex">
-            <ShieldCheck className="h-3 w-3 text-cyan-400" />
-            <span className="text-slate-400">{t("hud.dd")}</span>
-            <span className="font-semibold text-cyan-300">${state.risk.hud.dailyHeadroom.toLocaleString()}</span>
-          </div>
-          <div className="hidden items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0e131f] px-1.5 py-0.5 text-[10.5px] 2xl:flex">
-            <Award className="h-3 w-3 text-emerald-400" />
-            <span className="text-slate-400">{t("hud.edge")}</span>
-            <span className="font-semibold text-emerald-300">
-              {state.journal.edgeScore.score !== null ? state.journal.edgeScore.score.toFixed(1) : "—"}
-            </span>
-          </div>
-        </div>
-
-        {/* Right: Autonomy Switch + Language Toggle + WS Pulse + AI + Master Kill Switch */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="hidden shrink-0 items-center gap-0.5 rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-[10px] lg:flex">
-            {(["full-auto", "co-pilot", "paused"] as AutonomyMode[]).map((m) => (
-              <button
-                key={m}
-                onClick={async () => {
-                  await api.setAutonomyMode(m);
-                  pushToast("ok", `${t("ag.mode")} ${t(`autonomy.${m}`)}`);
-                  await refreshState();
-                }}
-                className={`whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] uppercase transition ${
-                  state.app.autonomyMode === m
-                    ? m === "full-auto"
-                      ? "bg-emerald-500/25 font-bold text-emerald-300"
-                      : m === "co-pilot"
-                        ? "bg-cyan-500/20 font-bold text-cyan-300"
-                        : "bg-slate-700 font-bold text-slate-200"
-                    : "text-slate-500 hover:text-slate-300"
-                }`}
-              >
-                {t(`autonomy.${m}`)}
-              </button>
-            ))}
-          </div>
-
-          {/* Language Switcher (EN / ไทย) */}
-          <div
-            className="flex items-center rounded-md border border-slate-800 bg-[#080b11] p-0.5 font-mono text-[10px]"
-            title="Switch Language / เปลี่ยนภาษา"
-            aria-label="Language Switcher"
-          >
-            <Globe className="mx-1 h-3 w-3 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => {
-                setLang("en");
-                pushToast("ok", "Language switched to English");
-              }}
-              className={`rounded px-1.5 py-0.5 font-semibold transition ${
-                lang === "en" ? "bg-cyan-500/25 text-cyan-300" : "text-slate-500 hover:text-slate-200"
-              }`}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLang("th");
-                pushToast("ok", "เปลี่ยนภาษาเป็นภาษาไทยแล้ว");
-              }}
-              className={`rounded px-1.5 py-0.5 font-semibold transition ${
-                lang === "th" ? "bg-emerald-500/25 text-emerald-300" : "text-slate-500 hover:text-slate-200"
-              }`}
-            >
-              ไทย
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDiagnosticsOpen(true);
-              void refreshDiagnostics();
-            }}
-            aria-label={t("diag.pillTooltip")}
-            title={
-              diagSummary
-                ? `${wsConnected ? t("hud.wsConnected") : t("hud.wsReconnecting")} · ${diagSummary.healthyCount}/${diagSummary.totalCount} Engines · ${Math.round(diagSummary.tpmUsed)}/${diagSummary.tpmLimit} TPM · ${diagSummary.mcpToolsCount} MCP`
-                : wsConnected
-                  ? t("hud.wsConnected")
-                  : t("hud.wsReconnecting")
-            }
-            className={`flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 font-mono text-[10px] font-semibold transition ${
-              healthOk
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${healthOk ? "bg-emerald-400" : "bg-amber-400"}`}
-            />
-            <Activity className="h-3 w-3 shrink-0" />
-            {diagSummary && (
-              <span className="hidden tabular-nums xl:inline">
-                {diagSummary.healthyCount}/{diagSummary.totalCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setAiDrawerOpen((v) => !v)}
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition ${
-              aiDrawerOpen
-                ? "bg-emerald-500 text-slate-950"
-                : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/25"
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {t("topbar.ai")}
-          </button>
-
-          <button
-            onClick={async () => {
-              await api.setKillSwitch(!killOn, killOn ? "TopBar resume" : "TopBar Master Kill Switch");
-              pushToast(killOn ? "ok" : "err", killOn ? "Kill Switch DISARMED" : "MASTER KILL SWITCH ARMED");
-              await refreshState();
-            }}
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold transition ${
-              killOn
-                ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-                : "bg-rose-600/90 text-white shadow-sm shadow-rose-600/40 hover:bg-rose-500"
-            }`}
-          >
-            <ShieldOff className="h-3.5 w-3.5" />
-            {killOn ? t("topbar.resume") : t("topbar.kill")}
-          </button>
-        </div>
-      </header>
+      <TerminalHeader
+        state={state}
+        activeSymbol={activeSymbol}
+        activePrice={activePrice}
+        activePriceDecimals={activePriceDecimals}
+        changePct={changePct}
+        killOn={killOn}
+        wsConnected={wsConnected}
+        healthOk={healthOk}
+        diagSummary={diagSummary}
+        aiDrawerOpen={aiDrawerOpen}
+        modeSymbols={modeSymbols}
+        onSelectMarket={handleSelectMarket}
+        onSelectTab={setActiveTab}
+        onOpenTvSearch={() => setTvSearchOpen(true)}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenDiagnostics={() => {
+          setDiagnosticsOpen(true);
+          void refreshDiagnostics();
+        }}
+        onToggleAiDrawer={() => setAiDrawerOpen((v) => !v)}
+        onRefreshState={refreshState}
+        onToast={pushToast}
+      />
 
       {/* Main Body: Left Navigation Rail + Active Workspace View */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
