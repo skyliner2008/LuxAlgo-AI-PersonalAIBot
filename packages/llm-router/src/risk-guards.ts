@@ -3,6 +3,7 @@ export * from "./session-guards.js";
 export * from "./stop-rr-guard.js";
 export * from "./order-admission.js";
 export * from "./recovery-guard.js";
+export * from "./volatility-liquidity-guard.js";
 
 export interface CircuitBreakerResult {
   blocked: boolean;

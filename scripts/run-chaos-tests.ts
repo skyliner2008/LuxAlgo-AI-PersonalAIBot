@@ -60,6 +60,7 @@ import {
   evaluateSessionBlackoutGuard,
   evaluateSpreadAndGapGuard,
   evaluateTimeStopExit,
+  evaluateVolatilityLiquidityGuard,
   executeToolWithTimeout,
   extractBiasSignature,
   findSupersededMemoryIds,
@@ -1695,6 +1696,32 @@ async function main(): Promise<void> {
       recoveryDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 39: Volatility-Spike Risk Taper (>2x->0.70x, >3x->0.45x) & Bar Participation Cap (<=5%) Parity
+    let volLiqPassed = false;
+    let volLiqDetail = "";
+    try {
+      const bNorm = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 10_000, atrPct: 3.6, rollingBarNotionalUsd: 500_000 });
+      const bElev = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 10_000, atrPct: 4.5, rollingBarNotionalUsd: 500_000 });
+      const bExt = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 10_000, atrPct: 6.3, rollingBarNotionalUsd: 500_000 });
+      const bCap = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 20_000, atrPct: 1.8, rollingBarNotionalUsd: 200_000 });
+      const bClamp = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 20_000, atrPct: 1.8, rollingBarNotionalUsd: 200_000, autoClampNotional: true });
+      const bRed = evaluateVolatilityLiquidityGuard({ symbol: "BTCUSDT", proposedNotionalUsd: 20_000, atrPct: 6.3, rollingBarNotionalUsd: 200_000, isReduceOnly: true });
+      if (
+        !bNorm.allowed || bNorm.volatilityRegime !== "NORMAL" || Math.abs(bNorm.volatilityMultiplier - 1.0) > 1e-6 ||
+        !bElev.allowed || bElev.volatilityRegime !== "ELEVATED_VOLATILITY" || Math.abs(bElev.volatilityMultiplier - 0.7) > 1e-6 || Math.abs(bElev.finalNotionalUsd - 7_000) > 1e-6 ||
+        !bExt.allowed || bExt.volatilityRegime !== "EXTREME_VOLATILITY" || Math.abs(bExt.volatilityMultiplier - 0.45) > 1e-6 || Math.abs(bExt.finalNotionalUsd - 4_500) > 1e-6 ||
+        bCap.allowed || bCap.reason !== "BAR_PARTICIPATION_CAP_EXCEEDED" || Math.abs((bCap.barParticipationPct ?? -1) - 10.0) > 1e-6 ||
+        !bClamp.allowed || !bClamp.clampedToLiquidityCap || Math.abs(bClamp.finalNotionalUsd - 10_000) > 1e-6 ||
+        !bRed.allowed || !bRed.exemptedReduceOnly || Math.abs(bRed.finalNotionalUsd - 20_000) > 1e-6
+      ) {
+        throw new Error(`Volatility/liquidity mismatch: ${JSON.stringify({ bNorm, bElev, bExt, bCap, bClamp, bRed })}`);
+      }
+      volLiqPassed = true;
+      volLiqDetail = `2.0x=1.00x 2.5x=0.70x($7K) 3.5x=0.45x($4.5K) barCap=5%(10%->block,clamp=$10K) reduceOnly=exempt.`;
+    } catch (e) {
+      volLiqDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1913,6 +1940,13 @@ async function main(): Promise<void> {
         passed: recoveryPassed,
         durationMs: 0,
         detail: recoveryDetail,
+      },
+      {
+        id: "volatility-liquidity-guard",
+        name: "Volatility-Spike Taper (>2x/0.7x, >3x/0.45x) & Bar Participation Cap (<=5%) Parity (TS == Kotlin)",
+        passed: volLiqPassed,
+        durationMs: 0,
+        detail: volLiqDetail,
       },
     ];
 
