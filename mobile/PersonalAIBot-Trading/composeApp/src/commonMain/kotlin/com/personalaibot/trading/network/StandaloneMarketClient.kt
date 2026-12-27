@@ -119,6 +119,11 @@ class StandaloneMarketClient {
     val httpClient: HttpClient = createPlatformHttpClient(jsonSerializer)
     private val client: HttpClient get() = httpClient
 
+    private val providerCircuitBreaker = MarketProviderCircuitBreaker()
+    private val binanceProvider = BinanceMarketProvider(client, json)
+    private val yahooProvider = YahooMarketProvider(client, json)
+    private val tradingViewProvider = TradingViewMarketProvider(client, json, providerCircuitBreaker)
+
     // On-Device 65,000 TPM Sliding-Window Governor
     private var tpmLimit: Int = 65_000
     private val tokenEvents = mutableListOf<Pair<Long, Int>>()
@@ -208,32 +213,48 @@ class StandaloneMarketClient {
         val bare = upper.substringAfter(":")
         AppLog.d(LogTags.MARKET, "fetchLiveBars start | symbol=$upper tf=$timeframe limit=$limit")
 
-        // 1. Crypto via Binance Public API
+        // 1. Crypto via Binance Public API (skipped immediately while circuit breaker is OPEN)
         val isCrypto = upper.startsWith("BINANCE:") ||
             bare.endsWith("USDT") ||
             bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
-        if (isCrypto) {
+        if (isCrypto && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
             val binanceSym = bare.replace("-", "").let {
                 if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
             }
-            val bars = runCatching { fetchBinanceKlines(binanceSym, timeframe, limit) }
-                .onFailure { AppLog.w(LogTags.MARKET, "Binance klines failed ($binanceSym $timeframe): ${it.message}") }
+            val bars = runCatching { binanceProvider.fetchKlines(binanceSym, timeframe, limit) }
+                .onFailure {
+                    val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                    AppLog.w(
+                        LogTags.MARKET,
+                        "Binance klines failed ($binanceSym $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}",
+                    )
+                }
                 .getOrNull()
             if (!bars.isNullOrEmpty()) {
+                providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
                 AppLog.i(LogTags.MARKET, "fetchLiveBars OK [BINANCE] | $binanceSym $timeframe bars=${bars.size} last=${bars.last().close} (${currentTimeMillis() - t0}ms)")
                 return bars to "BINANCE"
             }
         }
 
-        // 2. Forex / Gold / US Stocks / Thai SET Stocks via Yahoo Finance Public Chart API
-        val yahooTicker = mapToYahooTicker(upper)
-        val yBars = runCatching { fetchYahooBars(yahooTicker, timeframe) }
-            .onFailure { AppLog.w(LogTags.MARKET, "Yahoo bars failed ($yahooTicker $timeframe): ${it.message}") }
-            .getOrNull()
-        if (!yBars.isNullOrEmpty()) {
-            val exchange = if (upper.contains(":")) upper.substringBefore(":") else "LIVE"
-            AppLog.i(LogTags.MARKET, "fetchLiveBars OK [Yahoo->$exchange] | $yahooTicker $timeframe bars=${yBars.size} last=${yBars.last().close} (${currentTimeMillis() - t0}ms)")
-            return yBars.takeLast(limit) to exchange
+        // 2. Forex / Gold / US Stocks / Thai SET Stocks (or Binance failover) via Yahoo Finance
+        if (!providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_YAHOO)) {
+            val yahooTicker = YahooMarketProvider.mapToYahooTicker(upper)
+            val yBars = runCatching { yahooProvider.fetchBars(yahooTicker, timeframe) }
+                .onFailure {
+                    val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+                    AppLog.w(
+                        LogTags.MARKET,
+                        "Yahoo bars failed ($yahooTicker $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}",
+                    )
+                }
+                .getOrNull()
+            if (!yBars.isNullOrEmpty()) {
+                providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+                val exchange = if (upper.contains(":")) upper.substringBefore(":") else "LIVE"
+                AppLog.i(LogTags.MARKET, "fetchLiveBars OK [Yahoo->$exchange] | $yahooTicker $timeframe bars=${yBars.size} last=${yBars.last().close} (${currentTimeMillis() - t0}ms)")
+                return yBars.takeLast(limit) to exchange
+            }
         }
 
         AppLog.w(LogTags.MARKET, "fetchLiveBars EMPTY | symbol=$upper tf=$timeframe (${currentTimeMillis() - t0}ms)")
@@ -242,7 +263,7 @@ class StandaloneMarketClient {
 
     /**
      * Fetch older historical OHLCV bars strictly before [beforeTimeMs] for seamless left-edge scrollback.
-     * Supports both Binance (`endTime`) and Yahoo Finance (`period1`/`period2`).
+     * Supports both Binance (`endTime`) and Yahoo Finance (`period1`/`period2`) with circuit-breaker failover.
      */
     suspend fun fetchOlderLiveBars(
         symbol: String,
@@ -257,166 +278,47 @@ class StandaloneMarketClient {
         val isCrypto = upper.startsWith("BINANCE:") ||
             bare.endsWith("USDT") ||
             bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
-        if (isCrypto) {
+        if (isCrypto && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
             val binanceSym = bare.replace("-", "").let {
                 if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
             }
             val older = runCatching {
-                fetchBinanceKlines(binanceSym, timeframe, limit, endTimeMs = beforeTimeMs - 1L)
+                binanceProvider.fetchKlines(binanceSym, timeframe, limit, endTimeMs = beforeTimeMs - 1L)
             }.onFailure {
-                AppLog.w(LogTags.MARKET, "Binance older klines failed ($binanceSym $timeframe): ${it.message}")
-            }.getOrNull().orEmpty().filter { it.time < beforeTimeMs }
-            AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [BINANCE] | $binanceSym $timeframe added=${older.size} (${currentTimeMillis() - t0}ms)")
-            return older
+                val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                AppLog.w(
+                    LogTags.MARKET,
+                    "Binance older klines failed ($binanceSym $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}",
+                )
+            }.getOrNull()
+            if (older != null) {
+                providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                val filtered = older.filter { it.time < beforeTimeMs }
+                AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [BINANCE] | $binanceSym $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
+                return filtered
+            }
         }
 
-        val yahooTicker = mapToYahooTicker(upper)
+        if (providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_YAHOO)) return emptyList()
+        val yahooTicker = YahooMarketProvider.mapToYahooTicker(upper)
         val window = ChartHistoryPaginationHelper.computeYahooBackfillWindow(
             timeframe = timeframe,
             beforeTimeMs = beforeTimeMs,
             nowMs = currentTimeMillis(),
         ) ?: return emptyList()
         val older = runCatching {
-            fetchYahooBarsPeriod(yahooTicker, timeframe, window.first, window.second)
+            yahooProvider.fetchBarsPeriod(yahooTicker, timeframe, window.first, window.second)
         }.onFailure {
-            AppLog.w(LogTags.MARKET, "Yahoo older bars failed ($yahooTicker $timeframe): ${it.message}")
-        }.getOrNull().orEmpty().filter { it.time < beforeTimeMs }
-        AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [Yahoo] | $yahooTicker $timeframe added=${older.size} (${currentTimeMillis() - t0}ms)")
-        return older.takeLast(limit)
-    }
-
-    private fun mapToYahooTicker(upper: String): String {
-        val exch = if (upper.contains(":")) upper.substringBefore(":") else ""
-        val bare = upper.substringAfter(":")
-        return when {
-            bare == "XAUUSD" || bare == "GOLD" -> "GC=F"
-            bare == "XAGUSD" -> "SI=F"
-            bare == "EURUSD" -> "EURUSD=X"
-            bare == "GBPUSD" -> "GBPUSD=X"
-            bare == "USDJPY" -> "JPY=X"
-            bare == "AUDUSD" -> "AUDUSD=X"
-            bare == "USDCAD" -> "CAD=X"
-            bare == "USDCHF" -> "CHF=X"
-            bare == "NZDUSD" -> "NZDUSD=X"
-            bare == "USDTHB" -> "THB=X"
-            exch == "FX" && bare.length == 6 -> "$bare=X"
-            exch == "SET" -> "$bare.BK"
-            bare.endsWith("USDT") -> "${bare.removeSuffix("USDT")}-USD"
-            else -> bare
-        }
-    }
-
-    private suspend fun fetchBinanceKlines(
-        binanceSym: String,
-        timeframe: String,
-        limit: Int,
-        endTimeMs: Long? = null,
-    ): List<MarketBar> {
-        val interval = when (timeframe) {
-            "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w" -> timeframe
-            else -> "15m"
-        }
-        val raw = client.get("https://api.binance.com/api/v3/klines") {
-            parameter("symbol", binanceSym)
-            parameter("interval", interval)
-            parameter("limit", limit.coerceIn(30, 1000))
-            if (endTimeMs != null && endTimeMs > 0L) {
-                parameter("endTime", endTimeMs)
-            }
-        }.bodyAsText()
-        val arr = json.parseToJsonElement(raw).jsonArray
-        val parsed = arr.mapNotNull { rowEl ->
-            val r = rowEl as? JsonArray ?: return@mapNotNull null
-            if (r.size < 6) return@mapNotNull null
-            MarketBar(
-                time = r[0].jsonPrimitive.longOrNull ?: 0L,
-                open = r[1].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                high = r[2].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                low = r[3].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                close = r[4].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                volume = r[5].jsonPrimitive.content.toDoubleOrNull() ?: 0.0,
+            val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+            AppLog.w(
+                LogTags.MARKET,
+                "Yahoo older bars failed ($yahooTicker $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}",
             )
-        }
-        return MarketBarNormalizer.sanitize(parsed)
-    }
-
-    private fun yahooIntervalFor(timeframe: String): String = when (timeframe) {
-        "1m" -> "1m"
-        "3m", "5m" -> "5m"
-        "15m" -> "15m"
-        "30m" -> "30m"
-        "1h", "2h", "4h" -> "60m"
-        "1d" -> "1d"
-        "1w" -> "1wk"
-        else -> "15m"
-    }
-
-    private suspend fun fetchYahooBars(yahooSym: String, timeframe: String): List<MarketBar> {
-        val interval = yahooIntervalFor(timeframe)
-        val range = when (timeframe) {
-            "1m" -> "5d"
-            "3m", "5m" -> "1mo"
-            "15m" -> "1mo"
-            "30m" -> "1mo"
-            "1h", "2h" -> "6mo"
-            "4h" -> "1y"
-            "1d" -> "5y"
-            "1w" -> "10y"
-            else -> "1mo"
-        }
-        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
-            parameter("interval", interval)
-            parameter("range", range)
-            header("User-Agent", "Mozilla/5.0")
-        }.bodyAsText()
-        return parseYahooChartBars(raw, timeframe)
-    }
-
-    private suspend fun fetchYahooBarsPeriod(
-        yahooSym: String,
-        timeframe: String,
-        period1Sec: Long,
-        period2Sec: Long,
-    ): List<MarketBar> {
-        val interval = yahooIntervalFor(timeframe)
-        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
-            parameter("interval", interval)
-            parameter("period1", period1Sec)
-            parameter("period2", period2Sec)
-            header("User-Agent", "Mozilla/5.0")
-        }.bodyAsText()
-        return parseYahooChartBars(raw, timeframe)
-    }
-
-    private fun parseYahooChartBars(raw: String, timeframe: String): List<MarketBar> {
-        val root = json.parseToJsonElement(raw).jsonObject
-        val result = (root["chart"] as? JsonObject)?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
-            ?: return emptyList()
-        val timestamps = result["timestamp"]?.jsonArray ?: return emptyList()
-        val quote = (result["indicators"] as? JsonObject)?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
-            ?: return emptyList()
-        val opens = quote["open"]?.jsonArray ?: return emptyList()
-        val highs = quote["high"]?.jsonArray ?: return emptyList()
-        val lows = quote["low"]?.jsonArray ?: return emptyList()
-        val closes = quote["close"]?.jsonArray ?: return emptyList()
-        val vols = quote["volume"]?.jsonArray
-
-        val out = ArrayList<MarketBar>(timestamps.size)
-        for (i in timestamps.indices) {
-            val t = (timestamps[i] as? JsonPrimitive)?.longOrNull ?: continue
-            val o = (opens.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val h = (highs.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val l = (lows.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val c = (closes.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val v = (vols?.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            out.add(MarketBar(time = t * 1000L, open = o, high = h, low = l, close = c, volume = v))
-        }
-        val clean = MarketBarNormalizer.sanitize(out)
-        return when (timeframe) {
-            "2h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 2L * 3_600_000L)
-            "4h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 4L * 3_600_000L)
-            else -> clean
-        }
+        }.getOrNull() ?: return emptyList()
+        providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+        val filtered = older.filter { it.time < beforeTimeMs }
+        AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [Yahoo] | $yahooTicker $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
+        return filtered.takeLast(limit)
     }
 
     /** Fetch live crypto ticker map from Binance public API in a single lightweight request. */
@@ -429,317 +331,27 @@ class StandaloneMarketClient {
     )
 
     suspend fun fetchBinanceTickers(symbols: List<String>): Map<String, LiveQuoteUpdate> {
-        if (symbols.isEmpty()) return emptyMap()
-        val clean = symbols.map { it.uppercase().substringAfter(":") }.filter { it.endsWith("USDT") }.distinct()
-        if (clean.isEmpty()) return emptyMap()
-        val queryJson = clean.joinToString(",", "[", "]") { "\"$it\"" }
-        val raw = client.get("https://api.binance.com/api/v3/ticker/24hr") {
-            parameter("symbols", queryJson)
-        }.bodyAsText()
-        val arr = json.parseToJsonElement(raw).jsonArray
-        val out = mutableMapOf<String, LiveQuoteUpdate>()
-        for (el in arr) {
-            val o = el as? JsonObject ?: continue
-            val sym = (o["symbol"] as? JsonPrimitive)?.content ?: continue
-            val px = (o["lastPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: continue
-            val pct = (o["priceChangePercent"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0
-            val bid = (o["bidPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            val ask = (o["askPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            val validAsk = if (bid != null && ask != null && ask >= bid) ask else null
-            val validBid = if (validAsk != null) bid else null
-            out[sym] = LiveQuoteUpdate(price = px, changePct = pct, bid = validBid, ask = validAsk)
-        }
-        return out
-    }
-
-    /**
-     * Direct TradingView Official Symbol Search v3 (same engine as TradingView & Vela!)
-     * enriched with live price & TA rating in 1 batch call via `scanner.tradingview.com/global/scan`.
-     * Prioritizes Tier-1 brokers & exchanges (OANDA, BINANCE, NASDAQ, NYSE, SET, FX, FOREXCOM, PEPPERSTONE, etc.).
-     */
-    suspend fun searchTradingViewDirect(query: String, limit: Int = 18): List<TradingViewSearchResult> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val t0 = currentTimeMillis()
-        AppLog.d(LogTags.MARKET, "searchTradingViewDirect start | query='$q' limit=$limit")
-
-        val exchangeFilter = if (q.contains(":")) q.substringBefore(":").uppercase().trim() else ""
-        val symbolText = if (q.contains(":")) q.substringAfter(":").trim() else q
-
-        val v3Results = runCatching {
-            val raw = client.get("https://symbol-search.tradingview.com/symbol_search/v3/") {
-                parameter("text", symbolText.ifEmpty { q })
-                parameter("hl", "0")
-                parameter("exchange", exchangeFilter)
-                parameter("lang", "en")
-                parameter("search_type", "")
-                parameter("domain", "production")
-                parameter("sort_by_country", "US")
-                header("Origin", "https://www.tradingview.com")
-                header("Referer", "https://www.tradingview.com/")
-                header("User-Agent", "Mozilla/5.0")
-            }.bodyAsText()
-            val symbolsArr = (json.parseToJsonElement(raw).jsonObject["symbols"] as? JsonArray) ?: return@runCatching emptyList()
-            symbolsArr.mapNotNull { el ->
-                val o = el as? JsonObject ?: return@mapNotNull null
-                val sym = (o["symbol"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                if (sym.isEmpty()) return@mapNotNull null
-                val prefix = (o["prefix"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                val exch = (o["exchange"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                val fullExch = prefix.ifEmpty { exch }.uppercase()
-                val fullSym = if (fullExch.isNotEmpty()) "$fullExch:$sym" else sym
-                val desc = (o["description"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                val type = (o["type"] as? JsonPrimitive)?.content?.trim().orEmpty().lowercase()
-                val market = when {
-                    fullExch == "SET" -> "thailand"
-                    type == "forex" -> "forex"
-                    type == "commodity" || type == "cfd" || type == "futures" -> "cfd"
-                    type == "spot" || type == "crypto" || type == "swap" -> "crypto"
-                    else -> "america"
-                }
-                TradingViewSearchResult(
-                    symbol = fullSym,
-                    ticker = sym,
-                    exchange = fullExch,
-                    description = desc,
-                    market = market,
-                )
+        if (symbols.isEmpty() || providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) return emptyMap()
+        return runCatching { binanceProvider.fetchTickers(symbols) }
+            .onSuccess { providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE) }
+            .onFailure {
+                val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                if (tripped) AppLog.w(LogTags.MARKET, "Binance tickers tripped [CIRCUIT OPEN 45s]: ${it.message}")
             }
-        }.onFailure {
-            AppLog.w(LogTags.MARKET, "TradingView symbol_search/v3 failed for '$q': ${it.message}")
-        }.getOrDefault(emptyList())
-
-        val candidates = if (v3Results.isNotEmpty()) {
-            v3Results
-        } else {
-            // Fallback to scanner if symbol_search endpoint is unreachable
-            val fallback = mutableListOf<TradingViewSearchResult>()
-            for (mkt in listOf("cfd", "forex", "crypto", "america", "thailand")) {
-                fallback.addAll(runCatching { queryTradingViewScanner(mkt, q, 6) }.getOrDefault(emptyList()))
-            }
-            fallback
-        }
-
-        if (candidates.isEmpty()) {
-            AppLog.w(LogTags.MARKET, "searchTradingViewDirect EMPTY for '$q' (${currentTimeMillis() - t0}ms)")
-            return emptyList()
-        }
-
-        // Tier-1 broker/exchange priority ranking (puts OANDA:XAUUSD, BINANCE:BTCUSDT, NASDAQ:NVDA, SET:PTT at top!)
-        val tier1 = setOf("OANDA", "BINANCE", "NASDAQ", "NYSE", "SET", "FX", "FX_IDC", "FOREXCOM", "COINBASE", "TVC", "PEPPERSTONE", "ICMARKETS", "COMEX", "AMEX")
-        val tier2 = setOf("BYBIT", "OKX", "CAPITALCOM", "EIGHTCAP", "FXCM", "SAXO", "KRAKEN", "BITGET", "VANTAGE")
-        val qUpper = symbolText.uppercase()
-
-        val ranked = candidates
-            .distinctBy { it.symbol.uppercase() }
-            .sortedByDescending { item ->
-                var score = 0
-                val exch = item.exchange.uppercase()
-                val tkr = item.ticker.uppercase()
-                if (tkr == qUpper) score += 120 else if (tkr.startsWith(qUpper)) score += 60
-                if (exch == "OANDA") score += 115
-                else if (exch in tier1) score += 100
-                else if (exch in tier2) score += 50
-                if (exchangeFilter.isNotEmpty() && exch == exchangeFilter) score += 200
-                score
-            }
-            .take(limit)
-
-        // Enrich all ranked results with live price & TA rating in 1 single global/scan request!
-        val quoteMap = runCatching {
-            fetchTradingViewGlobalQuotes(ranked.map { it.symbol })
-        }.onFailure {
-            AppLog.w(LogTags.MARKET, "Global quote enrichment failed for '$q': ${it.message}")
-        }.getOrDefault(emptyMap())
-
-        val enriched = ranked.map { item ->
-            val qInfo = quoteMap[item.symbol.uppercase()]
-            if (qInfo != null) {
-                item.copy(
-                    close = qInfo.price,
-                    changePct = qInfo.changePct,
-                    rating = qInfo.rating,
-                )
-            } else item
-        }
-        AppLog.i(
-            LogTags.MARKET,
-            "searchTradingViewDirect OK | query='$q' source=${if (v3Results.isNotEmpty()) "v3" else "scanner"} count=${enriched.size} top=${enriched.take(3).joinToString { it.symbol }} (${currentTimeMillis() - t0}ms)",
-        )
-        return enriched
+            .getOrThrow()
     }
 
-    /** Single-request live quote + rating fetch across ALL global TradingView exchanges/brokers! */
-    suspend fun fetchTradingViewGlobalQuotes(tickers: List<String>): Map<String, LiveQuoteUpdate> {
-        if (tickers.isEmpty()) return emptyMap()
-        val normalized = tickers.map { t ->
-            val u = t.uppercase().trim()
-            if (u.contains(":")) u else if (u.endsWith("USDT")) "BINANCE:$u" else u
-        }.distinct()
-        val body = buildJsonObject {
-            put("symbols", buildJsonObject {
-                put("tickers", buildJsonArray { normalized.forEach { add(it) } })
-            })
-            put("columns", buildJsonArray {
-                add("close")
-                add("change")
-                add("Recommend.All")
-                add("bid")
-                add("ask")
-            })
-        }.toString()
-        val raw = client.post("https://scanner.tradingview.com/global/scan") {
-            contentType(ContentType.Application.Json)
-            setBody(body)
-        }.bodyAsText()
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyMap()
-        val out = mutableMapOf<String, LiveQuoteUpdate>()
-        for (el in data) {
-            val row = el as? JsonObject ?: continue
-            val sym = (row["s"] as? JsonPrimitive)?.content?.uppercase() ?: continue
-            val d = row["d"] as? JsonArray ?: continue
-            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            val rec = (d.getOrNull(2) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            val rawBid = (d.getOrNull(3) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            val rawAsk = (d.getOrNull(4) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            val validAsk = if (rawBid != null && rawAsk != null && rawAsk >= rawBid) rawAsk else null
-            val validBid = if (validAsk != null) rawBid else null
-            val rating = when {
-                rec >= 0.5 -> "STRONG_BUY"
-                rec >= 0.1 -> "BUY"
-                rec <= -0.5 -> "STRONG_SELL"
-                rec <= -0.1 -> "SELL"
-                else -> "NEUTRAL"
-            }
-            val q = LiveQuoteUpdate(price = close, changePct = chg, bid = validBid, ask = validAsk, rating = rating)
-            out[sym] = q
-            out[sym.substringAfter(":")] = q
-        }
-        return out
-    }
+    suspend fun searchTradingViewDirect(query: String, limit: Int = 18): List<TradingViewSearchResult> =
+        tradingViewProvider.searchDirect(query, limit)
 
-    /** Fetch TradingView Live Technical Analysis directly on-device for any symbol. */
-    suspend fun fetchTradingViewTaDirect(symbol: String): IntelSummarySnapshot? {
-        val upper = symbol.uppercase().trim()
-        val bare = upper.substringAfter(":")
-        val mkt = when {
-            upper.startsWith("SET:") -> "thailand"
-            upper.startsWith("FX:") || bare in setOf("EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD") -> "forex"
-            upper.startsWith("OANDA:") || bare.contains("XAU") -> "cfd"
-            upper.startsWith("BINANCE:") || bare.endsWith("USDT") -> "crypto"
-            else -> "america"
-        }
-        val body = buildJsonObject {
-            put("symbols", buildJsonObject {
-                put("tickers", buildJsonArray {
-                    add(if (upper.contains(":")) upper else if (mkt == "crypto") "BINANCE:$bare" else bare)
-                })
-            })
-            put("columns", buildJsonArray {
-                add("close"); add("change"); add("RSI"); add("MACD.macd")
-                add("EMA20"); add("EMA50"); add("Recommend.All")
-            })
-        }.toString()
-        val raw = client.post("https://scanner.tradingview.com/$mkt/scan") {
-            contentType(ContentType.Application.Json)
-            setBody(body)
-        }.bodyAsText()
-        val row = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray)?.firstOrNull()?.jsonObject
-            ?: return null
-        val d = row["d"] as? JsonArray ?: return null
-        val rec = (d.getOrNull(6) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-        val rating = when {
-            rec >= 0.5 -> "STRONG_BUY"
-            rec >= 0.1 -> "BUY"
-            rec <= -0.5 -> "STRONG_SELL"
-            rec <= -0.1 -> "SELL"
-            else -> "NEUTRAL"
-        }
-        return IntelSummarySnapshot(
-            symbol = (row["s"] as? JsonPrimitive)?.content ?: upper,
-            tvRating = rating,
-            tvRsi = (d.getOrNull(2) as? JsonPrimitive)?.doubleOrNull,
-            tvMacd = (d.getOrNull(3) as? JsonPrimitive)?.doubleOrNull,
-            tvEma20 = (d.getOrNull(4) as? JsonPrimitive)?.doubleOrNull,
-            tvEma50 = (d.getOrNull(5) as? JsonPrimitive)?.doubleOrNull,
-            trendBias = if (rec > 0.1) "BULLISH" else if (rec < -0.1) "BEARISH" else "NEUTRAL",
-        )
-    }
+    suspend fun fetchTradingViewGlobalQuotes(tickers: List<String>): Map<String, LiveQuoteUpdate> =
+        tradingViewProvider.fetchGlobalQuotes(tickers)
 
-    /** Fetch batch live quotes for Forex/Gold/US/SET watchlist items from TradingView Scanner. */
-    suspend fun fetchTradingViewBatchQuotes(market: String, tickers: List<String>): Map<String, Pair<Double, Double>> {
-        if (tickers.isEmpty()) return emptyMap()
-        val body = buildJsonObject {
-            put("symbols", buildJsonObject {
-                put("tickers", buildJsonArray { tickers.forEach { add(it) } })
-            })
-            put("columns", buildJsonArray { add("close"); add("change") })
-        }.toString()
-        val raw = client.post("https://scanner.tradingview.com/$market/scan") {
-            contentType(ContentType.Application.Json)
-            setBody(body)
-        }.bodyAsText()
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyMap()
-        val out = mutableMapOf<String, Pair<Double, Double>>()
-        for (el in data) {
-            val row = el as? JsonObject ?: continue
-            val sym = (row["s"] as? JsonPrimitive)?.content ?: continue
-            val d = row["d"] as? JsonArray ?: continue
-            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            out[sym.uppercase()] = close to chg
-        }
-        return out
-    }
+    suspend fun fetchTradingViewTaDirect(symbol: String): IntelSummarySnapshot? =
+        tradingViewProvider.fetchTaDirect(symbol)
 
-    private suspend fun queryTradingViewScanner(market: String, query: String, limit: Int): List<TradingViewSearchResult> {
-        val body = buildJsonObject {
-            put("filter", buildJsonArray {
-                add(buildJsonObject {
-                    put("left", "name,description")
-                    put("operation", "match")
-                    put("right", query)
-                })
-            })
-            put("options", buildJsonObject { put("lang", "en") })
-            put("markets", buildJsonArray { add(market) })
-            put("columns", buildJsonArray {
-                add("name"); add("description"); add("exchange"); add("close"); add("change"); add("Recommend.All"); add("RSI")
-            })
-            put("sort", buildJsonObject { put("sortBy", "volume"); put("sortOrder", "desc") })
-            put("range", buildJsonArray { add(0); add(limit) })
-        }.toString()
-        val raw = client.post("https://scanner.tradingview.com/$market/scan") {
-            contentType(ContentType.Application.Json)
-            setBody(body)
-        }.bodyAsText()
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyList()
-        return data.mapNotNull { el ->
-            val row = el as? JsonObject ?: return@mapNotNull null
-            val sym = (row["s"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-            val d = row["d"] as? JsonArray ?: return@mapNotNull null
-            val rec = (d.getOrNull(5) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            val rating = when {
-                rec >= 0.5 -> "STRONG_BUY"
-                rec >= 0.1 -> "BUY"
-                rec <= -0.5 -> "STRONG_SELL"
-                rec <= -0.1 -> "SELL"
-                else -> "NEUTRAL"
-            }
-            TradingViewSearchResult(
-                symbol = sym,
-                ticker = (d.getOrNull(0) as? JsonPrimitive)?.content ?: sym.substringAfter(":"),
-                description = (d.getOrNull(1) as? JsonPrimitive)?.content ?: "",
-                exchange = (d.getOrNull(2) as? JsonPrimitive)?.content ?: sym.substringBefore(":"),
-                market = market,
-                close = (d.getOrNull(3) as? JsonPrimitive)?.doubleOrNull ?: 0.0,
-                changePct = (d.getOrNull(4) as? JsonPrimitive)?.doubleOrNull,
-                rating = rating,
-                rsi = (d.getOrNull(6) as? JsonPrimitive)?.doubleOrNull,
-            )
-        }
-    }
+    suspend fun fetchTradingViewBatchQuotes(market: String, tickers: List<String>): Map<String, Pair<Double, Double>> =
+        tradingViewProvider.fetchBatchQuotes(market, tickers)
 
     /**
      * Direct On-Device Google Gemini Live API (`v1beta`) for `gemini-live-1` & `gemini-4-live`
