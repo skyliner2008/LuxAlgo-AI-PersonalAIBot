@@ -78,6 +78,63 @@ data class VoiceLiveState(
 )
 
 /**
+ * Pure KMP reliability helpers for `GeminiLiveVoiceSession` (transcript dedup,
+ * graceful reconnect eligibility, and tiny zero-padding PCM filtering).
+ */
+object GeminiVoiceSessionHelper {
+    const val MAX_RECONNECT_ATTEMPTS = 2
+    const val PLAYBACK_DRAIN_MAX_MS = 6_000L
+
+    /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
+    fun isSilentTinyChunk(pcm: ByteArray): Boolean {
+        if (pcm.isEmpty()) return true
+        if (pcm.size <= 4 && pcm.all { it == 0.toByte() }) return true
+        return false
+    }
+
+    /**
+     * Merges cumulative or overlapping transcript chunks without duplicating
+     * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
+     */
+    fun mergeTranscriptChunk(current: String, chunk: String): String {
+        if (chunk.isEmpty()) return current
+        if (current.isEmpty()) return chunk
+        if (chunk.startsWith(current)) return chunk
+        if (current.endsWith(chunk)) return current
+        val maxOverlap = minOf(current.length, chunk.length)
+        for (len in maxOverlap downTo 4) {
+            if (current.regionMatches(current.length - len, chunk, 0, len)) {
+                return current + chunk.substring(len)
+            }
+        }
+        return current + chunk
+    }
+
+    /** Determines whether a closed live socket should gracefully reconnect before falling back. */
+    fun shouldReconnect(
+        reconnectRequested: Boolean,
+        stopping: Boolean,
+        attemptsUsed: Int,
+        closeCode: Short?,
+        maxAttempts: Int = MAX_RECONNECT_ATTEMPTS,
+    ): Boolean {
+        if (stopping || attemptsUsed >= maxAttempts) return false
+        if (reconnectRequested) return true
+        // 1001 Going Away, 1006 Abnormal Closure, 1011 Internal Error, 1012 Service Restart
+        return closeCode == 1001.toShort() ||
+            closeCode == 1006.toShort() ||
+            closeCode == 1011.toShort() ||
+            closeCode == 1012.toShort()
+    }
+
+    fun reconnectBackoffMs(attemptIndex: Int): Long = when {
+        attemptIndex <= 0 -> 400L
+        attemptIndex == 1 -> 900L
+        else -> 1_600L
+    }
+}
+
+/**
  * Real-time bidirectional voice Q&A engine powered by Gemini Live API (`v1beta`):
  *  - Primary: `gemini-4-live` over `BidiGenerateContent` WSS (Unlimited RPM · 65K TPM · Unlimited RPD on Free Tier!)
  *  - Auto-Fallback: `gemini-live-1` over `Live Interactions` WSS (`api-revision: 2026-05-20`, 20 RPD last resort)
@@ -224,19 +281,46 @@ class GeminiLiveVoiceSession(
                         errorMessage = null,
                     )
                 }
-                val err = runCatching {
-                    if (model == "gemini-4-live") {
-                        runBidiVoiceSession(apiKey, model, systemInstruction, voiceName)
-                    } else {
-                        runLiveInteractionsVoiceSession(apiKey, model, systemInstruction, voiceName, bcp47Lang)
+                var modelSucceeded = false
+                var attempts = 0
+                var lastModelErr: Throwable? = null
+                while (!stoppingFlag && attempts <= GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
+                    val outcome = runCatching {
+                        if (model == "gemini-4-live") {
+                            runBidiVoiceSession(apiKey, model, systemInstruction, voiceName)
+                        } else {
+                            runLiveInteractionsVoiceSession(apiKey, model, systemInstruction, voiceName, bcp47Lang)
+                        }
                     }
-                }.exceptionOrNull()
+                    val err = outcome.exceptionOrNull()
+                    if (err == null) {
+                        modelSucceeded = true
+                        break
+                    }
+                    if (err is CancellationException || stoppingFlag) {
+                        modelSucceeded = true
+                        break
+                    }
+                    if (err is LiveReconnectSignal && attempts < GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
+                        attempts++
+                        val backoff = GeminiVoiceSessionHelper.reconnectBackoffMs(attempts - 1)
+                        AppLog.w(LogTags.VOICE, "$model graceful reconnect #$attempts/${GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS} after ${backoff}ms (${err.message})")
+                        drainPlaybackBeforeRelease()
+                        cleanupHardware()
+                        delay(backoff)
+                        continue
+                    }
+                    lastModelErr = err
+                    break
+                }
 
-                if (err == null || err is CancellationException || stoppingFlag) {
+                if (modelSucceeded || stoppingFlag) {
                     modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
+                    drainPlaybackBeforeRelease()
                     completedCleanly = true
                     break
                 }
+                val err = lastModelErr ?: IllegalStateException("Live voice connection closed unexpectedly")
                 lastErr = err
                 modelCooldowns = GeminiVoiceCascadeHelper.recordFailure(modelCooldowns, model, err.message, currentTimeMillis())
                 AppLog.w(LogTags.VOICE, "$model live voice failed (${err.message}) -> trying next candidate")
@@ -325,6 +409,17 @@ class GeminiLiveVoiceSession(
         PlatformVoiceAudio.releaseAll()
     }
 
+    /** Anti-cutoff drain: allow buffered 24kHz AI speech to finish before tearing down AudioTrack. */
+    private suspend fun drainPlaybackBeforeRelease(maxWaitMs: Long = GeminiVoiceSessionHelper.PLAYBACK_DRAIN_MAX_MS) {
+        if (stoppingFlag || !PlatformVoiceAudio.isPlaybackQueueActive()) return
+        val started = currentTimeMillis()
+        while (!stoppingFlag && PlatformVoiceAudio.isPlaybackQueueActive() && (currentTimeMillis() - started) < maxWaitMs) {
+            delay(120L)
+        }
+    }
+
+    private class LiveReconnectSignal(message: String) : RuntimeException(message)
+
     private fun drainChannels() {
         while (micChannel.tryReceive().isSuccess) { /* drain */ }
         while (textPromptChannel.tryReceive().isSuccess) { /* drain */ }
@@ -384,11 +479,7 @@ class GeminiLiveVoiceSession(
     }
 
     /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
-    private fun isSilentTinyChunk(pcm: ByteArray): Boolean {
-        if (pcm.isEmpty()) return true
-        if (pcm.size <= 4 && pcm.all { it == 0.toByte() }) return true
-        return false
-    }
+    private fun isSilentTinyChunk(pcm: ByteArray): Boolean = GeminiVoiceSessionHelper.isSilentTinyChunk(pcm)
 
     // ─────────────────────────────────────────────────────────────────────────
     // Path A: `gemini-4-live` over `BidiGenerateContent` WebSocket (Unlimited Free Tier!)
@@ -408,6 +499,8 @@ class GeminiLiveVoiceSession(
         var firstAudioRecvLogged = false
         var lastTotalTokens = 0
         var retryWithoutVad = false
+        var goAwayReceived = false
+        var unexpectedCloseCode: Short? = null
         var unexpectedCloseMsg: String? = null
         val pendingUser = StringBuilder()
         val pendingAi = StringBuilder()
@@ -539,8 +632,9 @@ class GeminiLiveVoiceSession(
                         _voiceState.update { it.copy(tokensUsed = tot) }
                     }
 
-                    // Log GoAway warning if server signals impending session rotation
+                    // Signal graceful reconnect if server announces impending session rotation
                     if (msg.containsKey("goAway")) {
+                        goAwayReceived = true
                         AppLog.w(LogTags.VOICE, "BidiVoice($model) received goAway: ${msg["goAway"]}")
                     }
 
@@ -611,8 +705,9 @@ class GeminiLiveVoiceSession(
                 // Commit any pending partial conversation before closing
                 commitVoiceTurn(pendingUser, pendingAi, model, 0)
                 val reason = withTimeoutOrNull(500L) { closeReason.await() }
-                AppLog.i(LogTags.VOICE, "BidiVoice($model) closed | setup=$setupDone sentChunks=$chunksSent audioRecv=$audioFramesRecv close=${reason?.code}:${reason?.message}")
+                AppLog.i(LogTags.VOICE, "BidiVoice($model) closed | setup=$setupDone sentChunks=$chunksSent audioRecv=$audioFramesRecv goAway=$goAwayReceived close=${reason?.code}:${reason?.message}")
                 if (!stoppingFlag && setupDone && reason != null && reason.code != CloseReason.Codes.NORMAL.code) {
+                    unexpectedCloseCode = reason.code
                     unexpectedCloseMsg = "WS closed ${reason.code}: ${reason.message}"
                 }
             }
@@ -620,6 +715,17 @@ class GeminiLiveVoiceSession(
         if (retryWithoutVad && !stoppingFlag) {
             runBidiVoiceSession(apiKey, model, systemInstruction, voiceName, includeLowVadConfig = false)
             return
+        }
+        if (
+            setupDone &&
+            GeminiVoiceSessionHelper.shouldReconnect(
+                reconnectRequested = goAwayReceived,
+                stopping = stoppingFlag,
+                attemptsUsed = 0,
+                closeCode = unexpectedCloseCode,
+            )
+        ) {
+            throw LiveReconnectSignal(unexpectedCloseMsg ?: "server requested goAway rotation")
         }
         if (unexpectedCloseMsg != null && !stoppingFlag) {
             throw IllegalStateException(unexpectedCloseMsg)
@@ -690,6 +796,8 @@ class GeminiLiveVoiceSession(
         var lastTotalTokens = 0
         var chunksSent = 0
         var audioFramesRecv = 0
+        var reconnectRequested = false
+        var liveCloseCode: Short? = null
 
         voiceClient.webSocket(
             urlString = "wss://generativelanguage.googleapis.com/v1beta/interactions/live",
@@ -796,6 +904,7 @@ class GeminiLiveVoiceSession(
                                 }
                             }
                             "interaction.requires_reconnection" -> {
+                                reconnectRequested = true
                                 AppLog.w(LogTags.VOICE, "LiveVoice($model) server requested reconnection")
                             }
                             "output.interrupted" -> {
@@ -847,8 +956,19 @@ class GeminiLiveVoiceSession(
                 micSenderJob.cancel()
                 textSenderJob.cancel()
                 commitVoiceTurn(pendingUser, pendingAi, model, 0)
-                AppLog.i(LogTags.VOICE, "LiveVoice($model) closed | sentChunks=$chunksSent audioRecv=$audioFramesRecv")
+                liveCloseCode = withTimeoutOrNull(500L) { closeReason.await() }?.code
+                AppLog.i(LogTags.VOICE, "LiveVoice($model) closed | sentChunks=$chunksSent audioRecv=$audioFramesRecv reconnect=$reconnectRequested close=$liveCloseCode")
             }
+        }
+        if (
+            GeminiVoiceSessionHelper.shouldReconnect(
+                reconnectRequested = reconnectRequested,
+                stopping = stoppingFlag,
+                attemptsUsed = 0,
+                closeCode = liveCloseCode,
+            )
+        ) {
+            throw LiveReconnectSignal("LiveVoice($model) reconnect=$reconnectRequested close=$liveCloseCode")
         }
     }
 
@@ -876,15 +996,10 @@ class GeminiLiveVoiceSession(
     }
 
     private fun appendTranscript(sb: StringBuilder, chunk: String) {
-        if (chunk.isEmpty()) return
-        // Avoid duplicating full cumulative updates while preserving incremental deltas
-        val current = sb.toString()
-        if (current.isNotEmpty() && chunk.startsWith(current)) {
-            sb.clear()
-            sb.append(chunk)
-        } else {
-            sb.append(chunk)
-        }
+        val merged = GeminiVoiceSessionHelper.mergeTranscriptChunk(sb.toString(), chunk)
+        if (merged.length == sb.length && merged == sb.toString()) return
+        sb.clear()
+        sb.append(merged)
     }
 
     private fun unwrapLiveEvents(root: JsonObject): List<JsonObject> {

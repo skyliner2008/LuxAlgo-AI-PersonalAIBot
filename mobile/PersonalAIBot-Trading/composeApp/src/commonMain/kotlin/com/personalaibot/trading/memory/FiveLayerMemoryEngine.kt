@@ -78,12 +78,91 @@ object MemoryCurationHelper {
         keywordHits: List<MemorySearchHit>,
         limit: Int = 10,
     ): List<MemorySearchHit> {
-        val seen = linkedMapOf<Long, MemorySearchHit>()
-        for (h in semanticHits) seen[h.id] = h
-        for (h in keywordHits) {
-            if (h.id !in seen) seen[h.id] = h
+        val kept = mutableListOf<MemorySearchHit>()
+        val seenIds = hashSetOf<Long>()
+        for (h in semanticHits + keywordHits) {
+            if (kept.size >= limit) break
+            if (h.id in seenIds) continue
+            if (kept.any { isDuplicateFact(h.content, it.content) }) continue
+            seenIds += h.id
+            kept += h
         }
-        return seen.values.take(limit)
+        return kept
+    }
+
+    /** Normalizes whitespace & casing for duplicate fact prevention. */
+    fun normalizeFactText(text: String): String =
+        text.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    private fun tokenizeForSimilarity(text: String): Set<String> =
+        normalizeFactText(text)
+            .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
+            .filter { it.length >= 2 }
+            .toSet()
+
+    /**
+     * Returns true when `candidate` is an exact normalized duplicate OR has
+     * Jaccard token similarity >= 0.90 against `existing` (for facts >= 24 chars).
+     */
+    fun isDuplicateFact(candidate: String, existing: String): Boolean {
+        val normA = normalizeFactText(candidate)
+        val normB = normalizeFactText(existing)
+        if (normA.isEmpty() || normB.isEmpty()) return false
+        if (normA == normB) return true
+        if (normA.length < 24 || normB.length < 24) return false
+        val tokA = tokenizeForSimilarity(normA)
+        val tokB = tokenizeForSimilarity(normB)
+        if (tokA.size < 4 || tokB.size < 4) return false
+        val inter = tokA.intersect(tokB).size.toDouble()
+        val union = (tokA.size + tokB.size - inter).coerceAtLeast(1.0)
+        return (inter / union) >= 0.90
+    }
+
+    /** Finds an existing non-raw archival fact ID matching `candidate`, or null. */
+    fun findDuplicateFactId(candidate: String, existingFacts: List<ArchivalFactRow>): Long? =
+        existingFacts
+            .asSequence()
+            .filterNot { it.content.startsWith(RAW_PREFIX) }
+            .firstOrNull { isDuplicateFact(candidate, it.content) }
+            ?.id
+
+    /** Deduplicates ranked search hits while preserving the highest-scoring occurrence. */
+    fun deduplicateHits(hits: List<MemorySearchHit>, limit: Int = 10): List<MemorySearchHit> {
+        val kept = mutableListOf<MemorySearchHit>()
+        for (h in hits.sortedByDescending { it.score }) {
+            if (kept.size >= limit) break
+            if (kept.none { isDuplicateFact(h.content, it.content) }) {
+                kept += h
+            }
+        }
+        return kept
+    }
+
+    /**
+     * Selects obsolete low-weight GraphRAG edges for pruning during Sleep Cycle
+     * without requiring a DB schema change: once edge count exceeds `softThreshold`,
+     * drops edges below `minKeepWeight` first and caps total count at `maxEdgesToKeep`.
+     */
+    fun selectLowWeightEdgesToPrune(
+        edges: List<GraphEdgeRecord>,
+        minKeepWeight: Double = 0.45,
+        softThreshold: Int = 60,
+        maxEdgesToKeep: Int = 120,
+    ): List<Long> {
+        if (edges.size <= softThreshold) return emptyList()
+        val sortedAsc = edges.sortedWith(compareBy<GraphEdgeRecord> { it.weight }.thenBy { it.id })
+        val prune = linkedSetOf<Long>()
+        for (e in sortedAsc) {
+            if (edges.size - prune.size <= softThreshold) break
+            if (e.weight < minKeepWeight) prune += e.id
+        }
+        if (edges.size - prune.size > maxEdgesToKeep) {
+            for (e in sortedAsc) {
+                if (edges.size - prune.size <= maxEdgesToKeep) break
+                prune += e.id
+            }
+        }
+        return prune.toList()
     }
 }
 
@@ -215,6 +294,15 @@ class FiveLayerMemoryEngine(
     ): Long = withContext(Dispatchers.Default) {
         val clean = content.trim()
         if (clean.isEmpty()) return@withContext -1L
+        if (!clean.startsWith(RAW_TRANSCRIPT_PREFIX)) {
+            val existing = PlatformMemoryDb.listArchivalFacts(RAW_TRANSCRIPT_PREFIX, 120)
+            val dupId = MemoryCurationHelper.findDuplicateFactId(clean, existing)
+            if (dupId != null) {
+                PlatformMemoryDb.incrementArchivalAccess(dupId)
+                AppLog.d(LogTags.MEMORY, "Layer 3 Skipped duplicate fact (existing #$dupId)")
+                return@withContext dupId
+            }
+        }
         val embedder = activeEmbedder()
         val vec = embedder?.embed(clean, "RETRIEVAL_DOCUMENT").orEmpty()
         val vecJson = if (vec.isNotEmpty()) json.encodeToString(vec) else null
@@ -282,15 +370,19 @@ class FiveLayerMemoryEngine(
                 return@withContext PlatformMemoryDb.getTopArchivalFacts(limit).map { it.content to it.importance.toFloat() }
             }
             val scored = rows.mapNotNull { row ->
+                if (row.content.startsWith(RAW_TRANSCRIPT_PREFIX)) return@mapNotNull null
                 val vec = row.embeddingJson?.let { runCatching { json.decodeFromString<List<Float>>(it) }.getOrNull() }
                     ?: return@mapNotNull null
                 val sim = cosineSimilarity(qVec, vec)
-                if (sim >= embedder.relevanceFloor) Triple(row.id, row.content, sim) else null
-            }.sortedByDescending { it.third }.take(limit)
+                if (sim >= embedder.relevanceFloor) {
+                    MemorySearchHit(row.id, row.content, sim, row.sourceRole, row.embeddingModel, true)
+                } else null
+            }
+            val deduped = MemoryCurationHelper.deduplicateHits(scored, limit)
 
-            scored.forEach { (id, _, _) -> PlatformMemoryDb.incrementArchivalAccess(id) }
-            AppLog.d(LogTags.MEMORY, "Layer 3 Semantic Recall | space=$space candidates=${rows.size} hits=${scored.size}")
-            scored.map { it.second to it.third }
+            deduped.forEach { hit -> PlatformMemoryDb.incrementArchivalAccess(hit.id) }
+            AppLog.d(LogTags.MEMORY, "Layer 3 Semantic Recall | space=$space candidates=${rows.size} hits=${deduped.size}")
+            deduped.map { it.content to it.score }
         }
 
     suspend fun listCuratedFacts(limit: Int = 25): List<ArchivalFactRow> = withContext(Dispatchers.Default) {
@@ -496,7 +588,13 @@ class FiveLayerMemoryEngine(
                 val raw = llmConsolidator(prompt)
                 raw?.let { txt ->
                     val cleaned = txt.substringAfter("```json").substringAfter("```").substringBeforeLast("```").trim()
-                    val jsonBlock = if (cleaned.startsWith("{")) cleaned else txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1)
+                    val jsonBlock = if (cleaned.startsWith("{")) {
+                        cleaned
+                    } else {
+                        val s = txt.indexOf('{')
+                        val e = txt.lastIndexOf('}')
+                        if (s >= 0 && e > s) txt.substring(s, e + 1) else return@let null
+                    }
                     json.decodeFromString<SleepConsolidationPayload>(jsonBlock)
                 }
             } catch (e: CancellationException) {
@@ -523,6 +621,13 @@ class FiveLayerMemoryEngine(
                 val sId = PlatformMemoryDb.upsertKnowledgeNode(e.source, "concept", 0.2, now)
                 val tId = PlatformMemoryDb.upsertKnowledgeNode(e.target, "concept", 0.2, now)
                 PlatformMemoryDb.upsertKnowledgeEdge(sId, tId, e.relation, e.weight_delta.toDouble(), now)
+            }
+
+            // 2b. Prune stale/excess low-weight GraphRAG edges to keep Layer 4 recall sharp
+            val prunedEdgeIds = MemoryCurationHelper.selectLowWeightEdgesToPrune(PlatformMemoryDb.listGraphEdges(250))
+            prunedEdgeIds.forEach { id -> PlatformMemoryDb.deleteGraphEdge(id) }
+            if (prunedEdgeIds.isNotEmpty()) {
+                AppLog.i(LogTags.MEMORY, "Layer 4 Pruned ${prunedEdgeIds.size} low-weight GraphRAG edges")
             }
 
             // 3. Preserve raw pre-sleep transcript backup (never embedded) so zero raw info is ever lost
