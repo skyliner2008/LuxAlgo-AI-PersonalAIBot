@@ -79,6 +79,30 @@ actual object PlatformMemoryDb {
     actual fun listGraphEdges(limit: Int): List<GraphEdgeRecord> =
         edges.sortedWith(compareByDescending<GraphEdgeRecord> { it.weight }.thenByDescending { it.id }).take(limit)
     actual fun deleteGraphEdge(id: Long): Boolean = edges.removeAll { it.id == id }
+    actual fun cleanupOrphanGraphEdges(): Int {
+        val validNames = nodes.map { it.name.trim().lowercase() }.toSet()
+        val before = edges.size
+        edges.removeAll { e ->
+            val s = e.sourceName.trim().lowercase()
+            val t = e.targetName.trim().lowercase()
+            s.isEmpty() || t.isEmpty() || s == t || s !in validNames || t !in validNames
+        }
+        return before - edges.size
+    }
+    actual fun pruneOldRawBackups(rawPrefix: String, maxKeep: Int): Int {
+        val keep = maxKeep.coerceAtLeast(0)
+        val staleIds = archival
+            .filter { it.content.startsWith(rawPrefix) }
+            .sortedWith(compareByDescending<ArchivalFactRow> { it.timestamp }.thenByDescending { it.id })
+            .drop(keep)
+            .map { it.id }
+            .toSet()
+        if (staleIds.isEmpty()) return 0
+        val before = archival.size
+        archival.removeAll { it.id in staleIds }
+        return before - archival.size
+    }
+    actual fun compactDatabaseIfNeeded(minDeletedRows: Int): Boolean = false
     actual fun countGraphNodes(): Int = nodes.size
     actual fun countGraphEdges(): Int = edges.size
     actual fun putMeta(key: String, value: String) { meta[key] = value }

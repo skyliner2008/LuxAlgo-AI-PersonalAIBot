@@ -30,7 +30,21 @@ data class MemorySearchHit(
 object MemoryCurationHelper {
     const val RAW_PREFIX = "Raw Transcript (pre-sleep):"
     const val MARKET_VIEW_HALF_LIFE_DAYS = 7.0
+    const val MAX_RAW_BACKUPS_RETAINED = 20
     private const val MS_PER_DAY = 86_400_000.0
+
+    data class SleepCompactionPlan(
+        val consolidateMessageIds: List<Long>,
+        val orphanEdgeIds: List<Long>,
+        val lowWeightEdgeIds: List<Long>,
+        val pruneRawBackupIds: List<Long>,
+    ) {
+        val isNoOp: Boolean
+            get() = consolidateMessageIds.isEmpty() &&
+                orphanEdgeIds.isEmpty() &&
+                lowWeightEdgeIds.isEmpty() &&
+                pruneRawBackupIds.isEmpty()
+    }
 
     data class BiasSignature(
         val symbol: String,
@@ -299,6 +313,66 @@ object MemoryCurationHelper {
             }
         }
         return prune.toList()
+    }
+
+    /** Identifies GraphRAG edges with blank endpoints, self-loops, or missing node references. */
+    fun selectOrphanAndSelfLoopEdgeIds(
+        edges: List<GraphEdgeRecord>,
+        validNodeNames: Set<String>,
+    ): List<Long> {
+        val normValid = validNodeNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        return edges.mapNotNull { e ->
+            val s = e.sourceName.trim().lowercase()
+            val t = e.targetName.trim().lowercase()
+            if (s.isEmpty() || t.isEmpty() || s == t || s !in normValid || t !in normValid) e.id else null
+        }
+    }
+
+    /** Returns raw pre-sleep backup IDs beyond newest [maxKeep] ordered by `timestamp DESC, id DESC`. */
+    fun selectRawBackupsToPrune(
+        facts: List<ArchivalFactRow>,
+        rawPrefix: String = RAW_PREFIX,
+        maxKeep: Int = MAX_RAW_BACKUPS_RETAINED,
+    ): List<Long> {
+        val keep = maxKeep.coerceAtLeast(0)
+        return facts
+            .filter { it.content.startsWith(rawPrefix) }
+            .sortedWith(compareByDescending<ArchivalFactRow> { it.timestamp }.thenByDescending { it.id })
+            .drop(keep)
+            .map { it.id }
+    }
+
+    /** Builds a deterministic, idempotent compaction plan across Layers 2–4 without mutating state. */
+    fun buildCompactionPlan(
+        workingMessages: List<WorkingMessageRow>,
+        archivalFacts: List<ArchivalFactRow>,
+        edges: List<GraphEdgeRecord>,
+        validNodeNames: Set<String>,
+        keepRecent: Int = 16,
+        batchCap: Int = 40,
+        rawPrefix: String = RAW_PREFIX,
+        maxRawBackups: Int = MAX_RAW_BACKUPS_RETAINED,
+    ): SleepCompactionPlan {
+        val excess = workingMessages.size - keepRecent
+        val consolidateIds = if (excess >= 2) {
+            workingMessages
+                .sortedWith(compareBy<WorkingMessageRow> { it.timestamp }.thenBy { it.id })
+                .take(excess.coerceAtMost(batchCap.coerceAtLeast(1)))
+                .map { it.id }
+        } else {
+            emptyList()
+        }
+        val orphanIds = selectOrphanAndSelfLoopEdgeIds(edges, validNodeNames)
+        val orphanSet = orphanIds.toSet()
+        val liveEdges = edges.filterNot { it.id in orphanSet }
+        val lowWeightIds = selectLowWeightEdgesToPrune(liveEdges)
+        val pruneBackupIds = selectRawBackupsToPrune(archivalFacts, rawPrefix, maxRawBackups)
+        return SleepCompactionPlan(
+            consolidateMessageIds = consolidateIds,
+            orphanEdgeIds = orphanIds,
+            lowWeightEdgeIds = lowWeightIds,
+            pruneRawBackupIds = pruneBackupIds,
+        )
     }
 }
 
@@ -795,14 +869,15 @@ class FiveLayerMemoryEngine(
                 PlatformMemoryDb.upsertKnowledgeEdge(sId, tId, e.relation, e.weight_delta.toDouble(), now)
             }
 
-            // 2b. Prune stale/excess low-weight GraphRAG edges to keep Layer 4 recall sharp
+            // 2b. Clean orphan/self-loop GraphRAG edges + prune excess low-weight edges
+            val orphansRemoved = PlatformMemoryDb.cleanupOrphanGraphEdges()
             val prunedEdgeIds = MemoryCurationHelper.selectLowWeightEdgesToPrune(PlatformMemoryDb.listGraphEdges(250))
             prunedEdgeIds.forEach { id -> PlatformMemoryDb.deleteGraphEdge(id) }
-            if (prunedEdgeIds.isNotEmpty()) {
-                AppLog.i(LogTags.MEMORY, "Layer 4 Pruned ${prunedEdgeIds.size} low-weight GraphRAG edges")
+            if (orphansRemoved > 0 || prunedEdgeIds.isNotEmpty()) {
+                AppLog.i(LogTags.MEMORY, "Layer 4 Cleaned $orphansRemoved orphan edges & pruned ${prunedEdgeIds.size} low-weight edges")
             }
 
-            // 3. Preserve raw pre-sleep transcript backup (never embedded) so zero raw info is ever lost
+            // 3. Preserve raw pre-sleep transcript backup (bounded to latest MAX_RAW_BACKUPS_RETAINED)
             PlatformMemoryDb.insertArchivalFact(
                 content = "$RAW_TRANSCRIPT_PREFIX ${transcript.take(18_000)}",
                 embeddingJson = null,
@@ -811,6 +886,14 @@ class FiveLayerMemoryEngine(
                 importance = 0.2,
                 timestamp = now,
             )
+            val rawPruned = PlatformMemoryDb.pruneOldRawBackups(
+                RAW_TRANSCRIPT_PREFIX,
+                MemoryCurationHelper.MAX_RAW_BACKUPS_RETAINED,
+            )
+            val vacuumed = PlatformMemoryDb.compactDatabaseIfNeeded(orphansRemoved + prunedEdgeIds.size + rawPruned)
+            if (rawPruned > 0 || vacuumed) {
+                AppLog.i(LogTags.MEMORY, "Layer 5 Retention pruned $rawPruned old raw backups (vacuumed=$vacuumed)")
+            }
 
             // 4. Trim consolidated messages from Working Memory
             PlatformMemoryDb.deleteWorkingMessagesByIds(oldMessages.map { it.id })

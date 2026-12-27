@@ -106,6 +106,9 @@ expect object PlatformMemoryDb {
     fun getEdgesForNode(nodeId: Long, limit: Int): List<GraphEdgeView>
     fun listGraphEdges(limit: Int): List<GraphEdgeRecord>
     fun deleteGraphEdge(id: Long): Boolean
+    fun cleanupOrphanGraphEdges(): Int
+    fun pruneOldRawBackups(rawPrefix: String, maxKeep: Int): Int
+    fun compactDatabaseIfNeeded(minDeletedRows: Int = 10): Boolean
     fun countGraphNodes(): Int
     fun countGraphEdges(): Int
 

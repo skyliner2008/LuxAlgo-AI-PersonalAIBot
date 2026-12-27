@@ -451,6 +451,54 @@ actual object PlatformMemoryDb {
         return database.delete("knowledge_edges", "id = ?", arrayOf(id.toString())) > 0
     }
 
+    /** Deletes self-loop edges and invisible INNER-JOIN orphans whose node IDs no longer exist. */
+    actual fun cleanupOrphanGraphEdges(): Int {
+        val database = db() ?: return 0
+        return runCatching {
+            database.delete(
+                "knowledge_edges",
+                "source_id = target_id OR source_id NOT IN (SELECT id FROM knowledge_nodes) OR target_id NOT IN (SELECT id FROM knowledge_nodes)",
+                null,
+            )
+        }.getOrDefault(0)
+    }
+
+    /** Retains only the newest [maxKeep] pre-sleep raw transcript backups so SQLite stays bounded. */
+    actual fun pruneOldRawBackups(rawPrefix: String, maxKeep: Int): Int {
+        val database = db() ?: return 0
+        val keep = maxKeep.coerceAtLeast(0)
+        val staleIds = mutableListOf<Long>()
+        database.rawQuery(
+            """
+            SELECT id FROM archival_facts
+            WHERE content LIKE ?
+            ORDER BY timestamp DESC, id DESC
+            LIMIT -1 OFFSET ?
+            """.trimIndent(),
+            arrayOf("$rawPrefix%", keep.toString()),
+        ).use { c ->
+            while (c.moveToNext()) staleIds.add(c.getLong(0))
+        }
+        if (staleIds.isEmpty()) return 0
+        var deleted = 0
+        staleIds.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            deleted += database.delete("archival_facts", "id IN ($placeholders)", chunk.map { it.toString() }.toTypedArray())
+        }
+        return deleted
+    }
+
+    /** Runs SQLite VACUUM only when enough rows were deleted to reclaim meaningful flash space. */
+    actual fun compactDatabaseIfNeeded(minDeletedRows: Int): Boolean {
+        if (minDeletedRows < 10) return false
+        val database = db() ?: return false
+        if (database.inTransaction()) return false
+        return runCatching {
+            database.execSQL("VACUUM")
+            true
+        }.getOrDefault(false)
+    }
+
     actual fun countGraphNodes(): Int {
         val database = db() ?: return 0
         database.rawQuery("SELECT COUNT(*) FROM knowledge_nodes", null).use { c ->
