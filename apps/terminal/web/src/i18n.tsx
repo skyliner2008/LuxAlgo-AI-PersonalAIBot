@@ -506,6 +506,14 @@ export const TRANSLATIONS = {
     "intel.ic.mixed": "MIXED",
     "intel.ic.leanBear": "LEAN BEAR",
     "intel.ic.strongBear": "STRONG BEAR",
+    "intel.deepFlow.title": "Deep Whale Diagnostics",
+    "intel.deepTrackers.title": "Tracker Summary & Conviction",
+    "intel.cs.skewTitle": "Party & Buy/Sell Breakdown",
+    "intel.deepInsider.title": "Insider Role & Cluster Audits",
+    "intel.ca.auditTitle": "Award Concentration Audit",
+    "intel.fc.auditTitle": "Fed Cadence Breakdown",
+    "intel.deepBreadth.title": "Market Pulse & Rating Breadth",
+    "intel.compare.accordionTitle": "Edge Comparison Matrix",
 
     // Risk Tab
     "risk.liveGateTitle": "Live Pre-Trade Hard Gate (RuleState)",
@@ -2129,6 +2137,14 @@ export const TRANSLATIONS = {
     "intel.ic.mixed": "ผสม",
     "intel.ic.leanBear": "เอียงลง",
     "intel.ic.strongBear": "มั่นใจลงสูง",
+    "intel.deepFlow.title": "วิเคราะห์เชิงลึกกระแสวาฬ",
+    "intel.deepTrackers.title": "สรุปความสดใหม่และความเชื่อมั่นสถาบัน",
+    "intel.cs.skewTitle": "สัดส่วนพรรคและแรงซื้อ/ขาย",
+    "intel.deepInsider.title": "วิเคราะห์บทบาทและกลุ่มผู้บริหาร",
+    "intel.ca.auditTitle": "วิเคราะห์การกระจุกตัวสัญญารัฐ",
+    "intel.fc.auditTitle": "สรุปความถี่แถลงการณ์เฟด",
+    "intel.deepBreadth.title": "ชีพจรตลาดและความกว้างเรตติ้ง",
+    "intel.compare.accordionTitle": "ตารางเปรียบเทียบ Edge-Stats",
 
     // Risk Tab
     "risk.liveGateTitle": "ด่านตรวจความเสี่ยงก่อนส่งคำสั่งแบบเรียลไทม์ (RuleState)",
