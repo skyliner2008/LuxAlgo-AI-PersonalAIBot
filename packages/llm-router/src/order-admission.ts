@@ -1,0 +1,253 @@
+/**
+ * Unified Pre-Trade Order-Admission Pipeline Aggregator.
+ * Executes all 9 risk, session, execution-quality, and portfolio guards in strict
+ * deterministic priority order and short-circuits on the first blocking violation,
+ * while guaranteeing `reduceOnly` closes are never trapped.
+ * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
+ */
+
+import { evaluateMarginLiquidationGuard } from "./margin-guard.js";
+import {
+  evaluateIntradayHwmThrottle,
+  evaluateOrderRateLimitAndIdempotency,
+  evaluatePortfolioCorrelationGuard,
+  evaluateQuoteFreshnessGuard,
+  evaluateSpreadAndGapGuard,
+  type OrderIntentRecord,
+  type PortfolioExposurePosition,
+} from "./risk-guards.js";
+import {
+  DEFAULT_DAILY_PROFIT_TARGET_PCT,
+  DEFAULT_MAX_DAILY_TRADES,
+  DEFAULT_NEWS_BLACKOUT_BUFFER_MS,
+  evaluateDailyTradeCapAndProfitLock,
+  evaluateSessionBlackoutGuard,
+} from "./session-guards.js";
+import {
+  DEFAULT_ATR_STOP_MULTIPLIER,
+  DEFAULT_MIN_NET_RR,
+  DEFAULT_ROUND_TRIP_FEE_BPS,
+  MAX_STOP_DISTANCE_PCT,
+  evaluateAtrStopAndMinRrGuard,
+} from "./stop-rr-guard.js";
+
+export type AdmissionStage =
+  | "SESSION_BLACKOUT"
+  | "DAILY_ACTIVITY_LOCK"
+  | "QUOTE_FRESHNESS"
+  | "SPREAD_GAP"
+  | "RATE_LIMIT_IDEMPOTENCY"
+  | "ATR_STOP_RR"
+  | "MARGIN_LIQUIDATION"
+  | "CORRELATION_EXPOSURE"
+  | "HWM_THROTTLE";
+
+export interface PreTradeAdmissionInput {
+  symbol: string;
+  side: "long" | "short";
+  timeframe: string;
+  entryPrice: number;
+  stopLossPrice: number;
+  takeProfitPrice: number;
+  proposedNotionalUsd: number;
+  equity: number;
+  dailyStartEquity: number;
+  intradayHighWaterMark: number;
+  dailyLossLimitUsd?: number;
+  baseRiskPerTradePct: number;
+  sessionStartMs: number;
+  nowMs: number;
+  quoteTimestampMs: number | null;
+  bid?: number | null;
+  ask?: number | null;
+  spreadBps?: number | null;
+  prevClose?: number | null;
+  openPrice?: number | null;
+  minutesSinceOpen?: number | null;
+  positions?: readonly PortfolioExposurePosition[];
+  recentIntents?: readonly OrderIntentRecord[];
+  clientIntentId?: string | null;
+  newsEventTimestampsMs?: readonly number[];
+  blackoutBufferMs?: number;
+  dailyTradeTimestampsMs?: readonly number[];
+  maxDailyTrades?: number;
+  profitTargetPct?: number | null;
+  atrValue?: number;
+  atrMultiplier?: number;
+  minRrRatio?: number;
+  roundTripFeeBps?: number;
+  roundTripSlippageBps?: number;
+  maxStopPct?: number;
+  autoClampStop?: boolean;
+  requestedLeverage?: number | null;
+  isReduceOnly?: boolean;
+}
+
+export interface PreTradeAdmissionResult {
+  allowed: boolean;
+  rejectedStage: AdmissionStage | null;
+  reason: string | null;
+  evaluatedStages: AdmissionStage[];
+  effectiveRiskMultiplier: number;
+  effectiveRiskPerTradePct: number;
+  effectiveStopPrice: number;
+  netRr: number;
+  exemptedReduceOnly: boolean;
+}
+
+export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
+  const evaluated: AdmissionStage[] = [];
+  const reduceOnly = input.isReduceOnly === true;
+  const positions = input.positions ?? [];
+  const recentIntents = input.recentIntents ?? [];
+  const dailyTrades = input.dailyTradeTimestampsMs ?? [];
+  const newsEvents = input.newsEventTimestampsMs ?? [];
+
+  const reject = (stage: AdmissionStage, reason: string | null, stopPrice = input.stopLossPrice, netRr = 0): PreTradeAdmissionResult => ({
+    allowed: false,
+    rejectedStage: stage,
+    reason,
+    evaluatedStages: evaluated,
+    effectiveRiskMultiplier: 0,
+    effectiveRiskPerTradePct: 0,
+    effectiveStopPrice: stopPrice,
+    netRr,
+    exemptedReduceOnly: false,
+  });
+
+  // 1. Session Blackout (News ±15m & FX rollover 21:55–22:05 UTC)
+  evaluated.push("SESSION_BLACKOUT");
+  const blackout = evaluateSessionBlackoutGuard({
+    symbol: input.symbol,
+    nowMs: input.nowMs,
+    newsEventTimestampsMs: newsEvents,
+    blackoutBufferMs: input.blackoutBufferMs ?? DEFAULT_NEWS_BLACKOUT_BUFFER_MS,
+    isReduceOnly: reduceOnly,
+  });
+  if (!blackout.allowed) return reject("SESSION_BLACKOUT", blackout.reason);
+
+  // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
+  evaluated.push("DAILY_ACTIVITY_LOCK");
+  const dailyLock = evaluateDailyTradeCapAndProfitLock({
+    equity: input.equity,
+    dailyStartEquity: input.dailyStartEquity,
+    dailyTradeTimestampsMs: dailyTrades,
+    nowMs: input.nowMs,
+    maxDailyTrades: input.maxDailyTrades ?? DEFAULT_MAX_DAILY_TRADES,
+    profitTargetPct: input.profitTargetPct === undefined ? DEFAULT_DAILY_PROFIT_TARGET_PCT : input.profitTargetPct,
+    isReduceOnly: reduceOnly,
+  });
+  if (!dailyLock.allowed) return reject("DAILY_ACTIVITY_LOCK", dailyLock.reason);
+
+  // Reduce-only exits bypass entry-only gates so open risk can always be closed cleanly.
+  if (reduceOnly) {
+    return {
+      allowed: true,
+      rejectedStage: null,
+      reason: null,
+      evaluatedStages: evaluated,
+      effectiveRiskMultiplier: 1.0,
+      effectiveRiskPerTradePct: 0,
+      effectiveStopPrice: input.stopLossPrice,
+      netRr: 0,
+      exemptedReduceOnly: blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly,
+    };
+  }
+
+  // 3. Quote Freshness
+  evaluated.push("QUOTE_FRESHNESS");
+  const freshness = evaluateQuoteFreshnessGuard({
+    timeframe: input.timeframe,
+    quoteTimestampMs: input.quoteTimestampMs,
+    nowMs: input.nowMs,
+  });
+  if (!freshness.allowed) return reject("QUOTE_FRESHNESS", freshness.reason);
+
+  // 4. Spread & Open-Gap Guard
+  evaluated.push("SPREAD_GAP");
+  const spread = evaluateSpreadAndGapGuard({
+    symbol: input.symbol,
+    bid: input.bid,
+    ask: input.ask,
+    spreadBps: input.spreadBps,
+    prevClose: input.prevClose,
+    openPrice: input.openPrice,
+    minutesSinceOpen: input.minutesSinceOpen,
+  });
+  if (!spread.allowed) return reject("SPREAD_GAP", spread.reason);
+
+  // 5. Order Rate-Limit (3/60s) & Duplicate-Intent Idempotency (15s)
+  evaluated.push("RATE_LIMIT_IDEMPOTENCY");
+  const rate = evaluateOrderRateLimitAndIdempotency({
+    symbol: input.symbol,
+    side: input.side,
+    price: input.entryPrice,
+    nowMs: input.nowMs,
+    recentIntents,
+    clientIntentId: input.clientIntentId,
+  });
+  if (!rate.allowed) return reject("RATE_LIMIT_IDEMPOTENCY", rate.reason);
+
+  // 6. Dynamic ATR Stop-Floor / Cap & Minimum Net R:R Gate
+  evaluated.push("ATR_STOP_RR");
+  const stopRr = evaluateAtrStopAndMinRrGuard({
+    symbol: input.symbol,
+    side: input.side,
+    entryPrice: input.entryPrice,
+    stopLossPrice: input.stopLossPrice,
+    takeProfitPrice: input.takeProfitPrice,
+    atrValue: input.atrValue,
+    atrMultiplier: input.atrMultiplier ?? DEFAULT_ATR_STOP_MULTIPLIER,
+    minRrRatio: input.minRrRatio ?? DEFAULT_MIN_NET_RR,
+    roundTripFeeBps: input.roundTripFeeBps ?? DEFAULT_ROUND_TRIP_FEE_BPS,
+    roundTripSlippageBps: input.roundTripSlippageBps,
+    maxStopPct: input.maxStopPct ?? MAX_STOP_DISTANCE_PCT,
+    autoClampStop: input.autoClampStop ?? false,
+  });
+  if (!stopRr.allowed) return reject("ATR_STOP_RR", stopRr.reason, stopRr.effectiveStopPrice, stopRr.netRr);
+
+  // 7. Margin-Call & Liquidation-Buffer Guard
+  evaluated.push("MARGIN_LIQUIDATION");
+  const margin = evaluateMarginLiquidationGuard({
+    equity: input.equity,
+    symbol: input.symbol,
+    proposedNotionalUsd: input.proposedNotionalUsd,
+    positions,
+    requestedLeverage: input.requestedLeverage,
+  });
+  if (!margin.allowed) return reject("MARGIN_LIQUIDATION", margin.reason, stopRr.effectiveStopPrice, stopRr.netRr);
+
+  // 8. Portfolio Correlation & Gross Exposure Cap
+  evaluated.push("CORRELATION_EXPOSURE");
+  const corr = evaluatePortfolioCorrelationGuard({
+    equity: input.equity,
+    symbol: input.symbol,
+    side: input.side,
+    proposedNotionalUsd: input.proposedNotionalUsd,
+    positions,
+  });
+  if (!corr.allowed) return reject("CORRELATION_EXPOSURE", corr.reason, stopRr.effectiveStopPrice, stopRr.netRr);
+
+  // 9. Intraday HWM Drawdown Risk Throttle (advisory multiplier — never rejects)
+  evaluated.push("HWM_THROTTLE");
+  const hwm = evaluateIntradayHwmThrottle({
+    equity: input.equity,
+    intradayHighWaterMark: input.intradayHighWaterMark,
+    dailyLossLimitUsd: input.dailyLossLimitUsd,
+    baseRiskPerTradePct: input.baseRiskPerTradePct,
+    sessionStartMs: input.sessionStartMs,
+    nowMs: input.nowMs,
+  });
+
+  return {
+    allowed: true,
+    rejectedStage: null,
+    reason: null,
+    evaluatedStages: evaluated,
+    effectiveRiskMultiplier: hwm.riskMultiplier,
+    effectiveRiskPerTradePct: hwm.effectiveRiskPerTradePct,
+    effectiveStopPrice: stopRr.effectiveStopPrice,
+    netRr: stopRr.netRr,
+    exemptedReduceOnly: false,
+  };
+}

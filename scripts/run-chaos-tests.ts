@@ -53,6 +53,7 @@ import {
   evaluateMarginLiquidationGuard,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
+  evaluatePreTradeAdmission,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
   evaluateSessionBlackoutGuard,
@@ -1603,6 +1604,53 @@ async function main(): Promise<void> {
       kellyDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 37: Unified 9-Stage Pre-Trade Order-Admission Pipeline Parity (TS == Kotlin)
+    let admissionPassed = false;
+    let admissionDetail = "";
+    try {
+      const admNow = 20_000 * 86_400_000 + 3_600_000;
+      const baseAdm = {
+        symbol: "BTCUSDT",
+        side: "long" as const,
+        timeframe: "15m",
+        entryPrice: 50_000,
+        stopLossPrice: 49_500,
+        takeProfitPrice: 52_000,
+        proposedNotionalUsd: 10_000,
+        equity: 100_000,
+        dailyStartEquity: 100_000,
+        intradayHighWaterMark: 100_000,
+        dailyLossLimitUsd: 5_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: 20_000 * 86_400_000,
+        nowMs: admNow,
+        quoteTimestampMs: admNow - 5_000,
+        spreadBps: 5.0,
+      };
+      const clean = evaluatePreTradeAdmission(baseAdm);
+      const throttled = evaluatePreTradeAdmission({ ...baseAdm, equity: 97_400 });
+      const newsSc = evaluatePreTradeAdmission({ ...baseAdm, newsEventTimestampsMs: [admNow], quoteTimestampMs: admNow - 999_999, spreadBps: 999 });
+      const reduceExit = evaluatePreTradeAdmission({ ...baseAdm, newsEventTimestampsMs: [admNow], quoteTimestampMs: admNow - 999_999, stopLossPrice: 49_990, isReduceOnly: true });
+      const stopFail = evaluatePreTradeAdmission({ ...baseAdm, stopLossPrice: 49_900 });
+      const marginFail = evaluatePreTradeAdmission({ ...baseAdm, requestedLeverage: 10.0 });
+      const corrFail = evaluatePreTradeAdmission({ ...baseAdm, positions: [{ symbol: "ETHUSDT", side: "long", notionalUsd: 20_000 }] });
+      if (
+        !clean.allowed || clean.evaluatedStages.length !== 9 || Math.abs(clean.netRr - 3.86 / 1.14) > 1e-6 ||
+        !throttled.allowed || Math.abs(throttled.effectiveRiskMultiplier - 0.5) > 1e-6 || Math.abs(throttled.effectiveRiskPerTradePct - 0.5) > 1e-6 ||
+        newsSc.allowed || newsSc.rejectedStage !== "SESSION_BLACKOUT" || newsSc.evaluatedStages.length !== 1 ||
+        !reduceExit.allowed || !reduceExit.exemptedReduceOnly || reduceExit.evaluatedStages.length !== 2 ||
+        stopFail.allowed || stopFail.rejectedStage !== "ATR_STOP_RR" || stopFail.reason !== "STOP_BELOW_FLOOR" || stopFail.evaluatedStages.length !== 6 ||
+        marginFail.allowed || marginFail.rejectedStage !== "MARGIN_LIQUIDATION" || marginFail.reason !== "LEVERAGE_CAP_EXCEEDED" || marginFail.evaluatedStages.length !== 7 ||
+        corrFail.allowed || corrFail.rejectedStage !== "CORRELATION_EXPOSURE" || corrFail.reason !== "CORRELATED_CLUSTER_CONFLICT" || corrFail.evaluatedStages.length !== 8
+      ) {
+        throw new Error(`Order admission mismatch: ${JSON.stringify({ clean, throttled, newsSc, reduceExit, stopFail, marginFail, corrFail })}`);
+      }
+      admissionPassed = true;
+      admissionDetail = `stages=9/9 hwmThrottle=0.5x priority=blackout(1)->stop(6)->margin(7)->corr(8) reduceOnly=exempt netRr=${clean.netRr.toFixed(4)}.`;
+    } catch (e) {
+      admissionDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1807,6 +1855,13 @@ async function main(): Promise<void> {
         passed: kellyPassed,
         durationMs: 0,
         detail: kellyDetail,
+      },
+      {
+        id: "unified-pre-trade-admission",
+        name: "Unified 9-Stage Pre-Trade Order-Admission Pipeline Parity (TS == Kotlin)",
+        passed: admissionPassed,
+        durationMs: 0,
+        detail: admissionDetail,
       },
     ];
 
