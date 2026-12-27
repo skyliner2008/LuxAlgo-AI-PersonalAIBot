@@ -8,6 +8,16 @@ import {
   stepSyntheticTick,
 } from "./synthetic.js";
 import {
+  MarketProviderCircuitBreaker,
+  PROVIDER_BINANCE,
+  PROVIDER_TRADINGVIEW_BARS,
+  PROVIDER_TRADINGVIEW_SCAN,
+  PROVIDER_YAHOO,
+  DEFAULT_FEED_COOLDOWN_MS,
+  DEFAULT_FEED_FAILURE_THRESHOLD,
+  type ProviderHealthEntry,
+} from "./circuit-breaker.js";
+import {
   fetchTradingViewBars,
   fetchTradingViewQuotes,
   fetchTradingViewScreener,
@@ -75,6 +85,7 @@ export interface MarketFeedOptions {
   initialMode?: FeedMode;
   initialSymbol?: string;
   initialTimeframe?: Timeframe;
+  circuitBreaker?: MarketProviderCircuitBreaker;
 }
 
 export class MarketFeedHub {
@@ -87,6 +98,7 @@ export class MarketFeedHub {
   private readonly dataSourceByKey = new Map<string, string>();
   private readonly customSymbols = new Map<string, SymbolSpec>();
   private readonly tvQuoteCache = new Map<string, { at: number; quote: TradingViewQuote }>();
+  private readonly circuitBreaker: MarketProviderCircuitBreaker;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lastTvPulseAt = 0;
   private running = false;
@@ -96,6 +108,11 @@ export class MarketFeedHub {
     this.mode = options.initialMode ?? "crypto-live";
     this.activeSymbol = (options.initialSymbol ?? getDefaultSymbolForMode(this.mode)).toUpperCase();
     this.activeTimeframe = options.initialTimeframe ?? "1m";
+    this.circuitBreaker = options.circuitBreaker ?? new MarketProviderCircuitBreaker();
+  }
+
+  getProviderHealth(nowMs = Date.now()): Record<string, ProviderHealthEntry> {
+    return this.circuitBreaker.getSnapshot(nowMs);
   }
 
   getState(): {
@@ -234,28 +251,54 @@ export class MarketFeedHub {
     let source = "synthetic-us";
 
     if (spec.feedMode === "tradingview") {
-      bars = await fetchTradingViewBars(spec.symbol, timeframe, MAX_BARS_CACHE);
-      if (bars && bars.length > 0) {
-        bars = sanitizeMarketBars(bars);
-        source = "tradingview-live";
+      if (!this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_BARS)) {
+        bars = await fetchTradingViewBars(spec.symbol, timeframe, MAX_BARS_CACHE).catch(() => null);
+        if (bars && bars.length > 0) {
+          this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_BARS);
+          bars = sanitizeMarketBars(bars);
+          source = "tradingview-live";
+        } else {
+          this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_BARS);
+        }
       }
       if (!bars || bars.length === 0) {
-        // Fallback if TradingView WS is unreachable or symbol has no intraday data
-        const quotes = await fetchTradingViewQuotes([spec.symbol]);
-        const seededSpec = quotes[0] ? { ...spec, basePrice: quotes[0].close } : spec;
-        bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
-        source = quotes[0] ? "tradingview-quote-fallback" : "tradingview-offline-sim";
+        if (cached && cached.bars.length > 0) {
+          bars = cached.bars;
+          source = "tradingview-stale-cache";
+        } else {
+          // Fallback if TradingView WS is unreachable/cooling down and no stale cache exists
+          const quotes = !this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)
+            ? await fetchTradingViewQuotes([spec.symbol]).catch(() => [])
+            : [];
+          if (quotes[0]) this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
+          else if (!this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
+            this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
+          }
+          const seededSpec = quotes[0] ? { ...spec, basePrice: quotes[0].close } : spec;
+          bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
+          source = quotes[0] ? "tradingview-quote-fallback" : "tradingview-offline-sim";
+        }
       }
     } else if (spec.feedMode === "crypto-live") {
-      bars = await this.fetchBinanceKlines(spec.symbol, timeframe, MAX_BARS_CACHE);
-      if (bars && bars.length > 0) {
-        bars = sanitizeMarketBars(bars);
-        source = "binance-live";
+      if (!this.circuitBreaker.isOpen(PROVIDER_BINANCE)) {
+        bars = await this.fetchBinanceKlines(spec.symbol, timeframe, MAX_BARS_CACHE);
+        if (bars && bars.length > 0) {
+          this.circuitBreaker.recordSuccess(PROVIDER_BINANCE);
+          bars = sanitizeMarketBars(bars);
+          source = "binance-live";
+        } else {
+          this.circuitBreaker.recordFailure(PROVIDER_BINANCE);
+        }
       }
       if (!bars || bars.length === 0) {
-        // Offline / geo-blocked fallback keeps the terminal 100% operational
-        bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
-        source = "crypto-fallback-sim";
+        if (cached && cached.bars.length > 0) {
+          bars = cached.bars;
+          source = "binance-stale-cache";
+        } else {
+          // Offline / geo-blocked fallback keeps the terminal 100% operational
+          bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
+          source = "crypto-fallback-sim";
+        }
       }
     } else {
       bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
@@ -277,12 +320,18 @@ export class MarketFeedHub {
     const tvSymbol = inferTradingViewSymbol(rawSymbol ?? this.activeSymbol);
     const cached = this.tvQuoteCache.get(tvSymbol);
     if (cached && Date.now() - cached.at < 4000) return cached.quote;
-    const rows = await fetchTradingViewQuotes([tvSymbol]);
+    if (this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
+      return cached?.quote ?? null;
+    }
+    const rows = await fetchTradingViewQuotes([tvSymbol]).catch(() => []);
     const quote = rows[0] ?? null;
     if (quote) {
+      this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
       this.tvQuoteCache.set(tvSymbol, { at: Date.now(), quote });
+      return quote;
     }
-    return quote;
+    this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
+    return cached?.quote ?? null;
   }
 
   async searchTradingView(query: string, market: TradingViewMarket | "all" = "all", limit = 15): Promise<TradingViewQuote[]> {
@@ -397,8 +446,10 @@ export class MarketFeedHub {
 
     // 2. Binance Live Crypto Polling
     if (spec.feedMode === "crypto-live" && currentSource === "binance-live") {
+      if (this.circuitBreaker.isOpen(PROVIDER_BINANCE)) return;
       const latest = await this.fetchBinanceKlines(symbol, timeframe, 3);
       if (latest && latest.length > 0) {
+        this.circuitBreaker.recordSuccess(PROVIDER_BINANCE);
         let closedBar: MarketBar | undefined;
         for (const incoming of latest) {
           const prevLast = bars[bars.length - 1];
@@ -419,6 +470,7 @@ export class MarketFeedHub {
         }
         return;
       }
+      this.circuitBreaker.recordFailure(PROVIDER_BINANCE);
       return;
     }
 
@@ -517,6 +569,16 @@ export class MarketFeedHub {
   }
 }
 
+export {
+  DEFAULT_FEED_COOLDOWN_MS,
+  DEFAULT_FEED_FAILURE_THRESHOLD,
+  MarketProviderCircuitBreaker,
+  PROVIDER_BINANCE,
+  PROVIDER_TRADINGVIEW_BARS,
+  PROVIDER_TRADINGVIEW_SCAN,
+  PROVIDER_YAHOO,
+  type ProviderHealthEntry,
+} from "./circuit-breaker.js";
 export { SYMBOL_CATALOG, findSymbolSpec, getDefaultSymbolForMode } from "./synthetic.js";
 export {
   fetchTradingViewBars,

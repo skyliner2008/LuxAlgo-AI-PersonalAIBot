@@ -26,7 +26,14 @@ import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { createPersistentSimulator } from "../packages/engines/execution/src/persistent-simulator.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
 import { PineEngineService } from "../packages/engines/pine/src/index.js";
-import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
+import {
+  MarketFeedHub,
+  MarketProviderCircuitBreaker,
+  PROVIDER_BINANCE,
+  PROVIDER_TRADINGVIEW_SCAN,
+  PROVIDER_YAHOO,
+  sanitizeMarketBars,
+} from "../packages/engines/market-feed/src/index.js";
 import {
   KernelEventBus,
   checkpointAllSqliteWal,
@@ -7401,6 +7408,50 @@ async function main() {
       return `wal=ok idx=idx_exec_time_id(noTempBTree) fills=${totalFills} insert=${insertMs.toFixed(1)}ms overview+csv=${queryMs.toFixed(1)}ms dup=0`;
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await check("MarketCircuitBreaker", "Provider Circuit Breaker (3-fail -> 45s cooldown) & Stale-Cache Failover Parity", async () => {
+    const t0 = 1_700_000_000_000;
+    const cb = new MarketProviderCircuitBreaker(3, 45_000);
+    const f1 = cb.recordFailure(PROVIDER_BINANCE, t0);
+    const f2 = cb.recordFailure(PROVIDER_BINANCE, t0 + 100);
+    const f3 = cb.recordFailure(PROVIDER_BINANCE, t0 + 200);
+    const remMid = cb.remainingCooldownMs(PROVIDER_BINANCE, t0 + 20_200);
+    const tvOpen = cb.isOpen(PROVIDER_TRADINGVIEW_SCAN, t0 + 20_200);
+    const yahooOpen = cb.isOpen(PROVIDER_YAHOO, t0 + 20_200);
+    const recoveredOpen = cb.isOpen(PROVIDER_BINANCE, t0 + 45_200);
+    cb.recordFailure(PROVIDER_YAHOO, t0);
+    cb.recordSuccess(PROVIDER_YAHOO);
+    const yahooCountAfterOk = cb.consecutiveFailures(PROVIDER_YAHOO);
+
+    // Verify MarketFeedHub skips Binance network calls completely while breaker is OPEN
+    let fetchCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("Simulated Binance outage");
+    }) as typeof fetch;
+    try {
+      const bus = new KernelEventBus();
+      const tripped = new MarketProviderCircuitBreaker(3, 45_000);
+      tripped.recordFailure(PROVIDER_BINANCE);
+      tripped.recordFailure(PROVIDER_BINANCE);
+      tripped.recordFailure(PROVIDER_BINANCE);
+      const hub = new MarketFeedHub({ bus, initialMode: "crypto-live", initialSymbol: "BTCUSDT", circuitBreaker: tripped });
+      const fallbackBars = await hub.getBars("BTCUSDT", "1m", 30);
+      const snap = hub.getProviderHealth();
+      if (
+        f1 || f2 || !f3 ||
+        remMid !== 25_000 || tvOpen || yahooOpen || recoveredOpen || yahooCountAfterOk !== 0 ||
+        fetchCalls !== 0 || fallbackBars.length !== 30 || hub.getState().source !== "crypto-fallback-sim" ||
+        !snap[PROVIDER_BINANCE]?.open
+      ) {
+        throw new Error(`Circuit breaker mismatch: f=${f1}/${f2}/${f3} remMid=${remMid} fetchCalls=${fetchCalls} src=${hub.getState().source} len=${fallbackBars.length}`);
+      }
+      return `trip=3->45s remMid=25s iso=ok autoRecover=ok skippedCalls=${fetchCalls} fallback=${hub.getState().source}`;
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 
