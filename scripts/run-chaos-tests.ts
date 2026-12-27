@@ -75,8 +75,12 @@ import {
   BREAKEVEN_RUNNER_BUFFER_BPS,
   PARTIAL_TP_FRACTION,
   computeBreakevenRunnerStop,
+  computeCarryCostUsd,
   computePartialTp1Level,
+  countCryptoFundingEvents,
+  countOvernightRolloverUnits,
   createPersistentSimulator,
+  resolveCarryAssetClass,
   splitQuantityForPartialTp,
 } from "../packages/engines/execution/src/persistent-simulator.js";
 
@@ -904,6 +908,67 @@ async function main(): Promise<void> {
       timeStopDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 25: Cross-Platform Funding-Rate & Overnight-Swap Carry Cost Parity (TS == Kotlin)
+    let carryPassed = false;
+    let carryDetail = "";
+    try {
+      const fFrom = Date.UTC(2026, 11, 22, 23, 59, 0);
+      const fTo = Date.UTC(2026, 11, 23, 16, 0, 0);
+      const btcLong = computeCarryCostUsd({ symbol: "BTCUSDT", side: "buy", notionalUsd: 100_000, fromMs: fFrom, toMs: fTo });
+      const btcShort = computeCarryCostUsd({ symbol: "BTCUSDT", side: "sell", notionalUsd: 100_000, fromMs: fFrom, toMs: fTo });
+      const tueFrom = Date.UTC(2026, 11, 22, 21, 59, 0);
+      const tueTo = Date.UTC(2026, 11, 22, 22, 0, 0);
+      const wedFrom = Date.UTC(2026, 11, 23, 21, 59, 0);
+      const wedTo = Date.UTC(2026, 11, 23, 22, 0, 0);
+      const fxTue = computeCarryCostUsd({ symbol: "EURUSD", side: "buy", notionalUsd: 100_000, fromMs: tueFrom, toMs: tueTo });
+      const fxWed = computeCarryCostUsd({ symbol: "EURUSD", side: "buy", notionalUsd: 100_000, fromMs: wedFrom, toMs: wedTo });
+      const xauWed = computeCarryCostUsd({ symbol: "OANDA:XAUUSD", side: "buy", notionalUsd: 100_000, fromMs: wedFrom, toMs: wedTo });
+      const aapl = computeCarryCostUsd({ symbol: "AAPL", side: "buy", notionalUsd: 100_000, fromMs: fFrom, toMs: wedTo });
+      const weekUnits = countOvernightRolloverUnits(tueFrom, tueFrom + 7 * 86_400_000);
+      if (
+        resolveCarryAssetClass("BTCUSDT") !== "crypto" ||
+        resolveCarryAssetClass("OANDA:XAUUSD") !== "metals" ||
+        resolveCarryAssetClass("EURUSD") !== "fx" ||
+        resolveCarryAssetClass("AAPL") !== "equity" ||
+        countCryptoFundingEvents(fFrom, fTo) !== 3 ||
+        Math.abs(btcLong.signedCashDeltaUsd - -30.0) > 1e-6 ||
+        Math.abs(btcShort.signedCashDeltaUsd - 30.0) > 1e-6 ||
+        fxTue.carryUnits !== 1 || Math.abs(fxTue.carryCostUsd - 6.0) > 1e-6 ||
+        fxWed.carryUnits !== 3 || Math.abs(fxWed.carryCostUsd - 18.0) > 1e-6 ||
+        xauWed.carryUnits !== 3 || Math.abs(xauWed.carryCostUsd - 24.0) > 1e-6 ||
+        Math.abs(aapl.carryCostUsd) > 1e-6 ||
+        weekUnits !== 9
+      ) {
+        throw new Error(`Carry math mismatch: ${JSON.stringify({ btcLong, btcShort, fxTue, fxWed, xauWed, aapl, weekUnits })}`);
+      }
+      const carryDb = join(tempRoot, "carry-sim.db");
+      const simA = createPersistentSimulator({ id: "carry", dbPath: carryDb, startingEquity: 100_000, defaultFillPrice: 50_000, currency: "USD", enableCarryCosts: true });
+      simA.updatePrice("BTCUSDT", 50_000);
+      await simA.placeOrder({ symbol: "BTCUSDT", side: "buy", quantity: 2, type: "market", clientOrderId: "carry-buy-1", referencePrice: 50_000 });
+      const delta = simA.applyCarryCosts(fTo, fFrom);
+      const eqA = await simA.getEquity();
+      simA.closeDb();
+
+      const simB = createPersistentSimulator({ id: "carry", dbPath: carryDb, startingEquity: 100_000, defaultFillPrice: 50_000, currency: "USD", enableCarryCosts: true });
+      const idemDelta = simB.applyCarryCosts(fTo, fFrom);
+      const eqB = await simB.getEquity();
+      const accruedB = simB.getCarryAccruedUsd();
+      simB.closeDb();
+      if (
+        Math.abs(delta - -30.0) > 1e-6 ||
+        Math.abs(idemDelta) > 1e-6 ||
+        Math.abs(accruedB - 30.0) > 1e-6 ||
+        Math.abs(eqA.equity - 99_970.0) > 1e-2 ||
+        Math.abs(eqB.equity - 99_970.0) > 1e-2
+      ) {
+        throw new Error(`Carry persistence mismatch: delta=${delta} idem=${idemDelta} accrued=${accruedB} eqA=${eqA.equity} eqB=${eqB.equity}`);
+      }
+      carryPassed = true;
+      carryDetail = `btc3x8h=L:-$30/S:+$30 fxTue=$6 fxWed3x=$18 xauWed3x=$24 wk=9u eq=$${eqB.equity.toFixed(2)}(reloadIdem=ok).`;
+    } catch (e) {
+      carryDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1024,6 +1089,13 @@ async function main(): Promise<void> {
         passed: timeStopPassed,
         durationMs: 0,
         detail: timeStopDetail,
+      },
+      {
+        id: "funding-swap-carry-model",
+        name: "Funding-Rate & Overnight-Swap Carry Cost Parity (TS == Kotlin)",
+        passed: carryPassed,
+        durationMs: 0,
+        detail: carryDetail,
       },
     ];
 

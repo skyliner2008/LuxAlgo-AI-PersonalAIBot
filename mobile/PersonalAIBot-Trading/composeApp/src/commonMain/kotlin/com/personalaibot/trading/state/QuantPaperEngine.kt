@@ -91,6 +91,21 @@ data class TimeStopExitResult(
     val progressExempt: Boolean,
 )
 
+data class CarryCostResult(
+    val assetClass: String,
+    val events: Long,
+    val carryUnits: Long,
+    val rateBpsApplied: Double,
+    val carryCostUsd: Double,
+    val signedCashDeltaUsd: Double,
+)
+
+data class CarryApplyOutcome(
+    val state: PaperPortfolioState,
+    val nextCarryAtMs: Long,
+    val totalCashDeltaUsd: Double,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -502,6 +517,118 @@ object QuantPaperEngine {
         "METALS" -> "metals"
         "FX_ANTI_USD", "FX_LONG_USD" -> "fx"
         else -> "equity"
+    }
+
+    const val CRYPTO_FUNDING_INTERVAL_MS = 28_800_000L
+    const val CRYPTO_FUNDING_BPS_PER_INTERVAL = 1.0
+    const val FX_ROLLOVER_UTC_HOUR = 22
+    const val FX_SWAP_BPS_PER_NIGHT = 0.6
+    const val METALS_SWAP_BPS_PER_NIGHT = 0.8
+    private const val CARRY_ROLLOVER_OFFSET_MS = FX_ROLLOVER_UTC_HOUR * 3_600_000L
+
+    private fun floorDivLong(a: Long, b: Long): Long {
+        val q = a / b
+        val r = a % b
+        return if (r != 0L && (a xor b) < 0L) q - 1L else q
+    }
+
+    /** Exact parity with Web `resolveCarryAssetClass`. */
+    fun resolveCarryAssetClass(rawSymbol: String): String = resolveLiquidityAssetClass(rawSymbol)
+
+    /** Counts 8h UTC funding boundaries (`00:00`, `08:00`, `16:00 UTC`) strictly in `(fromMs, toMs]`. */
+    fun countCryptoFundingEvents(fromMs: Long, toMs: Long): Long {
+        if (toMs <= fromMs) return 0L
+        return maxOf(0L, floorDivLong(toMs, CRYPTO_FUNDING_INTERVAL_MS) - floorDivLong(fromMs, CRYPTO_FUNDING_INTERVAL_MS))
+    }
+
+    /** Counts `22:00 UTC` rollover nights strictly in `(fromMs, toMs]` with `3x` triple-Wednesday swap in O(1). */
+    fun countOvernightRolloverUnits(fromMs: Long, toMs: Long): Long {
+        if (toMs <= fromMs) return 0L
+        val startDay = floorDivLong(fromMs - CARRY_ROLLOVER_OFFSET_MS, MS_PER_UTC_DAY) + 1L
+        val endDay = floorDivLong(toMs - CARRY_ROLLOVER_OFFSET_MS, MS_PER_UTC_DAY)
+        if (endDay < startDay) return 0L
+        val totalDays = endDay - startDay + 1L
+        val fullWeeks = totalDays / 7L
+        val rem = (totalDays % 7L).toInt()
+        var units = fullWeeks * 9L
+        for (i in 0 until rem) {
+            val d = startDay + fullWeeks * 7L + i.toLong()
+            val dow = (((d + 4L) % 7L) + 7L) % 7L // 1970-01-01 = Thu(4), Wed = 3
+            units += if (dow == 3L) 3L else 1L
+        }
+        return units
+    }
+
+    /** Exact parity with Web `computeCarryCostUsd` (`carryCostUsd > 0` debits cash). */
+    fun computeCarryCostUsd(
+        symbol: String,
+        side: String,
+        notionalUsd: Double,
+        fromMs: Long,
+        toMs: Long,
+        cryptoFundingBpsPerInterval: Double = CRYPTO_FUNDING_BPS_PER_INTERVAL,
+        fxSwapBpsPerNight: Double = FX_SWAP_BPS_PER_NIGHT,
+        metalsSwapBpsPerNight: Double = METALS_SWAP_BPS_PER_NIGHT,
+    ): CarryCostResult {
+        val assetClass = resolveCarryAssetClass(symbol)
+        val notional = if (notionalUsd.isFinite()) maxOf(0.0, notionalUsd) else 0.0
+        if (notional <= 0.0 || toMs <= fromMs) {
+            return CarryCostResult(assetClass, 0L, 0L, 0.0, 0.0, 0.0)
+        }
+        val s = side.trim().lowercase()
+        val isLong = s == "buy" || s == "long"
+        return when (assetClass) {
+            "crypto" -> {
+                val events = countCryptoFundingEvents(fromMs, toMs)
+                val bps = if (cryptoFundingBpsPerInterval.isFinite()) cryptoFundingBpsPerInterval else CRYPTO_FUNDING_BPS_PER_INTERVAL
+                val rateBps = if (isLong) bps else -bps
+                val cost = notional * events.toDouble() * (rateBps / 10_000.0)
+                CarryCostResult(assetClass, events, events, rateBps, cost, -cost)
+            }
+            "fx" -> {
+                val units = countOvernightRolloverUnits(fromMs, toMs)
+                val rateBps = if (fxSwapBpsPerNight.isFinite()) fxSwapBpsPerNight else FX_SWAP_BPS_PER_NIGHT
+                val cost = notional * units.toDouble() * (rateBps / 10_000.0)
+                CarryCostResult(assetClass, units, units, rateBps, cost, -cost)
+            }
+            "metals" -> {
+                val units = countOvernightRolloverUnits(fromMs, toMs)
+                val rateBps = if (metalsSwapBpsPerNight.isFinite()) metalsSwapBpsPerNight else METALS_SWAP_BPS_PER_NIGHT
+                val cost = notional * units.toDouble() * (rateBps / 10_000.0)
+                CarryCostResult(assetClass, units, units, rateBps, cost, -cost)
+            }
+            else -> CarryCostResult(assetClass, 0L, 0L, 0.0, 0.0, 0.0)
+        }
+    }
+
+    /** Opt-in portfolio carry accrual keeping exact `equity == cash + unrealizedPnl` reconciliation. */
+    fun applyCarryCosts(
+        portfolio: PaperPortfolioState,
+        nowMs: Long,
+        lastCarryAtMs: Long,
+    ): CarryApplyOutcome {
+        if (nowMs <= 0L) return CarryApplyOutcome(portfolio, lastCarryAtMs, 0.0)
+        val fromMs = if (lastCarryAtMs > 0L) lastCarryAtMs else nowMs
+        if (nowMs <= fromMs || portfolio.positions.isEmpty()) {
+            return CarryApplyOutcome(portfolio, maxOf(fromMs, nowMs), 0.0)
+        }
+        var totalDelta = 0.0
+        for (pos in portfolio.positions) {
+            if (!pos.quantity.isFinite() || abs(pos.quantity) <= 1e-8) continue
+            val markPx = if (pos.currentPrice.isFinite() && pos.currentPrice > 0.0) pos.currentPrice else pos.averageEntryPrice
+            val notional = abs(pos.quantity) * markPx
+            totalDelta += computeCarryCostUsd(pos.symbol, pos.side, notional, fromMs, nowMs).signedCashDeltaUsd
+        }
+        val nextCash = portfolio.cash + totalDelta
+        val nextEquity = nextCash + portfolio.unrealizedPnl
+        val hwm = maxOf(portfolio.highWaterMark, nextEquity)
+        val nextState = portfolio.copy(
+            cash = nextCash,
+            equity = nextEquity,
+            highWaterMark = hwm,
+            riskHud = computeRiskHud(nextEquity, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName),
+        )
+        return CarryApplyOutcome(nextState, nowMs, totalDelta)
     }
 
     /** Exact parity with Web `resolveAssetSlippageBps` (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */
