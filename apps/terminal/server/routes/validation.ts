@@ -34,7 +34,7 @@ export async function readJsonObject(
     throw new HttpValidationError(`Request payload exceeds ${maxBytes} bytes limit.`);
   }
   const raw = await c.req.text();
-  if (raw.length > maxBytes) {
+  if (Buffer.byteLength(raw, "utf8") > maxBytes) {
     throw new HttpValidationError(`Request payload exceeds ${maxBytes} bytes limit.`);
   }
   if (!raw.trim()) {
@@ -99,7 +99,7 @@ export function validateSymbol(raw: unknown, field = "symbol"): string {
     throw new HttpValidationError(`${field} must be a non-empty string.`);
   }
   const norm = raw.trim().toUpperCase();
-  if (!SYMBOL_REGEX.test(norm)) {
+  if (!SYMBOL_REGEX.test(norm) || norm.includes("..")) {
     throw new HttpValidationError(`Invalid ${field}: "${raw.slice(0, 40)}".`);
   }
   return norm;

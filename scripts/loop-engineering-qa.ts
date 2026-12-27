@@ -7035,21 +7035,53 @@ async function main() {
       ["/pine/strategies", { method: "POST", body: JSON.stringify({ id: "bad/id", source: "plot(close)" }) }],
       ["/alerts", { method: "POST", body: JSON.stringify({ symbol: "BTCUSDT", targetPrice: -10, condition: "above" }) }],
       ["/execution/simulator/reset", { method: "POST", body: JSON.stringify({ startingEquity: -500 }) }],
+      // Wave 56 fuzz cases: null-byte, RTL override, path-traversal, emoji, CRLF, empty/array, UTF-8 byte-cap overflow
+      ["/market/bars?symbol=BTC%00USDT"],
+      ["/market/bars?symbol=%E2%80%AEBTCUSDT"],
+      ["/market/bars?symbol=..%2F..%2FETC%2FPASSWD"],
+      ["/market/bars?symbol=%F0%9F%9A%80BTC"],
+      ["/alerts", { method: "POST", body: JSON.stringify({ symbol: "BTC\n\rUSDT", targetPrice: 100, condition: "above" }) }],
+      ["/execution/order", { method: "POST", body: JSON.stringify({ symbol: "BTC\u0000USDT", side: "buy", type: "market", quantity: 1 }) }],
+      ["/risk/simulate", { method: "POST", body: "[]" }],
+      ["/execution/order", { method: "POST", body: "" }],
+      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "ก".repeat(200_000) }) }],
+      ["/pine/strategies", { method: "POST", body: JSON.stringify({ id: "fuzz-big", source: "x".repeat(520_000) }) }],
+      ["/execution/order", { method: "POST", body: '{"__proto__":{"polluted":true},"symbol":"../ETC"}' }],
     ];
     for (const [path, init] of badCases) {
       const res = await app.request(path, {
         ...init,
-        headers: init?.body ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
+        headers: init?.body !== undefined ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
       });
       if (res.status !== 400) {
         throw new Error(`Expected HTTP 400 for ${path}, got ${res.status}`);
       }
     }
-    const healthRes = await app.request("/health");
-    if (healthRes.status !== 200) {
-      throw new Error(`Expected HTTP 200 for /health, got ${healthRes.status}`);
+    if ((Object.prototype as Record<string, unknown>)["polluted"] !== undefined) {
+      throw new Error("Prototype pollution detected via JSON body!");
     }
-    return `cases=${badCases.length}/18->400 routes=market+intel+execution+agents health=200`;
+    // Concurrent burst audit: 24 parallel mixed /health + malformed mutations -> 0 HTTP 500s
+    const burst = await Promise.all(
+      Array.from({ length: 24 }, async (_, idx) => {
+        if (idx % 3 === 0) {
+          const r = await app.request("/health");
+          return { kind: "health", status: r.status };
+        }
+        const [p, init] = badCases[idx % badCases.length]!;
+        const r = await app.request(p, {
+          ...init,
+          headers: init?.body !== undefined ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
+        });
+        return { kind: "bad", status: r.status };
+      }),
+    );
+    const badHealth = burst.filter((x) => x.kind === "health" && x.status !== 200).length;
+    const badFuzz = burst.filter((x) => x.kind === "bad" && x.status !== 400).length;
+    const server500s = burst.filter((x) => x.status >= 500).length;
+    if (badHealth > 0 || badFuzz > 0 || server500s > 0) {
+      throw new Error(`Concurrent burst failed: badHealth=${badHealth} badFuzz=${badFuzz} 500s=${server500s}`);
+    }
+    return `cases=${badCases.length}/${badCases.length}->400 utf8Cap=ok pathTrav=blocked burst=24(0x500) health=200`;
   });
 
   await check("ChartMemo", "VelaChartView Static Pine Overlay Memoization & Redraw Skip", async () => {
