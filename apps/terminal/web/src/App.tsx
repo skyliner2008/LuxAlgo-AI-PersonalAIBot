@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { AutonomyMode, FeedMode, PriceTick, TerminalWsEvent, Timeframe } from "@luxalgo-ai/shared";
+import { computeWsBackoffMs, isWsFeedStale } from "./wsReconnect";
 import { api } from "./api";
 import { resolveGlobalHotkey, type PaletteCommandItem } from "./commandPalette";
 import { AiCommandDrawer } from "./components/AiCommandDrawer";
@@ -130,24 +131,87 @@ export function App() {
     return () => clearInterval(timer);
   }, [refreshDiagnostics]);
 
-  // Unified Real-Time WebSocket (/ws)
+  // Unified Real-Time WebSocket (/ws) with exponential backoff, stale-feed watchdog & reconnect resync
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+    let reconnectAttempt = 0;
+    let everConnected = false;
+    let lastMessageAtMs = 0;
+
+    const clearTimers = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer) return;
+      const delayMs = computeWsBackoffMs(reconnectAttempt);
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delayMs);
+    };
 
     const connect = () => {
       if (disposed) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      ws.onopen = () => setWsConnected(true);
+      const activeWs = ws;
+      ws.onopen = () => {
+        if (disposed) return;
+        const isReconnect = everConnected;
+        everConnected = true;
+        reconnectAttempt = 0;
+        lastMessageAtMs = Date.now();
+        setWsConnected(true);
+        // Resync missed ticks/fills/alerts after any disconnect
+        if (isReconnect) {
+          scheduleRefresh();
+          void refreshDiagnostics();
+        }
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        heartbeatTimer = setInterval(() => {
+          if (disposed || activeWs.readyState !== WebSocket.OPEN) return;
+          if (isWsFeedStale(lastMessageAtMs, Date.now(), 60_000)) {
+            activeWs.close();
+            return;
+          }
+          try {
+            activeWs.send(JSON.stringify({ type: "ping", at: Date.now() }));
+          } catch {
+            activeWs.close();
+          }
+        }, 25_000);
+      };
       ws.onclose = () => {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
         setWsConnected(false);
-        if (!disposed) reconnectTimer = setTimeout(connect, 2000);
+        scheduleReconnect();
+      };
+      ws.onerror = () => {
+        // Trigger clean close -> exponential reconnect path
+        if (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING) {
+          activeWs.close();
+        }
       };
       ws.onmessage = (ev) => {
+        lastMessageAtMs = Date.now();
         try {
-          const msg = JSON.parse(String(ev.data)) as TerminalWsEvent;
+          const msg = JSON.parse(String(ev.data)) as TerminalWsEvent | { type: "pong" };
+          if (msg.type === "pong") return;
           if (msg.type === "tick") {
             const tick = msg.payload as PriceTick;
             setLatestTick(tick);
@@ -212,10 +276,10 @@ export function App() {
     connect();
     return () => {
       disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      clearTimers();
       ws?.close();
     };
-  }, [scheduleRefresh, pushToast]);
+  }, [scheduleRefresh, pushToast, refreshDiagnostics]);
 
   const handleSelectMarket = useCallback(async (next: { feedMode?: FeedMode; symbol?: string; timeframe?: Timeframe }) => {
     const seq = ++selectionSeqRef.current;

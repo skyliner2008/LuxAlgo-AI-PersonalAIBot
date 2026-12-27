@@ -26,7 +26,15 @@ import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
 import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import { MarketFeedHub, sanitizeMarketBars } from "../packages/engines/market-feed/src/index.js";
-import { KernelEventBus, timeframeToMs, type Timeframe } from "../packages/shared/src/index.js";
+import {
+  KernelEventBus,
+  checkpointAllSqliteWal,
+  checkpointSqliteWal,
+  openSqlite,
+  timeframeToMs,
+  type Timeframe,
+} from "../packages/shared/src/index.js";
+import { computeWsBackoffMs, isWsFeedStale } from "../apps/terminal/web/src/wsReconnect.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import { evaluateBrokerGraduation } from "../apps/terminal/web/src/brokerGraduation.js";
 import {
@@ -6725,7 +6733,41 @@ async function main() {
     return "atr=5.1663 sl/tp=ok fee=4bp net=$375.84 wr=50.0% pf=4.4813(<=1e-4)";
   });
 
-  // 11. WebSocket Connectivity
+  // 11. WebSocket Connectivity & Resilience
+  await check("Resilience", "WS Exponential Backoff, Stale Watchdog & SQLite WAL Checkpoint", async () => {
+    const d0 = computeWsBackoffMs(0, { random: 0.5 });
+    const d1 = computeWsBackoffMs(1, { random: 0.5 });
+    const d2 = computeWsBackoffMs(2, { random: 0.5 });
+    const d8 = computeWsBackoffMs(8, { random: 1.0 });
+    if (d0 !== 1000 || d1 !== 2000 || d2 !== 4000 || d8 !== 30000) {
+      throw new Error(`Backoff mismatch: d0=${d0} d1=${d1} d2=${d2} d8=${d8}`);
+    }
+    if (isWsFeedStale(1000, 50_000, 60_000) || !isWsFeedStale(1000, 65_000, 60_000)) {
+      throw new Error("isWsFeedStale threshold mismatch");
+    }
+    const walDir = mkdtempSync(join(tmpdir(), "luxalgo-wal-qa-"));
+    const db = openSqlite(join(walDir, "wal-test.db"));
+    try {
+      db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT);");
+      const stmt = db.prepare("INSERT INTO t (val) VALUES (?)");
+      for (let i = 0; i < 25; i += 1) stmt.run(`row-${i}`);
+      const passiveOk = checkpointSqliteWal(db, "PASSIVE");
+      const allRes = checkpointAllSqliteWal("TRUNCATE");
+      const cnt = db.prepare("SELECT COUNT(*) as c FROM t").get<{ c: number }>()?.c ?? 0;
+      if (!passiveOk || allRes.errors !== 0 || allRes.checkpointed < 1 || cnt !== 25) {
+        throw new Error(`WAL checkpoint failed: passive=${passiveOk} all=${JSON.stringify(allRes)} cnt=${cnt}`);
+      }
+      db.close();
+      return `backoff=1/2/4/30s stale=60s wal=passive+truncate(25rows,0err)`;
+    } finally {
+      try {
+        rmSync(walDir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
+  });
+
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws";
     const msgCount = await new Promise<number>((resolve, reject) => {

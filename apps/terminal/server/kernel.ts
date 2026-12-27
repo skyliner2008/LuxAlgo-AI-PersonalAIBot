@@ -16,6 +16,8 @@ import { WhaleOptionsEngineService } from "@luxalgo-ai/engine-whale";
 import { MultiAgentOrchestrator, type ToolSpec } from "@luxalgo-ai/llm-router";
 import {
   KernelEventBus,
+  checkpointAllSqliteWal,
+  checkpointSqliteWal,
   openSqlite,
   type AgentDecisionMark,
   type AutonomyMode,
@@ -55,6 +57,7 @@ export class LuxAlgoKernel {
   private readonly priceAlerts: PriceAlert[] = [];
   private toolsCache: ToolSpec[] | null = null;
   private lastClosedTradeCount = 0;
+  private walCheckpointTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: KernelConfig) {
     if (!existsSync(config.dataDir)) {
@@ -230,6 +233,10 @@ export class LuxAlgoKernel {
 
     this.lastClosedTradeCount = this.journal.getOverview().metrics.closedTrades;
     this.wireCrossEngineLoops();
+    this.walCheckpointTimer = setInterval(() => {
+      checkpointAllSqliteWal("PASSIVE");
+    }, 5 * 60_000);
+    this.walCheckpointTimer.unref();
   }
 
   private getKillSwitchSync(): boolean {
@@ -625,6 +632,10 @@ export class LuxAlgoKernel {
   }
 
   async stop(): Promise<void> {
+    if (this.walCheckpointTimer) {
+      clearInterval(this.walCheckpointTimer);
+      this.walCheckpointTimer = null;
+    }
     this.market.stop();
     this.whale.stop();
     await this.edgeStats.close();
@@ -632,6 +643,7 @@ export class LuxAlgoKernel {
     this.execution.close();
     this.journal.close();
     this.agents.close();
+    checkpointSqliteWal(this.metaDb, "TRUNCATE");
     this.metaDb.close();
   }
 }

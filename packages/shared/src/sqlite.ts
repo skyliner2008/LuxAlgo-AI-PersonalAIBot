@@ -26,6 +26,33 @@ function loadNodeSqlite(): NodeSqliteModule {
   return mod;
 }
 
+const openDatabases = new Set<NodeSqliteDatabase>();
+
+export type WalCheckpointMode = "PASSIVE" | "FULL" | "RESTART" | "TRUNCATE";
+
+export function checkpointSqliteWal(db: NodeSqliteDatabase, mode: WalCheckpointMode = "PASSIVE"): boolean {
+  try {
+    db.exec(`PRAGMA wal_checkpoint(${mode});`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function checkpointAllSqliteWal(mode: WalCheckpointMode = "PASSIVE"): {
+  total: number;
+  checkpointed: number;
+  errors: number;
+} {
+  let checkpointed = 0;
+  let errors = 0;
+  for (const db of openDatabases) {
+    if (checkpointSqliteWal(db, mode)) checkpointed += 1;
+    else errors += 1;
+  }
+  return { total: openDatabases.size, checkpointed, errors };
+}
+
 export function openSqlite(filePath: string): NodeSqliteDatabase {
   if (filePath !== ":memory:") {
     mkdirSync(dirname(filePath), { recursive: true });
@@ -36,5 +63,14 @@ export function openSqlite(filePath: string): NodeSqliteDatabase {
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA foreign_keys = ON;");
+  if (filePath !== ":memory:") {
+    openDatabases.add(db);
+    const origClose = db.close.bind(db);
+    db.close = () => {
+      openDatabases.delete(db);
+      checkpointSqliteWal(db, "TRUNCATE");
+      origClose();
+    };
+  }
   return db;
 }
