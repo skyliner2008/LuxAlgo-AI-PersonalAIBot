@@ -209,7 +209,12 @@ export interface PineEngineOptions {
 }
 
 const MAX_COMPACT_CACHE_ENTRIES = 16;
+const MAX_SOURCE_BYTES = 1_000_000;
 const HEAVY_SOURCE_THRESHOLD_BYTES = 100_000;
+const DEFAULT_BUILTIN_MAX_LOOPS = 15_000_000;
+const DEFAULT_BUILTIN_TIMEOUT_MS = 45_000;
+const DEFAULT_CUSTOM_MAX_LOOPS = 5_000_000;
+const DEFAULT_CUSTOM_TIMEOUT_MS = 20_000;
 const RESULT_CACHE_TTL_MS = 20_000;
 const MAX_RESULT_CACHE_ENTRIES = 6;
 const compactedSourceCache = new Map<string, string>();
@@ -468,6 +473,10 @@ export class PineEngineService {
     return this.lastResult;
   }
 
+  getInFlightCount(): number {
+    return this.inFlightRuns.size;
+  }
+
   private withHeavyRunLock<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.heavyRunChain.then(fn, fn);
     this.heavyRunChain = next.then(
@@ -485,15 +494,34 @@ export class PineEngineService {
     bars: MarketBar[];
     alertMode?: "all" | "realtime";
     skipCache?: boolean;
+    timeoutMs?: number;
+    maxLoops?: number;
   }): Promise<PineRunResult> {
     const strategyId = params.strategyId ?? "custom";
     const source = params.source ?? this.strategies.get(strategyId)?.source;
     if (!source) {
       throw new Error(`Pine strategy not found: ${strategyId}`);
     }
+    if (source.length > MAX_SOURCE_BYTES) {
+      throw new Error(`Pine script exceeds maximum allowed size (${MAX_SOURCE_BYTES} bytes).`);
+    }
     if (params.bars.length < 5) {
       throw new Error("Need at least 5 bars to evaluate Pine Script.");
     }
+
+    const isAdHocCustom = strategyId === "custom" && Boolean(params.source);
+    const effectiveMaxLoops =
+      typeof params.maxLoops === "number" && Number.isFinite(params.maxLoops)
+        ? Math.max(1_000, Math.min(20_000_000, Math.round(params.maxLoops)))
+        : isAdHocCustom
+          ? DEFAULT_CUSTOM_MAX_LOOPS
+          : DEFAULT_BUILTIN_MAX_LOOPS;
+    const effectiveTimeoutMs =
+      typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs)
+        ? Math.max(1_000, Math.min(60_000, Math.round(params.timeoutMs)))
+        : isAdHocCustom
+          ? DEFAULT_CUSTOM_TIMEOUT_MS
+          : DEFAULT_BUILTIN_TIMEOUT_MS;
 
     const alertMode = params.alertMode ?? "all";
     const { prepared: preparedSource, sourceHash } = getCompactedPineSource(source);
@@ -529,8 +557,8 @@ export class PineEngineService {
       }));
 
       const pine = new PineTS(klines, params.symbol, timeframeToPine(params.timeframe));
-      pine.setMaxLoops(15_000_000);
-      pine.setExecutionTimeout(45_000);
+      pine.setMaxLoops(effectiveMaxLoops);
+      pine.setExecutionTimeout(effectiveTimeoutMs);
       pine.setAlertMode(alertMode);
 
       const indicator = new Indicator(preparedSource);
@@ -557,11 +585,13 @@ export class PineEngineService {
     };
 
     const promise = (isHeavy ? this.withHeavyRunLock(execute) : execute()).then((result) => {
-      if (this.resultCache.size >= MAX_RESULT_CACHE_ENTRIES) {
-        const oldest = this.resultCache.keys().next().value;
-        if (oldest !== undefined) this.resultCache.delete(oldest);
+      if (!params.skipCache) {
+        if (this.resultCache.size >= MAX_RESULT_CACHE_ENTRIES) {
+          const oldest = this.resultCache.keys().next().value;
+          if (oldest !== undefined) this.resultCache.delete(oldest);
+        }
+        this.resultCache.set(cacheKey, { expiresAt: Date.now() + RESULT_CACHE_TTL_MS, result });
       }
-      this.resultCache.set(cacheKey, { expiresAt: Date.now() + RESULT_CACHE_TTL_MS, result });
       this.lastResult = result;
       return { ...result };
     });

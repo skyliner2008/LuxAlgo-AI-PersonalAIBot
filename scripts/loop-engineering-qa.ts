@@ -682,6 +682,97 @@ async function main() {
     return `before=${beforeMb.toFixed(1)}MB after=${after1Mb.toFixed(1)}MB delta=${delta1Mb >= 0 ? "+" : ""}${delta1Mb.toFixed(1)}MB (<200MB, vs ~993MB pre-fix) plots=${res1.plots.length} boxes=${res1.boxes?.length ?? 0} lines=${res1.lines?.length ?? 0} labels=${res1.labels?.length ?? 0}`;
   });
 
+  await check("PineTSStress", "Sandbox Size/Loop Guards & 3x Concurrent SMC V15.6 Heap Stability", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    const bus = new KernelEventBus();
+    const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+    const tfMs = 15 * 60_000;
+    const base = Date.now() - 250 * tfMs;
+    let price = 2650;
+    const bars = Array.from({ length: 250 }, (_, i) => {
+      const open = price;
+      const close = open + Math.sin(i * 0.23) * 4.5 + Math.cos(i * 0.09) * 3.0;
+      price = close;
+      return {
+        time: base + i * tfMs,
+        open,
+        high: Math.max(open, close) + 2.5,
+        low: Math.min(open, close) - 2.5,
+        close,
+        volume: 1000 + (i % 7) * 200,
+      };
+    });
+
+    // 1) Oversized >1 MB custom script rejected immediately
+    let sizeRejected = false;
+    try {
+      await eng.run({
+        source: "//@version=6\nindicator('Huge')\nplot(close)\n" + "//".padEnd(1_050_000, "x"),
+        symbol: "BTCUSDT",
+        timeframe: "15m",
+        bars,
+      });
+    } catch (e) {
+      sizeRejected = String(e).includes("maximum allowed size");
+    }
+    if (!sizeRejected) throw new Error("Expected >1MB custom script to be rejected");
+
+    // 2) Infinite-loop custom script stopped by maxLoops/timeoutMs sandbox guard
+    let loopBlocked = false;
+    try {
+      await eng.run({
+        source: "//@version=6\nindicator('InfLoop')\nx = 0\nwhile true\n    x := x + 1\nplot(x)\n",
+        symbol: "BTCUSDT",
+        timeframe: "15m",
+        bars: bars.slice(0, 20),
+        maxLoops: 15_000,
+        timeoutMs: 3_000,
+        skipCache: true,
+      });
+    } catch {
+      loopBlocked = true;
+    }
+    if (!loopBlocked) throw new Error("Expected infinite loop custom script to hit sandbox guard");
+
+    // 3) Invalid syntax leaves zero leaked inFlightRuns entries
+    let syntaxFailed = false;
+    try {
+      await eng.run({
+        source: "//@version=6\nindicator('Bad')\nplot(undefined_var_xyz",
+        symbol: "BTCUSDT",
+        timeframe: "15m",
+        bars: bars.slice(0, 20),
+      });
+    } catch {
+      syntaxFailed = true;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    if (!syntaxFailed || eng.getInFlightCount() !== 0) {
+      throw new Error(`Expected syntax failure w/ 0 leaked inFlightRuns, got failed=${syntaxFailed} inFlight=${eng.getInFlightCount()}`);
+    }
+
+    // 4) 3x SMC V15.6 runs (1 sequential + 2 overlapping concurrent) stay flat (<250MB total drift)
+    gc();
+    const startMb = process.memoryUsage().heapUsed / (1024 * 1024);
+    await eng.run({ strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m", bars, skipCache: true });
+    const [r2, r3] = await Promise.all([
+      eng.run({ strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m", bars, skipCache: true }),
+      eng.run({ strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m", bars, skipCache: true }),
+    ]);
+    gc();
+    gc();
+    const endMb = process.memoryUsage().heapUsed / (1024 * 1024);
+    const driftMb = endMb - startMb;
+    if (r2.plots.length === 0 || r3.plots.length === 0 || eng.getInFlightCount() !== 0) {
+      throw new Error(`Concurrent SMC runs failed or leaked inFlightRuns=${eng.getInFlightCount()}`);
+    }
+    if (driftMb >= 250) {
+      throw new Error(`Cumulative 3x SMC heap drift too high: +${driftMb.toFixed(1)}MB (limit <250MB)`);
+    }
+    return `sizeGuard=ok loopGuard=ok inFlight=0 3xSMC(1+2conc) drift=${driftMb >= 0 ? "+" : ""}${driftMb.toFixed(1)}MB(<250MB)`;
+  });
+
   await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
     const res = await fetch(`${BASE}/api/pine/run`, {
       method: "POST",
