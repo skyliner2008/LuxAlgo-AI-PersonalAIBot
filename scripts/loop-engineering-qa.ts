@@ -206,6 +206,7 @@ import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journal
 import { computeJournalMistakeCost } from "../apps/terminal/web/src/journalMistakeCost.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
 import { computeAgentSymbolFocus } from "../apps/terminal/web/src/agentSymbolFocus.js";
+import { computeAgentOutcomeAudit } from "../apps/terminal/web/src/agentOutcomeAudit.js";
 import { computePineRecoveryTime } from "../apps/terminal/web/src/pineRecoveryTime.js";
 import { computePineTradeClustering } from "../apps/terminal/web/src/pineTradeClustering.js";
 import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
@@ -6282,6 +6283,33 @@ async function main() {
       );
     }
     return `conc=BTCUSDT(60%,2sym,1glob) best=ETHUSDT(100%) unmapped=ok empty=ok`;
+  });
+
+  await check("OutcomeAuditUX", "Agents Studio Action-Outcome Distribution & Dead-Loop Audit Strip", async () => {
+    const dead = computeAgentOutcomeAudit([
+      { id: "d1", startedAt: "2026-12-27T00:00:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "hold", stages: [] },
+      { id: "d2", startedAt: "2026-12-27T00:01:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "hold", stages: [] },
+      { id: "d3", startedAt: "2026-12-27T00:02:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "hold", stages: [] },
+      { id: "d4", startedAt: "2026-12-27T00:03:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "executed", stages: [] },
+    ]);
+    const err = computeAgentOutcomeAudit([
+      { id: "e1", startedAt: "2026-12-27T00:00:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "error", stages: [] },
+      { id: "e2", startedAt: "2026-12-27T00:01:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "executed", stages: [] },
+      { id: "e3", startedAt: "2026-12-27T00:02:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "proposed", stages: [] },
+      { id: "e4", startedAt: "2026-12-27T00:03:00Z", symbol: "BTCUSDT", trigger: "auto", providerUsed: "g", modelUsed: "f", finalAction: "hold", stages: [] },
+    ]);
+    const empty = computeAgentOutcomeAudit([]);
+    if (
+      dead.tier !== "dead_loop" ||
+      Math.abs(dead.holdSharePct - 75) > 1e-6 ||
+      err.tier !== "error_spike" ||
+      Math.abs(err.errorSharePct - 25) > 1e-6 ||
+      Math.abs(err.activeSharePct - 50) > 1e-6 ||
+      empty.tier !== "empty"
+    ) {
+      throw new Error(`Unexpected OutcomeAuditUX: dead=${JSON.stringify(dead)} err=${JSON.stringify(err)} e=${JSON.stringify(empty)}`);
+    }
+    return `deadLoop=75%hold errSpike=25%err active=50% empty=ok`;
   });
 
   await check("PineRecovUX", "Terminal PineTS Equity-Curve Drawdown Recovery-Time Strip", async () => {

@@ -51,6 +51,7 @@ import { computeConversionFunnel } from "../agentConversionFunnel";
 import { auditAgentConsensus } from "../agentConsensusAudit";
 import { computeAgentTriggerYield } from "../agentTriggerYield";
 import { computeAgentSymbolFocus } from "../agentSymbolFocus";
+import { computeAgentOutcomeAudit } from "../agentOutcomeAudit";
 import { computeAgentStageLatency } from "../agentStageLatency";
 import {
   computeAgentTokenEfficiency,
@@ -365,6 +366,10 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
   );
   const symbolFocus = useMemo(
     () => computeAgentSymbolFocus(studio?.runs ?? []),
+    [studio?.runs],
+  );
+  const outcomeAudit = useMemo(
+    () => computeAgentOutcomeAudit(studio?.runs ?? []),
     [studio?.runs],
   );
   const stageLatency = useMemo(
@@ -1360,6 +1365,63 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
                           : symbolFocus.tier === "unmapped"
                             ? t("ag.sym.global")
                             : `${t("ag.sym.broad")} ${symbolFocus.distinctSymbols}`}
+                      </span>
+                    </div>
+                  )}
+                  {outcomeAudit.tier !== "empty" && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 font-mono text-[10px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                        <span className="font-sans font-semibold text-slate-300">
+                          {t("ag.out.title")}
+                        </span>
+                        {outcomeAudit.buckets
+                          .filter((b) => b.count > 0)
+                          .map((b) => (
+                            <span key={b.id}>
+                              {b.id === "executed"
+                                ? t("ag.out.exec")
+                                : b.id === "proposed"
+                                  ? t("ag.out.prop")
+                                  : b.id === "blocked"
+                                    ? t("ag.out.block")
+                                    : b.id === "error"
+                                      ? t("ag.out.err")
+                                      : t("ag.out.hold")}{" "}
+                              <strong
+                                className={
+                                  b.id === "error"
+                                    ? "text-rose-300"
+                                    : b.id === "executed"
+                                      ? "text-emerald-300"
+                                      : b.id === "proposed"
+                                        ? "text-cyan-300"
+                                        : b.id === "blocked"
+                                          ? "text-amber-200"
+                                          : "text-slate-200"
+                                }
+                              >
+                                {b.count} ({b.sharePct.toFixed(0)}%)
+                              </strong>
+                            </span>
+                          ))}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          outcomeAudit.tier === "error_spike"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : outcomeAudit.tier === "dead_loop" ||
+                                outcomeAudit.tier === "blocked_heavy"
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-emerald-500/15 text-emerald-300"
+                        }`}
+                      >
+                        {outcomeAudit.tier === "error_spike"
+                          ? t("ag.out.errSpike")
+                          : outcomeAudit.tier === "dead_loop"
+                            ? t("ag.out.deadLoop")
+                            : outcomeAudit.tier === "blocked_heavy"
+                              ? t("ag.out.blockedHeavy")
+                              : t("ag.out.active")}
                       </span>
                     </div>
                   )}
