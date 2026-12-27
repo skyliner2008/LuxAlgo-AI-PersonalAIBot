@@ -423,7 +423,18 @@ fun VelaCandlestickChart(
         }
     }
 
-    val renderBars = remember(bars, chartStyle) {
+    val firstBarTime = bars.firstOrNull()?.time ?: 0L
+    val lastBar = bars.lastOrNull()
+    val renderBars = remember(
+        chartStyle,
+        bars.size,
+        firstBarTime,
+        lastBar?.time,
+        lastBar?.open,
+        lastBar?.high,
+        lastBar?.low,
+        lastBar?.close,
+    ) {
         if (chartStyle == ChartStyle.HEIKIN_ASHI) SeedMarketData.computeHeikinAshi(bars) else bars
     }
 

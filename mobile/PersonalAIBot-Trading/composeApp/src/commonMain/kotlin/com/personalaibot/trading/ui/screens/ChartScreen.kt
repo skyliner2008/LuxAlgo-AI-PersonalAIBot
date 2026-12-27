@@ -298,8 +298,28 @@ fun ChartScreen(
         ChartSymbolStepperHelper.positionLabel(state.watchlist, state.activeSymbol)
     }
 
-    val indicatorBundle = remember(state.bars, state.activeIndicatorIds, state.customPineScripts) {
-        IndicatorEngine.computeBundle(state.bars, state.activeIndicatorIds, state.customPineScripts)
+    val cacheFirstBarTime = state.bars.firstOrNull()?.time ?: 0L
+    val cacheLastBar = state.bars.lastOrNull()
+    val indicatorBundle = remember(
+        state.activeSymbol,
+        state.activeTimeframe,
+        state.bars.size,
+        cacheFirstBarTime,
+        cacheLastBar?.time,
+        cacheLastBar?.close,
+        cacheLastBar?.high,
+        cacheLastBar?.low,
+        cacheLastBar?.volume,
+        state.activeIndicatorIds,
+        state.customPineScripts,
+    ) {
+        IndicatorEngine.computeBundleCached(
+            symbol = state.activeSymbol,
+            timeframe = state.activeTimeframe,
+            bars = state.bars,
+            activeIds = state.activeIndicatorIds,
+            customPineScripts = state.customPineScripts,
+        )
     }
     val overlaySummary = remember(state.activeIndicatorIds, state.customPineScripts) {
         ChartOverlaySummaryHelper.summarize(

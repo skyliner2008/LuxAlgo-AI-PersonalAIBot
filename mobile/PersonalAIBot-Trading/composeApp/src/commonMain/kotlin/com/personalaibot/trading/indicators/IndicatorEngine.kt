@@ -937,6 +937,106 @@ object IndicatorEngine {
         ),
     ) + VelaClassicCatalog.definitions
 
+    data class IndicatorCacheKey(
+        val symbol: String,
+        val timeframe: String,
+        val barCount: Int,
+        val firstBarTime: Long,
+        val lastBarTime: Long,
+        val lastBarClose: Double,
+        val lastBarHigh: Double,
+        val lastBarLow: Double,
+        val lastBarVolume: Double,
+        val activeIdsKey: String,
+        val customScriptsHash: Int,
+    )
+
+    data class IndicatorCacheStats(
+        val size: Int,
+        val hits: Long,
+        val misses: Long,
+    )
+
+    private const val MAX_BUNDLE_CACHE_ENTRIES = 12
+    private val bundleCache = mutableListOf<Pair<IndicatorCacheKey, ChartIndicatorBundle>>()
+    private var bundleCacheHits: Long = 0L
+    private var bundleCacheMisses: Long = 0L
+
+    fun buildCacheKey(
+        symbol: String,
+        timeframe: String,
+        bars: List<MarketBar>,
+        activeIds: Set<String>,
+        customPineScripts: List<CustomPineScript> = emptyList(),
+    ): IndicatorCacheKey {
+        val first = bars.firstOrNull()
+        val last = bars.lastOrNull()
+        val sortedIds = if (activeIds.isEmpty()) "" else activeIds.sorted().joinToString(",")
+        var scriptsHash = 1
+        for (s in customPineScripts) {
+            if (s.id in activeIds) {
+                scriptsHash = 31 * scriptsHash + s.id.hashCode()
+                scriptsHash = 31 * scriptsHash + s.source.hashCode()
+                scriptsHash = 31 * scriptsHash + s.overlay.hashCode()
+            }
+        }
+        return IndicatorCacheKey(
+            symbol = symbol.trim().uppercase(),
+            timeframe = timeframe.trim().lowercase(),
+            barCount = bars.size,
+            firstBarTime = first?.time ?: 0L,
+            lastBarTime = last?.time ?: 0L,
+            lastBarClose = last?.close ?: 0.0,
+            lastBarHigh = last?.high ?: 0.0,
+            lastBarLow = last?.low ?: 0.0,
+            lastBarVolume = last?.volume ?: 0.0,
+            activeIdsKey = sortedIds,
+            customScriptsHash = scriptsHash,
+        )
+    }
+
+    /**
+     * Pure KMP LRU-memoized wrapper around `computeBundle`.
+     * Prevents recomputing heavy overlays (SMC V15.6, Ichimoku, VPVR, Bollinger) across
+     * pan/zoom/crosshair gestures, screen navigation, and recent symbol/timeframe switches.
+     */
+    fun computeBundleCached(
+        symbol: String,
+        timeframe: String,
+        bars: List<MarketBar>,
+        activeIds: Set<String>,
+        customPineScripts: List<CustomPineScript> = emptyList(),
+    ): ChartIndicatorBundle {
+        if (bars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
+        val key = buildCacheKey(symbol, timeframe, bars, activeIds, customPineScripts)
+        val hitIdx = bundleCache.indexOfFirst { it.first == key }
+        if (hitIdx >= 0) {
+            bundleCacheHits += 1L
+            val entry = bundleCache.removeAt(hitIdx)
+            bundleCache.add(entry)
+            return entry.second
+        }
+        bundleCacheMisses += 1L
+        val computed = computeBundle(bars, activeIds, customPineScripts)
+        bundleCache.add(key to computed)
+        if (bundleCache.size > MAX_BUNDLE_CACHE_ENTRIES) {
+            bundleCache.removeAt(0)
+        }
+        return computed
+    }
+
+    fun clearBundleCache() {
+        bundleCache.clear()
+        bundleCacheHits = 0L
+        bundleCacheMisses = 0L
+    }
+
+    fun bundleCacheStats(): IndicatorCacheStats = IndicatorCacheStats(
+        size = bundleCache.size,
+        hits = bundleCacheHits,
+        misses = bundleCacheMisses,
+    )
+
     fun computeBundle(
         bars: List<MarketBar>,
         activeIds: Set<String>,
@@ -944,9 +1044,16 @@ object IndicatorEngine {
     ): ChartIndicatorBundle {
         if (bars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
 
-        val closes = bars.map { it.close }
-        val highs = bars.map { it.high }
-        val lows = bars.map { it.low }
+        val n = bars.size
+        val closes = ArrayList<Double>(n)
+        val highs = ArrayList<Double>(n)
+        val lows = ArrayList<Double>(n)
+        for (i in 0 until n) {
+            val b = bars[i]
+            closes.add(b.close)
+            highs.add(b.high)
+            lows.add(b.low)
+        }
 
         val lines = mutableListOf<OverlayLineSeries>()
         val bands = mutableListOf<OverlayBandFill>()
