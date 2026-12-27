@@ -1,0 +1,301 @@
+export type QuantMarketRegime = "trending" | "choppy_range" | "volatility_spike" | "transition";
+
+export interface OhlcBarLike {
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface QuantRegimeSignalInput {
+  pineAction: "buy" | "sell" | null;
+  tvRating?: string | null;
+  tvRsi?: number | null;
+  tvAdx?: number | null;
+  orbRate?: number | null;
+  orbN?: number | null;
+  whaleMatchesSymbol: boolean;
+  bullWhales: number;
+  bearWhales: number;
+  bars?: OhlcBarLike[];
+}
+
+export interface QuantRegimeSignalResult {
+  bias: "long" | "short" | "neutral";
+  confidence: number;
+  regime: QuantMarketRegime;
+  efficiencyRatio: number | null;
+  atrPct: number | null;
+  adx: number | null;
+  chopDampened: boolean;
+  reasons: string[];
+}
+
+/**
+ * Kaufman Efficiency Ratio ER(period) = |close[t] - close[t-period]| / sum(|close[i] - close[i-1]|).
+ * Returns null if fewer than `period + 1` valid bars are provided.
+ */
+export function computeEfficiencyRatio(closes: readonly number[], period = 20): number | null {
+  if (closes.length < period + 1 || period < 1) return null;
+  const start = closes.length - 1 - period;
+  const end = closes.length - 1;
+  const netMove = Math.abs(closes[end]! - closes[start]!);
+  let path = 0;
+  for (let i = start + 1; i <= end; i += 1) {
+    path += Math.abs(closes[i]! - closes[i - 1]!);
+  }
+  if (!Number.isFinite(path) || path <= 1e-12) return 0;
+  return Math.max(0, Math.min(1, netMove / path));
+}
+
+function computeSimpleAtrPct(bars: readonly OhlcBarLike[], period = 14): number | null {
+  if (bars.length < period + 1) return null;
+  const lastClose = bars[bars.length - 1]!.close;
+  if (!Number.isFinite(lastClose) || lastClose <= 0) return null;
+  let sum = 0;
+  for (let i = bars.length - period; i < bars.length; i += 1) {
+    const cur = bars[i]!;
+    const prev = bars[i - 1]!.close;
+    sum += Math.max(cur.high - cur.low, Math.abs(cur.high - prev), Math.abs(cur.low - prev));
+  }
+  return (sum / period / lastClose) * 100;
+}
+
+export function classifyQuantRegime(params: {
+  adx: number | null;
+  efficiencyRatio: number | null;
+  atrPct: number | null;
+}): QuantMarketRegime {
+  const { adx, efficiencyRatio, atrPct } = params;
+  if (atrPct !== null && atrPct >= 2.8 && efficiencyRatio !== null && efficiencyRatio < 0.28) {
+    return "volatility_spike";
+  }
+  if (
+    (adx !== null && adx < 18 && (efficiencyRatio === null || efficiencyRatio < 0.25)) ||
+    (efficiencyRatio !== null && efficiencyRatio < 0.18)
+  ) {
+    return "choppy_range";
+  }
+  if (adx !== null && adx >= 22) return "trending";
+  if (efficiencyRatio !== null && efficiencyRatio >= 0.35) return "trending";
+  return "transition";
+}
+
+/**
+ * Deterministic 4-Agent Analyst confluence & regime/chop filter shared in spirit
+ * with Mobile `QuantPaperEngine.computeConfluence`.
+ */
+export function evaluateQuantRegimeSignal(
+  input: QuantRegimeSignalInput,
+  enableRegimeFilter = true,
+): QuantRegimeSignalResult {
+  const bias: "long" | "short" | "neutral" =
+    input.pineAction === "buy" ? "long" : input.pineAction === "sell" ? "short" : "neutral";
+  let confidence = bias === "neutral" ? 42 : 66;
+  const reasons: string[] = [];
+
+  if (input.orbRate !== null && input.orbRate !== undefined && (input.orbN ?? 0) >= 20) {
+    if (bias === "long" && input.orbRate >= 0.52) confidence += 8;
+    if (bias === "short" && input.orbRate <= 0.48) confidence += 8;
+  }
+  if (input.whaleMatchesSymbol) {
+    if (bias === "long" && input.bullWhales > input.bearWhales) confidence += 6;
+    if (bias === "short" && input.bearWhales > input.bullWhales) confidence += 6;
+    if (enableRegimeFilter && bias === "long" && input.bearWhales > input.bullWhales) {
+      confidence -= 6;
+      reasons.push("whale-opposed");
+    }
+    if (enableRegimeFilter && bias === "short" && input.bullWhales > input.bearWhales) {
+      confidence -= 6;
+      reasons.push("whale-opposed");
+    }
+  }
+
+  const rating = (input.tvRating ?? "").toUpperCase();
+  if (bias === "long" && (rating === "STRONG_BUY" || rating === "BUY")) confidence += 5;
+  if (bias === "short" && (rating === "STRONG_SELL" || rating === "SELL")) confidence += 5;
+
+  const closes = input.bars ? input.bars.map((b) => b.close) : null;
+  const er20 = closes ? computeEfficiencyRatio(closes, 20) : null;
+  const er28 = closes ? computeEfficiencyRatio(closes, 28) : null;
+  const er = er20 !== null && er28 !== null ? Math.min(er20, er28) : er20;
+  const atrPct = input.bars ? computeSimpleAtrPct(input.bars, 14) : null;
+  const adx = typeof input.tvAdx === "number" && Number.isFinite(input.tvAdx) ? input.tvAdx : null;
+  const regime = classifyQuantRegime({ adx, efficiencyRatio: er, atrPct });
+  let chopDampened = false;
+
+  if (enableRegimeFilter && bias !== "neutral") {
+    // Counter-trend TradingView TA penalty
+    if (bias === "long" && rating === "STRONG_SELL") {
+      confidence -= 20;
+      reasons.push("ta-strong-opposed");
+    } else if (bias === "long" && rating === "SELL") {
+      confidence -= 12;
+      reasons.push("ta-opposed");
+    } else if (bias === "short" && rating === "STRONG_BUY") {
+      confidence -= 20;
+      reasons.push("ta-strong-opposed");
+    } else if (bias === "short" && rating === "BUY") {
+      confidence -= 12;
+      reasons.push("ta-opposed");
+    }
+
+    // Extreme RSI exhaustion guard
+    if (typeof input.tvRsi === "number" && Number.isFinite(input.tvRsi)) {
+      if (bias === "long" && input.tvRsi >= 78) {
+        confidence -= 10;
+        reasons.push("rsi-overbought");
+      } else if (bias === "short" && input.tvRsi <= 22) {
+        confidence -= 10;
+        reasons.push("rsi-oversold");
+      }
+    }
+
+    // Choppy range & blow-off volatility spike filter
+    if (regime === "choppy_range" && rating !== "STRONG_BUY" && rating !== "STRONG_SELL") {
+      confidence -= 16;
+      chopDampened = true;
+      reasons.push("chop-dampened");
+    } else if (regime === "volatility_spike") {
+      confidence -= 14;
+      chopDampened = true;
+      reasons.push("vol-spike-dampened");
+    }
+  }
+
+  return {
+    bias,
+    confidence: Math.min(95, Math.max(15, confidence)),
+    regime,
+    efficiencyRatio: er,
+    atrPct,
+    adx,
+    chopDampened,
+    reasons,
+  };
+}
+
+export interface RegimeReplayMetrics {
+  regime: QuantMarketRegime | "mixed_all";
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number;
+  netPnlUsd: number;
+  maxDrawdownUsd: number;
+}
+
+function makeBars(kind: QuantMarketRegime, count = 120): OhlcBarLike[] {
+  const out: OhlcBarLike[] = [];
+  let px = 100;
+  for (let i = 0; i < count; i += 1) {
+    let delta = 0;
+    let wick = 0.4;
+    if (kind === "trending") {
+      delta = i % 6 === 0 ? -0.35 : 0.72;
+      wick = 0.35;
+    } else if (kind === "choppy_range") {
+      delta = Math.sin(i * 1.45) * 1.15;
+      px = 100 + Math.sin(i * 1.35) * 1.2;
+      out.push({ high: px + 0.55, low: px - 0.55, close: px });
+      continue;
+    } else if (kind === "volatility_spike") {
+      const sign = i % 2 === 0 ? 1 : -1;
+      delta = sign * 3.4;
+      wick = 1.6;
+    } else {
+      delta = i < count / 2 ? 0.55 : -0.55;
+    }
+    px = Math.max(5, px + delta);
+    out.push({ high: px + wick, low: Math.max(1, px - wick), close: px });
+  }
+  return out;
+}
+
+/**
+ * Deterministic multi-regime replay comparing legacy unfiltered 4-Agent
+ * Analyst scoring against the upgraded regime/chop/counter-trend filter.
+ */
+export function runMultiRegimeReplayBenchmark(): {
+  baselineChopTrades: number;
+  filteredChopTrades: number;
+  baselineChopPnl: number;
+  filteredChopPnl: number;
+  baselineTotalPnl: number;
+  filteredTotalPnl: number;
+  baselineMaxDd: number;
+  filteredMaxDd: number;
+  trendKept: boolean;
+} {
+  const feeRate = 0.0004;
+  const minConf = 60;
+  const replay = (
+    bars: OhlcBarLike[],
+    adx: number,
+    signalFor: (i: number) => "buy" | "sell" | null,
+    ratingFor: (i: number) => string,
+    rsiFor: (i: number) => number,
+    enableFilter: boolean,
+  ): { trades: number; netPnl: number; maxDd: number } => {
+    let trades = 0;
+    let equity = 100_000;
+    let peak = equity;
+    let maxDd = 0;
+    let pos: { side: "long" | "short"; entry: number; qty: number } | null = null;
+    for (let i = 30; i < bars.length; i += 1) {
+      const px = bars[i]!.close;
+      if (pos) {
+        const ret = pos.side === "long" ? (px - pos.entry) / pos.entry : (pos.entry - px) / pos.entry;
+        if (ret >= 0.03 || ret <= -0.015 || i === bars.length - 1) {
+          const pnl = ret * pos.entry * pos.qty - pos.entry * pos.qty * feeRate * 2;
+          equity += pnl;
+          peak = Math.max(peak, equity);
+          maxDd = Math.max(maxDd, peak - equity);
+          pos = null;
+        }
+        continue;
+      }
+      const sig = evaluateQuantRegimeSignal(
+        {
+          pineAction: signalFor(i),
+          tvRating: ratingFor(i),
+          tvRsi: rsiFor(i),
+          tvAdx: adx,
+          whaleMatchesSymbol: false,
+          bullWhales: 0,
+          bearWhales: 0,
+          bars: bars.slice(0, i + 1),
+        },
+        enableFilter,
+      );
+      if (sig.bias !== "neutral" && sig.confidence >= minConf) {
+        pos = { side: sig.bias, entry: px, qty: 10_000 / px };
+        trades += 1;
+      }
+    }
+    return { trades, netPnl: Number((equity - 100_000).toFixed(2)), maxDd: Number(maxDd.toFixed(2)) };
+  };
+
+  const bullBars = makeBars("trending", 120);
+  const chopBars = makeBars("choppy_range", 120);
+  const spikeBars = makeBars("volatility_spike", 120);
+
+  const bullBase = replay(bullBars, 31, (i) => (i % 8 === 0 ? "buy" : null), () => "STRONG_BUY", () => 62, false);
+  const bullFilt = replay(bullBars, 31, (i) => (i % 8 === 0 ? "buy" : null), () => "STRONG_BUY", () => 62, true);
+  const chopBase = replay(chopBars, 13, (i) => (i % 2 === 0 ? "buy" : "sell"), () => "NEUTRAL", () => 50, false);
+  const chopFilt = replay(chopBars, 13, (i) => (i % 2 === 0 ? "buy" : "sell"), () => "NEUTRAL", () => 50, true);
+  const spikeBase = replay(spikeBars, 17, (i) => (i % 2 === 0 ? "buy" : "sell"), () => "SELL", () => 48, false);
+  const spikeFilt = replay(spikeBars, 17, (i) => (i % 2 === 0 ? "buy" : "sell"), () => "SELL", () => 48, true);
+
+  return {
+    baselineChopTrades: chopBase.trades + spikeBase.trades,
+    filteredChopTrades: chopFilt.trades + spikeFilt.trades,
+    baselineChopPnl: Number((chopBase.netPnl + spikeBase.netPnl).toFixed(2)),
+    filteredChopPnl: Number((chopFilt.netPnl + spikeFilt.netPnl).toFixed(2)),
+    baselineTotalPnl: Number((bullBase.netPnl + chopBase.netPnl + spikeBase.netPnl).toFixed(2)),
+    filteredTotalPnl: Number((bullFilt.netPnl + chopFilt.netPnl + spikeFilt.netPnl).toFixed(2)),
+    baselineMaxDd: Number(Math.max(bullBase.maxDd, chopBase.maxDd, spikeBase.maxDd).toFixed(2)),
+    filteredMaxDd: Number(Math.max(bullFilt.maxDd, chopFilt.maxDd, spikeFilt.maxDd).toFixed(2)),
+    trendKept: bullFilt.trades > 0 && bullFilt.netPnl >= bullBase.netPnl - 1e-6,
+  };
+}

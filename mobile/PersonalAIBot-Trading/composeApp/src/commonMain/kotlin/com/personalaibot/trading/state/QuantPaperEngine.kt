@@ -126,6 +126,18 @@ object QuantPaperEngine {
      * 5) SMC 40-Bar Key Level / BOS Proximity (±10)
      * Plus Wilder ATR(14) volatility-adjusted 2:1 R:R SL/TP and 0.75% risk-based position sizing.
      */
+    fun efficiencyRatio(closes: List<Double>, period: Int = 20): Double? {
+        if (closes.size < period + 1 || period < 1) return null
+        val start = closes.size - 1 - period
+        val end = closes.size - 1
+        val netMove = abs(closes[end] - closes[start])
+        var path = 0.0
+        for (i in start + 1..end) {
+            path += abs(closes[i] - closes[i - 1])
+        }
+        return if (!path.isFinite() || path <= 1e-12) 0.0 else (netMove / path).coerceIn(0.0, 1.0)
+    }
+
     fun computeConfluence(
         bars: List<MarketBar>,
         activePrice: Double,
@@ -136,6 +148,7 @@ object QuantPaperEngine {
         equity: Double,
         riskPerTradePct: Double = 0.75,
         maxPositionNotionalUsd: Double = 20_000.0,
+        enableRegimeFilter: Boolean = true,
     ): QuantConfluenceResult {
         val price = activePrice.coerceAtLeast(0.0001)
         val closes = bars.map { it.close }
@@ -205,18 +218,40 @@ object QuantPaperEngine {
         if (posInRange >= 0.85 && price > ema20) score += 10
         else if (posInRange <= 0.15 && price < ema20) score -= 10
 
-        val clampedScore = score.coerceIn(-100, 100)
+        val rawClampedScore = score.coerceIn(-100, 100)
+        // ADX(14) + Kaufman Efficiency Ratio(20) regime/chop filter prevents noisy whipsaw flips
+        val adx14 = if (bars.size >= 28) IndicatorMath.adx(bars, 14, 14).first.lastOrNull() else null
+        val er20 = if (bars.size >= 28) efficiencyRatio(closes, 20) else null
+        val er28 = if (bars.size >= 29) efficiencyRatio(closes, 28) else null
+        val effectiveEr = if (er20 != null && er28 != null) minOf(er20, er28) else er20
+        // Catch both low-ADX dead chop AND wide mean-reverting swings where dual-horizon ER(20/28) collapses (<0.18)
+        val isChoppyRange = enableRegimeFilter && bars.size >= 28 && effectiveEr != null && (
+            (adx14 != null && adx14 < 18.0 && effectiveEr < 0.25) || effectiveEr < 0.18
+        )
+        val isVolSpike = enableRegimeFilter && bars.size >= 28 && atrPct >= 2.8 && effectiveEr != null && effectiveEr < 0.28
+        val regimeFactor = when {
+            isVolSpike -> 0.50
+            isChoppyRange -> 0.45
+            else -> 1.0
+        }
+        val clampedScore = (rawClampedScore * regimeFactor).toInt().coerceIn(-100, 100)
+        val entryThreshold = if (isChoppyRange || isVolSpike) 38 else 22
         val bias = when {
-            clampedScore >= 22 -> "long"
-            clampedScore <= -22 -> "short"
+            clampedScore >= entryThreshold -> "long"
+            clampedScore <= -entryThreshold -> "short"
             else -> "neutral"
         }
         val confidence = when (bias) {
             "neutral" -> (42 + abs(clampedScore) / 2).coerceIn(42, 54)
             else -> (55 + (abs(clampedScore) * 0.38).toInt()).coerceIn(60, 92)
         }
+        val regimeTag = when {
+            isVolSpike -> " · SPIKE"
+            isChoppyRange -> " · CHOP"
+            else -> ""
+        }
         val breakdown =
-            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating"
+            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating$regimeTag"
         return QuantConfluenceResult(
             bias = bias,
             confidence = confidence,

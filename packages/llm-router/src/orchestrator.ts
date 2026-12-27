@@ -7,6 +7,7 @@ import {
   sanitizeGeminiLiveModel,
 } from "./live-engine.js";
 import { runLlmWithTools, sanitizeGeminiModel } from "./router.js";
+import { evaluateQuantRegimeSignal } from "./regime-scoring.js";
 import type {
   AgentMemoryNote,
   AgentRunRecord,
@@ -601,32 +602,29 @@ export class MultiAgentOrchestrator {
       gex?: { totalGex?: number; zeroGamma?: number | null } | null;
       topEvents?: Array<{ kind: string; side: string; premium: number; score: { total: number } }>;
     } | null;
-    const tv = tvRes.data as { rating?: string; rsi?: number | null; macd?: number | null } | null;
+    const tv = tvRes.data as { rating?: string; rsi?: number | null; macd?: number | null; adx?: number | null } | null;
     const memoryNotes = this.listMemory().slice(0, 6);
 
     const currentPrice = mkt?.price ?? pine?.latestSignal?.price ?? 100;
-    let bias: "long" | "short" | "neutral" =
-      pine?.latestSignal?.action === "buy" ? "long" : pine?.latestSignal?.action === "sell" ? "short" : "neutral";
-    let confidence = bias === "neutral" ? 42 : 66;
-
-    // Quantitative score adjustments from edge-stats + whale-options + TradingView TA
     const orbEdge = edge?.edges?.find((e) => e.title.includes("ORB"));
-    if (orbEdge && orbEdge.rate !== null && orbEdge.n >= 20) {
-      if (bias === "long" && orbEdge.rate >= 0.52) confidence += 8;
-      if (bias === "short" && orbEdge.rate <= 0.48) confidence += 8;
-    }
     const whaleMatchesSymbol =
       Boolean(whale?.resolvedUnderlying) &&
       whale!.resolvedUnderlying!.toUpperCase() === symbol.toUpperCase();
     const bullWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "buy").length : 0;
     const bearWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "sell").length : 0;
-    if (whaleMatchesSymbol) {
-      if (bias === "long" && bullWhales > bearWhales) confidence += 6;
-      if (bias === "short" && bearWhales > bullWhales) confidence += 6;
-    }
-    if (bias === "long" && (tv?.rating === "STRONG_BUY" || tv?.rating === "BUY")) confidence += 5;
-    if (bias === "short" && (tv?.rating === "STRONG_SELL" || tv?.rating === "SELL")) confidence += 5;
-    confidence = Math.min(95, Math.max(15, confidence));
+    const regimeEval = evaluateQuantRegimeSignal({
+      pineAction: pine?.latestSignal?.action ?? null,
+      tvRating: tv?.rating ?? null,
+      tvRsi: tv?.rsi ?? null,
+      tvAdx: tv?.adx ?? null,
+      orbRate: orbEdge?.rate ?? null,
+      orbN: orbEdge?.n ?? null,
+      whaleMatchesSymbol,
+      bullWhales,
+      bearWhales,
+    });
+    let bias: "long" | "short" | "neutral" = regimeEval.bias;
+    let confidence = regimeEval.confidence;
 
     let providerUsed = "local-quant";
     let modelUsed = "deterministic-quant-v1";

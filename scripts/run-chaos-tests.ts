@@ -5,6 +5,7 @@ import {
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
   resolveEffectiveLiveTransport,
+  runMultiRegimeReplayBenchmark,
   sanitizeGeminiLiveModel,
   TpmBudgetGovernor,
 } from "../packages/llm-router/src/index.js";
@@ -134,6 +135,24 @@ async function main(): Promise<void> {
       tpmGovDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 11: Multi-Regime 4-Agent Replay Benchmark (Chop/Spike Filter Verification)
+    let regimeBenchPassed = false;
+    let regimeBenchDetail = "";
+    try {
+      const bm = runMultiRegimeReplayBenchmark();
+      if (!bm.trendKept) throw new Error(`Regime filter hurt trend capture: ${JSON.stringify(bm)}`);
+      if (bm.filteredChopTrades >= bm.baselineChopTrades) {
+        throw new Error(`Expected fewer chop/spike whipsaws, got ${bm.filteredChopTrades} vs ${bm.baselineChopTrades}`);
+      }
+      if (bm.filteredTotalPnl <= bm.baselineTotalPnl) {
+        throw new Error(`Expected higher risk-adjusted net PnL, got ${bm.filteredTotalPnl} vs ${bm.baselineTotalPnl}`);
+      }
+      regimeBenchPassed = true;
+      regimeBenchDetail = `chop/spike trades ${bm.baselineChopTrades}->${bm.filteredChopTrades}, chopPnL $${bm.baselineChopPnl}->$${bm.filteredChopPnl}, totalPnL $${bm.baselineTotalPnl}->$${bm.filteredTotalPnl}, maxDD $${bm.baselineMaxDd}->$${bm.filteredMaxDd}.`;
+    } catch (e) {
+      regimeBenchDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -156,6 +175,13 @@ async function main(): Promise<void> {
         passed: tpmGovPassed,
         durationMs: 0,
         detail: tpmGovDetail,
+      },
+      {
+        id: "multi-regime-4agent-benchmark",
+        name: "Multi-Regime 4-Agent Replay Benchmark & Chop Filter Guard",
+        passed: regimeBenchPassed,
+        durationMs: 0,
+        detail: regimeBenchDetail,
       },
     ];
 
