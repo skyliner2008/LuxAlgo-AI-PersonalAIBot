@@ -15,7 +15,7 @@ function jsonSchemaPropToZod(prop: Record<string, unknown>, isRequired: boolean)
   } else if (prop.type === "array") {
     base = z.array(z.unknown());
   } else if (prop.type === "object") {
-    base = z.record(z.unknown());
+    base = z.record(z.string(), z.unknown());
   } else {
     base = z.string();
   }

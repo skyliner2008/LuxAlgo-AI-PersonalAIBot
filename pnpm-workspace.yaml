@@ -6,3 +6,6 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: true
+
+overrides:
+  "@hono/node-server": "^2.2.0"
