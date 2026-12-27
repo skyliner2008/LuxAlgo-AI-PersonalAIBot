@@ -1954,6 +1954,69 @@ async function main(): Promise<void> {
       clusterDeltaDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 44: Cross-Platform Friday Microstructure, Slippage (<=50bp) & Cluster-Delta Replay Audit (TS == Kotlin)
+    let microReplayPassed = false;
+    let microReplayDetail = "";
+    try {
+      const friStart = 1_797_626_700_000;   // 2026-12-18T20:45:00.000Z (Fri)
+      const friOverlap = 1_797_631_080_000; // 2026-12-18T21:58:00.000Z (Fri)
+      const friAfter = 1_797_631_200_001;   // 2026-12-18T22:00:00.001Z (Fri)
+      const baseGold = {
+        symbol: "XAUUSD",
+        side: "long" as const,
+        timeframe: "15m",
+        entryPrice: 2_600,
+        stopLossPrice: 2_574,
+        takeProfitPrice: 2_678,
+        proposedNotionalUsd: 10_000,
+        equity: 100_000,
+        dailyStartEquity: 100_000,
+        intradayHighWaterMark: 100_000,
+        baseRiskPerTradePct: 1.0,
+        sessionStartMs: friStart - 3_600_000,
+        nowMs: friStart,
+        quoteTimestampMs: friStart - 1_000,
+      };
+      // 1. Fri 20:45Z: Gold entry blocked at Stage 1; EURUSD reduceOnly exit exempted
+      const goldFriBlock = evaluatePreTradeAdmission(baseGold);
+      const eurFriExit = evaluatePreTradeAdmission({ ...baseGold, symbol: "EURUSD", entryPrice: 1.1, stopLossPrice: 1.09, takeProfitPrice: 1.13, isReduceOnly: true });
+      // 2. Fri 21:58Z overlap: FX reports longer rollover window (22:05Z); BTC 24/7 hits CRYPTO_BETA cap -> resizes to $5K -> scaled slippage
+      const fxOverlapAdm = evaluatePreTradeAdmission({ ...baseGold, symbol: "EURUSD", entryPrice: 1.1, stopLossPrice: 1.09, takeProfitPrice: 1.13, nowMs: friOverlap, quoteTimestampMs: friOverlap - 1_000 });
+      const cryptoPositions = [
+        { symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000 },
+        { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 10_000 },
+      ];
+      const btcDeltaBlock = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: 10_000, positions: cryptoPositions });
+      const btcDeltaFit = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "SOLUSDT", side: "long", proposedNotionalUsd: btcDeltaBlock.headroomUsd, positions: cryptoPositions });
+      const btcSlip = computeScaledSlippage({ symbol: "BTCUSDT", price: 50_000, side: "buy", spreadBps: 12.0, orderNotionalUsd: btcDeltaBlock.headroomUsd, rollingBarNotionalUsd: 100_000 });
+      const btcStressCap = computeScaledSlippage({ symbol: "BTCUSDT", price: 50_000, side: "buy", spreadBps: 90.0, orderNotionalUsd: 40_000, rollingBarNotionalUsd: 100_000 });
+      // 3. Post-close FX-USD unified net-delta check + Gold 9/9 admission reopen
+      const fxPositions = [{ symbol: "EURUSD", side: "long" as const, notionalUsd: 20_000 }];
+      const fxUsdBlock = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "USDJPY", side: "short", proposedNotionalUsd: 15_000, positions: fxPositions });
+      const fxUsdHedge = evaluateClusterNetDeltaGuard({ equity: 100_000, symbol: "USDJPY", side: "long", proposedNotionalUsd: 10_000, positions: fxPositions });
+      const goldPostAdm = evaluatePreTradeAdmission({ ...baseGold, nowMs: friAfter, quoteTimestampMs: friAfter - 1_000 });
+      const expectedGoldNetRr = 2.87 / 1.13;
+      if (
+        goldFriBlock.allowed || goldFriBlock.rejectedStage !== "SESSION_BLACKOUT" || goldFriBlock.reason !== "FRIDAY_WEEKEND_GAP_GUARD" ||
+        !eurFriExit.allowed || !eurFriExit.exemptedReduceOnly ||
+        fxOverlapAdm.allowed || fxOverlapAdm.rejectedStage !== "SESSION_BLACKOUT" || fxOverlapAdm.reason !== "FX_ROLLOVER_BLACKOUT" ||
+        btcDeltaBlock.allowed || Math.abs(btcDeltaBlock.headroomUsd - 5_000) > 1e-6 ||
+        !btcDeltaFit.allowed || Math.abs(btcDeltaFit.projectedNetDeltaUsd - 35_000) > 1e-6 ||
+        Math.abs(btcSlip.effectiveSlippageBps - 12.5) > 1e-6 || Math.abs((btcSlip.adjustedFillPrice ?? 0) - 50_062.5) > 1e-6 ||
+        !btcStressCap.capped || Math.abs(btcStressCap.rawTotalSlippageBps - 86.5) > 1e-6 ||
+        Math.abs(btcStressCap.effectiveSlippageBps - MAX_SCALED_SLIPPAGE_BPS) > 1e-6 || Math.abs((btcStressCap.adjustedFillPrice ?? 0) - 50_250.0) > 1e-6 ||
+        fxUsdBlock.allowed || fxUsdBlock.deltaCluster !== "FX_USD" || Math.abs(fxUsdBlock.projectedNetDeltaUsd + 35_000) > 1e-6 ||
+        !fxUsdHedge.allowed || !fxUsdHedge.isRiskReducing || Math.abs(fxUsdHedge.projectedNetDeltaUsd + 10_000) > 1e-6 ||
+        !goldPostAdm.allowed || goldPostAdm.evaluatedStages.length !== 9 || Math.abs(goldPostAdm.netRr - expectedGoldNetRr) > 1e-6
+      ) {
+        throw new Error(`Microstructure replay mismatch: ${JSON.stringify({ goldFriBlock, fxOverlapAdm, btcDeltaBlock, btcSlip, btcStressCap, fxUsdBlock, fxUsdHedge, goldPostAdm })}`);
+      }
+      microReplayPassed = true;
+      microReplayDetail = `fri=GAP->ROLLOVER btcFit=$5K(12.5bp,$50062.5) cap=86.5->50bp($50250) fxUsd=-$35K->-$10K goldReopen=9/9(rr=${goldPostAdm.netRr.toFixed(4)}).`;
+    } catch (e) {
+      microReplayDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2207,6 +2270,13 @@ async function main(): Promise<void> {
         passed: clusterDeltaPassed,
         durationMs: 0,
         detail: clusterDeltaDetail,
+      },
+      {
+        id: "microstructure-weekend-replay",
+        name: "Friday Microstructure, Slippage (<=50bp) & Cluster-Delta Replay Audit (TS == Kotlin)",
+        passed: microReplayPassed,
+        durationMs: 0,
+        detail: microReplayDetail,
       },
     ];
 

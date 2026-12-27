@@ -164,4 +164,107 @@ class DecisionPipelineReplayAuditTest {
         assertTrue(abs(nextDayAdm.effectiveRiskPerTradePct - 2.0) <= 1e-6)
         assertTrue(abs(nextDayAdm.netRr - expectedNetRr) <= 1e-6)
     }
+
+    @Test
+    fun fridayMicrostructureSlippageAndClusterDeltaReplayMatchesWeb() {
+        val friStart = 1_797_626_700_000L   // 2026-12-18T20:45:00.000Z (Fri)
+        val friOverlap = 1_797_631_080_000L // 2026-12-18T21:58:00.000Z (Fri)
+        val friAfter = 1_797_631_200_001L   // 2026-12-18T22:00:00.001Z (Fri)
+        val baseGold = PreTradeAdmissionInput(
+            symbol = "XAUUSD",
+            side = "long",
+            timeframe = "15m",
+            entryPrice = 2_600.0,
+            stopLossPrice = 2_574.0,
+            takeProfitPrice = 2_678.0,
+            proposedNotionalUsd = 10_000.0,
+            equity = 100_000.0,
+            dailyStartEquity = 100_000.0,
+            intradayHighWaterMark = 100_000.0,
+            baseRiskPerTradePct = 1.0,
+            sessionStartMs = friStart - 3_600_000L,
+            nowMs = friStart,
+            quoteTimestampMs = friStart - 1_000L,
+        )
+
+        // 1. Fri 20:45Z: Gold entry blocked at Stage 1; EURUSD reduceOnly exit exempted
+        val goldFriBlock = QuantPaperEngine.evaluatePreTradeAdmission(baseGold)
+        assertFalse(goldFriBlock.allowed)
+        assertEquals("SESSION_BLACKOUT", goldFriBlock.rejectedStage)
+        assertEquals("FRIDAY_WEEKEND_GAP_GUARD", goldFriBlock.reason)
+
+        val eurFriExit = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseGold.copy(symbol = "EURUSD", entryPrice = 1.1, stopLossPrice = 1.09, takeProfitPrice = 1.13, isReduceOnly = true),
+        )
+        assertTrue(eurFriExit.allowed)
+        assertTrue(eurFriExit.exemptedReduceOnly)
+
+        // 2. Fri 21:58Z overlap: FX reports longer rollover window (22:05Z); BTC 24/7 hits CRYPTO_BETA cap -> resizes to $5K -> scaled slippage
+        val fxOverlapAdm = QuantPaperEngine.evaluatePreTradeAdmission(
+            baseGold.copy(
+                symbol = "EURUSD",
+                entryPrice = 1.1,
+                stopLossPrice = 1.09,
+                takeProfitPrice = 1.13,
+                nowMs = friOverlap,
+                quoteTimestampMs = friOverlap - 1_000L,
+            ),
+        )
+        assertFalse(fxOverlapAdm.allowed)
+        assertEquals("SESSION_BLACKOUT", fxOverlapAdm.rejectedStage)
+        assertEquals("FX_ROLLOVER_BLACKOUT", fxOverlapAdm.reason)
+
+        val cryptoPositions = listOf(
+            PortfolioExposurePosition("BTCUSDT", "long", 20_000.0),
+            PortfolioExposurePosition("ETHUSDT", "long", 10_000.0),
+        )
+        val btcDeltaBlock = QuantPaperEngine.evaluateClusterNetDeltaGuard(100_000.0, "SOLUSDT", "long", 10_000.0, cryptoPositions)
+        assertFalse(btcDeltaBlock.allowed)
+        assertTrue(abs(btcDeltaBlock.headroomUsd - 5_000.0) <= 1e-6)
+
+        val btcDeltaFit = QuantPaperEngine.evaluateClusterNetDeltaGuard(100_000.0, "SOLUSDT", "long", btcDeltaBlock.headroomUsd, cryptoPositions)
+        assertTrue(btcDeltaFit.allowed)
+        assertTrue(abs(btcDeltaFit.projectedNetDeltaUsd - 35_000.0) <= 1e-6)
+
+        val btcSlip = QuantPaperEngine.computeScaledSlippage(
+            symbol = "BTCUSDT",
+            price = 50_000.0,
+            side = "buy",
+            spreadBps = 12.0,
+            orderNotionalUsd = btcDeltaBlock.headroomUsd,
+            rollingBarNotionalUsd = 100_000.0,
+        )
+        assertTrue(abs(btcSlip.effectiveSlippageBps - 12.5) <= 1e-6)
+        assertTrue(abs(btcSlip.adjustedFillPrice!! - 50_062.5) <= 1e-6)
+
+        val btcStressCap = QuantPaperEngine.computeScaledSlippage(
+            symbol = "BTCUSDT",
+            price = 50_000.0,
+            side = "buy",
+            spreadBps = 90.0,
+            orderNotionalUsd = 40_000.0,
+            rollingBarNotionalUsd = 100_000.0,
+        )
+        assertTrue(btcStressCap.capped)
+        assertTrue(abs(btcStressCap.rawTotalSlippageBps - 86.5) <= 1e-6)
+        assertTrue(abs(btcStressCap.effectiveSlippageBps - QuantPaperEngine.MAX_SCALED_SLIPPAGE_BPS) <= 1e-6)
+        assertTrue(abs(btcStressCap.adjustedFillPrice!! - 50_250.0) <= 1e-6)
+
+        // 3. Post-close FX-USD unified net-delta check + Gold 9/9 admission reopen
+        val fxPositions = listOf(PortfolioExposurePosition("EURUSD", "long", 20_000.0))
+        val fxUsdBlock = QuantPaperEngine.evaluateClusterNetDeltaGuard(100_000.0, "USDJPY", "short", 15_000.0, fxPositions)
+        assertFalse(fxUsdBlock.allowed)
+        assertEquals("FX_USD", fxUsdBlock.deltaCluster)
+        assertTrue(abs(fxUsdBlock.projectedNetDeltaUsd + 35_000.0) <= 1e-6)
+
+        val fxUsdHedge = QuantPaperEngine.evaluateClusterNetDeltaGuard(100_000.0, "USDJPY", "long", 10_000.0, fxPositions)
+        assertTrue(fxUsdHedge.allowed)
+        assertTrue(fxUsdHedge.isRiskReducing)
+        assertTrue(abs(fxUsdHedge.projectedNetDeltaUsd + 10_000.0) <= 1e-6)
+
+        val goldPostAdm = QuantPaperEngine.evaluatePreTradeAdmission(baseGold.copy(nowMs = friAfter, quoteTimestampMs = friAfter - 1_000L))
+        assertTrue(goldPostAdm.allowed)
+        assertEquals(9, goldPostAdm.evaluatedStages.size)
+        assertTrue(abs(goldPostAdm.netRr - (2.87 / 1.13)) <= 1e-6)
+    }
 }
