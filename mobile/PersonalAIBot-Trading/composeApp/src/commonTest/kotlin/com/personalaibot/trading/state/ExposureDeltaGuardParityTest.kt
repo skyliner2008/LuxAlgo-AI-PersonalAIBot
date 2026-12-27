@@ -83,4 +83,45 @@ class ExposureDeltaGuardParityTest {
         assertTrue(overCapDerisk.isRiskReducing)
         assertTrue(abs(overCapDerisk.projectedNetDeltaUsd - 40_000.0) <= 1e-6)
     }
+
+    @Test
+    fun antiMartingalePyramidingGuardMatchesWeb() {
+        val fresh = QuantPaperEngine.evaluatePyramidingScaleInGuard("buy", null, 0.0, 0.0, 0.0, 0.0, 0.0, 10_000.0)
+        assertTrue(fresh.allowed && !fresh.isScaleIn)
+
+        val hedge = QuantPaperEngine.evaluatePyramidingScaleInGuard("sell", "long", 100.0, 95.0, 95.0, 95.0, 10_000.0, 5_000.0)
+        assertTrue(hedge.allowed && !hedge.isScaleIn)
+
+        val loser = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 100.0, 98.0, 95.0, 95.0, 10_000.0, 2_000.0)
+        assertFalse(loser.allowed)
+        assertEquals("ANTI_MARTINGALE_LOSING_POSITION", loser.reason)
+
+        val premature = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 100.0, 103.0, 95.0, 100.0, 10_000.0, 2_000.0)
+        assertFalse(premature.allowed)
+        assertEquals("MIN_PYRAMID_GAIN_R_NOT_MET", premature.reason)
+        assertTrue(abs(premature.unrealizedR - 0.6) <= 1e-6)
+
+        val unprot = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 100.0, 106.0, 95.0, 99.0, 10_000.0, 5_000.0)
+        assertFalse(unprot.allowed)
+        assertEquals("BREAKEVEN_STOP_REQUIRED", unprot.reason)
+
+        val oversized = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 100.0, 106.0, 95.0, 100.0, 10_000.0, 6_000.0)
+        assertFalse(oversized.allowed)
+        assertEquals("PYRAMID_SIZE_CAP_EXCEEDED", oversized.reason)
+        assertTrue(abs(oversized.maxAddNotionalUsd - 5_000.0) <= 1e-6)
+        assertTrue(abs(oversized.recommendedAddNotionalUsd - 5_000.0) <= 1e-6)
+
+        val leg1 = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 100.0, 106.0, 95.0, 100.0, 10_000.0, 5_000.0, existingScaleInLegs = 0)
+        assertTrue(leg1.allowed && leg1.isScaleIn && leg1.nextScaleInLeg == 1)
+        assertTrue(abs(leg1.unrealizedR - 1.2) <= 1e-6)
+        assertTrue(abs(leg1.maxAddNotionalUsd - 5_000.0) <= 1e-6)
+
+        val leg2Short = QuantPaperEngine.evaluatePyramidingScaleInGuard("short", "short", 100.0, 90.0, 105.0, 98.0, 10_000.0, 2_500.0, existingScaleInLegs = 1)
+        assertTrue(leg2Short.allowed && leg2Short.nextScaleInLeg == 2 && leg2Short.stopProtectedAtBreakeven)
+        assertTrue(abs(leg2Short.maxAddNotionalUsd - 2_500.0) <= 1e-6)
+
+        val leg3Cap = QuantPaperEngine.evaluatePyramidingScaleInGuard("short", "short", 100.0, 90.0, 105.0, 98.0, 10_000.0, 1_000.0, existingScaleInLegs = 2)
+        assertFalse(leg3Cap.allowed)
+        assertEquals("MAX_PYRAMID_LEGS_REACHED", leg3Cap.reason)
+    }
 }

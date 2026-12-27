@@ -150,3 +150,146 @@ export function evaluateClusterNetDeltaGuard(params: {
     exemptedReduceOnly: false,
   };
 }
+
+export const DEFAULT_MIN_PYRAMID_GAIN_R = 1.0;
+export const DEFAULT_MAX_PYRAMID_LEGS = 2;
+export const DEFAULT_PYRAMID_DECAY_FACTOR = 0.5;
+
+export type PyramidingRejectReason =
+  | "INVALID_PYRAMID_INPUT"
+  | "ANTI_MARTINGALE_LOSING_POSITION"
+  | "MAX_PYRAMID_LEGS_REACHED"
+  | "MIN_PYRAMID_GAIN_R_NOT_MET"
+  | "BREAKEVEN_STOP_REQUIRED"
+  | "PYRAMID_SIZE_CAP_EXCEEDED";
+
+export interface PyramidingScaleInResult {
+  allowed: boolean;
+  isScaleIn: boolean;
+  reason: PyramidingRejectReason | null;
+  unrealizedR: number;
+  stopProtectedAtBreakeven: boolean;
+  nextScaleInLeg: number;
+  maxAddNotionalUsd: number;
+  recommendedAddNotionalUsd: number;
+}
+
+function normalizePosSide(side: string | null | undefined): "long" | "short" | null {
+  if (!side) return null;
+  const s = side.trim().toLowerCase();
+  if (s === "buy" || s === "long") return "long";
+  if (s === "sell" || s === "short") return "short";
+  return null;
+}
+
+/**
+ * Anti-Martingale Pyramiding & Winner-Scale-In Guard:
+ * Strictly blocks adding to losing positions, requires `>= +1.0R` unrealized gain,
+ * requires a breakeven-protected active stop, caps scale-ins at `2` legs, and tapers
+ * max add size (`0.5x`, `0.25x` of base notional).
+ * Exact `<= 1e-6` parity with Mobile `ExposureDeltaGuard.kt`.
+ */
+export function evaluatePyramidingScaleInGuard(params: {
+  orderSide: "buy" | "sell" | "long" | "short";
+  positionSide?: "buy" | "sell" | "long" | "short" | null;
+  entryPrice: number;
+  currentPrice: number;
+  initialStopPrice: number;
+  currentStopPrice: number;
+  baseNotionalUsd: number;
+  proposedAddNotionalUsd: number;
+  existingScaleInLegs?: number;
+  minGainR?: number;
+  maxScaleInLegs?: number;
+  decayFactor?: number;
+}): PyramidingScaleInResult {
+  const orderDir = normalizePosSide(params.orderSide);
+  const posDir = normalizePosSide(params.positionSide);
+  const cleanAdd =
+    Number.isFinite(params.proposedAddNotionalUsd) && params.proposedAddNotionalUsd > 0
+      ? params.proposedAddNotionalUsd
+      : 0;
+  const cleanBase = Number.isFinite(params.baseNotionalUsd) && params.baseNotionalUsd > 0 ? params.baseNotionalUsd : 0;
+
+  // Fresh entry or opposite-direction order (reduce/hedge) is not pyramiding.
+  if (!posDir || cleanBase <= 0 || (orderDir !== null && orderDir !== posDir)) {
+    return {
+      allowed: true,
+      isScaleIn: false,
+      reason: null,
+      unrealizedR: 0,
+      stopProtectedAtBreakeven: false,
+      nextScaleInLeg: 0,
+      maxAddNotionalUsd: cleanAdd,
+      recommendedAddNotionalUsd: cleanAdd,
+    };
+  }
+
+  const oneR = Math.abs(params.entryPrice - params.initialStopPrice);
+  if (
+    !orderDir ||
+    !Number.isFinite(params.entryPrice) || params.entryPrice <= 0 ||
+    !Number.isFinite(params.currentPrice) || params.currentPrice <= 0 ||
+    !Number.isFinite(params.initialStopPrice) || params.initialStopPrice <= 0 ||
+    !Number.isFinite(params.currentStopPrice) || params.currentStopPrice <= 0 ||
+    !Number.isFinite(oneR) || oneR <= 1e-9
+  ) {
+    return {
+      allowed: false,
+      isScaleIn: true,
+      reason: "INVALID_PYRAMID_INPUT",
+      unrealizedR: 0,
+      stopProtectedAtBreakeven: false,
+      nextScaleInLeg: 0,
+      maxAddNotionalUsd: 0,
+      recommendedAddNotionalUsd: 0,
+    };
+  }
+
+  const legs = Math.max(0, Math.floor(Number.isFinite(params.existingScaleInLegs) ? params.existingScaleInLegs! : 0));
+  const minGainR =
+    params.minGainR !== undefined && Number.isFinite(params.minGainR) && params.minGainR > 0
+      ? params.minGainR
+      : DEFAULT_MIN_PYRAMID_GAIN_R;
+  const maxLegs =
+    params.maxScaleInLegs !== undefined && Number.isFinite(params.maxScaleInLegs) && params.maxScaleInLegs >= 0
+      ? Math.floor(params.maxScaleInLegs)
+      : DEFAULT_MAX_PYRAMID_LEGS;
+  const decay =
+    params.decayFactor !== undefined && Number.isFinite(params.decayFactor) && params.decayFactor > 0 && params.decayFactor <= 1
+      ? params.decayFactor
+      : DEFAULT_PYRAMID_DECAY_FACTOR;
+
+  const signedMove = posDir === "long" ? params.currentPrice - params.entryPrice : params.entryPrice - params.currentPrice;
+  const unrealizedR = signedMove / oneR;
+  const stopProtectedAtBreakeven =
+    posDir === "long"
+      ? params.currentStopPrice >= params.entryPrice - 1e-9
+      : params.currentStopPrice <= params.entryPrice + 1e-9;
+  const maxAddNotionalUsd = cleanBase * decay ** (legs + 1);
+  const recommendedAddNotionalUsd = Math.min(cleanAdd, maxAddNotionalUsd);
+
+  let reason: PyramidingRejectReason | null = null;
+  if (unrealizedR < -1e-6) {
+    reason = "ANTI_MARTINGALE_LOSING_POSITION";
+  } else if (legs >= maxLegs) {
+    reason = "MAX_PYRAMID_LEGS_REACHED";
+  } else if (unrealizedR < minGainR - 1e-6) {
+    reason = "MIN_PYRAMID_GAIN_R_NOT_MET";
+  } else if (!stopProtectedAtBreakeven) {
+    reason = "BREAKEVEN_STOP_REQUIRED";
+  } else if (cleanAdd > maxAddNotionalUsd + 1e-6) {
+    reason = "PYRAMID_SIZE_CAP_EXCEEDED";
+  }
+
+  return {
+    allowed: reason === null,
+    isScaleIn: true,
+    reason,
+    unrealizedR,
+    stopProtectedAtBreakeven,
+    nextScaleInLeg: reason === null ? legs + 1 : legs,
+    maxAddNotionalUsd,
+    recommendedAddNotionalUsd: reason === null || reason === "PYRAMID_SIZE_CAP_EXCEEDED" ? recommendedAddNotionalUsd : 0,
+  };
+}

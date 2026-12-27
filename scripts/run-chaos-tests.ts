@@ -57,6 +57,7 @@ import {
   evaluatePortfolioCorrelationGuard,
   evaluatePostLossRecoveryGuard,
   evaluatePreTradeAdmission,
+  evaluatePyramidingScaleInGuard,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
   evaluateSessionBlackoutGuard,
@@ -2376,6 +2377,65 @@ async function main(): Promise<void> {
       tifDelevReplayDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 50 (MILESTONE 50/50!): Cross-Platform Anti-Martingale Pyramiding & Winner-Scale-In Guard Parity (TS == Kotlin)
+    let pyramidPassed = false;
+    let pyramidDetail = "";
+    try {
+      const fresh = evaluatePyramidingScaleInGuard({
+        orderSide: "buy", positionSide: null, entryPrice: 0, currentPrice: 0, initialStopPrice: 0, currentStopPrice: 0,
+        baseNotionalUsd: 0, proposedAddNotionalUsd: 10_000,
+      });
+      const hedge = evaluatePyramidingScaleInGuard({
+        orderSide: "sell", positionSide: "long", entryPrice: 100, currentPrice: 95, initialStopPrice: 95, currentStopPrice: 95,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 5_000,
+      });
+      const loser = evaluatePyramidingScaleInGuard({
+        orderSide: "long", positionSide: "long", entryPrice: 100, currentPrice: 98, initialStopPrice: 95, currentStopPrice: 95,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 2_000,
+      });
+      const premature = evaluatePyramidingScaleInGuard({
+        orderSide: "long", positionSide: "long", entryPrice: 100, currentPrice: 103, initialStopPrice: 95, currentStopPrice: 100,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 2_000,
+      });
+      const unprot = evaluatePyramidingScaleInGuard({
+        orderSide: "long", positionSide: "long", entryPrice: 100, currentPrice: 106, initialStopPrice: 95, currentStopPrice: 99,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 5_000,
+      });
+      const oversized = evaluatePyramidingScaleInGuard({
+        orderSide: "long", positionSide: "long", entryPrice: 100, currentPrice: 106, initialStopPrice: 95, currentStopPrice: 100,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 6_000,
+      });
+      const leg1 = evaluatePyramidingScaleInGuard({
+        orderSide: "long", positionSide: "long", entryPrice: 100, currentPrice: 106, initialStopPrice: 95, currentStopPrice: 100,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 5_000, existingScaleInLegs: 0,
+      });
+      const leg2Short = evaluatePyramidingScaleInGuard({
+        orderSide: "short", positionSide: "short", entryPrice: 100, currentPrice: 90, initialStopPrice: 105, currentStopPrice: 98,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 2_500, existingScaleInLegs: 1,
+      });
+      const leg3Cap = evaluatePyramidingScaleInGuard({
+        orderSide: "short", positionSide: "short", entryPrice: 100, currentPrice: 90, initialStopPrice: 105, currentStopPrice: 98,
+        baseNotionalUsd: 10_000, proposedAddNotionalUsd: 1_000, existingScaleInLegs: 2,
+      });
+      if (
+        !fresh.allowed || fresh.isScaleIn ||
+        !hedge.allowed || hedge.isScaleIn ||
+        loser.allowed || loser.reason !== "ANTI_MARTINGALE_LOSING_POSITION" ||
+        premature.allowed || premature.reason !== "MIN_PYRAMID_GAIN_R_NOT_MET" || Math.abs(premature.unrealizedR - 0.6) > 1e-6 ||
+        unprot.allowed || unprot.reason !== "BREAKEVEN_STOP_REQUIRED" ||
+        oversized.allowed || oversized.reason !== "PYRAMID_SIZE_CAP_EXCEEDED" || Math.abs(oversized.maxAddNotionalUsd - 5_000) > 1e-6 || Math.abs(oversized.recommendedAddNotionalUsd - 5_000) > 1e-6 ||
+        !leg1.allowed || !leg1.isScaleIn || leg1.nextScaleInLeg !== 1 || Math.abs(leg1.unrealizedR - 1.2) > 1e-6 || Math.abs(leg1.maxAddNotionalUsd - 5_000) > 1e-6 ||
+        !leg2Short.allowed || leg2Short.nextScaleInLeg !== 2 || !leg2Short.stopProtectedAtBreakeven || Math.abs(leg2Short.maxAddNotionalUsd - 2_500) > 1e-6 ||
+        leg3Cap.allowed || leg3Cap.reason !== "MAX_PYRAMID_LEGS_REACHED"
+      ) {
+        throw new Error(`Pyramiding guard mismatch: ${JSON.stringify({ fresh, hedge, loser, premature, unprot, oversized, leg1, leg2Short, leg3Cap })}`);
+      }
+      pyramidPassed = true;
+      pyramidDetail = `fresh/hedge=ok loser=blk +0.6R=blk noBE=blk cap=$6K->$5K leg1=1.2R($5K) leg2S=$2.5K leg3=MAX.`;
+    } catch (e) {
+      pyramidDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -2671,6 +2731,13 @@ async function main(): Promise<void> {
         passed: tifDelevReplayPassed,
         durationMs: 0,
         detail: tifDelevReplayDetail,
+      },
+      {
+        id: "anti-martingale-pyramiding-guard",
+        name: "Anti-Martingale Pyramiding & Winner-Scale-In Guard Parity (TS == Kotlin)",
+        passed: pyramidPassed,
+        durationMs: 0,
+        detail: pyramidDetail,
       },
     ];
 

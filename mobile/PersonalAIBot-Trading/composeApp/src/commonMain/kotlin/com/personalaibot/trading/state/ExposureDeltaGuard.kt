@@ -1,6 +1,21 @@
 package com.personalaibot.trading.state
 
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+data class PyramidingScaleInResult(
+    val allowed: Boolean,
+    val isScaleIn: Boolean,
+    val reason: String?,
+    val unrealizedR: Double,
+    val stopProtectedAtBreakeven: Boolean,
+    val nextScaleInLeg: Int,
+    val maxAddNotionalUsd: Double,
+    val recommendedAddNotionalUsd: Double,
+)
 
 data class ClusterNetDeltaResult(
     val allowed: Boolean,
@@ -128,6 +143,109 @@ internal object QuantExposureDeltaGuard {
             headroomUsd = headroomUsd,
             isRiskReducing = isRiskReducing,
             exemptedReduceOnly = false,
+        )
+    }
+
+    const val DEFAULT_MIN_PYRAMID_GAIN_R = 1.0
+    const val DEFAULT_MAX_PYRAMID_LEGS = 2
+    const val DEFAULT_PYRAMID_DECAY_FACTOR = 0.5
+
+    private fun normalizePosSide(side: String?): String? {
+        if (side.isNullOrBlank()) return null
+        val s = side.trim().lowercase()
+        return when (s) {
+            "buy", "long" -> "long"
+            "sell", "short" -> "short"
+            else -> null
+        }
+    }
+
+    fun evaluatePyramidingScaleInGuard(
+        orderSide: String,
+        positionSide: String?,
+        entryPrice: Double,
+        currentPrice: Double,
+        initialStopPrice: Double,
+        currentStopPrice: Double,
+        baseNotionalUsd: Double,
+        proposedAddNotionalUsd: Double,
+        existingScaleInLegs: Int = 0,
+        minGainR: Double = DEFAULT_MIN_PYRAMID_GAIN_R,
+        maxScaleInLegs: Int = DEFAULT_MAX_PYRAMID_LEGS,
+        decayFactor: Double = DEFAULT_PYRAMID_DECAY_FACTOR,
+    ): PyramidingScaleInResult {
+        val orderDir = normalizePosSide(orderSide)
+        val posDir = normalizePosSide(positionSide)
+        val cleanAdd = if (proposedAddNotionalUsd.isFinite() && proposedAddNotionalUsd > 0.0) proposedAddNotionalUsd else 0.0
+        val cleanBase = if (baseNotionalUsd.isFinite() && baseNotionalUsd > 0.0) baseNotionalUsd else 0.0
+
+        if (posDir == null || cleanBase <= 0.0 || (orderDir != null && orderDir != posDir)) {
+            return PyramidingScaleInResult(
+                allowed = true,
+                isScaleIn = false,
+                reason = null,
+                unrealizedR = 0.0,
+                stopProtectedAtBreakeven = false,
+                nextScaleInLeg = 0,
+                maxAddNotionalUsd = cleanAdd,
+                recommendedAddNotionalUsd = cleanAdd,
+            )
+        }
+
+        val oneR = abs(entryPrice - initialStopPrice)
+        if (
+            orderDir == null ||
+            !entryPrice.isFinite() || entryPrice <= 0.0 ||
+            !currentPrice.isFinite() || currentPrice <= 0.0 ||
+            !initialStopPrice.isFinite() || initialStopPrice <= 0.0 ||
+            !currentStopPrice.isFinite() || currentStopPrice <= 0.0 ||
+            !oneR.isFinite() || oneR <= 1e-9
+        ) {
+            return PyramidingScaleInResult(
+                allowed = false,
+                isScaleIn = true,
+                reason = "INVALID_PYRAMID_INPUT",
+                unrealizedR = 0.0,
+                stopProtectedAtBreakeven = false,
+                nextScaleInLeg = 0,
+                maxAddNotionalUsd = 0.0,
+                recommendedAddNotionalUsd = 0.0,
+            )
+        }
+
+        val legs = max(0, existingScaleInLegs)
+        val safeMinGainR = if (minGainR.isFinite() && minGainR > 0.0) minGainR else DEFAULT_MIN_PYRAMID_GAIN_R
+        val safeMaxLegs = max(0, floor(maxScaleInLegs.toDouble()).toInt())
+        val safeDecay = if (decayFactor.isFinite() && decayFactor > 0.0 && decayFactor <= 1.0) decayFactor else DEFAULT_PYRAMID_DECAY_FACTOR
+
+        val signedMove = if (posDir == "long") currentPrice - entryPrice else entryPrice - currentPrice
+        val unrealizedR = signedMove / oneR
+        val stopProtectedAtBreakeven = if (posDir == "long") {
+            currentStopPrice >= entryPrice - 1e-9
+        } else {
+            currentStopPrice <= entryPrice + 1e-9
+        }
+        val maxAddNotionalUsd = cleanBase * safeDecay.pow((legs + 1).toDouble())
+        val recommendedAddNotionalUsd = min(cleanAdd, maxAddNotionalUsd)
+
+        val reason: String? = when {
+            unrealizedR < -1e-6 -> "ANTI_MARTINGALE_LOSING_POSITION"
+            legs >= safeMaxLegs -> "MAX_PYRAMID_LEGS_REACHED"
+            unrealizedR < safeMinGainR - 1e-6 -> "MIN_PYRAMID_GAIN_R_NOT_MET"
+            !stopProtectedAtBreakeven -> "BREAKEVEN_STOP_REQUIRED"
+            cleanAdd > maxAddNotionalUsd + 1e-6 -> "PYRAMID_SIZE_CAP_EXCEEDED"
+            else -> null
+        }
+
+        return PyramidingScaleInResult(
+            allowed = reason == null,
+            isScaleIn = true,
+            reason = reason,
+            unrealizedR = unrealizedR,
+            stopProtectedAtBreakeven = stopProtectedAtBreakeven,
+            nextScaleInLeg = if (reason == null) legs + 1 else legs,
+            maxAddNotionalUsd = maxAddNotionalUsd,
+            recommendedAddNotionalUsd = if (reason == null || reason == "PYRAMID_SIZE_CAP_EXCEEDED") recommendedAddNotionalUsd else 0.0,
         )
     }
 }
