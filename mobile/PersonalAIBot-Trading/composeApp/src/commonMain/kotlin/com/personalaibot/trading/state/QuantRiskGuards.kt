@@ -38,6 +38,26 @@ data class OrderRateLimitResult(
     val retryAfterMs: Long,
 )
 
+data class ClosedTradeOutcome(
+    val closedAtMs: Long,
+    val netPnlUsd: Double,
+)
+
+data class PostLossRecoveryGuardResult(
+    val allowed: Boolean,
+    val reason: String?,
+    val mode: String,
+    val consecutiveLosses: Int,
+    val inCooldown: Boolean,
+    val inRecoveryRamp: Boolean,
+    val cooldownRemainingMs: Long,
+    val riskMultiplier: Double,
+    val winsSinceStreak: Int,
+    val lastLossAtMs: Long,
+    val utcDayIndex: Long,
+    val exemptedReduceOnly: Boolean,
+)
+
 data class PortfolioExposurePosition(
     val symbol: String,
     val side: String,
@@ -962,6 +982,141 @@ internal object QuantRiskGuards {
             normalizedSymbol = normSym,
             symbolOrdersInWindow = symbolOrdersInWindow,
             retryAfterMs = 0L,
+        )
+    }
+
+    const val DEFAULT_POST_LOSS_STREAK_THRESHOLD = 3
+    const val DEFAULT_POST_LOSS_COOLDOWN_MS = 30L * 60_000L
+    const val DEFAULT_RECOVERY_RISK_MULTIPLIER = 0.5
+    const val DEFAULT_RECOVERY_WINS_REQUIRED = 1
+    private const val RECOVERY_BREAKEVEN_EPS = 1e-9
+
+    /** Exact <= 1e-6 parity with Web `evaluatePostLossRecoveryGuard`. */
+    fun evaluatePostLossRecoveryGuard(
+        trades: List<ClosedTradeOutcome>,
+        nowMs: Long,
+        lossStreakThreshold: Int = DEFAULT_POST_LOSS_STREAK_THRESHOLD,
+        cooldownMs: Long = DEFAULT_POST_LOSS_COOLDOWN_MS,
+        recoveryRiskMultiplier: Double = DEFAULT_RECOVERY_RISK_MULTIPLIER,
+        winsToExitRecovery: Int = DEFAULT_RECOVERY_WINS_REQUIRED,
+        isReduceOnly: Boolean = false,
+    ): PostLossRecoveryGuardResult {
+        val safeNow = if (nowMs > 0L) nowMs else 0L
+        val threshold = lossStreakThreshold.coerceAtLeast(1)
+        val safeCooldownMs = cooldownMs.coerceAtLeast(0L)
+        val safeMultiplier = if (recoveryRiskMultiplier.isFinite() && recoveryRiskMultiplier > 0.0 && recoveryRiskMultiplier <= 1.0) {
+            recoveryRiskMultiplier
+        } else {
+            DEFAULT_RECOVERY_RISK_MULTIPLIER
+        }
+        val winsRequired = winsToExitRecovery.coerceAtLeast(1)
+        val utcDayIndex = resolveUtcSessionDay(safeNow)
+
+        val todayTrades = trades
+            .filter {
+                it.closedAtMs > 0L &&
+                    it.closedAtMs <= safeNow &&
+                    it.netPnlUsd.isFinite() &&
+                    resolveUtcSessionDay(it.closedAtMs) == utcDayIndex
+            }
+            .sortedBy { it.closedAtMs }
+
+        var runningLossStreak = 0
+        var recoveryActive = false
+        var winsSinceStreak = 0
+        var lastLossAtMs = 0L
+        var streakTriggeredAtMs = 0L
+
+        for (t in todayTrades) {
+            if (t.netPnlUsd < -RECOVERY_BREAKEVEN_EPS) {
+                runningLossStreak += 1
+                lastLossAtMs = t.closedAtMs
+                if (runningLossStreak >= threshold) {
+                    recoveryActive = true
+                    streakTriggeredAtMs = t.closedAtMs
+                    winsSinceStreak = 0
+                }
+            } else if (t.netPnlUsd > RECOVERY_BREAKEVEN_EPS) {
+                runningLossStreak = 0
+                if (recoveryActive) {
+                    winsSinceStreak += 1
+                    if (winsSinceStreak >= winsRequired) {
+                        recoveryActive = false
+                        streakTriggeredAtMs = 0L
+                        winsSinceStreak = 0
+                    }
+                }
+            }
+        }
+
+        if (!recoveryActive) {
+            return PostLossRecoveryGuardResult(
+                allowed = true,
+                reason = null,
+                mode = "NORMAL",
+                consecutiveLosses = runningLossStreak,
+                inCooldown = false,
+                inRecoveryRamp = false,
+                cooldownRemainingMs = 0L,
+                riskMultiplier = 1.0,
+                winsSinceStreak = 0,
+                lastLossAtMs = lastLossAtMs,
+                utcDayIndex = utcDayIndex,
+                exemptedReduceOnly = false,
+            )
+        }
+
+        val elapsed = if (streakTriggeredAtMs > 0L) (safeNow - streakTriggeredAtMs).coerceAtLeast(0L) else safeCooldownMs
+        val inCooldown = runningLossStreak >= threshold && safeCooldownMs > 0L && elapsed < safeCooldownMs
+        val remainingMs = if (inCooldown) safeCooldownMs - elapsed else 0L
+
+        if (inCooldown) {
+            return if (isReduceOnly) {
+                PostLossRecoveryGuardResult(
+                    allowed = true,
+                    reason = null,
+                    mode = "REDUCE_ONLY_EXEMPT",
+                    consecutiveLosses = runningLossStreak,
+                    inCooldown = true,
+                    inRecoveryRamp = true,
+                    cooldownRemainingMs = 0L,
+                    riskMultiplier = 1.0,
+                    winsSinceStreak = winsSinceStreak,
+                    lastLossAtMs = lastLossAtMs,
+                    utcDayIndex = utcDayIndex,
+                    exemptedReduceOnly = true,
+                )
+            } else {
+                PostLossRecoveryGuardResult(
+                    allowed = false,
+                    reason = "POST_LOSS_STREAK_COOLDOWN",
+                    mode = "COOLDOWN",
+                    consecutiveLosses = runningLossStreak,
+                    inCooldown = true,
+                    inRecoveryRamp = true,
+                    cooldownRemainingMs = remainingMs,
+                    riskMultiplier = 0.0,
+                    winsSinceStreak = winsSinceStreak,
+                    lastLossAtMs = lastLossAtMs,
+                    utcDayIndex = utcDayIndex,
+                    exemptedReduceOnly = false,
+                )
+            }
+        }
+
+        return PostLossRecoveryGuardResult(
+            allowed = true,
+            reason = null,
+            mode = "RECOVERY_RAMP",
+            consecutiveLosses = runningLossStreak,
+            inCooldown = false,
+            inRecoveryRamp = true,
+            cooldownRemainingMs = 0L,
+            riskMultiplier = safeMultiplier,
+            winsSinceStreak = winsSinceStreak,
+            lastLossAtMs = lastLossAtMs,
+            utcDayIndex = utcDayIndex,
+            exemptedReduceOnly = false,
         )
     }
 

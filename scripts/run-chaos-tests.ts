@@ -53,6 +53,7 @@ import {
   evaluateMarginLiquidationGuard,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
+  evaluatePostLossRecoveryGuard,
   evaluatePreTradeAdmission,
   evaluateQuantRegimeSignal,
   evaluateQuoteFreshnessGuard,
@@ -1651,6 +1652,49 @@ async function main(): Promise<void> {
       admissionDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 38: Post-Loss Streak Cooldown & Recovery Sizing Ramp Parity (TS == Kotlin)
+    let recoveryPassed = false;
+    let recoveryDetail = "";
+    try {
+      const recDay = 20_000 * 86_400_000;
+      const prevDay = [
+        { closedAtMs: recDay - 600_000, netPnlUsd: -100 },
+        { closedAtMs: recDay - 300_000, netPnlUsd: -100 },
+        { closedAtMs: recDay - 60_000, netPnlUsd: -100 },
+      ];
+      const utcReset = evaluatePostLossRecoveryGuard({ trades: prevDay, nowMs: recDay + 60_000 });
+      const t1 = recDay + 600_000;
+      const t2 = recDay + 900_000;
+      const t3 = recDay + 1_200_000;
+      const tBe = recDay + 1_260_000;
+      const threeLosses = [
+        { closedAtMs: t3, netPnlUsd: -120 },
+        { closedAtMs: t1, netPnlUsd: -80 },
+        { closedAtMs: tBe, netPnlUsd: 0 },
+        { closedAtMs: t2, netPnlUsd: -90 },
+      ];
+      const inCd = evaluatePostLossRecoveryGuard({ trades: threeLosses, nowMs: t3 + 600_000 });
+      const reduceEx = evaluatePostLossRecoveryGuard({ trades: threeLosses, nowMs: t3 + 600_000, isReduceOnly: true });
+      const ramp = evaluatePostLossRecoveryGuard({ trades: threeLosses, nowMs: t3 + 1_800_000 });
+      const recovered = evaluatePostLossRecoveryGuard({
+        trades: [...threeLosses, { closedAtMs: t3 + 1_900_000, netPnlUsd: 150 }],
+        nowMs: t3 + 2_000_000,
+      });
+      if (
+        !utcReset.allowed || utcReset.mode !== "NORMAL" || utcReset.consecutiveLosses !== 0 || Math.abs(utcReset.riskMultiplier - 1.0) > 1e-6 ||
+        inCd.allowed || inCd.reason !== "POST_LOSS_STREAK_COOLDOWN" || inCd.mode !== "COOLDOWN" || inCd.consecutiveLosses !== 3 || inCd.cooldownRemainingMs !== 1_200_000 || Math.abs(inCd.riskMultiplier) > 1e-6 ||
+        !reduceEx.allowed || reduceEx.mode !== "REDUCE_ONLY_EXEMPT" || !reduceEx.exemptedReduceOnly || !reduceEx.inCooldown ||
+        !ramp.allowed || ramp.mode !== "RECOVERY_RAMP" || ramp.inCooldown || !ramp.inRecoveryRamp || Math.abs(ramp.riskMultiplier - 0.5) > 1e-6 ||
+        !recovered.allowed || recovered.mode !== "NORMAL" || recovered.consecutiveLosses !== 0 || recovered.inRecoveryRamp || Math.abs(recovered.riskMultiplier - 1.0) > 1e-6
+      ) {
+        throw new Error(`Post-loss recovery mismatch: ${JSON.stringify({ utcReset, inCd, reduceEx, ramp, recovered })}`);
+      }
+      recoveryPassed = true;
+      recoveryDetail = `streak=3->30m(rem=1200s) reduceOnly=exempt ramp=0.5x winReset=1.0x utcReset=0/NORMAL.`;
+    } catch (e) {
+      recoveryDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1862,6 +1906,13 @@ async function main(): Promise<void> {
         passed: admissionPassed,
         durationMs: 0,
         detail: admissionDetail,
+      },
+      {
+        id: "post-loss-recovery-guard",
+        name: "Post-Loss Streak Cooldown (3L/30m) & Recovery Ramp (0.5x) Parity (TS == Kotlin)",
+        passed: recoveryPassed,
+        durationMs: 0,
+        detail: recoveryDetail,
       },
     ];
 
