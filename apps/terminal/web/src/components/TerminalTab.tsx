@@ -1025,23 +1025,23 @@ export function TerminalTab({
               {activePositions.map((pos) => (
                 <div
                   key={pos.symbol}
-                  className="flex items-center justify-between rounded border border-slate-800/90 bg-[#101521] px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-slate-800/90 bg-[#101521] px-2.5 py-1.5 font-mono text-xs tabular-nums"
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
                         pos.quantity > 0 ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
                       }`}
                     >
                       {pos.quantity > 0 ? "LONG" : "SHORT"}
                     </span>
                     <span className="font-semibold text-slate-100">{pos.symbol}</span>
-                    <span className="text-slate-400">Qty {Math.abs(pos.quantity)}</span>
-                    <span className="text-slate-400">Avg ${pos.averageEntryPrice.toFixed(2)}</span>
-                    <span className="text-slate-300">Mark ${pos.currentPrice.toFixed(2)}</span>
+                    <span className="whitespace-nowrap text-slate-400">Qty {Math.abs(pos.quantity)}</span>
+                    <span className="whitespace-nowrap text-slate-400">Avg ${pos.averageEntryPrice.toFixed(2)}</span>
+                    <span className="whitespace-nowrap text-slate-300">Mark ${pos.currentPrice.toFixed(2)}</span>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span className={pos.unrealizedPnl >= 0 ? "font-semibold text-emerald-400" : "font-semibold text-rose-400"}>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <span className={pos.unrealizedPnl >= 0 ? "whitespace-nowrap font-semibold text-emerald-400" : "whitespace-nowrap font-semibold text-rose-400"}>
                       {pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)} ({pos.unrealizedPnlPct}%)
                     </span>
                     <button
@@ -1057,9 +1057,9 @@ export function TerminalTab({
               {openOrders.map((ord) => (
                 <div
                   key={ord.id}
-                  className="flex items-center justify-between rounded border border-slate-800/60 bg-[#0e121c] px-2.5 py-1 font-mono text-[11px] tabular-nums text-slate-300"
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded border border-slate-800/60 bg-[#0e121c] px-2.5 py-1 font-mono text-[11px] tabular-nums text-slate-300"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">
                       {ord.clientOrderId?.endsWith(":tp")
                         ? "OCO TP"
