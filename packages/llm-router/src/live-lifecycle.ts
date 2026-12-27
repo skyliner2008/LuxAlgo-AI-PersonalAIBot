@@ -1,0 +1,222 @@
+/**
+ * Pure Gemini Live lifecycle helpers: model/transport sanitization, bounded jittered
+ * reconnect backoff (`1s -> 30s`), tool-call timeout guard, barge-in audio flush,
+ * and pending-turn timer cleanup. Extracted from `live-engine.ts` (Cycle 349).
+ */
+
+import type { GeminiLiveThinkingLevel, GeminiLiveTransport, ToolCallTrace, ToolSpec } from "./types.js";
+
+const LEGACY_LIVE_MODEL_PREFIXES = [
+  "gemini-3.8-live",
+  "gemini-3.5-live",
+  "gemini-3.5-transcribe",
+  "gemini-3.1-flash-live",
+  "gemini-2.5",
+  "gemini-live-2.5",
+  "gemini-2.0",
+  "gemini-1.5",
+];
+
+const SUPPORTED_LIVE_MODELS = new Set(["gemini-live-1", "gemini-4-live", "gemini-live-duplex-1"]);
+
+export const LIVE_TOOL_CALL_TIMEOUT_MS = 10_000;
+export const LIVE_RECONNECT_BASE_MS = 1_000;
+export const LIVE_RECONNECT_MAX_MS = 30_000;
+export const LIVE_RECONNECT_MAX_ATTEMPTS = 5;
+
+export interface LiveToolTimeoutResult {
+  ok: boolean;
+  timedOut: boolean;
+  result: unknown;
+}
+
+export interface PendingTurn {
+  resolve: (result: {
+    text: string;
+    thoughts: string[];
+    toolCalls: ToolCallTrace[];
+    audioChunksB64: string[];
+    tokensUsed: number;
+  }) => void;
+  reject: (err: Error) => void;
+  textChunks: string[];
+  transcriptMap: Map<string, string>;
+  thoughts: string[];
+  toolCalls: ToolCallTrace[];
+  audioChunksB64: string[];
+  baseUsageTokens: number;
+  latestUsageTokens: number;
+  startedAtMs: number;
+  idleTimeoutMs: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  hardTimer: ReturnType<typeof setTimeout> | null;
+  drainTimer: ReturnType<typeof setTimeout> | null;
+  toolMap: Map<string, ToolSpec>;
+  compactMode: boolean;
+}
+
+/**
+ * Deterministic bounded exponential backoff with symmetric jitter (`1s -> 30s`)
+ * for Gemini Live WebSocket reconnection loops.
+ */
+export function computeLiveReconnectDelayMs(
+  attempt: number,
+  options?: { baseMs?: number; maxMs?: number; jitterFraction?: number; randomValue?: number },
+): number {
+  const baseMs = Number.isFinite(options?.baseMs) && (options?.baseMs ?? 0) > 0 ? options!.baseMs! : LIVE_RECONNECT_BASE_MS;
+  const maxMs = Number.isFinite(options?.maxMs) && (options?.maxMs ?? 0) >= baseMs ? options!.maxMs! : LIVE_RECONNECT_MAX_MS;
+  const jitterFraction =
+    Number.isFinite(options?.jitterFraction) && (options?.jitterFraction ?? 0) >= 0
+      ? Math.min(0.5, options!.jitterFraction!)
+      : 0.2;
+  const rand = Number.isFinite(options?.randomValue)
+    ? Math.max(0, Math.min(1, options!.randomValue!))
+    : Math.random();
+  const safeAttempt = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0));
+  const rawExp = Math.min(maxMs, baseMs * 2 ** Math.min(safeAttempt, 10));
+  const jittered = rawExp * (1 + (rand * 2 - 1) * jitterFraction);
+  return Math.round(Math.max(baseMs, Math.min(maxMs, jittered)));
+}
+
+/**
+ * Executes a Gemini Live tool call under a bounded timeout (`10s` default) so slow
+ * market or PineTS calls never stall an active voice turn. Returns a structured error
+ * payload on timeout or failure (exact parity with Mobile `GeminiVoiceSessionHelper`).
+ */
+export async function executeToolWithTimeout(
+  toolName: string,
+  executeFn: () => Promise<unknown>,
+  timeoutMs = LIVE_TOOL_CALL_TIMEOUT_MS,
+): Promise<LiveToolTimeoutResult> {
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : LIVE_TOOL_CALL_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutSentinel = Symbol("tool-timeout");
+  try {
+    const outcome = await Promise.race([
+      executeFn(),
+      new Promise<typeof timeoutSentinel>((resolve) => {
+        timer = setTimeout(() => resolve(timeoutSentinel), safeTimeoutMs);
+      }),
+    ]);
+    if (outcome === timeoutSentinel) {
+      return {
+        ok: false,
+        timedOut: true,
+        result: {
+          ok: false,
+          error: "tool_timeout",
+          tool: toolName,
+          timeoutMs: safeTimeoutMs,
+          message: `Tool "${toolName}" exceeded ${(safeTimeoutMs / 1000).toFixed(1)}s timeout; continuing live voice turn.`,
+        },
+      };
+    }
+    return { ok: true, timedOut: false, result: outcome };
+  } catch (err) {
+    return {
+      ok: false,
+      timedOut: false,
+      result: {
+        ok: false,
+        error: "tool_error",
+        tool: toolName,
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Flushes buffered 24kHz PCM chunks in-place on user barge-in and returns dropped count. */
+export function flushAudioBufferOnBargeIn(audioChunksB64: string[]): number {
+  const dropped = audioChunksB64.length;
+  audioChunksB64.length = 0;
+  return dropped;
+}
+
+export function sanitizeGeminiLiveModel(requested: string): {
+  model: "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1";
+  substituted: boolean;
+  notice: string | null;
+} {
+  const trimmed = (requested || "").trim();
+  if (!trimmed) {
+    return { model: "gemini-live-1", substituted: false, notice: null };
+  }
+  if (LEGACY_LIVE_MODEL_PREFIXES.some((p) => trimmed.startsWith(p))) {
+    return {
+      model: "gemini-live-1",
+      substituted: true,
+      notice: `Legacy model "${trimmed}" auto-upgraded to "gemini-live-1" (Stable default, 65K TPM Free Tier).`,
+    };
+  }
+  if (SUPPORTED_LIVE_MODELS.has(trimmed)) {
+    return {
+      model: trimmed as "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1",
+      substituted: false,
+      notice: null,
+    };
+  }
+  return {
+    model: "gemini-live-1",
+    substituted: true,
+    notice: `Unknown live model "${trimmed}" routed to "gemini-live-1" (Stable default).`,
+  };
+}
+
+export function resolveEffectiveLiveTransport(
+  model: "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1",
+  preferred: GeminiLiveTransport,
+): GeminiLiveTransport {
+  if (model === "gemini-4-live") return "bidi-ws";
+  if (model === "gemini-live-duplex-1") return "live-interactions";
+  return preferred === "bidi-ws" ? "bidi-ws" : "live-interactions";
+}
+
+export function normalizeLiveThinkingLevel(
+  model: "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1",
+  level: GeminiLiveThinkingLevel | undefined,
+): GeminiLiveThinkingLevel {
+  const clean: GeminiLiveThinkingLevel =
+    level === "low" || level === "medium" || level === "high" || level === "minimal" ? level : "minimal";
+  // gemini-live-duplex-1 rejects "minimal" with INVALID_ARGUMENT
+  if (model === "gemini-live-duplex-1" && clean === "minimal") {
+    return "low";
+  }
+  return clean;
+}
+
+export function previewJson(value: unknown, maxLen = 420): string {
+  try {
+    const s = typeof value === "string" ? value : JSON.stringify(value);
+    return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+  } catch {
+    return String(value);
+  }
+}
+
+export function stripDataUrlPrefix(b64: string): string {
+  return b64.includes(",") ? b64.slice(b64.indexOf(",") + 1) : b64;
+}
+
+export function clearPendingTurnTimers(p: PendingTurn): void {
+  if (p.idleTimer) {
+    clearTimeout(p.idleTimer);
+    p.idleTimer = null;
+  }
+  if (p.hardTimer) {
+    clearTimeout(p.hardTimer);
+    p.hardTimer = null;
+  }
+  if (p.drainTimer) {
+    clearTimeout(p.drainTimer);
+    p.drainTimer = null;
+  }
+}
+
+export function resolveTurnText(p: PendingTurn): string {
+  const transcriptText = Array.from(p.transcriptMap.values()).join(" ").trim();
+  const directText = p.textChunks.join("").trim();
+  return directText || transcriptText;
+}
