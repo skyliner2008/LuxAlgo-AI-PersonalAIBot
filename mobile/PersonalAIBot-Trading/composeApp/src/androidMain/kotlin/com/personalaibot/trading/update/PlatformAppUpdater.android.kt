@@ -35,20 +35,20 @@ actual object PlatformAppUpdater {
 
     @Suppress("DEPRECATION")
     actual fun currentVersionName(): String {
-        val ctx = appContext ?: return "1.13.0"
+        val ctx = appContext ?: return "1.14.0"
         return runCatching {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(0))
             } else {
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "1.13.0"
-        }.getOrDefault("1.13.0")
+            info.versionName?.takeIf { it.isNotBlank() } ?: "1.14.0"
+        }.getOrDefault("1.14.0")
     }
 
     @Suppress("DEPRECATION")
     actual fun currentVersionCode(): Int {
-        val ctx = appContext ?: return 14
+        val ctx = appContext ?: return 15
         return runCatching {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(0))
@@ -60,7 +60,7 @@ actual object PlatformAppUpdater {
             } else {
                 info.versionCode
             }
-        }.getOrDefault(14)
+        }.getOrDefault(15)
     }
 
     actual suspend fun downloadApk(
