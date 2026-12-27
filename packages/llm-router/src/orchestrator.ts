@@ -7,7 +7,11 @@ import {
   sanitizeGeminiLiveModel,
 } from "./live-engine.js";
 import { runLlmWithTools, sanitizeGeminiModel } from "./router.js";
-import { evaluateQuantRegimeSignal } from "./regime-scoring.js";
+import {
+  computeDynamicStopUpdate,
+  computeHtfBiasFromEmas,
+  evaluateQuantRegimeSignal,
+} from "./regime-scoring.js";
 import type {
   AgentMemoryNote,
   AgentRunRecord,
@@ -572,6 +576,7 @@ export class MultiAgentOrchestrator {
     trigger?: string;
     forceExecuteInCoPilot?: boolean;
     chartImageBase64?: string;
+    htfBias?: "long" | "short" | "neutral" | null;
   }): Promise<AgentRunRecord> {
     const startedAt = new Date().toISOString();
     const symbol = (params?.symbol ?? this.ctx.getActiveSymbol()).toUpperCase();
@@ -602,7 +607,17 @@ export class MultiAgentOrchestrator {
       gex?: { totalGex?: number; zeroGamma?: number | null } | null;
       topEvents?: Array<{ kind: string; side: string; premium: number; score: { total: number } }>;
     } | null;
-    const tv = tvRes.data as { rating?: string; rsi?: number | null; macd?: number | null; adx?: number | null } | null;
+    const tv = tvRes.data as {
+      close?: number;
+      rating?: string;
+      rsi?: number | null;
+      macd?: number | null;
+      adx?: number | null;
+      atr?: number | null;
+      ema20?: number | null;
+      ema50?: number | null;
+      ema200?: number | null;
+    } | null;
     const memoryNotes = this.listMemory().slice(0, 6);
 
     const currentPrice = mkt?.price ?? pine?.latestSignal?.price ?? 100;
@@ -612,6 +627,10 @@ export class MultiAgentOrchestrator {
       whale!.resolvedUnderlying!.toUpperCase() === symbol.toUpperCase();
     const bullWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "buy").length : 0;
     const bearWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "sell").length : 0;
+    const derivedHtfBias =
+      params?.htfBias ??
+      computeHtfBiasFromEmas(tv?.close ?? currentPrice, tv?.ema50, tv?.ema200) ??
+      computeHtfBiasFromEmas(tv?.close ?? currentPrice, tv?.ema20, tv?.ema50);
     const regimeEval = evaluateQuantRegimeSignal({
       pineAction: pine?.latestSignal?.action ?? null,
       tvRating: tv?.rating ?? null,
@@ -622,6 +641,7 @@ export class MultiAgentOrchestrator {
       whaleMatchesSymbol,
       bullWhales,
       bearWhales,
+      htfBias: derivedHtfBias,
     });
     let bias: "long" | "short" | "neutral" = regimeEval.bias;
     let confidence = regimeEval.confidence;
@@ -696,6 +716,27 @@ export class MultiAgentOrchestrator {
     const tpPct = 0.03;
     const stopLoss = Number((bias === "long" ? currentPrice * (1 - slPct) : currentPrice * (1 + slPct)).toFixed(2));
     const takeProfit = Number((bias === "long" ? currentPrice * (1 + tpPct) : currentPrice * (1 - tpPct)).toFixed(2));
+    const atrValue = typeof tv?.atr === "number" && Number.isFinite(tv.atr) && tv.atr > 0 ? tv.atr : currentPrice * 0.01;
+    const bePreview =
+      bias === "neutral"
+        ? null
+        : computeDynamicStopUpdate({
+            side: bias,
+            entryPrice: currentPrice,
+            currentPrice: bias === "long" ? currentPrice + atrValue : currentPrice - atrValue,
+            currentStopLoss: stopLoss,
+            atrValue,
+          });
+    const trailingPlan =
+      bias === "neutral"
+        ? null
+        : {
+            atrValue: Number(atrValue.toFixed(4)),
+            breakevenTriggerPrice: Number((bias === "long" ? currentPrice + atrValue : currentPrice - atrValue).toFixed(2)),
+            trailTriggerPrice: Number((bias === "long" ? currentPrice + atrValue * 1.5 : currentPrice - atrValue * 1.5).toFixed(2)),
+            trailDistanceUsd: Number((atrValue * 1.2).toFixed(4)),
+            breakevenStopPreview: bePreview?.nextStopLoss !== null && bePreview?.nextStopLoss !== undefined ? Number(bePreview.nextStopLoss.toFixed(2)) : null,
+          };
 
     stages.push({
       role: "analyst",
@@ -704,7 +745,16 @@ export class MultiAgentOrchestrator {
       summary: analystSummary,
       thoughts: analystThoughts,
       toolCalls: analystTools,
-      data: { bias, confidence, currentPrice, stopLoss, takeProfit },
+      data: {
+        bias,
+        confidence,
+        currentPrice,
+        stopLoss,
+        takeProfit,
+        htfBias: derivedHtfBias,
+        htfAlignment: regimeEval.htfAlignment,
+        trailingPlan,
+      },
     });
 
     // ── STAGE 2: RISK OFFICER AGENT (Deterministic prop-firm-sim RuleState Gate) ──
@@ -798,7 +848,7 @@ export class MultiAgentOrchestrator {
         ? `APPROVED ${bias.toUpperCase()} ${proposedQty} ${symbol} (Notional $${proposedNotionalUsd.toLocaleString()}, Est. Risk $${estimatedStopLossUsd.toFixed(2)}, Daily Headroom $${(gate?.dailyHeadroom ?? 0).toLocaleString()}).`
         : `BLOCKED: ${riskReasons.join(" | ")}`,
       thoughts: [
-        `Proposed bracket: Entry ~$${currentPrice.toFixed(2)} | SL $${stopLoss} | TP $${takeProfit} (2:1 R:R).`,
+        `Proposed bracket: Entry ~$${currentPrice.toFixed(2)} | SL $${stopLoss} | TP $${takeProfit} (2:1 R:R)${trailingPlan ? ` | ATR BE@${trailingPlan.breakevenTriggerPrice} Trail@${trailingPlan.trailTriggerPrice}` : ""}.`,
         `Checked deterministic prop-firm-sim-core RuleState floors (cap: ${Number.isFinite(maxPosNotional) ? `$${maxPosNotional.toLocaleString()}` : "unlimited"}).`,
       ],
       toolCalls: riskTools,

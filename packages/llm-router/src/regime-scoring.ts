@@ -17,6 +17,15 @@ export interface QuantRegimeSignalInput {
   bullWhales: number;
   bearWhales: number;
   bars?: OhlcBarLike[];
+  /** Optional higher-timeframe trend direction ("long" | "short" | "neutral"). */
+  htfBias?: "long" | "short" | "neutral" | null;
+}
+
+export type DynamicStopMode = "unchanged" | "breakeven" | "trailing";
+
+export interface DynamicStopUpdate {
+  nextStopLoss: number | null;
+  mode: DynamicStopMode;
 }
 
 export interface QuantRegimeSignalResult {
@@ -26,6 +35,7 @@ export interface QuantRegimeSignalResult {
   efficiencyRatio: number | null;
   atrPct: number | null;
   adx: number | null;
+  htfAlignment: "aligned" | "opposed" | "neutral";
   chopDampened: boolean;
   reasons: string[];
 }
@@ -58,6 +68,100 @@ function computeSimpleAtrPct(bars: readonly OhlcBarLike[], period = 14): number 
     sum += Math.max(cur.high - cur.low, Math.abs(cur.high - prev), Math.abs(cur.low - prev));
   }
   return (sum / period / lastClose) * 100;
+}
+
+export function computeHtfBiasFromEmas(
+  price: number | null | undefined,
+  emaFast: number | null | undefined,
+  emaSlow: number | null | undefined,
+): "long" | "short" | "neutral" | null {
+  if (
+    typeof price !== "number" ||
+    typeof emaFast !== "number" ||
+    typeof emaSlow !== "number" ||
+    !Number.isFinite(price) ||
+    !Number.isFinite(emaFast) ||
+    !Number.isFinite(emaSlow) ||
+    price <= 0 ||
+    emaFast <= 0 ||
+    emaSlow <= 0
+  ) {
+    return null;
+  }
+  if (price > emaFast && emaFast > emaSlow) return "long";
+  if (price < emaFast && emaFast < emaSlow) return "short";
+  return "neutral";
+}
+
+/**
+ * Dynamic ATR-based breakeven & trailing-stop ratchet (exact parity with Mobile `QuantPaperEngine`).
+ * - Once favorable excursion reaches `breakevenTriggerAtr * ATR`, locks fee-covered breakeven (`feeBufferPct`).
+ * - Once favorable excursion reaches `trailTriggerAtr * ATR`, trails `trailDistanceAtr * ATR` behind `currentPrice`.
+ * - Strictly monotonic: stops NEVER loosen or cross `currentPrice`.
+ */
+export function computeDynamicStopUpdate(params: {
+  side: "long" | "short";
+  entryPrice: number;
+  currentPrice: number;
+  currentStopLoss: number | null;
+  atrValue: number;
+  feeBufferPct?: number;
+  breakevenTriggerAtr?: number;
+  trailTriggerAtr?: number;
+  trailDistanceAtr?: number;
+}): DynamicStopUpdate {
+  const {
+    side,
+    entryPrice,
+    currentPrice,
+    currentStopLoss,
+    atrValue,
+    feeBufferPct = 0.0008,
+    breakevenTriggerAtr = 1.0,
+    trailTriggerAtr = 1.5,
+    trailDistanceAtr = 1.2,
+  } = params;
+  if (
+    currentStopLoss === null ||
+    !Number.isFinite(currentStopLoss) ||
+    !Number.isFinite(entryPrice) ||
+    !Number.isFinite(currentPrice) ||
+    !Number.isFinite(atrValue) ||
+    entryPrice <= 0 ||
+    currentPrice <= 0 ||
+    atrValue <= 0
+  ) {
+    return { nextStopLoss: currentStopLoss, mode: "unchanged" };
+  }
+  const isLong = side === "long";
+  const move = isLong ? currentPrice - entryPrice : entryPrice - currentPrice;
+  const beStop = isLong ? entryPrice * (1 + feeBufferPct) : entryPrice * (1 - feeBufferPct);
+
+  let candidate: number;
+  let mode: DynamicStopMode;
+  if (move >= trailTriggerAtr * atrValue) {
+    const trailCandidate = isLong
+      ? currentPrice - trailDistanceAtr * atrValue
+      : currentPrice + trailDistanceAtr * atrValue;
+    candidate = isLong ? Math.max(beStop, trailCandidate) : Math.min(beStop, trailCandidate);
+    mode = "trailing";
+  } else if (move >= breakevenTriggerAtr * atrValue) {
+    candidate = beStop;
+    mode = "breakeven";
+  } else {
+    return { nextStopLoss: currentStopLoss, mode: "unchanged" };
+  }
+
+  if (isLong) {
+    if (candidate > currentStopLoss + 1e-12 && candidate < currentPrice - 1e-12) {
+      return { nextStopLoss: candidate, mode };
+    }
+  } else {
+    if (candidate < currentStopLoss - 1e-12 && candidate > currentPrice + 1e-12) {
+      return { nextStopLoss: candidate, mode };
+    }
+  }
+  return { nextStopLoss: currentStopLoss, mode: "unchanged" };
 }
 
 export function classifyQuantRegime(params: {
@@ -122,8 +226,22 @@ export function evaluateQuantRegimeSignal(
   const adx = typeof input.tvAdx === "number" && Number.isFinite(input.tvAdx) ? input.tvAdx : null;
   const regime = classifyQuantRegime({ adx, efficiencyRatio: er, atrPct });
   let chopDampened = false;
+  let htfAlignment: "aligned" | "opposed" | "neutral" = "neutral";
 
   if (enableRegimeFilter && bias !== "neutral") {
+    // Multi-timeframe HTF trend alignment weighting (only when caller supplies HTF bias)
+    if (input.htfBias === "long" || input.htfBias === "short") {
+      if (input.htfBias === bias) {
+        confidence += 8;
+        htfAlignment = "aligned";
+        reasons.push("htf-aligned");
+      } else {
+        confidence -= 18;
+        htfAlignment = "opposed";
+        reasons.push("htf-opposed");
+      }
+    }
+
     // Counter-trend TradingView TA penalty
     if (bias === "long" && rating === "STRONG_SELL") {
       confidence -= 20;
@@ -169,6 +287,7 @@ export function evaluateQuantRegimeSignal(
     efficiencyRatio: er,
     atrPct,
     adx,
+    htfAlignment,
     chopDampened,
     reasons,
   };

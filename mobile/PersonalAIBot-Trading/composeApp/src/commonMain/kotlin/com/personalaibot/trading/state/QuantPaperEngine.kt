@@ -11,6 +11,17 @@ import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.theme.formatPrice
 import kotlin.math.abs
 
+enum class DynamicStopMode {
+    UNCHANGED,
+    BREAKEVEN,
+    TRAILING,
+}
+
+data class DynamicStopUpdate(
+    val nextStopLoss: Double?,
+    val mode: DynamicStopMode,
+)
+
 data class QuantConfluenceResult(
     val bias: String,
     val confidence: Int,
@@ -138,6 +149,103 @@ object QuantPaperEngine {
         return if (!path.isFinite() || path <= 1e-12) 0.0 else (netMove / path).coerceIn(0.0, 1.0)
     }
 
+    /** Exact parity with Web `computeHtfBiasFromEmas`. */
+    fun computeHtfBiasFromEmas(price: Double?, emaFast: Double?, emaSlow: Double?): String? {
+        if (price == null || emaFast == null || emaSlow == null) return null
+        if (!price.isFinite() || !emaFast.isFinite() || !emaSlow.isFinite()) return null
+        if (price <= 0.0 || emaFast <= 0.0 || emaSlow <= 0.0) return null
+        return when {
+            price > emaFast && emaFast > emaSlow -> "long"
+            price < emaFast && emaFast < emaSlow -> "short"
+            else -> "neutral"
+        }
+    }
+
+    fun computeHtfBiasFromBars(htfBars: List<MarketBar>, fastPeriod: Int = 9, slowPeriod: Int = 20): String? {
+        if (htfBars.size < slowPeriod) return null
+        val closes = htfBars.map { it.close }
+        val fast = IndicatorMath.ema(closes, fastPeriod).lastOrNull()
+        val slow = IndicatorMath.ema(closes, slowPeriod).lastOrNull()
+        return computeHtfBiasFromEmas(closes.lastOrNull(), fast, slow)
+    }
+
+    /** Aggregates consecutive LTF bars by `factor` to derive a higher-timeframe bias without extra network calls. */
+    fun deriveHtfBiasFromLtfBars(bars: List<MarketBar>, factor: Int = 4): String? {
+        if (factor < 2 || bars.size < factor * 20) return null
+        val synthetic = bars.chunked(factor).map { chunk ->
+            MarketBar(
+                time = chunk.last().time,
+                open = chunk.first().open,
+                high = chunk.maxOf { it.high },
+                low = chunk.minOf { it.low },
+                close = chunk.last().close,
+                volume = chunk.sumOf { it.volume },
+            )
+        }
+        return computeHtfBiasFromBars(synthetic, 9, 20)
+    }
+
+    /**
+     * Dynamic ATR-based breakeven & trailing-stop ratchet (exact parity with Web `computeDynamicStopUpdate`).
+     * - Once favorable move >= `breakevenTriggerAtr * atrValue`, locks fee-covered breakeven (`feeBufferPct`).
+     * - Once favorable move >= `trailTriggerAtr * atrValue`, trails `trailDistanceAtr * atrValue` behind `currentPrice`.
+     * - Strictly monotonic: stops NEVER loosen or cross `currentPrice`.
+     */
+    fun computeDynamicStopUpdate(
+        side: String,
+        entryPrice: Double,
+        currentPrice: Double,
+        currentStopLoss: Double?,
+        atrValue: Double,
+        feeBufferPct: Double = 0.0008,
+        breakevenTriggerAtr: Double = 1.0,
+        trailTriggerAtr: Double = 1.5,
+        trailDistanceAtr: Double = 1.2,
+    ): DynamicStopUpdate {
+        if (
+            currentStopLoss == null ||
+            !currentStopLoss.isFinite() ||
+            !entryPrice.isFinite() ||
+            !currentPrice.isFinite() ||
+            !atrValue.isFinite() ||
+            entryPrice <= 0.0 ||
+            currentPrice <= 0.0 ||
+            atrValue <= 0.0
+        ) {
+            return DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
+        }
+        val isLong = side.equals("long", ignoreCase = true)
+        val move = if (isLong) currentPrice - entryPrice else entryPrice - currentPrice
+        val beStop = if (isLong) entryPrice * (1.0 + feeBufferPct) else entryPrice * (1.0 - feeBufferPct)
+
+        val candidate: Double
+        val mode: DynamicStopMode
+        when {
+            move >= trailTriggerAtr * atrValue -> {
+                val trailCandidate = if (isLong) {
+                    currentPrice - trailDistanceAtr * atrValue
+                } else {
+                    currentPrice + trailDistanceAtr * atrValue
+                }
+                candidate = if (isLong) maxOf(beStop, trailCandidate) else minOf(beStop, trailCandidate)
+                mode = DynamicStopMode.TRAILING
+            }
+            move >= breakevenTriggerAtr * atrValue -> {
+                candidate = beStop
+                mode = DynamicStopMode.BREAKEVEN
+            }
+            else -> return DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
+        }
+
+        val improved = if (isLong) {
+            candidate > currentStopLoss + 1e-12 && candidate < currentPrice - 1e-12
+        } else {
+            candidate < currentStopLoss - 1e-12 && candidate > currentPrice + 1e-12
+        }
+        return if (improved) DynamicStopUpdate(candidate, mode)
+        else DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
+    }
+
     fun computeConfluence(
         bars: List<MarketBar>,
         activePrice: Double,
@@ -149,6 +257,7 @@ object QuantPaperEngine {
         riskPerTradePct: Double = 0.75,
         maxPositionNotionalUsd: Double = 20_000.0,
         enableRegimeFilter: Boolean = true,
+        htfBias: String? = null,
     ): QuantConfluenceResult {
         val price = activePrice.coerceAtLeast(0.0001)
         val closes = bars.map { it.close }
@@ -218,7 +327,21 @@ object QuantPaperEngine {
         if (posInRange >= 0.85 && price > ema20) score += 10
         else if (posInRange <= 0.15 && price < ema20) score -= 10
 
-        val rawClampedScore = score.coerceIn(-100, 100)
+        var htfAdjustedScore = score.coerceIn(-100, 100)
+        var htfTag = ""
+        val cleanHtf = htfBias?.lowercase()
+        if (enableRegimeFilter && (cleanHtf == "long" || cleanHtf == "short") && htfAdjustedScore != 0) {
+            val ltfLong = htfAdjustedScore > 0
+            val aligned = (ltfLong && cleanHtf == "long") || (!ltfLong && cleanHtf == "short")
+            if (aligned) {
+                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) 12 else -12).coerceIn(-100, 100)
+                htfTag = " · HTF+"
+            } else {
+                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) -22 else 22).coerceIn(-100, 100)
+                htfTag = " · HTF-"
+            }
+        }
+        val rawClampedScore = htfAdjustedScore
         // ADX(14) + Kaufman Efficiency Ratio(20) regime/chop filter prevents noisy whipsaw flips
         val adx14 = if (bars.size >= 28) IndicatorMath.adx(bars, 14, 14).first.lastOrNull() else null
         val er20 = if (bars.size >= 28) efficiencyRatio(closes, 20) else null
@@ -251,7 +374,7 @@ object QuantPaperEngine {
             else -> ""
         }
         val breakdown =
-            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating$regimeTag"
+            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating$htfTag$regimeTag"
         return QuantConfluenceResult(
             bias = bias,
             confidence = confidence,
@@ -381,23 +504,38 @@ object QuantPaperEngine {
         portfolio: PaperPortfolioState,
         priceBySymbolUpper: Map<String, Double>,
         dailyLossLimitUsd: Double = DAILY_LOSS_LIMIT_USD,
+        trailingAtrBySymbolUpper: Map<String, Double> = emptyMap(),
     ): MarkToMarketOutcome {
         if (portfolio.positions.isEmpty()) {
             return MarkToMarketOutcome(portfolio, emptyList())
         }
         val triggered = mutableListOf<Pair<String, String>>()
         val updated = portfolio.positions.map { p ->
-            val px = priceBySymbolUpper[p.symbol.uppercase()] ?: p.currentPrice
+            val symUpper = p.symbol.uppercase()
+            val px = priceBySymbolUpper[symUpper] ?: p.currentPrice
+            val atrForSym = trailingAtrBySymbolUpper[symUpper]
+            val effectiveStop = if (atrForSym != null && atrForSym > 0.0) {
+                computeDynamicStopUpdate(
+                    side = p.side,
+                    entryPrice = p.averageEntryPrice,
+                    currentPrice = px,
+                    currentStopLoss = p.stopLoss,
+                    atrValue = atrForSym,
+                ).nextStopLoss
+            } else {
+                p.stopLoss
+            }
             val diff = if (p.side == "long") px - p.averageEntryPrice else p.averageEntryPrice - px
             val pnl = diff * p.quantity
             val pnlPct = if (p.averageEntryPrice > 0.0) (diff / p.averageEntryPrice) * 100.0 else 0.0
             val hitTp = p.takeProfit?.let { tp -> if (p.side == "long") px >= tp else px <= tp } == true
-            val hitSl = p.stopLoss?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
+            val hitSl = effectiveStop?.let { sl -> if (p.side == "long") px <= sl else px >= sl } == true
             if (hitTp) triggered.add(p.id to "TP HIT")
             else if (hitSl) triggered.add(p.id to "SL HIT")
             p.copy(
                 currentPrice = px,
                 marketValue = p.quantity * px,
+                stopLoss = effectiveStop,
                 unrealizedPnl = pnl,
                 unrealizedPnlPct = pnlPct,
             )

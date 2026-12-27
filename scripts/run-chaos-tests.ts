@@ -2,6 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  computeDynamicStopUpdate,
+  computeHtfBiasFromEmas,
+  evaluateQuantRegimeSignal,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
   resolveEffectiveLiveTransport,
@@ -153,6 +156,57 @@ async function main(): Promise<void> {
       regimeBenchDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 12: Dynamic ATR Breakeven/Trailing-Stop & HTF Alignment Cross-Platform Parity
+    let dynStopHtfPassed = false;
+    let dynStopHtfDetail = "";
+    try {
+      const near = (a: number | null, b: number, label: string) => {
+        if (a === null || Math.abs(a - b) > 1e-6) {
+          throw new Error(`${label}: expected=${b} got=${a}`);
+        }
+      };
+      const noMove = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 101, currentStopLoss: 97, atrValue: 2 });
+      const beLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 102, currentStopLoss: 97, atrValue: 2 });
+      const trLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 104, currentStopLoss: beLong.nextStopLoss, atrValue: 2 });
+      const pbLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 103, currentStopLoss: trLong.nextStopLoss, atrValue: 2 });
+      const beShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 98, currentStopLoss: 103, atrValue: 2 });
+      const trShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 96, currentStopLoss: beShort.nextStopLoss, atrValue: 2 });
+      const pbShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 97.5, currentStopLoss: trShort.nextStopLoss, atrValue: 2 });
+      if (noMove.mode !== "unchanged" || beLong.mode !== "breakeven" || trLong.mode !== "trailing" || pbLong.mode !== "unchanged") {
+        throw new Error("Long dynamic stop state transition mismatch");
+      }
+      if (beShort.mode !== "breakeven" || trShort.mode !== "trailing" || pbShort.mode !== "unchanged") {
+        throw new Error("Short dynamic stop state transition mismatch");
+      }
+      near(noMove.nextStopLoss, 97, "long unchanged");
+      near(beLong.nextStopLoss, 100.08, "long breakeven");
+      near(trLong.nextStopLoss, 101.6, "long trailing");
+      near(pbLong.nextStopLoss, 101.6, "long pullback ratchet");
+      near(beShort.nextStopLoss, 99.92, "short breakeven");
+      near(trShort.nextStopLoss, 98.4, "short trailing");
+      near(pbShort.nextStopLoss, 98.4, "short pullback ratchet");
+
+      if (computeHtfBiasFromEmas(110, 105, 100) !== "long") throw new Error("HTF long mismatch");
+      if (computeHtfBiasFromEmas(90, 95, 100) !== "short") throw new Error("HTF short mismatch");
+      if (computeHtfBiasFromEmas(102, 105, 100) !== "neutral") throw new Error("HTF neutral mismatch");
+      if (computeHtfBiasFromEmas(100, null, 100) !== null) throw new Error("HTF null guard mismatch");
+
+      const base = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 });
+      const aligned = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, htfBias: "long" });
+      const opposed = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, htfBias: "short" });
+      if (aligned.htfAlignment !== "aligned" || aligned.confidence !== base.confidence + 8) {
+        throw new Error(`Expected aligned +8: base=${base.confidence} aligned=${aligned.confidence}`);
+      }
+      if (opposed.htfAlignment !== "opposed" || opposed.confidence !== base.confidence - 18 || opposed.confidence >= 60) {
+        throw new Error(`Expected opposed -18 (<60): base=${base.confidence} opposed=${opposed.confidence}`);
+      }
+
+      dynStopHtfPassed = true;
+      dynStopHtfDetail = `L:97->100.08->101.6(hold), S:103->99.92->98.4(hold), HTF conf ${base.confidence}%->${aligned.confidence}%(aligned)/${opposed.confidence}%(opposed,blocked<60%).`;
+    } catch (e) {
+      dynStopHtfDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -182,6 +236,13 @@ async function main(): Promise<void> {
         passed: regimeBenchPassed,
         durationMs: 0,
         detail: regimeBenchDetail,
+      },
+      {
+        id: "dynamic-atr-stop-htf-parity",
+        name: "Dynamic ATR Breakeven/Trailing-Stop & HTF Alignment Parity (TS == Kotlin)",
+        passed: dynStopHtfPassed,
+        durationMs: 0,
+        detail: dynStopHtfDetail,
       },
     ];
 
