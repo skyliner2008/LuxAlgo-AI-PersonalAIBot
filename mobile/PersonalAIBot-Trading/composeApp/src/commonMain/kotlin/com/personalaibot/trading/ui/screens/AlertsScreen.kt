@@ -176,6 +176,9 @@ fun AlertsScreen(
     val sideBalance = remember(state.alerts) { AlertSideBalanceHelper.summarize(state.alerts) }
     val priorityMix = remember(state.alerts) { AlertPriorityMixHelper.summarize(state.alerts) }
     val targetDensity = remember(state.alerts) { AlertTargetDensityHelper.summarize(state.alerts) }
+    val coverageGap = remember(state.watchlist, state.alerts) {
+        AlertCoverageGapHelper.summarize(state.watchlist, state.alerts)
+    }
     val distanceBuckets = remember(
         state.alerts,
         state.activeSymbol,
@@ -727,6 +730,41 @@ fun AlertsScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
                                             color = densColor,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            if (coverageGap.state != AlertCoverageGapState.EMPTY) {
+                                val gapColor = when (coverageGap.state) {
+                                    AlertCoverageGapState.WATCH_GAP -> VelaColors.WarnAmber
+                                    AlertCoverageGapState.COVERED, AlertCoverageGapState.EMPTY -> VelaColors.BullBright
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AlertCoverageGapHelper.compactText(coverageGap, state.lang),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = VelaColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(gapColor.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = AlertCoverageGapHelper.badgeLabel(coverageGap.state, state.lang),
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = gapColor,
                                             maxLines = 1,
                                         )
                                     }
