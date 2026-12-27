@@ -13,6 +13,28 @@ import {
   type SimulatorPort,
 } from "@luxalgo/trade-relay";
 import { openSqlite, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
+import {
+  DEFAULT_MIN_NOTIONAL_USD,
+  getInstrumentPrecisionSpec,
+  normalizeOrderPrecisionWithSpec,
+  roundPriceToTickSize,
+  roundQuantityToLotStep,
+  type InstrumentPrecisionSpec,
+  type OrderPrecisionResult,
+  type PrecisionAssetClass,
+  type PrecisionRejectReason,
+} from "./instrument-precision.js";
+
+export {
+  DEFAULT_MIN_NOTIONAL_USD,
+  getInstrumentPrecisionSpec,
+  roundPriceToTickSize,
+  roundQuantityToLotStep,
+  type InstrumentPrecisionSpec,
+  type OrderPrecisionResult,
+  type PrecisionAssetClass,
+  type PrecisionRejectReason,
+};
 
 interface SimPosition {
   quantity: number;
@@ -57,6 +79,8 @@ export interface PersistentSimulatorOptions {
   enablePartialTp1Runner?: boolean;
   /** When true, `applyCarryCosts(nowMs)` debits/credits 8h crypto funding & 22:00 UTC triple-Wednesday FX/metals swap. */
   enableCarryCosts?: boolean;
+  /** When true, `placeOrder`/`modifyOrder`/`applyFill` enforce deterministic asset-class tick-size, lot-step & `$10` min-notional rounding. */
+  enableInstrumentPrecision?: boolean;
   onFill?: (order: PortOrder) => void;
 }
 
@@ -97,6 +121,30 @@ export function resolveCarryAssetClass(rawSymbol: string): CarryAssetClass {
   if (SIM_CRYPTO_BASES.has(base)) return "crypto";
   if (SIM_METALS_BASES.has(base)) return "metals";
   return "equity";
+}
+
+/** Resolves asset-class tick-size, lot-step & min-notional spec (exact parity with Mobile `QuantPaperEngine`). */
+export function resolveInstrumentPrecision(rawSymbol: string): InstrumentPrecisionSpec {
+  return getInstrumentPrecisionSpec(resolveCarryAssetClass(rawSymbol));
+}
+
+/** Rounds price to nearest instrument tick using half-up parity with Kotlin. */
+export function roundPriceToTick(rawSymbol: string, price: number): number {
+  return roundPriceToTickSize(price, resolveInstrumentPrecision(rawSymbol));
+}
+
+/** Floors quantity to instrument lot-step with exact IEEE-754 parity with Kotlin. */
+export function roundQuantityToLot(rawSymbol: string, quantity: number): number {
+  return roundQuantityToLotStep(quantity, resolveInstrumentPrecision(rawSymbol));
+}
+
+/** Validates & normalizes order price, quantity, and min-notional before admission. */
+export function normalizeOrderPrecision(
+  rawSymbol: string,
+  rawQuantity: number,
+  rawPrice: number,
+): OrderPrecisionResult {
+  return normalizeOrderPrecisionWithSpec(resolveInstrumentPrecision(rawSymbol), rawQuantity, rawPrice);
 }
 
 /** Counts 8h UTC funding boundaries (`00:00`, `08:00`, `16:00 UTC`) strictly in `(fromMs, toMs]`. */
@@ -561,9 +609,14 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     parent.legs = legs.map(publicOrder);
   };
 
-  const applyFill = (order: SimOrder, fillPrice: number): void => {
+  const applyFill = (order: SimOrder, rawFillPrice: number): void => {
+    const fillPrice = options.enableInstrumentPrecision
+      ? roundPriceToTick(order.symbol, rawFillPrice)
+      : rawFillPrice;
     const rawQty = order.quantity ?? (order.notional !== undefined ? order.notional / fillPrice : 0);
-    const quantity = Number(rawQty.toFixed(8));
+    const quantity = options.enableInstrumentPrecision
+      ? roundQuantityToLot(order.symbol, rawQty)
+      : Number(rawQty.toFixed(8));
     const signed = order.side === "buy" ? quantity : -quantity;
     const existing = positions.get(order.symbol) ?? { quantity: 0, avgEntryPrice: 0 };
 
@@ -720,8 +773,26 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       if (existingId) return publicOrder(orders.get(existingId)!);
 
       const price = priceFor(request.symbol, request.referencePrice);
-      const order = makeOrder(request);
-      if (request.bracket) order.bracketSpec = request.bracket;
+      let normalizedReq: PortOrderRequest = request;
+      if (options.enableInstrumentPrecision) {
+        const refPrice = request.limitPrice ?? request.stopPrice ?? price;
+        const rawQty = request.quantity ?? (request.notional !== undefined ? request.notional / refPrice : 0);
+        const prec = normalizeOrderPrecision(request.symbol, rawQty, refPrice);
+        if (!prec.allowed) {
+          throw new Error(
+            `simulator: ${prec.reason} (${request.symbol}: qty=${prec.roundedQuantity}, notional=$${prec.notionalUsd.toFixed(2)}, min=$${prec.spec.minNotionalUsd.toFixed(2)})`,
+          );
+        }
+        const { notional: _dropNotional, ...restReq } = request;
+        normalizedReq = {
+          ...restReq,
+          quantity: prec.roundedQuantity,
+          ...(request.limitPrice !== undefined ? { limitPrice: roundPriceToTick(request.symbol, request.limitPrice) } : {}),
+          ...(request.stopPrice !== undefined ? { stopPrice: roundPriceToTick(request.symbol, request.stopPrice) } : {}),
+        };
+      }
+      const order = makeOrder(normalizedReq);
+      if (normalizedReq.bracket) order.bracketSpec = normalizedReq.bracket;
 
       const fillPrice = fillPriceAt(order, price);
       if (fillPrice !== undefined) {
@@ -771,7 +842,9 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         if (order.type !== "limit" && order.type !== "stop_limit") {
           throw new Error(`simulator: ${order.type} order does not accept limitPrice`);
         }
-        order.limitPrice = Number(patch.limitPrice.toFixed(8));
+        order.limitPrice = options.enableInstrumentPrecision
+          ? roundPriceToTick(order.symbol, patch.limitPrice)
+          : Number(patch.limitPrice.toFixed(8));
         changed = true;
       }
       if (patch.stopPrice !== undefined) {
@@ -781,14 +854,25 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         if (order.type !== "stop" && order.type !== "stop_limit" && order.type !== "trailing_stop") {
           throw new Error(`simulator: ${order.type} order does not accept stopPrice`);
         }
-        order.stopPrice = Number(patch.stopPrice.toFixed(8));
+        order.stopPrice = options.enableInstrumentPrecision
+          ? roundPriceToTick(order.symbol, patch.stopPrice)
+          : Number(patch.stopPrice.toFixed(8));
         changed = true;
       }
       if (patch.quantity !== undefined) {
         if (!Number.isFinite(patch.quantity) || patch.quantity <= 0) {
           throw new Error("simulator: quantity must be a positive finite number");
         }
-        order.quantity = Number(patch.quantity.toFixed(8));
+        if (options.enableInstrumentPrecision) {
+          const refPx = order.limitPrice ?? order.stopPrice ?? prices.get(order.symbol) ?? options.defaultFillPrice;
+          const prec = normalizeOrderPrecision(order.symbol, patch.quantity, refPx);
+          if (!prec.allowed) {
+            throw new Error(`simulator: ${prec.reason} (${order.symbol}: qty=${prec.roundedQuantity}, notional=$${prec.notionalUsd.toFixed(2)})`);
+          }
+          order.quantity = prec.roundedQuantity;
+        } else {
+          order.quantity = Number(patch.quantity.toFixed(8));
+        }
         changed = true;
       }
       if (!changed) {

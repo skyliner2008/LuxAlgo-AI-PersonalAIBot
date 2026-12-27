@@ -83,7 +83,9 @@ import {
   countCryptoFundingEvents,
   countOvernightRolloverUnits,
   createPersistentSimulator,
+  normalizeOrderPrecision,
   resolveCarryAssetClass,
+  roundPriceToTick,
   splitQuantityForPartialTp,
 } from "../packages/engines/execution/src/persistent-simulator.js";
 
@@ -1028,6 +1030,99 @@ async function main(): Promise<void> {
       hysteresisDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 27: Cross-Platform Asset-Class Tick-Size, Lot-Step & Min-Notional Precision Guard (TS == Kotlin)
+    let precisionPassed = false;
+    let precisionDetail = "";
+    try {
+      const btc = normalizeOrderPrecision("BTCUSDT", 0.12349, 50_000.126);
+      const btcMin = normalizeOrderPrecision("BTCUSDT", 0.00015, 50_000.0);
+      const btcZero = normalizeOrderPrecision("BTCUSDT", 0.00009, 50_000.0);
+      const btcExact = normalizeOrderPrecision("BTCUSDT", 0.0003, 50_000.0);
+      const fxHalfUp = roundPriceToTick("EURUSD", 1.098765);
+      const fx = normalizeOrderPrecision("EURUSD", 259.9, 1.098764);
+      const fxZero = normalizeOrderPrecision("EURUSD", 99.0, 1.1);
+      const xau = normalizeOrderPrecision("OANDA:XAUUSD", 1.999, 2_543.785);
+      const aapl = normalizeOrderPrecision("AAPL", 4.75, 190.124);
+      const aaplZero = normalizeOrderPrecision("AAPL", 0.9, 190.0);
+      const aaplMin = normalizeOrderPrecision("AAPL", 1.0, 9.99);
+      const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+      if (
+        !btc.allowed ||
+        !near(btc.roundedPrice, 50_000.13) ||
+        !near(btc.roundedQuantity, 0.1234) ||
+        !near(btc.notionalUsd, 6_170.016042) ||
+        btcMin.allowed || btcMin.reason !== "MIN_NOTIONAL_VIOLATION" || !near(btcMin.notionalUsd, 5.0) ||
+        btcZero.allowed || btcZero.reason !== "LOT_STEP_BELOW_MIN" ||
+        !btcExact.allowed || !near(btcExact.roundedQuantity, 0.0003) ||
+        !near(fxHalfUp, 1.09877) ||
+        !fx.allowed || !near(fx.roundedQuantity, 200) || !near(fx.roundedPrice, 1.09876) || !near(fx.notionalUsd, 219.752) ||
+        fxZero.allowed || fxZero.reason !== "LOT_STEP_BELOW_MIN" ||
+        !xau.allowed || !near(xau.roundedQuantity, 1.99) || !near(xau.roundedPrice, 2_543.79) || !near(xau.notionalUsd, 5_062.1421) ||
+        !aapl.allowed || !near(aapl.roundedQuantity, 4) || !near(aapl.roundedPrice, 190.12) || !near(aapl.notionalUsd, 760.48) ||
+        aaplZero.allowed || aaplZero.reason !== "LOT_STEP_BELOW_MIN" ||
+        aaplMin.allowed || aaplMin.reason !== "MIN_NOTIONAL_VIOLATION"
+      ) {
+        throw new Error(`Precision vector mismatch: ${JSON.stringify({ btc, btcMin, btcExact, fxHalfUp, fx, xau, aapl })}`);
+      }
+      const precDb = join(tempRoot, "precision-sim.db");
+      const precSim = createPersistentSimulator({
+        id: "prec-sim",
+        dbPath: precDb,
+        startingEquity: 100_000,
+        defaultFillPrice: 100,
+        currency: "USD",
+        enableInstrumentPrecision: true,
+      });
+      try {
+        let lotRejected = false;
+        let minRejected = false;
+        try {
+          await precSim.placeOrder({
+            clientOrderId: "prec-lot",
+            symbol: "AAPL",
+            side: "buy",
+            type: "market",
+            quantity: 0.9,
+            referencePrice: 190,
+            timeInForce: "gtc",
+          });
+        } catch (err) {
+          lotRejected = err instanceof Error && err.message.includes("LOT_STEP_BELOW_MIN");
+        }
+        try {
+          await precSim.placeOrder({
+            clientOrderId: "prec-min",
+            symbol: "BTCUSDT",
+            side: "buy",
+            type: "market",
+            quantity: 0.0001,
+            referencePrice: 50_000,
+            timeInForce: "gtc",
+          });
+        } catch (err) {
+          minRejected = err instanceof Error && err.message.includes("MIN_NOTIONAL_VIOLATION");
+        }
+        const xauOrd = await precSim.placeOrder({
+          clientOrderId: "prec-xau",
+          symbol: "OANDA:XAUUSD",
+          side: "buy",
+          type: "market",
+          quantity: 1.999,
+          referencePrice: 2_543.785,
+          timeInForce: "gtc",
+        });
+        if (!lotRejected || !minRejected || !near(xauOrd.filledQuantity, 1.99) || !near(xauOrd.filledAvgPrice ?? 0, 2_543.79)) {
+          throw new Error(`Simulator precision guard mismatch: ${JSON.stringify({ lotRejected, minRejected, xauOrd })}`);
+        }
+      } finally {
+        precSim.closeDb();
+      }
+      precisionPassed = true;
+      precisionDetail = `btc=0.1234@50000.13 fx=200@1.09876 xau=1.99@2543.79 aapl=4@190.12 halfUp=1.09877 rejects=ok(min/lot).`;
+    } catch (e) {
+      precisionDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1162,6 +1257,13 @@ async function main(): Promise<void> {
         passed: hysteresisPassed,
         durationMs: 0,
         detail: hysteresisDetail,
+      },
+      {
+        id: "instrument-precision-guard",
+        name: "Asset-Class Tick-Size, Lot-Step & Min-Notional Precision Guard (TS == Kotlin)",
+        passed: precisionPassed,
+        durationMs: 0,
+        detail: precisionDetail,
       },
     ];
 

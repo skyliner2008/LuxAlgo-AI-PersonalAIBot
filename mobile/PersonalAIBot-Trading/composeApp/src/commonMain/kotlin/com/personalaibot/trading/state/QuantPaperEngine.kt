@@ -101,6 +101,11 @@ object QuantPaperEngine {
     const val FX_SWAP_BPS_PER_NIGHT = QuantRiskGuards.FX_SWAP_BPS_PER_NIGHT
     const val METALS_SWAP_BPS_PER_NIGHT = QuantRiskGuards.METALS_SWAP_BPS_PER_NIGHT
     const val DEFAULT_REGIME_CONFIRM_BARS = QuantRiskGuards.DEFAULT_REGIME_CONFIRM_BARS
+    const val DEFAULT_MIN_INSTRUMENT_NOTIONAL_USD = QuantInstrumentPrecision.DEFAULT_MIN_NOTIONAL_USD
+    fun resolveInstrumentPrecision(rawSymbol: String) = QuantInstrumentPrecision.resolveSpec(rawSymbol)
+    fun roundPriceToTick(rawSymbol: String, price: Double) = QuantInstrumentPrecision.roundPriceToTick(rawSymbol, price)
+    fun roundQuantityToLotStep(rawSymbol: String, quantity: Double) = QuantInstrumentPrecision.roundQuantityToLotStep(rawSymbol, quantity)
+    fun normalizeOrderPrecision(rawSymbol: String, rawQuantity: Double, rawPrice: Double) = QuantInstrumentPrecision.normalizeOrderPrecision(rawSymbol, rawQuantity, rawPrice)
     fun resolveMaxSpreadBps(rawSymbol: String) = QuantRiskGuards.resolveMaxSpreadBps(rawSymbol)
     fun resolveMaxOpenGapBps(rawSymbol: String) = QuantRiskGuards.resolveMaxOpenGapBps(rawSymbol)
     fun computeBidAskSpreadBps(bid: Double?, ask: Double?) = QuantRiskGuards.computeBidAskSpreadBps(bid, ask)
@@ -469,6 +474,7 @@ object QuantPaperEngine {
         minutesSinceOpen: Double? = null,
         quoteTimestampMs: Long? = null,
         timeframe: String? = null,
+        enforceInstrumentPrecision: Boolean = false,
     ): OrderSubmitOutcome {
         if (killSwitchOn) {
             return OrderSubmitOutcome(
@@ -546,6 +552,25 @@ object QuantPaperEngine {
             }
         }
         val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(MIN_NOTIONAL_USD, 100_000.0) else MAX_NOTIONAL_USD
+        if (enforceInstrumentPrecision) {
+            val spec = resolveInstrumentPrecision(displaySymbol)
+            if (!notionalUsd.isFinite() || !price.isFinite() || price <= 0.0 || notionalUsd <= 0.0) {
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = "INVALID_ORDER_PARAMS",
+                    rejectReason = "BLOCKED: Invalid order price or notional for $displaySymbol",
+                )
+            }
+            if (notionalUsd + 1e-9 < spec.minNotionalUsd) {
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = "MIN_NOTIONAL_VIOLATION",
+                    rejectReason = "BLOCKED: Order $${formatPrice(notionalUsd, 2)} below $${formatPrice(spec.minNotionalUsd, 2)} min notional",
+                )
+            }
+        }
         if (notionalUsd.isFinite() && notionalUsd > safeMaxPos) {
             return OrderSubmitOutcome(
                 accepted = false,
@@ -554,7 +579,11 @@ object QuantPaperEngine {
                 rejectReason = "BLOCKED: Order $${formatPrice(notionalUsd, 0)} exceeds max position cap $${formatPrice(safeMaxPos, 0)}",
             )
         }
-        val cleanNotional = (if (notionalUsd.isFinite()) notionalUsd else MIN_NOTIONAL_USD).coerceIn(MIN_NOTIONAL_USD, safeMaxPos)
+        val cleanNotional = if (enforceInstrumentPrecision) {
+            notionalUsd.coerceAtMost(safeMaxPos)
+        } else {
+            (if (notionalUsd.isFinite()) notionalUsd else MIN_NOTIONAL_USD).coerceIn(MIN_NOTIONAL_USD, safeMaxPos)
+        }
         val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
         val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
         val effectiveHud = computeRiskHud(
@@ -621,21 +650,43 @@ object QuantPaperEngine {
         }
 
         val rawPrice = price.coerceAtLeast(0.0001)
-        val safePrice = if (enableLiquiditySlippage) {
+        val slippedPrice = if (enableLiquiditySlippage) {
             applySlippageToFillPrice(rawPrice, action, resolveAssetSlippageBps(displaySymbol))
         } else rawPrice
-        val qty = cleanNotional / safePrice
-        val entryFee = cleanNotional * TAKER_FEE_RATE
+        val safePrice: Double
+        val qty: Double
+        val finalNotional: Double
+        if (enforceInstrumentPrecision) {
+            val prec = normalizeOrderPrecision(displaySymbol, cleanNotional / slippedPrice, slippedPrice)
+            if (!prec.allowed) {
+                return OrderSubmitOutcome(
+                    accepted = false,
+                    state = portfolio,
+                    rejectCode = prec.reason ?: "LOT_STEP_BELOW_MIN",
+                    rejectReason = "BLOCKED: Order precision rejected (${prec.reason}) for $displaySymbol",
+                )
+            }
+            safePrice = prec.roundedPrice
+            qty = prec.roundedQuantity
+            finalNotional = prec.notionalUsd
+        } else {
+            safePrice = slippedPrice
+            qty = cleanNotional / safePrice
+            finalNotional = cleanNotional
+        }
+        val entryFee = finalNotional * TAKER_FEE_RATE
         val isBuy = action.equals("buy", ignoreCase = true)
-        val tp = tpPct?.let { if (isBuy) safePrice * (1.0 + it / 100.0) else safePrice * (1.0 - it / 100.0) }
-        val sl = slPct?.let { if (isBuy) safePrice * (1.0 - it / 100.0) else safePrice * (1.0 + it / 100.0) }
+        val rawTp = tpPct?.let { if (isBuy) safePrice * (1.0 + it / 100.0) else safePrice * (1.0 - it / 100.0) }
+        val rawSl = slPct?.let { if (isBuy) safePrice * (1.0 - it / 100.0) else safePrice * (1.0 + it / 100.0) }
+        val tp = if (enforceInstrumentPrecision) rawTp?.let { roundPriceToTick(displaySymbol, it) } else rawTp
+        val sl = if (enforceInstrumentPrecision) rawSl?.let { roundPriceToTick(displaySymbol, it) } else rawSl
 
         val pos = PositionItem(
             id = positionId,
             symbol = displaySymbol,
             side = if (isBuy) "long" else "short",
             quantity = qty,
-            marketValue = cleanNotional,
+            marketValue = finalNotional,
             averageEntryPrice = safePrice,
             currentPrice = safePrice,
             takeProfit = tp,
