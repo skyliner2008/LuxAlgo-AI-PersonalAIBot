@@ -18,8 +18,6 @@ import io.ktor.http.contentType
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
-import io.ktor.websocket.readBytes
-import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,19 +34,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import kotlin.concurrent.Volatile
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 enum class VoiceLiveStatus {
     IDLE,
@@ -78,123 +67,6 @@ data class VoiceLiveState(
 )
 
 /**
- * Pure KMP reliability helpers for `GeminiLiveVoiceSession` (transcript dedup,
- * graceful reconnect eligibility, and tiny zero-padding PCM filtering).
- */
-object GeminiVoiceSessionHelper {
-    const val MAX_RECONNECT_ATTEMPTS = 2
-    const val PLAYBACK_DRAIN_MAX_MS = 6_000L
-    const val TOOL_CALL_TIMEOUT_MS = 10_000L
-
-    data class ToolTimeoutOutcome(
-        val ok: Boolean,
-        val timedOut: Boolean,
-        val payloadJson: String,
-    )
-
-    data class BargeInFlushResult(
-        val droppedChunks: Int,
-        val remainingChunks: Int,
-        val nextStatus: VoiceLiveStatus,
-        val clearedAiTranscript: String,
-    )
-
-    /**
-     * Executes a live voice tool call under a bounded timeout (`10s` default) returning a
-     * structured JSON error payload on timeout or failure (exact parity with Web `executeToolWithTimeout`).
-     */
-    suspend fun runToolWithTimeout(
-        toolName: String,
-        timeoutMs: Long = TOOL_CALL_TIMEOUT_MS,
-        block: suspend () -> String,
-    ): ToolTimeoutOutcome {
-        val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else TOOL_CALL_TIMEOUT_MS
-        val escapedTool = toolName.replace("\"", "\\\"")
-        return try {
-            val res = withTimeoutOrNull(safeTimeoutMs) { block() }
-            if (res == null) {
-                ToolTimeoutOutcome(
-                    ok = false,
-                    timedOut = true,
-                    payloadJson = """{"ok":false,"error":"tool_timeout","tool":"$escapedTool","timeoutMs":$safeTimeoutMs}""",
-                )
-            } else {
-                ToolTimeoutOutcome(ok = true, timedOut = false, payloadJson = res)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            val msg = (e.message ?: e::class.simpleName ?: "error").replace("\"", "\\\"")
-            ToolTimeoutOutcome(
-                ok = false,
-                timedOut = false,
-                payloadJson = """{"ok":false,"error":"tool_error","tool":"$escapedTool","message":"$msg"}""",
-            )
-        }
-    }
-
-    /** Deterministically drains buffered 24kHz PCM chunks on user barge-in and resets speaking state. */
-    fun flushBargeInBuffer(queue: MutableList<ByteArray>): BargeInFlushResult {
-        val dropped = queue.size
-        queue.clear()
-        return BargeInFlushResult(
-            droppedChunks = dropped,
-            remainingChunks = queue.size,
-            nextStatus = VoiceLiveStatus.LISTENING,
-            clearedAiTranscript = "",
-        )
-    }
-
-    /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
-    fun isSilentTinyChunk(pcm: ByteArray): Boolean {
-        if (pcm.isEmpty()) return true
-        if (pcm.size <= 4 && pcm.all { it == 0.toByte() }) return true
-        return false
-    }
-
-    /**
-     * Merges cumulative or overlapping transcript chunks without duplicating
-     * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
-     */
-    fun mergeTranscriptChunk(current: String, chunk: String): String {
-        if (chunk.isEmpty()) return current
-        if (current.isEmpty()) return chunk
-        if (chunk.startsWith(current)) return chunk
-        if (current.endsWith(chunk)) return current
-        val maxOverlap = minOf(current.length, chunk.length)
-        for (len in maxOverlap downTo 4) {
-            if (current.regionMatches(current.length - len, chunk, 0, len)) {
-                return current + chunk.substring(len)
-            }
-        }
-        return current + chunk
-    }
-
-    /** Determines whether a closed live socket should gracefully reconnect before falling back. */
-    fun shouldReconnect(
-        reconnectRequested: Boolean,
-        stopping: Boolean,
-        attemptsUsed: Int,
-        closeCode: Short?,
-        maxAttempts: Int = MAX_RECONNECT_ATTEMPTS,
-    ): Boolean {
-        if (stopping || attemptsUsed >= maxAttempts) return false
-        if (reconnectRequested) return true
-        // 1001 Going Away, 1006 Abnormal Closure, 1011 Internal Error, 1012 Service Restart
-        return closeCode == 1001.toShort() ||
-            closeCode == 1006.toShort() ||
-            closeCode == 1011.toShort() ||
-            closeCode == 1012.toShort()
-    }
-
-    fun reconnectBackoffMs(attemptIndex: Int): Long = when {
-        attemptIndex <= 0 -> 400L
-        attemptIndex == 1 -> 900L
-        else -> 1_600L
-    }
-}
-
-/**
  * Real-time bidirectional voice Q&A engine powered by Gemini Live API (`v1beta`):
  *  - Primary: `gemini-4-live` over `BidiGenerateContent` WSS (Unlimited RPM · 65K TPM · Unlimited RPD on Free Tier!)
  *  - Auto-Fallback: `gemini-live-1` over `Live Interactions` WSS (`api-revision: 2026-05-20`, 20 RPD last resort)
@@ -203,7 +75,6 @@ object GeminiVoiceSessionHelper {
  *  - Mic capture: 16 kHz, 16-bit signed LE mono PCM (streamed continuously with hardware AEC/NS)
  *  - AI playback: 24 kHz, 16-bit signed LE mono PCM (async queued + instant barge-in flush on `interrupted`)
  */
-@OptIn(ExperimentalEncodingApi::class)
 class GeminiLiveVoiceSession(
     private val scope: CoroutineScope,
     private val onTurnCompleted: (userText: String, aiText: String, modelUsed: String, tokensDelta: Int) -> Unit,
@@ -233,10 +104,6 @@ class GeminiLiveVoiceSession(
 
     @Volatile
     private var modelCooldowns: Map<String, Long> = emptyMap()
-
-    companion object {
-        private const val GEMINI_API_REVISION = "2026-05-20"
-    }
 
     fun start(
         apiKey: String,
@@ -450,7 +317,7 @@ class GeminiLiveVoiceSession(
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     if (isLive) {
-                        ws.send(Frame.Text("""{"event_type":"interaction.complete"}"""))
+                        ws.send(Frame.Text(GeminiLiveProtocol.LIVE_INTERACTION_COMPLETE_JSON))
                     }
                     ws.close(CloseReason(CloseReason.Codes.NORMAL, "User ended voice call"))
                 }
@@ -502,44 +369,22 @@ class GeminiLiveVoiceSession(
         var loudBargeInFrames = 0
         val capOk = PlatformVoiceAudio.startCapture { pcm16k, rms ->
             if (!mutedFlag && !stoppingFlag) {
-                // Smart Loudspeaker Echo-Gate:
-                // When AI is actively speaking through the built-in phone loudspeaker (no headset),
-                // low-level loudspeaker echo leaking into AudioRecord can trigger Gemini server VAD
-                // `interrupted=true` and cut the AI off mid-sentence!
-                // Gate residual echo (< 0.26 RMS) to silent PCM while allowing loud sustained user barge-in
-                // (>= 0.26 RMS for 3 frames / ~192ms) OR the manual Interrupt button immediately!
                 val aiSpeakingOnSpeaker =
                     PlatformVoiceAudio.isPlaybackQueueActive() && PlatformVoiceAudio.isUsingBuiltinSpeaker()
-                val frameToSend: ByteArray
-                val displayRms: Float
-                if (aiSpeakingOnSpeaker) {
-                    if (rms >= 0.26f) {
-                        loudBargeInFrames++
-                    } else {
-                        loudBargeInFrames = 0
-                    }
-                    if (loudBargeInFrames >= 3) {
-                        frameToSend = pcm16k
-                        displayRms = rms
-                    } else {
-                        frameToSend = ByteArray(pcm16k.size) // quiet zero-PCM keeps stream alive without echo barge-in
-                        displayRms = 0f
-                    }
-                } else {
-                    loudBargeInFrames = 0
-                    frameToSend = pcm16k
-                    displayRms = rms
-                }
-                micChannel.trySend(frameToSend)
-                _voiceState.update { cur -> if (cur.active) cur.copy(micLevel = displayRms) else cur }
+                val gated = GeminiLiveProtocol.applySpeakerEchoGate(
+                    pcm16k = pcm16k,
+                    rms = rms,
+                    aiSpeakingOnSpeaker = aiSpeakingOnSpeaker,
+                    loudBargeInFrames = loudBargeInFrames,
+                )
+                loudBargeInFrames = gated.nextLoudBargeInFrames
+                micChannel.trySend(gated.frameToSend)
+                _voiceState.update { cur -> if (cur.active) cur.copy(micLevel = gated.displayRms) else cur }
             }
         }
         AppLog.i(LogTags.VOICE, "Audio hardware started | capture=$capOk playback=$playOk speakerMode=${PlatformVoiceAudio.isUsingBuiltinSpeaker()}")
         return capOk && playOk
     }
-
-    /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
-    private fun isSilentTinyChunk(pcm: ByteArray): Boolean = GeminiVoiceSessionHelper.isSilentTinyChunk(pcm)
 
     // ─────────────────────────────────────────────────────────────────────────
     // Path A: `gemini-4-live` over `BidiGenerateContent` WebSocket (Unlimited Free Tier!)
@@ -552,7 +397,7 @@ class GeminiLiveVoiceSession(
         includeLowVadConfig: Boolean = true,
     ) {
         val t0 = currentTimeMillis()
-        val wsUrl = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+        val wsUrl = "${GeminiLiveProtocol.BIDI_WS_PREFIX}$apiKey"
         var setupDone = false
         var chunksSent = 0
         var audioFramesRecv = 0
@@ -570,45 +415,15 @@ class GeminiLiveVoiceSession(
             activeIsLiveInteractions = false
             AppLog.i(LogTags.VOICE, "BidiVoice($model/$voiceName) WSS connected (${currentTimeMillis() - t0}ms), sending AUDIO setup (lowVad=$includeLowVadConfig)")
 
-            val setupJson = buildJsonObject {
-                put("setup", buildJsonObject {
-                    put("model", "models/$model")
-                    put("generationConfig", buildJsonObject {
-                        put("responseModalities", buildJsonArray { add("AUDIO") })
-                        put("thinkingConfig", buildJsonObject { put("thinkingLevel", "MINIMAL") })
-                        put("speechConfig", buildJsonObject {
-                            put("voiceConfig", buildJsonObject {
-                                put("prebuiltVoiceConfig", buildJsonObject { put("voiceName", voiceName) })
-                            })
-                        })
-                    })
-                    if (includeLowVadConfig) {
-                        put("realtimeInputConfig", buildJsonObject {
-                            put("automaticActivityDetection", buildJsonObject {
-                                put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
-                                put("prefixPaddingMs", 320)
-                                put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                                put("silenceDurationMs", 1200)
-                            })
-                        })
-                    }
-                    put("inputAudioTranscription", buildJsonObject {})
-                    put("outputAudioTranscription", buildJsonObject {})
-                    put("systemInstruction", buildJsonObject {
-                        put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", systemInstruction) })
-                        })
-                    })
-                })
-            }.toString()
+            val setupJson = GeminiLiveProtocol.buildBidiSetupJson(model, systemInstruction, voiceName, includeLowVadConfig)
             send(Frame.Text(setupJson))
 
             // Wait up to 12s for `setupComplete` before enabling mic
             val setupFrame = withTimeoutOrNull(12_000L) {
                 while (isActive && !stoppingFlag) {
                     val f = incoming.receiveCatching().getOrNull() ?: return@withTimeoutOrNull null
-                    val raw = decodeFrameText(f) ?: continue
-                    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
+                    val raw = GeminiLiveProtocol.decodeFrameText(f) ?: continue
+                    val obj = GeminiLiveProtocol.parseJsonObjectOrNull(json, raw) ?: continue
                     if (obj.containsKey("setupComplete")) return@withTimeoutOrNull obj
                 }
                 null
@@ -641,9 +456,7 @@ class GeminiLiveVoiceSession(
             val micSenderJob = launch {
                 for (pcm in micChannel) {
                     if (!isActive || stoppingFlag) break
-                    val b64 = Base64.encode(pcm)
-                    val frame = """{"realtimeInput":{"audio":{"data":"$b64","mimeType":"audio/pcm;rate=16000"}}}"""
-                    send(Frame.Text(frame))
+                    send(Frame.Text(GeminiLiveProtocol.buildBidiAudioFrame(pcm)))
                     chunksSent++
                     if (chunksSent == 1) {
                         AppLog.d(LogTags.VOICE, "BidiVoice($model) first 16kHz mic PCM chunk sent (${pcm.size}B)")
@@ -658,20 +471,7 @@ class GeminiLiveVoiceSession(
                     pendingUser.clear()
                     pendingUser.append(prompt)
                     _voiceState.update { it.copy(userTranscript = prompt) }
-                    val frame = buildJsonObject {
-                        put("clientContent", buildJsonObject {
-                            put("turns", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("role", "user")
-                                    put("parts", buildJsonArray {
-                                        add(buildJsonObject { put("text", prompt) })
-                                    })
-                                })
-                            })
-                            put("turnComplete", true)
-                        })
-                    }.toString()
-                    send(Frame.Text(frame))
+                    send(Frame.Text(GeminiLiveProtocol.buildBidiTextTurnJson(prompt)))
                 }
             }
 
@@ -679,12 +479,11 @@ class GeminiLiveVoiceSession(
                 while (isActive && !stoppingFlag) {
                     val recv = incoming.receiveCatching()
                     val frame = recv.getOrNull() ?: break
-                    val raw = decodeFrameText(frame) ?: continue
-                    val msg = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
+                    val raw = GeminiLiveProtocol.decodeFrameText(frame) ?: continue
+                    val msg = GeminiLiveProtocol.parseJsonObjectOrNull(json, raw) ?: continue
 
                     // Usage token tracking for 65K TPM governor
-                    val usage = msg["usageMetadata"] as? JsonObject
-                    val tot = (usage?.get("totalTokenCount") as? JsonPrimitive)?.intOrNull
+                    val tot = GeminiLiveProtocol.extractBidiTotalTokens(msg)
                     if (tot != null && tot > lastTotalTokens) {
                         val delta = tot - lastTotalTokens
                         lastTotalTokens = tot
@@ -724,23 +523,14 @@ class GeminiLiveVoiceSession(
                     }
 
                     // 24kHz PCM16 AI Audio Output chunks -> AudioTrack playback queue!
-                    val parts = (sc["modelTurn"] as? JsonObject)?.get("parts") as? JsonArray
-                    parts?.forEach { p ->
-                        val po = p as? JsonObject ?: return@forEach
-                        val inline = po["inlineData"] as? JsonObject
-                        val b64Audio = (inline?.get("data") as? JsonPrimitive)?.contentOrNull
-                        if (!b64Audio.isNullOrEmpty()) {
-                            val pcm24k = runCatching { Base64.decode(b64Audio) }.getOrNull()
-                            if (pcm24k != null && !isSilentTinyChunk(pcm24k)) {
-                                audioFramesRecv++
-                                if (!firstAudioRecvLogged) {
-                                    firstAudioRecvLogged = true
-                                    AppLog.i(LogTags.VOICE, "BidiVoice($model) first 24kHz AI audio chunk received (${pcm24k.size}B)!")
-                                }
-                                PlatformVoiceAudio.enqueuePlaybackPcm24k(pcm24k)
-                                _voiceState.update { it.copy(status = VoiceLiveStatus.SPEAKING) }
-                            }
+                    for (pcm24k in GeminiLiveProtocol.extractBidiAudioChunks(sc)) {
+                        audioFramesRecv++
+                        if (!firstAudioRecvLogged) {
+                            firstAudioRecvLogged = true
+                            AppLog.i(LogTags.VOICE, "BidiVoice($model) first 24kHz AI audio chunk received (${pcm24k.size}B)!")
                         }
+                        PlatformVoiceAudio.enqueuePlaybackPcm24k(pcm24k)
+                        _voiceState.update { it.copy(status = VoiceLiveStatus.SPEAKING) }
                     }
 
                     if ((sc["generationComplete"] as? JsonPrimitive)?.contentOrNull == "true") {
@@ -803,43 +593,21 @@ class GeminiLiveVoiceSession(
         bcp47Lang: String,
     ) {
         val t0 = currentTimeMillis()
-        fun buildCreateBody(includeAudioConfig: Boolean): String = buildJsonObject {
-            put("model", model)
-            put("store", false)
-            put("system_instruction", systemInstruction)
-            put("generation_config", buildJsonObject {
-                put("thinking_level", "minimal") // lowercase on Live Interactions!
-                put("speech_config", buildJsonArray {
-                    add(buildJsonObject {
-                        put("voice", voiceName)
-                        put("language", bcp47Lang)
-                    })
-                })
-                if (includeAudioConfig) {
-                    put("audio_config", buildJsonObject {
-                        put("input_stream", "audio/pcm;rate=16000")
-                        put("vad_mode", "auto")
-                        put("start_of_speech_sensitivity", "low")
-                    })
-                }
-            })
-        }.toString()
-
         var createResp = withTimeout(10_000L) {
-            voiceClient.post("https://generativelanguage.googleapis.com/v1beta/interactions") {
+            voiceClient.post(GeminiLiveProtocol.LIVE_INTERACTIONS_CREATE_URL) {
                 contentType(ContentType.Application.Json)
                 header("x-goog-api-key", apiKey)
-                setBody(buildCreateBody(includeAudioConfig = true))
+                setBody(GeminiLiveProtocol.buildLiveCreateBody(model, systemInstruction, voiceName, bcp47Lang, includeAudioConfig = true))
             }
         }
         var createRaw = createResp.bodyAsText()
         if (createResp.status.value == 400 && createRaw.contains("audio_config", ignoreCase = true)) {
             AppLog.w(LogTags.VOICE, "LiveVoice($model) create rejected audio_config (400), retrying with default audio_config")
             createResp = withTimeout(10_000L) {
-                voiceClient.post("https://generativelanguage.googleapis.com/v1beta/interactions") {
+                voiceClient.post(GeminiLiveProtocol.LIVE_INTERACTIONS_CREATE_URL) {
                     contentType(ContentType.Application.Json)
                     header("x-goog-api-key", apiKey)
-                    setBody(buildCreateBody(includeAudioConfig = false))
+                    setBody(GeminiLiveProtocol.buildLiveCreateBody(model, systemInstruction, voiceName, bcp47Lang, includeAudioConfig = false))
                 }
             }
             createRaw = createResp.bodyAsText()
@@ -848,7 +616,7 @@ class GeminiLiveVoiceSession(
         if (createResp.status.value !in 200..299) {
             throw IllegalStateException("HTTP ${createResp.status.value}: ${createRaw.take(180)}")
         }
-        val interactionId = (json.parseToJsonElement(createRaw).jsonObject["id"] as? JsonPrimitive)?.contentOrNull
+        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(json, createRaw)?.get("id") as? JsonPrimitive)?.contentOrNull
             ?: throw IllegalStateException("Missing interaction id")
 
         val pendingUser = StringBuilder()
@@ -860,36 +628,29 @@ class GeminiLiveVoiceSession(
         var liveCloseCode: Short? = null
 
         voiceClient.webSocket(
-            urlString = "wss://generativelanguage.googleapis.com/v1beta/interactions/live",
+            urlString = GeminiLiveProtocol.LIVE_INTERACTIONS_WS_URL,
             request = {
                 header("x-goog-api-key", apiKey)
-                header("api-revision", GEMINI_API_REVISION)
+                header("api-revision", GeminiLiveProtocol.GEMINI_API_REVISION)
             },
         ) {
             activeWs = this
             activeIsLiveInteractions = true
-            send(
-                Frame.Text(
-                    buildJsonObject {
-                        put("event_type", "interaction.connect")
-                        put("id", interactionId)
-                    }.toString(),
-                ),
-            )
+            send(Frame.Text(GeminiLiveProtocol.buildLiveConnectJson(interactionId)))
 
             // Wait for interaction.connected
             val connected = withTimeoutOrNull(12_000L) {
                 while (isActive && !stoppingFlag) {
                     val f = incoming.receiveCatching().getOrNull() ?: return@withTimeoutOrNull false
-                    val raw = decodeFrameText(f) ?: continue
-                    val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
-                    val events = unwrapLiveEvents(root)
+                    val raw = GeminiLiveProtocol.decodeFrameText(f) ?: continue
+                    val root = GeminiLiveProtocol.parseJsonObjectOrNull(json, raw) ?: continue
+                    val events = GeminiLiveProtocol.unwrapLiveEvents(root)
                     if (events.any { (it["event_type"] as? JsonPrimitive)?.contentOrNull == "interaction.connected" }) {
                         return@withTimeoutOrNull true
                     }
                     val errEv = events.firstOrNull { (it["event_type"] as? JsonPrimitive)?.contentOrNull == "error" }
                     if (errEv != null) {
-                        val msg = ((errEv["error"] as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull ?: "error"
+                        val (_, msg) = GeminiLiveProtocol.extractLiveError(errEv, defaultMessage = "error")
                         throw IllegalStateException("LiveVoice connect error: $msg")
                     }
                 }
@@ -916,8 +677,7 @@ class GeminiLiveVoiceSession(
             val micSenderJob = launch {
                 for (pcm in micChannel) {
                     if (!isActive || stoppingFlag) break
-                    val b64 = Base64.encode(pcm)
-                    send(Frame.Text("""{"event_type":"input.audio.append","data":"$b64"}"""))
+                    send(Frame.Text(GeminiLiveProtocol.buildLiveAudioAppendFrame(pcm)))
                     chunksSent++
                 }
             }
@@ -928,39 +688,26 @@ class GeminiLiveVoiceSession(
                     pendingUser.clear()
                     pendingUser.append(prompt)
                     _voiceState.update { it.copy(userTranscript = prompt) }
-                    val frame = buildJsonObject {
-                        put("event_type", "input")
-                        put("mode", "immediate")
-                        put("content", buildJsonArray {
-                            add(buildJsonObject {
-                                put("type", "text")
-                                put("text", prompt)
-                            })
-                        })
-                    }.toString()
-                    send(Frame.Text(frame))
+                    send(Frame.Text(GeminiLiveProtocol.buildLiveTextInputJson(prompt)))
                 }
             }
 
             try {
                 while (isActive && !stoppingFlag) {
                     val f = incoming.receiveCatching().getOrNull() ?: break
-                    val raw = decodeFrameText(f) ?: continue
-                    val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
-                    val events = unwrapLiveEvents(root)
+                    val raw = GeminiLiveProtocol.decodeFrameText(f) ?: continue
+                    val root = GeminiLiveProtocol.parseJsonObjectOrNull(json, raw) ?: continue
+                    val events = GeminiLiveProtocol.unwrapLiveEvents(root)
 
                     for (ev in events) {
                         val evType = (ev["event_type"] as? JsonPrimitive)?.contentOrNull ?: continue
                         when (evType) {
                             "output.audio.append" -> {
-                                val b64 = (ev["data"] as? JsonPrimitive)?.contentOrNull
-                                if (!b64.isNullOrEmpty()) {
-                                    val pcm24k = runCatching { Base64.decode(b64) }.getOrNull()
-                                    if (pcm24k != null && !isSilentTinyChunk(pcm24k)) {
-                                        audioFramesRecv++
-                                        PlatformVoiceAudio.enqueuePlaybackPcm24k(pcm24k)
-                                        _voiceState.update { it.copy(status = VoiceLiveStatus.SPEAKING) }
-                                    }
+                                val pcm24k = GeminiLiveProtocol.decodeLiveAudioChunk(ev)
+                                if (pcm24k != null) {
+                                    audioFramesRecv++
+                                    PlatformVoiceAudio.enqueuePlaybackPcm24k(pcm24k)
+                                    _voiceState.update { it.copy(status = VoiceLiveStatus.SPEAKING) }
                                 }
                             }
                             "interaction.requires_reconnection" -> {
@@ -987,8 +734,7 @@ class GeminiLiveVoiceSession(
                                 }
                             }
                             "interaction.status_update" -> {
-                                val usage = ev["usage"] as? JsonObject
-                                val tot = (usage?.get("total_tokens") as? JsonPrimitive)?.intOrNull
+                                val tot = GeminiLiveProtocol.extractLiveTotalTokens(ev)
                                 if (tot != null && tot > lastTotalTokens) {
                                     val delta = tot - lastTotalTokens
                                     lastTotalTokens = tot
@@ -1004,9 +750,7 @@ class GeminiLiveVoiceSession(
                                 }
                             }
                             "error" -> {
-                                val errObj = ev["error"] as? JsonObject
-                                val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull ?: "error"
-                                val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull ?: "Live error"
+                                val (code, msg) = GeminiLiveProtocol.extractLiveError(ev)
                                 throw IllegalStateException("$code: $msg")
                             }
                         }
@@ -1060,17 +804,5 @@ class GeminiLiveVoiceSession(
         if (merged.length == sb.length && merged == sb.toString()) return
         sb.clear()
         sb.append(merged)
-    }
-
-    private fun unwrapLiveEvents(root: JsonObject): List<JsonObject> {
-        val batch = root["events"] as? JsonArray
-        if (batch != null) return batch.mapNotNull { it as? JsonObject }
-        return listOf(root)
-    }
-
-    private fun decodeFrameText(frame: Frame): String? = when (frame) {
-        is Frame.Text -> frame.readText()
-        is Frame.Binary -> frame.readBytes().decodeToString()
-        else -> null
     }
 }
