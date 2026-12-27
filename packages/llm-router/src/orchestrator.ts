@@ -18,6 +18,7 @@ import {
   resolveAssetSlippageBps,
   resolveBaselineAtrPct,
 } from "./regime-scoring.js";
+import { findSupersededMemoryIds, rankAgentMemories } from "./memory-policy.js";
 import type {
   AgentMemoryNote,
   AgentRunRecord,
@@ -227,8 +228,7 @@ export class MultiAgentOrchestrator {
 
   private buildLiveSystemInstruction(lang: "en" | "th" = "en"): string {
     const symbol = this.ctx.getActiveSymbol();
-    const memory = this.listMemory()
-      .slice(0, 6)
+    const memory = this.recallMemoryForPrompt(symbol, 6)
       .map((m) => `- [${m.category}] ${m.content}`)
       .join("\n");
     return [
@@ -494,12 +494,20 @@ export class MultiAgentOrchestrator {
     }));
   }
 
+  recallMemoryForPrompt(symbol?: string, limit = 6, nowMs = Date.now()): AgentMemoryNote[] {
+    return rankAgentMemories(this.listMemory(), { symbol, nowMs, limit }).map((r) => r.note);
+  }
+
   addMemory(note: Omit<AgentMemoryNote, "id" | "createdAt">): AgentMemoryNote {
     const entry: AgentMemoryNote = {
       id: randomUUID(),
       createdAt: new Date().toISOString(),
       ...note,
     };
+    const supersededIds = findSupersededMemoryIds(entry, this.listMemory());
+    for (const oldId of supersededIds) {
+      this.db.prepare("DELETE FROM agent_memory WHERE id = ?").run(oldId);
+    }
     this.db
       .prepare("INSERT INTO agent_memory (id, created_at, category, symbol, content, source) VALUES (?, ?, ?, ?, ?, ?)")
       .run(entry.id, entry.createdAt, entry.category, entry.symbol ?? null, entry.content, entry.source);
@@ -624,7 +632,7 @@ export class MultiAgentOrchestrator {
       ema50?: number | null;
       ema200?: number | null;
     } | null;
-    const memoryNotes = this.listMemory().slice(0, 6);
+    const memoryNotes = this.recallMemoryForPrompt(symbol, 6);
 
     const currentPrice = mkt?.price ?? pine?.latestSignal?.price ?? 100;
     const orbEdge = edge?.edges?.find((e) => e.title.includes("ORB"));

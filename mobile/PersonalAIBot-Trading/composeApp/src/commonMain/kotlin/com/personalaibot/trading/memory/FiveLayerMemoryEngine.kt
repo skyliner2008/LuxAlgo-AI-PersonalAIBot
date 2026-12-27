@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.math.pow
 
 data class MemorySearchHit(
     val id: Long,
@@ -28,11 +29,133 @@ data class MemorySearchHit(
  */
 object MemoryCurationHelper {
     const val RAW_PREFIX = "Raw Transcript (pre-sleep):"
+    const val MARKET_VIEW_HALF_LIFE_DAYS = 7.0
+    private const val MS_PER_DAY = 86_400_000.0
+
+    data class BiasSignature(
+        val symbol: String,
+        val timeframe: String,
+        val key: String,
+        val bias: String,
+    )
+
+    private val CORE_EXEMPT_ROLES = setOf("core", "identity", "core-identity", "playbook", "rule")
+    private val KNOWN_SYMBOL_REGEX = Regex(
+        "\\b(?:[A-Za-z]{2,8}:)?(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT|ADAUSDT|DOGEUSDT|AVAXUSDT|LINKUSDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|WTICOUSD|USOIL|UKOIL|SPX500|NAS100|US30|SQQQ|SOXS|QQQ|SPY|AAPL|NVDA|MSFT|TSLA|AMZN|META|GOOGL|AMD|GOLD|BTC|ETH|SOL|XAU|XAG)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SLASH_PAIR_REGEX = Regex("([A-Za-z]{3,5})/([A-Za-z]{3,4})")
+    private val TIMEFRAME_REGEX = Regex(
+        "\\b(1m|3m|5m|15m|30m|45m|1h|2h|4h|6h|8h|12h|1d|1w|m5|m15|h1|h4|d1)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BULLISH_EN_REGEX = Regex("\\b(long|bullish|bull|buy|uptrend|breakout\\s+up)\\b", RegexOption.IGNORE_CASE)
+    private val BEARISH_EN_REGEX = Regex("\\b(short|bearish|bear|sell|downtrend|breakdown)\\b", RegexOption.IGNORE_CASE)
+    private val BULLISH_TH_REGEX = Regex("ขาขึ้น|ซื้อ|เปิด\\s*long|บูลลิช", RegexOption.IGNORE_CASE)
+    private val BEARISH_TH_REGEX = Regex("ขาลง|ขาย|เปิด\\s*short|แบร์ริช", RegexOption.IGNORE_CASE)
+    private val META_NEGATION_REGEX = Regex("\\b(avoid|never|don't|do\\s+not)\\b|หลีกเลี่ยง|ห้าม|อย่า", RegexOption.IGNORE_CASE)
+    private val SYMBOL_ALIASES = mapOf(
+        "GOLD" to "XAUUSD",
+        "XAU" to "XAUUSD",
+        "XAG" to "XAGUSD",
+        "BTC" to "BTCUSDT",
+        "ETH" to "ETHUSDT",
+        "SOL" to "SOLUSDT",
+    )
+    private val TIMEFRAME_ALIASES = mapOf(
+        "m5" to "5m",
+        "m15" to "15m",
+        "h1" to "1h",
+        "h4" to "4h",
+        "d1" to "1d",
+    )
+
+    fun isCoreExemptRole(sourceRole: String): Boolean =
+        sourceRole.trim().lowercase() in CORE_EXEMPT_ROLES
+
+    fun normalizeSymbol(raw: String): String {
+        val stripped = raw.trim().uppercase()
+            .substringAfter(':')
+            .replace(Regex("[/\\-_\\s]"), "")
+        return SYMBOL_ALIASES[stripped] ?: stripped
+    }
+
+    /**
+     * Exponential time-decay recency weight (exact <=1e-6 parity with Web `computeRecencyWeight`):
+     *  - Returns 1.0 when exempt (Layer 1 Core Identity / Playbook rules), invalid timestamp, or now <= ts.
+     *  - Otherwise `0.5^(ageDays / halfLifeDays)` clamped to `[0.0, 1.0]`.
+     */
+    fun computeRecencyWeight(
+        timestampMs: Long,
+        nowMs: Long,
+        halfLifeDays: Double = MARKET_VIEW_HALF_LIFE_DAYS,
+        exemptFromDecay: Boolean = false,
+    ): Double {
+        if (exemptFromDecay || timestampMs <= 0L || nowMs <= timestampMs || halfLifeDays <= 0.0) return 1.0
+        val ageDays = (nowMs - timestampMs).toDouble() / MS_PER_DAY
+        return 0.5.pow(ageDays / halfLifeDays).coerceIn(0.0, 1.0)
+    }
+
+    fun applyRecencyWeighting(
+        baseScore: Float,
+        timestampMs: Long,
+        nowMs: Long,
+        sourceRole: String = "",
+        halfLifeDays: Double = MARKET_VIEW_HALF_LIFE_DAYS,
+    ): Float {
+        val weight = computeRecencyWeight(
+            timestampMs = timestampMs,
+            nowMs = nowMs,
+            halfLifeDays = halfLifeDays,
+            exemptFromDecay = isCoreExemptRole(sourceRole),
+        )
+        return (baseScore * weight.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Extracts canonical `(symbol, timeframe, bias)` signature from EN/TH market-view text.
+     * Returns null for mixed, ambiguous, negated meta-rules, or symbol-less statements.
+     */
+    fun extractBiasSignature(text: String, fallbackSymbol: String = ""): BiasSignature? {
+        val clean = text.trim()
+        if (clean.isEmpty() || META_NEGATION_REGEX.containsMatchIn(clean)) return null
+        val isBull = BULLISH_EN_REGEX.containsMatchIn(clean) || BULLISH_TH_REGEX.containsMatchIn(clean)
+        val isBear = BEARISH_EN_REGEX.containsMatchIn(clean) || BEARISH_TH_REGEX.containsMatchIn(clean)
+        if (isBull == isBear) return null
+
+        val slashNormalized = SLASH_PAIR_REGEX.replace(clean) { "${it.groupValues[1]}${it.groupValues[2]}" }
+        val explicitSymbol = KNOWN_SYMBOL_REGEX.find(slashNormalized)?.groupValues?.getOrNull(1)?.let { normalizeSymbol(it) }
+            ?: if (clean.contains("ทองคำ") || clean.contains("ทอง")) "XAUUSD" else null
+        val symbol = explicitSymbol ?: fallbackSymbol.takeIf { it.isNotBlank() }?.let { normalizeSymbol(it) } ?: return null
+
+        val tfRaw = TIMEFRAME_REGEX.find(clean)?.groupValues?.getOrNull(1)?.lowercase()
+        val tf = tfRaw?.let { TIMEFRAME_ALIASES[it] ?: it } ?: "ANY"
+        val bias = if (isBull) "LONG" else "SHORT"
+        return BiasSignature(symbol = symbol, timeframe = tf, key = "$symbol|$tf", bias = bias)
+    }
+
+    /**
+     * Returns existing non-raw, non-core archival fact IDs whose directional bias
+     * directly contradicts `candidate` for the same `(symbol, timeframe)`.
+     */
+    fun findSupersededFactIds(
+        candidate: String,
+        existingFacts: List<ArchivalFactRow>,
+        fallbackSymbol: String = "",
+    ): List<Long> {
+        val candSig = extractBiasSignature(candidate, fallbackSymbol) ?: return emptyList()
+        return existingFacts.mapNotNull { row ->
+            if (row.content.startsWith(RAW_PREFIX) || isCoreExemptRole(row.sourceRole)) return@mapNotNull null
+            val rowSig = extractBiasSignature(row.content, fallbackSymbol) ?: return@mapNotNull null
+            if (rowSig.key == candSig.key && rowSig.bias != candSig.bias) row.id else null
+        }
+    }
 
     fun rankKeywordMatches(
         facts: List<ArchivalFactRow>,
         query: String,
         limit: Int = 12,
+        nowMs: Long = 0L,
     ): List<MemorySearchHit> {
         val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
         val tokens = query.lowercase()
@@ -42,13 +165,21 @@ object MemoryCurationHelper {
             .distinct()
         if (query.trim().isEmpty() || tokens.isEmpty()) {
             return visible
-                .sortedWith(compareByDescending<ArchivalFactRow> { it.importance }.thenByDescending { it.timestamp })
-                .take(limit)
                 .map { row ->
+                    val weighted = if (nowMs > 0L) {
+                        applyRecencyWeighting(row.importance.toFloat(), row.timestamp, nowMs, row.sourceRole)
+                    } else {
+                        row.importance.toFloat()
+                    }
+                    Triple(row, weighted, row.timestamp)
+                }
+                .sortedWith(compareByDescending<Triple<ArchivalFactRow, Float, Long>> { it.second }.thenByDescending { it.third })
+                .take(limit)
+                .map { (row, weighted, _) ->
                     MemorySearchHit(
                         id = row.id,
                         content = row.content,
-                        score = row.importance.toFloat(),
+                        score = weighted,
                         sourceRole = row.sourceRole,
                         vectorSpace = row.embeddingModel,
                         semantic = false,
@@ -61,7 +192,12 @@ object MemoryCurationHelper {
             if (matched == 0) return@mapNotNull null
             val ratio = matched.toFloat() / tokens.size.toFloat()
             val exactBonus = if (lower.contains(query.trim().lowercase())) 0.25f else 0f
-            val score = (ratio * 0.75f + exactBonus + (row.importance.toFloat() * 0.1f)).coerceIn(0f, 1f)
+            val baseScore = (ratio * 0.75f + exactBonus + (row.importance.toFloat() * 0.1f)).coerceIn(0f, 1f)
+            val score = if (nowMs > 0L) {
+                applyRecencyWeighting(baseScore, row.timestamp, nowMs, row.sourceRole)
+            } else {
+                baseScore
+            }
             MemorySearchHit(
                 id = row.id,
                 content = row.content,
@@ -302,6 +438,14 @@ class FiveLayerMemoryEngine(
                 AppLog.d(LogTags.MEMORY, "Layer 3 Skipped duplicate fact (existing #$dupId)")
                 return@withContext dupId
             }
+            if (!MemoryCurationHelper.isCoreExemptRole(sourceRole)) {
+                val supersededIds = MemoryCurationHelper.findSupersededFactIds(clean, existing)
+                for (oldId in supersededIds) {
+                    if (PlatformMemoryDb.deleteArchivalFact(oldId)) {
+                        AppLog.i(LogTags.MEMORY, "Layer 3 Superseded conflicting bias fact #$oldId")
+                    }
+                }
+            }
         }
         val embedder = activeEmbedder()
         val vec = embedder?.embed(clean, "RETRIEVAL_DOCUMENT").orEmpty()
@@ -356,18 +500,33 @@ class FiveLayerMemoryEngine(
 
     suspend fun searchArchivalSemantic(query: String, limit: Int = 4): List<Pair<String, Float>> =
         withContext(Dispatchers.Default) {
+            val now = currentTimeMillis()
+            val fallbackTop = {
+                PlatformMemoryDb.getTopArchivalFacts(limit.coerceAtLeast(1) * 3)
+                    .filterNot { it.content.startsWith(RAW_TRANSCRIPT_PREFIX) }
+                    .map { row ->
+                        row.content to MemoryCurationHelper.applyRecencyWeighting(
+                            baseScore = row.importance.toFloat(),
+                            timestampMs = row.timestamp,
+                            nowMs = now,
+                            sourceRole = row.sourceRole,
+                        )
+                    }
+                    .sortedByDescending { it.second }
+                    .take(limit)
+            }
             val embedder = activeEmbedder()
             if (embedder == null || !embedder.isAvailable()) {
-                return@withContext PlatformMemoryDb.getTopArchivalFacts(limit).map { it.content to it.importance.toFloat() }
+                return@withContext fallbackTop()
             }
             val qVec = embedder.embed(query, "RETRIEVAL_QUERY")
             if (qVec.isEmpty()) {
-                return@withContext PlatformMemoryDb.getTopArchivalFacts(limit).map { it.content to it.importance.toFloat() }
+                return@withContext fallbackTop()
             }
             val space = embedder.vectorSpace
             val rows = PlatformMemoryDb.getArchivalInVectorSpace(space)
             if (rows.isEmpty()) {
-                return@withContext PlatformMemoryDb.getTopArchivalFacts(limit).map { it.content to it.importance.toFloat() }
+                return@withContext fallbackTop()
             }
             val scored = rows.mapNotNull { row ->
                 if (row.content.startsWith(RAW_TRANSCRIPT_PREFIX)) return@mapNotNull null
@@ -375,7 +534,13 @@ class FiveLayerMemoryEngine(
                     ?: return@mapNotNull null
                 val sim = cosineSimilarity(qVec, vec)
                 if (sim >= embedder.relevanceFloor) {
-                    MemorySearchHit(row.id, row.content, sim, row.sourceRole, row.embeddingModel, true)
+                    val recencyScore = MemoryCurationHelper.applyRecencyWeighting(
+                        baseScore = sim,
+                        timestampMs = row.timestamp,
+                        nowMs = now,
+                        sourceRole = row.sourceRole,
+                    )
+                    MemorySearchHit(row.id, row.content, recencyScore, row.sourceRole, row.embeddingModel, true)
                 } else null
             }
             val deduped = MemoryCurationHelper.deduplicateHits(scored, limit)
@@ -411,12 +576,13 @@ class FiveLayerMemoryEngine(
 
     suspend fun searchMemoryInteractive(query: String, limit: Int = 10): List<MemorySearchHit> =
         withContext(Dispatchers.Default) {
+            val now = currentTimeMillis()
             val clean = query.trim()
             val allFacts = PlatformMemoryDb.listArchivalFacts(RAW_TRANSCRIPT_PREFIX, 100)
             if (clean.isEmpty()) {
-                return@withContext MemoryCurationHelper.rankKeywordMatches(allFacts, "", limit)
+                return@withContext MemoryCurationHelper.rankKeywordMatches(allFacts, "", limit, nowMs = now)
             }
-            val keywordHits = MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit)
+            val keywordHits = MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit, nowMs = now)
             val embedder = activeEmbedder()
             if (embedder == null || !embedder.isAvailable()) {
                 return@withContext keywordHits
@@ -431,10 +597,16 @@ class FiveLayerMemoryEngine(
                         ?: return@mapNotNull null
                     val sim = cosineSimilarity(qVec, vec)
                     if (sim >= embedder.relevanceFloor) {
+                        val recencyScore = MemoryCurationHelper.applyRecencyWeighting(
+                            baseScore = sim,
+                            timestampMs = row.timestamp,
+                            nowMs = now,
+                            sourceRole = row.sourceRole,
+                        )
                         MemorySearchHit(
                             id = row.id,
                             content = row.content,
-                            score = sim,
+                            score = recencyScore,
                             sourceRole = row.sourceRole,
                             vectorSpace = row.embeddingModel,
                             semantic = true,

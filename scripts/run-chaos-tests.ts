@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DAILY_RPD_COOLDOWN_MS,
+  MARKET_VIEW_HALF_LIFE_DAYS,
   RATE_LIMIT_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
   TRANSIENT_SERVER_COOLDOWN_MS,
@@ -11,15 +12,19 @@ import {
   classifyWebTaskCascade,
   computeDynamicStopUpdate,
   computeHtfBiasFromEmas,
+  computeRecencyWeight,
   computeVolatilityScaleFactor,
   countConsecutiveLosses,
   earliestGeminiRetrySec,
   evaluateCircuitBreaker,
   evaluatePortfolioCorrelationGuard,
   evaluateQuantRegimeSignal,
+  extractBiasSignature,
+  findSupersededMemoryIds,
   isFatalGeminiAuthError,
   normalizeLiveThinkingLevel,
   pcm24kChunksToWavBase64,
+  rankAgentMemories,
   resolveAssetSlippageBps,
   resolveBaselineAtrPct,
   resolveCorrelationCluster,
@@ -398,6 +403,68 @@ async function main(): Promise<void> {
       volSlippageDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 17: 5-Layer Memory Recency Weighting & Contradiction-Supersede Parity (TS == Kotlin)
+    let memoryPolicyPassed = false;
+    let memoryPolicyDetail = "";
+    try {
+      const nowMs = 1_700_000_000_000;
+      const dayMs = 86_400_000;
+      const w0 = computeRecencyWeight(nowMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+      const w7 = computeRecencyWeight(nowMs - 7 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+      const w14 = computeRecencyWeight(nowMs - 14 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+      const wCore = computeRecencyWeight(nowMs - 60 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, true);
+      if (
+        Math.abs(w0 - 1.0) > 1e-6 ||
+        Math.abs(w7 - 0.5) > 1e-6 ||
+        Math.abs(w14 - 0.25) > 1e-6 ||
+        Math.abs(wCore - 1.0) > 1e-6
+      ) {
+        throw new Error(`Recency decay mismatch: w0=${w0} w7=${w7} w14=${w14} wCore=${wCore}`);
+      }
+      const sigLong = extractBiasSignature("BTCUSDT 15m LONG breakout bias");
+      const sigThShort = extractBiasSignature("ทอง 15m ขาลงหลุดแนวรับ");
+      const sigMixed = extractBiasSignature("Wait for long above 100 or short below 90 on BTCUSDT 15m");
+      const sigNegated = extractBiasSignature("Avoid shorting BTCUSDT 15m into strong momentum");
+      if (
+        sigLong?.key !== "BTCUSDT|15m" ||
+        sigLong.bias !== "LONG" ||
+        sigThShort?.key !== "XAUUSD|15m" ||
+        sigThShort.bias !== "SHORT" ||
+        sigMixed !== null ||
+        sigNegated !== null
+      ) {
+        throw new Error(`Bias signature mismatch: ${JSON.stringify({ sigLong, sigThShort, sigMixed, sigNegated })}`);
+      }
+      const existing = [
+        { id: "m-playbook", createdAt: new Date(nowMs - 30 * dayMs).toISOString(), category: "playbook" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT rule in playbook stays protected", source: "coach" as const },
+        { id: "m-old-short", createdAt: new Date(nowMs - 14 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT bias under EMA200", source: "coach" as const },
+        { id: "m-other-tf", createdAt: new Date(nowMs - 2 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 4h SHORT macro bias", source: "coach" as const },
+        { id: "m-other-sym", createdAt: new Date(nowMs - 1 * dayMs).toISOString(), category: "reflection" as const, symbol: "XAUUSD", content: "XAUUSD 15m SHORT rejection", source: "coach" as const },
+      ];
+      const superseded = findSupersededMemoryIds(
+        { category: "regime", symbol: "BTCUSDT", content: "BINANCE:BTCUSDT 15m LONG momentum flipped" },
+        existing,
+      );
+      if (superseded.length !== 1 || superseded[0] !== "m-old-short") {
+        throw new Error(`Expected only m-old-short superseded, got: ${JSON.stringify(superseded)}`);
+      }
+      const ranked = rankAgentMemories(
+        [
+          existing[0]!,
+          existing[1]!,
+          { id: "m-fresh", createdAt: new Date(nowMs - 3_600_000).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m LONG fresh shift", source: "coach" as const },
+        ],
+        { symbol: "BTCUSDT", nowMs, limit: 3 },
+      );
+      if (ranked[0]?.note.id !== "m-playbook" || ranked[1]?.note.id !== "m-fresh" || ranked[2]?.note.id !== "m-old-short") {
+        throw new Error(`Unexpected ranking order: ${JSON.stringify(ranked.map((r) => ({ id: r.note.id, s: r.score })))}`);
+      }
+      memoryPolicyPassed = true;
+      memoryPolicyDetail = `decay=1.0/0.5/0.25 core=1.0 supersede=[${superseded.join(",")}] rank=${ranked.map((r) => r.note.id).join(">")}.`;
+    } catch (e) {
+      memoryPolicyDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -462,6 +529,13 @@ async function main(): Promise<void> {
         passed: volSlippagePassed,
         durationMs: 0,
         detail: volSlippageDetail,
+      },
+      {
+        id: "memory-recency-contradiction-supersede",
+        name: "5-Layer Memory Recency Weighting & Contradiction-Supersede Parity (TS == Kotlin)",
+        passed: memoryPolicyPassed,
+        durationMs: 0,
+        detail: memoryPolicyDetail,
       },
     ];
 
