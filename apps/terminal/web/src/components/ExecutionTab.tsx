@@ -41,6 +41,7 @@ import { auditExecVenueCosts } from "../execVenueCostAudit";
 import { computeExecPositionAges } from "../execPositionAge";
 import { computeExecSideFillRatio } from "../execSideFillRatio";
 import { computeExecPartialFillAudit } from "../execPartialFillAudit";
+import { CollapsibleAuditSection } from "./CollapsibleAuditSection";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
@@ -1022,6 +1023,11 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                     )}
                   </div>
                 )}
+                <CollapsibleAuditSection
+                  storageKey="luxalgo.exec.deepAudit"
+                  title={t("exec.deepAudit.title")}
+                  count={8}
+                >
                 {fillQuality.terminalOrders > 0 && (
                   <div
                     className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[10px] tabular-nums ${
@@ -1448,6 +1454,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
                     </span>
                   </div>
                 )}
+                </CollapsibleAuditSection>
                 {state.execution.positions.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2 text-[10.5px]">
                     <div className="flex flex-wrap items-center gap-1.5">

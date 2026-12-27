@@ -24,6 +24,7 @@ import { buildRuinTailMatrix } from "../riskRuinTailMatrix";
 import { computeRiskSensitivitySlope } from "../riskSensitivitySlope";
 import { computeRiskOptimalFrontier } from "../riskOptimalFrontier";
 import { computeRiskPfFloor } from "../riskProfitFactorFloor";
+import { CollapsibleAuditSection } from "./CollapsibleAuditSection";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -481,6 +482,11 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                 </span>
               </div>
 
+              <CollapsibleAuditSection
+                storageKey="luxalgo.risk.deepDiagnostics"
+                title={t("risk.deepDiag.title")}
+                count={4}
+              >
               {/* Intraday Loss Burn-Rate & Trades-Left Estimate */}
               <div
                 className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[10.5px] ${
@@ -698,6 +704,7 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   )}
                 </span>
               </div>
+              </CollapsibleAuditSection>
 
               <div className="border-t border-slate-800/80 pt-3">
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -1411,6 +1418,12 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   </tbody>
                 </table>
               </div>
+              <CollapsibleAuditSection
+                storageKey="luxalgo.risk.deepMc"
+                title={t("risk.deepMc.title")}
+                count={3}
+                compact
+              >
               {riskSlope.valid && (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 font-mono text-[10px] tabular-nums">
                   <span className="font-sans text-[10px] font-semibold text-slate-300">
@@ -1592,6 +1605,7 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                   </div>
                 </div>
               )}
+              </CollapsibleAuditSection>
             </div>
           )}
 
