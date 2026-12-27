@@ -23,6 +23,7 @@ import { computeRiskKellySizing } from "../riskKellySizing";
 import { buildRuinTailMatrix } from "../riskRuinTailMatrix";
 import { computeRiskSensitivitySlope } from "../riskSensitivitySlope";
 import { computeRiskOptimalFrontier } from "../riskOptimalFrontier";
+import { computeRiskPfFloor } from "../riskProfitFactorFloor";
 import { computeRiskTargetEta } from "../riskTargetEta";
 import {
   computeRiskOfRuin,
@@ -258,6 +259,15 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
         maxDrawdownPct: Number(maxLossPct),
       }),
     [winRate, avgWinR, riskPct, maxLossPct],
+  );
+  const riskPfFloor = useMemo(
+    () =>
+      computeRiskPfFloor({
+        winRate: Number(winRate),
+        avgWinR: Number(avgWinR),
+        avgLossR: 1,
+      }),
+    [winRate, avgWinR],
   );
 
   const handleApplyPreset = (preset: PropScenarioPreset) => {
@@ -1514,6 +1524,71 @@ export function RiskTab({ state, onRefresh, onToast }: RiskTabProps) {
                         {pt.riskPct.toFixed(2)}%: {pt.ruinPct.toFixed(1)}%
                       </span>
                     ))}
+                  </div>
+                </div>
+              )}
+              {riskPfFloor.valid && (
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-1.5 font-mono text-[10px] tabular-nums">
+                  <span className="font-sans text-[10px] font-semibold text-slate-300">
+                    {t("risk.pff.title")}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-400">
+                    <span>
+                      {t("risk.pff.beWr")}{" "}
+                      <strong className="text-slate-200">
+                        {riskPfFloor.breakEvenWrPct.toFixed(1)}%
+                      </strong>
+                    </span>
+                    <span>
+                      {t("risk.pff.margin")}{" "}
+                      <strong
+                        className={
+                          riskPfFloor.wrMarginPp <= 0
+                            ? "text-rose-300"
+                            : riskPfFloor.wrMarginPp < 5
+                              ? "text-amber-300"
+                              : "text-emerald-300"
+                        }
+                      >
+                        {riskPfFloor.wrMarginPp >= 0 ? "+" : ""}
+                        {riskPfFloor.wrMarginPp.toFixed(1)}pp
+                      </strong>
+                    </span>
+                    <span>
+                      {t("risk.pff.impliedPf")}{" "}
+                      <strong className="text-cyan-300">
+                        {riskPfFloor.pfInfinite
+                          ? "∞"
+                          : riskPfFloor.impliedPf !== null
+                            ? riskPfFloor.impliedPf.toFixed(2)
+                            : "—"}
+                      </strong>
+                    </span>
+                    {riskPfFloor.minAvgWinRAtCurrentWr !== null && (
+                      <span>
+                        {t("risk.pff.minR")}{" "}
+                        <strong className="text-slate-200">
+                          {riskPfFloor.minAvgWinRAtCurrentWr.toFixed(2)}R
+                        </strong>
+                      </span>
+                    )}
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase ${
+                        riskPfFloor.tier === "below_be"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : riskPfFloor.tier === "thin"
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {riskPfFloor.tier === "robust"
+                        ? t("risk.pff.robust")
+                        : riskPfFloor.tier === "solid"
+                          ? t("risk.pff.solid")
+                          : riskPfFloor.tier === "thin"
+                            ? t("risk.pff.thin")
+                            : t("risk.pff.belowBe")}
+                    </span>
                   </div>
                 </div>
               )}

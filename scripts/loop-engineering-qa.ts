@@ -200,6 +200,7 @@ import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAg
 import { computeRatingBreadth } from "../apps/terminal/web/src/intelRatingBreadth.js";
 import { computeRiskSensitivitySlope } from "../apps/terminal/web/src/riskSensitivitySlope.js";
 import { computeRiskOptimalFrontier } from "../apps/terminal/web/src/riskOptimalFrontier.js";
+import { computeRiskPfFloor } from "../apps/terminal/web/src/riskProfitFactorFloor.js";
 import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
 import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journalSizingDiscipline.js";
 import { computeAgentTriggerYield } from "../apps/terminal/web/src/agentTriggerYield.js";
@@ -6105,6 +6106,31 @@ async function main() {
       );
     }
     return `maxSafe=${within.maxSafeRiskPct.toFixed(2)}% best=${within.bestRatioRiskPct.toFixed(2)}%(${within.bestRatioValue.toFixed(2)}x) over=${over.status} noSafe=${noSafe.status} neg=ok inv=ok`;
+  });
+
+  await check("RiskPfFloorUX", "Risk Tab Break-Even Win-Rate Margin & Implied PF Floor Strip", async () => {
+    const robust = computeRiskPfFloor({ winRate: 0.55, avgWinR: 1.8, avgLossR: 1 });
+    const thin = computeRiskPfFloor({ winRate: 0.42, avgWinR: 1.5, avgLossR: 1 }); // BE=40%, +2pp
+    const below = computeRiskPfFloor({ winRate: 0.35, avgWinR: 1.5, avgLossR: 1 });
+    const perfect = computeRiskPfFloor({ winRate: 1, avgWinR: 1.5, avgLossR: 1 });
+    const invalid = computeRiskPfFloor({ winRate: Number.NaN, avgWinR: 1.5, avgLossR: 1 });
+    if (
+      !robust.valid ||
+      robust.tier !== "robust" ||
+      Math.abs(robust.breakEvenWrPct - (1 / 2.8) * 100) > 1e-6 ||
+      robust.impliedPf === null ||
+      Math.abs(robust.impliedPf - (0.55 * 1.8) / 0.45) > 1e-6 ||
+      thin.tier !== "thin" ||
+      below.tier !== "below_be" ||
+      !perfect.pfInfinite ||
+      invalid.valid ||
+      invalid.tier !== "invalid"
+    ) {
+      throw new Error(
+        `Unexpected RiskPfFloorUX: r=${JSON.stringify(robust)} t=${JSON.stringify(thin)} b=${JSON.stringify(below)} p=${JSON.stringify(perfect)} inv=${JSON.stringify(invalid)}`,
+      );
+    }
+    return `robust=BE:${robust.breakEvenWrPct.toFixed(1)}%(+${robust.wrMarginPp.toFixed(1)}pp,PF=${robust.impliedPf.toFixed(2)}) thin=ok below=ok inf=ok inv=ok`;
   });
 
   await check("JrnDowUX", "Journal Day-Of-Week Expectancy & Concentration Skew Strip", async () => {
