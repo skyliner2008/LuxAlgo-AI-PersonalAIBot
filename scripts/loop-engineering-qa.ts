@@ -777,6 +777,143 @@ async function main() {
     return `sizeGuard=ok loopGuard=ok inFlight=0 3xSMC(1+2conc) drift=${driftMb >= 0 ? "+" : ""}${driftMb.toFixed(1)}MB(<250MB)`;
   });
 
+  await check("PineTSCache", "50x Rapid Symbol/TF Switches, 1m Live-Tick Slot Superseding & Steady-State Heap Guard", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    const bus = new KernelEventBus();
+    const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+    const makeBars = (count: number, tfMinutes: number, seed: number, lastTickShift = 0) => {
+      const tfMs = tfMinutes * 60_000;
+      const base = 1_766_000_000_000 - count * tfMs;
+      let price = 1000 + seed * 37;
+      return Array.from({ length: count }, (_, i) => {
+        const open = price;
+        const delta = Math.sin((i + seed) * 0.25) * 6 + Math.cos((i + seed) * 0.11) * 4;
+        const close = open + delta + (i === count - 1 ? lastTickShift : 0);
+        price = close;
+        return {
+          time: base + i * tfMs,
+          open,
+          high: Math.max(open, close) + 3,
+          low: Math.min(open, close) - 3,
+          close,
+          volume: 500 + ((i + seed) % 9) * 120 + (i === count - 1 ? Math.abs(lastTickShift) * 10 : 0),
+        };
+      });
+    };
+
+    gc();
+    const startMb = process.memoryUsage().heapUsed / (1024 * 1024);
+
+    // 1) 50 consecutive symbol/TF switches stay strictly capped with 0 leaked inFlightRuns
+    const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "OANDA:XAUUSD", "OANDA:XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "AAPL", "MSFT", "NVDA", "SPY"];
+    const tfs: Array<{ tf: "1m" | "5m" | "15m" | "1h" | "4h"; mins: number }> = [
+      { tf: "1m", mins: 1 },
+      { tf: "5m", mins: 5 },
+      { tf: "15m", mins: 15 },
+      { tf: "1h", mins: 60 },
+      { tf: "4h", mins: 240 },
+    ];
+    for (let i = 0; i < 50; i++) {
+      const sym = symbols[i % symbols.length]!;
+      const tfEntry = tfs[i % tfs.length]!;
+      const bars = makeBars(60, tfEntry.mins, i);
+      const res = await eng.run({ strategyId: "ema-rsi-momentum", symbol: sym, timeframe: tfEntry.tf, bars });
+      if (res.plots.length === 0) throw new Error(`Empty plots on rapid switch #${i} (${sym} ${tfEntry.tf})`);
+      const st = eng.getCacheStats();
+      if (st.resultCacheSize > st.maxResultCacheEntries || st.inFlightRuns !== 0) {
+        throw new Error(`Cache cap or inFlight violated at switch #${i}: cache=${st.resultCacheSize}/${st.maxResultCacheEntries} inFlight=${st.inFlightRuns}`);
+      }
+    }
+
+    // 2) True LRU promotion: touching oldest entry keeps it warm when a 7th distinct symbol arrives
+    const lruEng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+    const lruBars = makeBars(60, 15, 3);
+    const lruSyms = ["LRU0", "LRU1", "LRU2", "LRU3", "LRU4", "LRU5"];
+    for (const s of lruSyms) {
+      await lruEng.run({ strategyId: "ema-rsi-momentum", symbol: s, timeframe: "15m", bars: lruBars });
+    }
+    const beforeTouchHits = lruEng.getCacheStats().cacheHits;
+    await lruEng.run({ strategyId: "ema-rsi-momentum", symbol: "LRU0", timeframe: "15m", bars: lruBars });
+    if (lruEng.getCacheStats().cacheHits !== beforeTouchHits + 1) {
+      throw new Error("Expected LRU0 re-read to be a cache hit promoting it to MRU");
+    }
+    await lruEng.run({ strategyId: "ema-rsi-momentum", symbol: "LRU6", timeframe: "15m", bars: lruBars });
+    const hitsBeforeCheck = lruEng.getCacheStats().cacheHits;
+    await lruEng.run({ strategyId: "ema-rsi-momentum", symbol: "LRU0", timeframe: "15m", bars: lruBars });
+    if (lruEng.getCacheStats().cacheHits !== hitsBeforeCheck + 1) {
+      throw new Error("Expected MRU-promoted LRU0 to survive eviction after LRU6 insert");
+    }
+    const missesBeforeEvicted = lruEng.getCacheStats().cacheMisses;
+    await lruEng.run({ strategyId: "ema-rsi-momentum", symbol: "LRU1", timeframe: "15m", bars: lruBars });
+    if (lruEng.getCacheStats().cacheMisses !== missesBeforeEvicted + 1) {
+      throw new Error("Expected oldest un-touched entry LRU1 to have been evicted by LRU");
+    }
+
+    // 3) 25 consecutive 1m live-tick invalidations supersede only BTCUSDT 1m, keeping XAUUSD 15m & EURUSD 1h warm
+    const xauBars = makeBars(60, 15, 11);
+    const eurBars = makeBars(60, 60, 22);
+    await eng.run({ strategyId: "ema-rsi-momentum", symbol: "OANDA:XAUUSD", timeframe: "15m", bars: xauBars });
+    await eng.run({ strategyId: "ema-rsi-momentum", symbol: "EURUSD", timeframe: "1h", bars: eurBars });
+    const btcBase = makeBars(60, 1, 5, 0);
+    const firstBtc = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "BTCUSDT", timeframe: "1m", bars: btcBase });
+    const supersedesBefore = eng.getCacheStats().slotSupersedes;
+    let lastBtcClosePlot: number | null | undefined;
+    for (let t = 1; t <= 25; t++) {
+      const tickBars = makeBars(60, 1, 5, t * 4);
+      const r = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "BTCUSDT", timeframe: "1m", bars: tickBars });
+      lastBtcClosePlot = r.plots[0]?.data?.at(-1)?.value;
+      const st = eng.getCacheStats();
+      if (st.resultCacheSize > st.maxResultCacheEntries || st.inFlightRuns !== 0) {
+        throw new Error(`Tick #${t} violated cap/inFlight: cache=${st.resultCacheSize}/${st.maxResultCacheEntries} inFlight=${st.inFlightRuns}`);
+      }
+    }
+    const supersedesDelta = eng.getCacheStats().slotSupersedes - supersedesBefore;
+    if (supersedesDelta < 25) {
+      throw new Error(`Expected >=25 1m live-tick slot supersedes, got ${supersedesDelta}`);
+    }
+    if (lastBtcClosePlot === firstBtc.plots[0]?.data?.at(-1)?.value) {
+      throw new Error("Expected 1m live-tick mutation to produce updated plot value");
+    }
+    const hitsBeforePeers = eng.getCacheStats().cacheHits;
+    await eng.run({ strategyId: "ema-rsi-momentum", symbol: "OANDA:XAUUSD", timeframe: "15m", bars: xauBars });
+    await eng.run({ strategyId: "ema-rsi-momentum", symbol: "EURUSD", timeframe: "1h", bars: eurBars });
+    const peerHits = eng.getCacheStats().cacheHits - hitsBeforePeers;
+    if (peerHits !== 2) {
+      throw new Error(`Expected peer symbols (XAUUSD 15m, EURUSD 1h) to remain warm across 25 BTC 1m ticks, got hits=${peerHits}/2`);
+    }
+
+    // 4) Compacted >200KB source cache stays strictly capped (<=16) across 18 unique scripts
+    const padBlock = `// ${"x".repeat(120)}\n`;
+    const basePad = padBlock.repeat(1_700); // ~209 KB of comments stripped to ~48 bytes
+    const compactBars = makeBars(20, 15, 7);
+    for (let k = 0; k < 18; k++) {
+      await eng.run({
+        source: `//@version=6\nindicator('Pad${k}')\n${basePad}// unique-pad-${k}\nplot(close)\n`,
+        symbol: "BTCUSDT",
+        timeframe: "15m",
+        bars: compactBars,
+      });
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const finalStats = eng.getCacheStats();
+    if (finalStats.compactedSourceCacheSize > finalStats.maxCompactedSourceCacheEntries) {
+      throw new Error(`compactedSourceCache exceeded cap: ${finalStats.compactedSourceCacheSize}/${finalStats.maxCompactedSourceCacheEntries}`);
+    }
+    if (finalStats.resultCacheSize > finalStats.maxResultCacheEntries || finalStats.inFlightRuns !== 0) {
+      throw new Error(`Final cache/inFlight invariant failed: cache=${finalStats.resultCacheSize}/${finalStats.maxResultCacheEntries} inFlight=${finalStats.inFlightRuns}`);
+    }
+
+    gc();
+    gc();
+    const endMb = process.memoryUsage().heapUsed / (1024 * 1024);
+    const deltaMb = endMb - startMb;
+    if (deltaMb >= 200) {
+      throw new Error(`Steady-state heap delta after 50 switches + 25 ticks + 18 compacted runs too high: +${deltaMb.toFixed(1)}MB (limit <200MB)`);
+    }
+    return `switches=50/50 lruHotHit=ok ticks=25 supersedes=${supersedesDelta} peersWarm=${peerHits}/2 compactCap=${finalStats.compactedSourceCacheSize}/${finalStats.maxCompactedSourceCacheEntries} cache=${finalStats.resultCacheSize}/${finalStats.maxResultCacheEntries} inFlight=${finalStats.inFlightRuns} heapDelta=${deltaMb >= 0 ? "+" : ""}${deltaMb.toFixed(1)}MB(<200MB)`;
+  });
+
   await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
     const res = await fetch(`${BASE}/api/pine/run`, {
       method: "POST",
