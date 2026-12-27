@@ -85,6 +85,7 @@ import {
   countCryptoFundingEvents,
   countOvernightRolloverUnits,
   createPersistentSimulator,
+  evaluateQuantizedTrailingStop,
   normalizeOrderPrecision,
   resolveCarryAssetClass,
   roundPriceToTick,
@@ -1312,6 +1313,37 @@ async function main(): Promise<void> {
       e2eReplayDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Extra Check 30: Cross-Platform Trailing-Stop Activation & Step-Increment Quantization (TS == Kotlin)
+    let trailQuantPassed = false;
+    let trailQuantDetail = "";
+    try {
+      const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+      const preAct = evaluateQuantizedTrailingStop({ side: "buy", entryPrice: 50_000, highWaterPrice: 50_000, currentPrice: 50_450, currentStopPrice: 49_500, trailDistance: 400, activationDistance: 500, minStepIncrement: 100, tickSize: 0.01 });
+      const moved = evaluateQuantizedTrailingStop({ side: "buy", entryPrice: 50_000, highWaterPrice: preAct.nextHighWaterPrice, currentPrice: 50_550, currentStopPrice: preAct.nextStopPrice, trailDistance: 400, activationDistance: 500, minStepIncrement: 100, tickSize: 0.01 });
+      const subStep = evaluateQuantizedTrailingStop({ side: "buy", entryPrice: 50_000, highWaterPrice: moved.nextHighWaterPrice, currentPrice: 50_599, currentStopPrice: moved.nextStopPrice, trailDistance: 400, activationDistance: 500, minStepIncrement: 100, tickSize: 0.01 });
+      const pullback = evaluateQuantizedTrailingStop({ side: "buy", entryPrice: 50_000, highWaterPrice: subStep.nextHighWaterPrice, currentPrice: 50_300, currentStopPrice: subStep.nextStopPrice, trailDistance: 400, activationDistance: 500, minStepIncrement: 100, tickSize: 0.01 });
+      const shPre = evaluateQuantizedTrailingStop({ side: "sell", entryPrice: 2_500, highWaterPrice: 2_500, currentPrice: 2_485, currentStopPrice: 2_520, trailDistance: 15, activationDistance: 20, minStepIncrement: 5, tickSize: 0.01 });
+      const shMove = evaluateQuantizedTrailingStop({ side: "sell", entryPrice: 2_500, highWaterPrice: shPre.nextHighWaterPrice, currentPrice: 2_478, currentStopPrice: shPre.nextStopPrice, trailDistance: 15, activationDistance: 20, minStepIncrement: 5, tickSize: 0.01 });
+      const shSub = evaluateQuantizedTrailingStop({ side: "sell", entryPrice: 2_500, highWaterPrice: shMove.nextHighWaterPrice, currentPrice: 2_476, currentStopPrice: shMove.nextStopPrice, trailDistance: 15, activationDistance: 20, minStepIncrement: 5, tickSize: 0.01 });
+      const shRev = evaluateQuantizedTrailingStop({ side: "sell", entryPrice: 2_500, highWaterPrice: shSub.nextHighWaterPrice, currentPrice: 2_496, currentStopPrice: shSub.nextStopPrice, trailDistance: 15, activationDistance: 20, minStepIncrement: 5, tickSize: 0.01 });
+      const fx = evaluateQuantizedTrailingStop({ side: "buy", entryPrice: 1.1, highWaterPrice: 1.1, currentPrice: 1.1014, currentStopPrice: 1.098, trailDistance: 0.001, activationDistance: 0.001, minStepIncrement: 0.00025, tickSize: 0.00001 });
+      if (
+        preAct.activated || preAct.updated || !near(preAct.nextStopPrice, 49_500) ||
+        !moved.activated || !moved.updated || moved.quantizedStepsMoved !== 6 || !near(moved.nextStopPrice, 50_100) ||
+        subStep.updated || !near(subStep.nextStopPrice, 50_100) ||
+        pullback.updated || !near(pullback.nextHighWaterPrice, 50_599) || !near(pullback.nextStopPrice, 50_100) ||
+        shPre.activated || !shMove.updated || shMove.quantizedStepsMoved !== 5 || !near(shMove.nextStopPrice, 2_495) ||
+        shSub.updated || shRev.updated || !near(shRev.nextHighWaterPrice, 2_476) || !near(shRev.nextStopPrice, 2_495) ||
+        !fx.updated || fx.quantizedStepsMoved !== 9 || !near(fx.nextStopPrice, 1.10025)
+      ) {
+        throw new Error(`Trailing quantization mismatch: ${JSON.stringify({ preAct, moved, subStep, shMove, shSub, fx })}`);
+      }
+      trailQuantPassed = true;
+      trailQuantDetail = `btcLong=49500->50100(6steps,noSubThrash) xauShort=2520->2495(5steps) fx=1.10025(9steps).`;
+    } catch (e) {
+      trailQuantDetail = e instanceof Error ? e.message : String(e);
+    }
+
     const allChecks = [
       ...report.checks,
       {
@@ -1467,6 +1499,13 @@ async function main(): Promise<void> {
         passed: e2eReplayPassed,
         durationMs: 0,
         detail: e2eReplayDetail,
+      },
+      {
+        id: "trailing-stop-quantization",
+        name: "Trailing-Stop Activation & Step-Increment Quantization Parity (TS == Kotlin)",
+        passed: trailQuantPassed,
+        durationMs: 0,
+        detail: trailQuantDetail,
       },
     ];
 

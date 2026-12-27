@@ -10,6 +10,15 @@ import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.theme.formatPrice
 import kotlin.math.abs
+import kotlin.math.floor
+
+data class QuantizedTrailingStopResult(
+    val activated: Boolean,
+    val updated: Boolean,
+    val nextStopPrice: Double,
+    val nextHighWaterPrice: Double,
+    val quantizedStepsMoved: Long,
+)
 
 /**
  * Pure, deterministic On-Device Quant Confluence & Paper Trading Engine.
@@ -296,6 +305,63 @@ object QuantPaperEngine {
         }
         return if (improved) DynamicStopUpdate(candidate, mode)
         else DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
+    }
+
+    /**
+     * Deterministic trailing-stop activation threshold + minimum step-increment quantization.
+     * Exact `<= 1e-6` parity with Web `evaluateQuantizedTrailingStop` (`bracket-math.ts`).
+     */
+    fun evaluateQuantizedTrailingStop(
+        side: String,
+        entryPrice: Double,
+        highWaterPrice: Double,
+        currentPrice: Double,
+        currentStopPrice: Double,
+        trailDistance: Double,
+        activationDistance: Double,
+        minStepIncrement: Double,
+        tickSize: Double? = null,
+    ): QuantizedTrailingStopResult {
+        if (
+            !entryPrice.isFinite() || !currentPrice.isFinite() ||
+            !currentStopPrice.isFinite() || !trailDistance.isFinite() ||
+            !minStepIncrement.isFinite() ||
+            entryPrice <= 0.0 || currentPrice <= 0.0 || trailDistance <= 0.0 || minStepIncrement <= 0.0
+        ) {
+            return QuantizedTrailingStopResult(false, false, currentStopPrice, highWaterPrice, 0L)
+        }
+        val isLong = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
+        val baseHwm = if (highWaterPrice.isFinite() && highWaterPrice > 0.0) highWaterPrice else entryPrice
+        val nextHwm = if (isLong) maxOf(baseHwm, currentPrice) else minOf(baseHwm, currentPrice)
+        val safeAct = if (activationDistance.isFinite() && activationDistance > 0.0) activationDistance else 0.0
+        val excursion = if (isLong) nextHwm - entryPrice else entryPrice - nextHwm
+        if (excursion + 1e-9 < safeAct) {
+            return QuantizedTrailingStopResult(false, false, currentStopPrice, nextHwm, 0L)
+        }
+        val rawCandidate = if (isLong) nextHwm - trailDistance else nextHwm + trailDistance
+        val rawGain = if (isLong) rawCandidate - currentStopPrice else currentStopPrice - rawCandidate
+        if (rawGain + 1e-9 < minStepIncrement) {
+            return QuantizedTrailingStopResult(true, false, currentStopPrice, nextHwm, 0L)
+        }
+        val steps = floor(rawGain / minStepIncrement + 1e-9).toLong()
+        var candidate = if (isLong) {
+            currentStopPrice + steps.toDouble() * minStepIncrement
+        } else {
+            currentStopPrice - steps.toDouble() * minStepIncrement
+        }
+        if (tickSize != null && tickSize.isFinite() && tickSize > 0.0) {
+            candidate = floor(candidate / tickSize + 0.5 + 1e-9) * tickSize
+        }
+        val validTighten = if (isLong) {
+            candidate > currentStopPrice + 1e-9 && candidate < currentPrice - 1e-9
+        } else {
+            candidate < currentStopPrice - 1e-9 && candidate > currentPrice + 1e-9
+        }
+        return if (validTighten && steps > 0L) {
+            QuantizedTrailingStopResult(true, true, candidate, nextHwm, steps)
+        } else {
+            QuantizedTrailingStopResult(true, false, currentStopPrice, nextHwm, 0L)
+        }
     }
 
     fun computeConfluence(

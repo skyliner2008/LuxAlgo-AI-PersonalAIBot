@@ -32,8 +32,10 @@ import {
   applySlippageToFillPrice,
   computeBreakevenRunnerStop,
   computePartialTp1Level,
+  evaluateQuantizedTrailingStop,
   resolveAssetSlippageBps,
   splitQuantityForPartialTp,
+  type QuantizedTrailingStopResult,
 } from "./bracket-math.js";
 import {
   DEFAULT_MIN_NOTIONAL_USD,
@@ -62,6 +64,7 @@ export {
   computePartialTp1Level,
   countCryptoFundingEvents,
   countOvernightRolloverUnits,
+  evaluateQuantizedTrailingStop,
   getInstrumentPrecisionSpec,
   resolveAssetSlippageBps,
   resolveCarryAssetClass,
@@ -74,6 +77,7 @@ export {
   type OrderPrecisionResult,
   type PrecisionAssetClass,
   type PrecisionRejectReason,
+  type QuantizedTrailingStopResult,
 };
 
 interface SimPosition {
