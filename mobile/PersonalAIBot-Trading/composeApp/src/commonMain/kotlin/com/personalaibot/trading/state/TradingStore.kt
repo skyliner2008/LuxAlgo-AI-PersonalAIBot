@@ -11,12 +11,9 @@ import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.BottomTab
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.DecisionMark
-import com.personalaibot.trading.model.IntelSummarySnapshot
 import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.i18n.stringsFor
 import com.personalaibot.trading.model.LiveSessionSnapshot
-import com.personalaibot.trading.model.MarketBar
-import com.personalaibot.trading.model.PineSignal
 import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.QuantSubTab
@@ -219,6 +216,17 @@ class TradingStore {
     )
 
 
+    private val marketTick = MarketTickCoordinator(
+        scope = scope,
+        market = market,
+        state = _state,
+        currentPaperPortfolioState = ::currentPaperPortfolioState,
+        applyPaperPortfolioState = ::applyPaperPortfolioState,
+        onClosePosition = { id, reason -> closePosition(id, closeReason = reason) },
+        onPersistAlerts = ::persistAlerts,
+        onToast = ::showToast,
+    )
+
     private val chartWatchlist = ChartAndWatchlistCoordinator(
         scope = scope,
         market = market,
@@ -354,112 +362,9 @@ class TradingStore {
     fun deleteCustomPineScript(id: String) = chartWatchlist.deleteCustomPineScript(id)
 
 
-    // ── On-Device Intel 360° & Quant Strategy Engine ─────────────────────────
-    fun refreshIntelForActiveSymbol() {
-        val cur = _state.value
-        val bars = cur.bars
-        val rsiLocal = SeedMarketData.computeRsi14(bars)
-        val (sup, res) = SeedMarketData.computeSupportResistance(bars)
-        val ema20 = cur.ema20.lastOrNull()
-        val ema50 = cur.ema50.lastOrNull()
-        val trend = when {
-            ema20 != null && ema50 != null && cur.activePrice > ema20 && ema20 > ema50 -> "STRONG_BUY"
-            ema20 != null && ema50 != null && cur.activePrice < ema20 && ema20 < ema50 -> "STRONG_SELL"
-            ema20 != null && cur.activePrice >= ema20 -> "BUY"
-            ema20 != null && cur.activePrice < ema20 -> "SELL"
-            else -> "NEUTRAL"
-        }
-
-        // Immediate on-device calculation first
-        _state.update {
-            it.copy(
-                intelSummary = IntelSummarySnapshot(
-                    symbol = cur.activeDisplaySymbol,
-                    tvRating = trend,
-                    tvRsi = rsiLocal,
-                    tvEma20 = ema20,
-                    tvEma50 = ema50,
-                    supportLevel = sup,
-                    resistanceLevel = res,
-                    trendBias = trend,
-                    edgeSummary = listOf(
-                        "Support (40-bar): ${formatPrice(sup)}",
-                        "Resistance (40-bar): ${formatPrice(res)}",
-                        "RSI(14): ${rsiLocal?.let { r -> formatPrice(r, 1) } ?: "—"}",
-                    ),
-                ),
-            )
-        }
-
-        // Enrich with live TradingView Scanner TA directly on-device
-        scope.launch {
-            val tv = runCatching { market.fetchTradingViewTaDirect(cur.activeSymbol) }.getOrNull()
-            if (tv != null) {
-                _state.update { st ->
-                    if (st.activeSymbol != cur.activeSymbol) st
-                    else st.copy(
-                        intelSummary = tv.copy(
-                            supportLevel = sup,
-                            resistanceLevel = res,
-                            edgeSummary = listOf(
-                                "Support (40-bar): ${formatPrice(sup)}",
-                                "Resistance (40-bar): ${formatPrice(res)}",
-                                "TradingView Rating: ${tv.tvRating}",
-                            ),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun runPineStrategy(strategyId: String) {
-        val cur = _state.value
-        val bars = cur.bars
-        if (bars.size < 25) return
-        val last = bars.last()
-        val ema20 = cur.ema20.lastOrNull() ?: last.close
-        val ema50 = cur.ema50.lastOrNull() ?: last.close
-        val rsi = SeedMarketData.computeRsi14(bars) ?: 50.0
-        val (sup, res) = SeedMarketData.computeSupportResistance(bars, 20)
-
-        val (action, reason) = when (strategyId) {
-            "smc-bos-breakout" -> {
-                if (last.close >= res * 0.998) "buy" to "SMC Bullish BOS above ${formatPrice(res)}"
-                else if (last.close <= sup * 1.002) "sell" to "SMC Bearish BOS below ${formatPrice(sup)}"
-                else if (last.close >= ema20) "buy" to "Bullish Order Block hold above EMA20"
-                else "sell" to "Bearish Mitigation below EMA20"
-            }
-            "mean-rev-bands" -> {
-                if (rsi <= 35.0) "buy" to "Oversold RSI(${formatPrice(rsi, 1)}) reversal bounce"
-                else if (rsi >= 65.0) "sell" to "Overbought RSI(${formatPrice(rsi, 1)}) pullback"
-                else if (last.close < ema20) "buy" to "Mean reversion below EMA20"
-                else "sell" to "Mean reversion above EMA20"
-            }
-            else -> {
-                if (last.close > ema20 && ema20 >= ema50) "buy" to "EMA 20/50 Bullish Cross · RSI ${formatPrice(rsi, 1)}"
-                else "sell" to "EMA 20/50 Bearish Trend · RSI ${formatPrice(rsi, 1)}"
-            }
-        }
-
-        val sig = PineSignal(action = action, price = last.close, time = last.time, message = reason)
-        val mark = DecisionMark(
-            id = "dm-${currentTimeMillis()}",
-            time = last.time,
-            symbol = cur.activeSymbol,
-            price = last.close,
-            action = action,
-            title = "${strategyId.uppercase()} ${action.uppercase()}",
-            summary = reason,
-        )
-        _state.update {
-            it.copy(
-                latestPineSignal = sig,
-                decisionMarks = (it.decisionMarks + mark).takeLast(30),
-            )
-        }
-        showToast("${action.uppercase()} ${cur.activeDisplaySymbol} @ ${formatPrice(last.close)} — $reason")
-    }
+    // ── On-Device Intel 360° & Quant Strategy Engine (`MarketTickCoordinator`) ──
+    fun refreshIntelForActiveSymbol() = marketTick.refreshIntelForActiveSymbol()
+    fun runPineStrategy(strategyId: String) = marketTick.runPineStrategy(strategyId)
 
     // ── On-Device Paper Portfolio, OCO Brackets, Persistence & Prop Risk Gate ──
     private fun persistPaperPortfolio() {
@@ -625,25 +530,7 @@ class TradingStore {
         showToast(if (_state.value.lang == AppLang.TH) "รีเซ็ตพอร์ตจำลองเป็น $100,000 แล้ว" else "Paper portfolio reset to $100,000")
     }
 
-    private fun updatePositionsMarkToMarket() {
-        val cur = _state.value
-        if (cur.positions.isEmpty()) return
-        val priceBySym = buildMap<String, Double> {
-            cur.watchlist.forEach {
-                put(it.displayTitle.uppercase(), it.price)
-                put(it.symbol.uppercase(), it.price)
-            }
-            put(cur.activeDisplaySymbol.uppercase(), cur.activePrice)
-            put(cur.activeSymbol.uppercase(), cur.activePrice)
-        }
-        val mtm = QuantPaperEngine.markToMarket(
-            portfolio = currentPaperPortfolioState(cur),
-            priceBySymbolUpper = priceBySym,
-            dailyLossLimitUsd = cur.riskGuardrails.maxDailyLossUsd,
-        )
-        applyPaperPortfolioState(mtm.state)
-        mtm.triggeredCloses.forEach { (id, reason) -> closePosition(id, closeReason = reason) }
-    }
+    private fun updatePositionsMarkToMarket() = marketTick.updatePositionsMarkToMarket()
 
     private fun loadRiskGuardrails(): RiskGuardrailsConfig {
         val raw = LocalPrefs.getString("risk_guardrails_v1", "")
@@ -901,16 +788,5 @@ class TradingStore {
     fun installDownloadedApk() = appUpdater.installDownloadedApk()
     fun openGitHubReleasesPage() = appUpdater.openGitHubReleasesPage()
 
-    private fun evaluatePriceAlerts() {
-        val cur = _state.value
-        val priceBySym = cur.watchlist.associate { it.symbol.uppercase() to it.price } +
-            mapOf(cur.activeSymbol.uppercase() to cur.activePrice, cur.activeDisplaySymbol.uppercase() to cur.activePrice)
-
-        val outcome = AlertMutationsCoordinator.evaluateTriggers(cur.alerts, priceBySym)
-        val fired = outcome.firedAlert ?: return
-        AppLog.i(LogTags.TRADE, "Price Alert TRIGGERED | ${fired.symbol} ${fired.condition} ${fired.targetPrice}")
-        _state.update { it.copy(alerts = outcome.nextAlerts) }
-        persistAlerts(outcome.nextAlerts)
-        showToast("ALERT TRIGGERED: ${fired.note}")
-    }
+    private fun evaluatePriceAlerts() = marketTick.evaluatePriceAlerts()
 }
