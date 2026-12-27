@@ -182,12 +182,37 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     for (const [sym, list] of anchors.entries()) {
       trimmedAnchors.push([sym, list.slice(-MAX_ANCHORS_PER_SYMBOL)]);
     }
+    const openOrders: Array<[string, SimOrder]> = [];
+    const closedOrders: Array<[string, SimOrder]> = [];
+    for (const entry of orders.entries()) {
+      const status = entry[1].status;
+      if (status === "open" || status === "pending") openOrders.push(entry);
+      else closedOrders.push(entry);
+    }
+    // Always retain EVERY live open/pending order (prevents silently dropping older GTC OCO/SL legs
+    // once historical closed fills pass 1,000), plus the latest 1,000 closed orders.
+    const persistedOrders = [...closedOrders.slice(-1000), ...openOrders];
+    const persistedOrderIds = new Set(persistedOrders.map(([id]) => id));
+    const persistedClientIds: Array<[string, string]> = [];
+    const seenClientIds = new Set<string>();
+    for (const [, ord] of persistedOrders) {
+      if (ord.clientOrderId && !seenClientIds.has(ord.clientOrderId)) {
+        seenClientIds.add(ord.clientOrderId);
+        persistedClientIds.push([ord.clientOrderId, ord.id]);
+      }
+    }
+    for (const [cid, oid] of byClientId.entries()) {
+      if (persistedOrderIds.has(oid) && !seenClientIds.has(cid)) {
+        seenClientIds.add(cid);
+        persistedClientIds.push([cid, oid]);
+      }
+    }
     const snapshot: PersistedSimSnapshot = {
       startingEquity,
       cash,
       positions: [...positions.entries()],
-      orders: [...orders.entries()].slice(-1000),
-      byClientId: [...byClientId.entries()].slice(-1000),
+      orders: persistedOrders,
+      byClientId: persistedClientIds,
       prices: [...prices.entries()],
       anchors: trimmedAnchors,
     };
@@ -232,6 +257,35 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     } = order;
     return structuredClone(pub);
   };
+
+  const syncParentLegs = (order: SimOrder): void => {
+    if (!order.parentId) return;
+    const parent = orders.get(order.parentId);
+    if (!parent?.legs) return;
+    parent.legs = parent.legs.map((leg) => (leg.id === order.id ? publicOrder(order) : leg));
+  };
+
+  // Boot crash-recovery reconciliation: restore missing clientOrderId indexes and cancel
+  // orphaned open child bracket legs left behind when a symbol already went flat.
+  if (saved?.snapshot_json) {
+    let healed = false;
+    for (const order of orders.values()) {
+      if (order.clientOrderId && !byClientId.has(order.clientOrderId)) {
+        byClientId.set(order.clientOrderId, order.id);
+        healed = true;
+      }
+      if (
+        order.parentId !== undefined &&
+        (order.status === "open" || order.status === "pending") &&
+        !positions.has(order.symbol)
+      ) {
+        order.status = "canceled";
+        syncParentLegs(order);
+        healed = true;
+      }
+    }
+    if (healed) persist();
+  }
 
   const mark = (symbol: string, price: number): void => {
     prices.set(symbol, price);
@@ -402,7 +456,8 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       existing.avgEntryPrice = fillPrice;
     }
     existing.quantity = Number(next.toFixed(8));
-    if (Math.abs(existing.quantity) < 1e-8) positions.delete(order.symbol);
+    const wentFlat = Math.abs(existing.quantity) < 1e-8;
+    if (wentFlat) positions.delete(order.symbol);
     else positions.set(order.symbol, existing);
 
     cash -= signed * fillPrice;
@@ -416,6 +471,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       const sibling = orders.get(order.ocoSiblingId);
       if (sibling && (sibling.status === "open" || sibling.status === "pending")) {
         sibling.status = "canceled";
+        syncParentLegs(sibling);
       }
     }
     if (order.ocoCancelIds && order.ocoCancelIds.length > 0) {
@@ -423,6 +479,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         const target = orders.get(cancelId);
         if (target && (target.status === "open" || target.status === "pending")) {
           target.status = "canceled";
+          syncParentLegs(target);
         }
       }
     }
@@ -442,8 +499,25 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         }
         // Once TP1 fills, SL only guards the remaining runner alongside TP2
         slOrder.ocoCancelIds = slOrder.ocoSiblingId ? [slOrder.ocoSiblingId] : undefined;
+        syncParentLegs(slOrder);
       }
     }
+    // If a manual close/reversal flattened the symbol, cancel any remaining open child bracket legs
+    // immediately so they can never phantom-fill on a flat account after ticks or restart.
+    if (wentFlat) {
+      for (const candidate of orders.values()) {
+        if (
+          candidate.id !== order.id &&
+          candidate.parentId !== undefined &&
+          candidate.symbol === order.symbol &&
+          (candidate.status === "open" || candidate.status === "pending")
+        ) {
+          candidate.status = "canceled";
+          syncParentLegs(candidate);
+        }
+      }
+    }
+    syncParentLegs(order);
     spawnBracketLegs(order);
     persist();
     options.onFill?.(publicOrder(order));
@@ -558,6 +632,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       if (!order) throw new Error(`simulator: no order ${orderId}`);
       if (order.status === "open" || order.status === "pending") {
         order.status = "canceled";
+        syncParentLegs(order);
         persist();
       }
     },
@@ -599,12 +674,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       if (!changed) {
         throw new Error("simulator: provide at least one of limitPrice, stopPrice, or quantity");
       }
-      if (order.parentId) {
-        const parent = orders.get(order.parentId);
-        if (parent?.legs) {
-          parent.legs = parent.legs.map((leg) => (leg.id === order.id ? publicOrder(order) : leg));
-        }
-      }
+      syncParentLegs(order);
       persist();
       return publicOrder(order);
     },
@@ -614,6 +684,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       for (const order of orders.values()) {
         if (order.status === "open" || order.status === "pending") {
           order.status = "canceled";
+          syncParentLegs(order);
           count += 1;
         }
       }
