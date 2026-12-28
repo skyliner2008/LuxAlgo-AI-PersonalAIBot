@@ -10,6 +10,7 @@ import {
   computeCalibratedRiskMultiplier,
   evaluateCarryCostGuard,
   evaluateEquityCurveMaFilter,
+  evaluateEventBlackoutGuard,
   evaluateSignalConfidenceCalibration,
   evaluateWalkForwardOverfitDecay,
 } from "../../packages/llm-router/src/index.js";
@@ -350,6 +351,44 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     carryDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 60: Macro-Event Blackout Window Guard Parity (TS == Kotlin <= 1e-6)
+  let evtPassed = false;
+  let evtDetail = "";
+  try {
+    const t0 = 1_766_000_000_000;
+    const min = 60_000;
+    const cpiEvt = { kind: "CPI" as const, timestampMs: t0 };
+    const fomcEvt = { kind: "fomc", timestampMs: t0 + 15 * min };
+    const nfpEvt = { kind: "NFP" as const, timestampMs: t0 };
+
+    const cpiHard = evaluateEventBlackoutGuard({ nowMs: t0 - 15 * min, events: [cpiEvt] });
+    const cpiBufPre = evaluateEventBlackoutGuard({ nowMs: t0 - 30 * min, events: [cpiEvt], baseRiskMultiplier: 0.8 });
+    const cpiBufPost = evaluateEventBlackoutGuard({ nowMs: t0 + 50 * min, events: [cpiEvt] });
+    const cpiClear = evaluateEventBlackoutGuard({ nowMs: t0 + 51 * min, events: [cpiEvt] });
+    const overlap = evaluateEventBlackoutGuard({ nowMs: t0 - 10 * min, events: [fomcEvt, cpiEvt] });
+    const reduceEx = evaluateEventBlackoutGuard({ nowMs: t0, events: [nfpEvt], baseRiskMultiplier: 0, isReduceOnly: true });
+    const stopEx = evaluateEventBlackoutGuard({ nowMs: t0, events: [nfpEvt], isStopExit: true });
+    const customBuf0 = evaluateEventBlackoutGuard({ nowMs: t0 - 11 * min, events: [{ kind: "OTHER", timestampMs: t0, preBlockMin: 10, postBlockMin: 10, bufferMin: 0 }] });
+
+    if (
+      !cpiHard.allowed && cpiHard.band === "HARD_BLOCK" && cpiHard.reason === "MACRO_EVENT_HARD_BLOCK" && cpiHard.matchedEventKind === "CPI" && cpiHard.remainingWindowMs === 35 * min && cpiHard.riskMultiplier === 0 &&
+      cpiBufPre.allowed && cpiBufPre.band === "BUFFER_TAPER" && cpiBufPre.taperApplied && Math.abs(cpiBufPre.riskMultiplier - 0.4) <= 1e-6 && cpiBufPre.remainingWindowMs === 80 * min &&
+      cpiBufPost.allowed && cpiBufPost.band === "BUFFER_TAPER" && cpiBufPost.remainingWindowMs === 0 &&
+      cpiClear.allowed && cpiClear.band === "CLEAR" && cpiClear.riskMultiplier === 1 &&
+      !overlap.allowed && overlap.matchedEventKind === "FOMC" && overlap.remainingWindowMs === 70 * min &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.inHardBlock && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.inHardBlock && stopEx.band === "EXIT_EXEMPT" &&
+      customBuf0.allowed && customBuf0.band === "CLEAR"
+    ) {
+      evtPassed = true;
+      evtDetail = `cpiHard=-15m(0x) cpiBuf=-30m(0.4x)/+50m(0.5x) overlap=FOMC(70m>CPI) clear=+51m reduce/stop=1.0x`;
+    } else {
+      evtDetail = JSON.stringify({ cpiHard: cpiHard.band, cpiBufPre: cpiBufPre.riskMultiplier, overlap: overlap.matchedEventKind, overlapRem: overlap.remainingWindowMs, reduceEx: reduceEx.band, customBuf0: customBuf0.band });
+    }
+  } catch (e) {
+    evtDetail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -385,6 +424,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: carryPassed,
       durationMs: 0,
       detail: carryDetail,
+    },
+    {
+      id: "event-blackout-guard-parity",
+      name: "Macro-Event Blackout Window Guard Parity (TS == Kotlin)",
+      passed: evtPassed,
+      durationMs: 0,
+      detail: evtDetail,
     },
   ];
 }

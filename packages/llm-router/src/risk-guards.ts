@@ -11,6 +11,7 @@ export * from "./walkforward-guard.js";
 export * from "./confidence-calibration.js";
 export * from "./calibrated-risk.js";
 export * from "./carry-guard.js";
+export * from "./event-blackout-guard.js";
 
 export const DEFAULT_MAX_GROSS_EXPOSURE_PCT = 100;
 export const DEFAULT_MAX_CLUSTER_EXPOSURE_PCT = 35;
