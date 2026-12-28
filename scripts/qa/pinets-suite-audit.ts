@@ -284,3 +284,95 @@ export async function runPineTsCacheSwitchAudit(): Promise<string> {
   }
   return `switches=50/50 lruHotHit=ok ticks=25 supersedes=${supersedesDelta} peersWarm=${peerHits}/2 compactCap=${finalStats.compactedSourceCacheSize}/${finalStats.maxCompactedSourceCacheEntries} cache=${finalStats.resultCacheSize}/${finalStats.maxResultCacheEntries} inFlight=${finalStats.inFlightRuns} heapDelta=${deltaMb >= 0 ? "+" : ""}${deltaMb.toFixed(1)}MB(<200MB)`;
 }
+
+export async function runPineTsStrategyRotationAudit(): Promise<string> {
+  setFlagsFromString("--expose_gc");
+  const gc = runInNewContext("gc") as () => void;
+  const bus = new KernelEventBus();
+  const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
+  const tfMs = 15 * 60_000;
+  const base = 1_766_500_000_000 - 250 * tfMs;
+  let price = 2650;
+  const bars = Array.from({ length: 250 }, (_, i) => {
+    const open = price;
+    const close = open + Math.sin(i * 0.21) * 5.0 + Math.cos(i * 0.08) * 3.0;
+    price = close;
+    return {
+      time: base + i * tfMs,
+      open,
+      high: Math.max(open, close) + 2.5,
+      low: Math.min(open, close) - 2.5,
+      close,
+      volume: 900 + (i % 8) * 150,
+    };
+  });
+
+  const installedIds = new Set(eng.listStrategies().map((s) => s.id));
+  const trackedBuiltIns = ["donchian-breakout", "ema-rsi-momentum", "smc-mtf-ob-sweeps-v15-6"];
+  for (const id of trackedBuiltIns) {
+    if (!installedIds.has(id)) {
+      throw new Error(`Missing required built-in strategy: ${id}`);
+    }
+  }
+  const hasFinalVariant = installedIds.has("smc_multi-tf_order_blocks_sweeps_v15_6_final");
+  const rotation: Array<{ label: string; req: Parameters<PineEngineService["run"]>[0] }> = [
+    { label: "donchian-breakout", req: { strategyId: "donchian-breakout", symbol: "AAPL", timeframe: "15m", bars } },
+    { label: "ema-rsi-momentum", req: { strategyId: "ema-rsi-momentum", symbol: "BTCUSDT", timeframe: "15m", bars } },
+    { label: "smc-mtf-ob-sweeps-v15-6", req: { strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m", bars } },
+    ...(hasFinalVariant
+      ? [{ label: "smc-v15-6-final", req: { strategyId: "smc_multi-tf_order_blocks_sweeps_v15_6_final", symbol: "OANDA:XAGUSD", timeframe: "15m" as const, bars } }]
+      : []),
+    {
+      label: "custom-bb-meanrev",
+      req: {
+        source: "//@version=6\nindicator('CustomBB', overlay=true)\nbasis = ta.sma(close, 20)\ndev = 2.0 * ta.stdev(close, 20)\nplot(basis + dev, 'Upper')\nplot(basis - dev, 'Lower')\n",
+        symbol: "EURUSD",
+        timeframe: "15m",
+        bars,
+      },
+    },
+    ...["NVDA", "MSFT", "SOLUSDT", "GBPUSD"].map((sym, idx) => ({
+      label: `custom-rot-${idx}`,
+      req: {
+        source: `//@version=6\nindicator('CustomRot${idx}', overlay=true)\nplot(ta.ema(close, ${10 + idx * 5}), 'EMA${idx}')\n`,
+        symbol: sym,
+        timeframe: "15m" as const,
+        bars,
+      },
+    })),
+  ];
+
+  gc();
+  const beforeMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  for (const step of rotation) {
+    const res = await eng.run(step.req);
+    if (res.plots.length === 0) {
+      throw new Error(`Rotation step ${step.label} returned 0 plots`);
+    }
+    const st = eng.getCacheStats();
+    if (st.resultCacheSize > st.maxResultCacheEntries || st.inFlightRuns !== 0) {
+      throw new Error(`Rotation ${step.label} violated cache/inFlight bound: cache=${st.resultCacheSize}/${st.maxResultCacheEntries} inFlight=${st.inFlightRuns}`);
+    }
+  }
+
+  // Re-run last MRU entry asserting cache hit and eviction occurred (> maxResultCacheEntries=6)
+  const hitsBefore = eng.getCacheStats().cacheHits;
+  await eng.run(rotation[rotation.length - 1]!.req);
+  const stAfter = eng.getCacheStats();
+  if (stAfter.cacheHits !== hitsBefore + 1) {
+    throw new Error(`Expected MRU hit after rotation, got hits=${stAfter.cacheHits} (prev=${hitsBefore})`);
+  }
+  const minEvictions = rotation.length - stAfter.maxResultCacheEntries;
+  if (stAfter.cacheEvictions < minEvictions || stAfter.inFlightRuns !== 0) {
+    throw new Error(`Expected >=${minEvictions} evictions & inFlight=0, got evictions=${stAfter.cacheEvictions} inFlight=${stAfter.inFlightRuns}`);
+  }
+
+  gc();
+  gc();
+  const afterMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  const deltaMb = afterMb - beforeMb;
+  if (deltaMb >= 200) {
+    throw new Error(`Strategy rotation heap delta too high: +${deltaMb.toFixed(1)}MB (limit <200MB)`);
+  }
+  return `rotated=${rotation.length}(builtins=${hasFinalVariant ? 4 : 3}+custom) cache=${stAfter.resultCacheSize}/${stAfter.maxResultCacheEntries} evictions=${stAfter.cacheEvictions} mruHit=ok inFlight=0 heapDelta=${deltaMb >= 0 ? "+" : ""}${deltaMb.toFixed(1)}MB(<200MB)`;
+}

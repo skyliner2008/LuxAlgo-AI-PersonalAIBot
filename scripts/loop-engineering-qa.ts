@@ -34,7 +34,7 @@ import { runKernelRestartIntegrityAudit } from "./qa/kernel-restart-audit.js";
 import { runMarketCircuitBreakerAudit, runMarketStressMatrixAudit, runWsBackpressureAudit } from "./qa/market-audit.js";
 import { runMcpProtocolAudit } from "./qa/mcp-audit.js";
 import { runPineIsolationFuzzAudit } from "./qa/pine-audit.js";
-import { runPineTsCacheSwitchAudit, runPineTsHeapAudit, runPineTsStressAudit } from "./qa/pinets-suite-audit.js";
+import { runPineTsCacheSwitchAudit, runPineTsHeapAudit, runPineTsStrategyRotationAudit, runPineTsStressAudit } from "./qa/pinets-suite-audit.js";
 import { runJournalCsvRoundTripAudit, runJournalEdgeScoreStabilityAudit, runJournalOverviewCheck, runRiskMonteCarloAudit, runRiskStateCheck } from "./qa/risk-journal-audit.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
@@ -687,6 +687,8 @@ async function main() {
   await check("WsBackpressure", "Live Market-Feed Cache Bounds, 200 tps Tick Coalescing & Dead/Slow Socket Pruning", runWsBackpressureAudit);
 
   await check("PineIsolationFuzz", "Multi-Strategy Concurrent Isolation & Custom .pine Import Fuzz Audit", runPineIsolationFuzzAudit);
+
+  await check("PineStrategyRotate", "PineTS 4-Strategy Rotation & Cache Eviction Heap Audit", runPineTsStrategyRotationAudit);
 
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
