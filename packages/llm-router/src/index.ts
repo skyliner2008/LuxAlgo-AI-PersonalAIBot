@@ -11,3 +11,4 @@ export * from "./adaptive-kelly-guard.js";
 export * from "./loss-streak-guard.js";
 export * from "./weekend-gap-guard.js";
 export * from "./slippage-budget-guard.js";
+export * from "./margin-buffer-guard.js";
