@@ -36,17 +36,14 @@ import { runMcpProtocolAudit } from "./qa/mcp-audit.js";
 import { runPineIsolationFuzzAudit } from "./qa/pine-audit.js";
 import { runPineTsCacheSwitchAudit, runPineTsHeapAudit, runPineTsStressAudit } from "./qa/pinets-suite-audit.js";
 import { runJournalCsvRoundTripAudit, runJournalEdgeScoreStabilityAudit, runJournalOverviewCheck, runRiskMonteCarloAudit, runRiskStateCheck } from "./qa/risk-journal-audit.js";
-import { PineEngineService } from "../packages/engines/pine/src/index.js";
-import { KernelEventBus, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
-import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
-import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
-import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
 import { runBracketAuditUXCheck, runFillQualUXCheck, runMtfUXCheck, runOrderGapUXCheck, runOrderMixUXCheck, runOrdersUXCheck, runPartialFillUXCheck, runPosAgeUXCheck, runSideFillUXCheck } from "./qa/inline-exec-ux-audit.js";
 import { runDdDurationUXCheck, runHoldEffUXCheck, runJrnDowUXCheck, runJrnMistakeUXCheck, runJrnPfStabUXCheck, runJrnSizingUXCheck, runPulseUXCheck, runRiskUXCheck, runTagPerfUXCheck } from "./qa/inline-journal-risk-ux-audit.js";
 import { runApiValidationAudit, runChartMemoAudit, runCrossPlatformParityAudit, runWsResilienceAudit } from "./qa/system-parity-audit.js";
 
+import { runAlertsE2eAudit, runBackupE2eAudit } from "./qa/alerts-backup-e2e-audit.js";
+import { runPineBuiltInAudit, runPineCrossTfMatrixAudit, runPineInvalidScriptAudit, runPineListAudit, runPineMarkerDeclutterAudit, runPineResultCacheAudit, runPineSmcV156Audit, runPineTearsheetSvgAudit } from "./qa/pinets-inline-audit.js";
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
 
 interface CheckResult {
@@ -167,92 +164,13 @@ async function main() {
   await check("MarketStress", "5x6 Multi-TF & Symbol Switch Matrix (Sanitizer, Shorthand, No NaN/Stale)", runMarketStressMatrixAudit);
 
   // 3. PineTS Engine
-  await check("PineTS", "List Strategies", async () => {
-    const d = await getJson<{ strategies?: Array<{ id: string; name: string }> }>("/api/pine/strategies");
-    const count = d.strategies?.length ?? 0;
-    if (count < 1) throw new Error("No Pine strategies registered");
-    return `count=${count} ids=${d.strategies?.map((s) => s.id).join(", ")}`;
-  });
+  await check("PineTS", "List Strategies", () => runPineListAudit(getJson));
 
-  await check("PineTS", "Run Built-in Strategy (ema-rsi-momentum)", async () => {
-    const d = await postJson<{
-      ok?: boolean;
-      result?: { plots?: unknown[]; barsEvaluated?: number; timeframe?: string; durationMs?: number };
-    }>("/api/pine/run", {
-      strategyId: "ema-rsi-momentum",
-      symbol: "BTCUSDT",
-      timeframe: "15m",
-    });
-    if (!d.ok || !d.result) throw new Error("Pine run returned ok=false");
-    const r = d.result;
-    if (typeof r.barsEvaluated !== "number" || r.barsEvaluated <= 0) {
-      throw new Error(`Expected barsEvaluated > 0, got ${String(r.barsEvaluated)}`);
-    }
-    return `plots=${r.plots?.length ?? 0} bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} ms=${Math.round(r.durationMs ?? 0)}`;
-  });
+  await check("PineTS", "Run Built-in Strategy (ema-rsi-momentum)", () => runPineBuiltInAudit(postJson));
 
-  await check("PineTS", "Run 4,934-line SMC V15.6 Strategy (OANDA:XAUUSD 15m)", async () => {
-    const d = await postJson<{
-      ok?: boolean;
-      result?: {
-        plots?: unknown[];
-        boxes?: unknown[];
-        lines?: unknown[];
-        labels?: unknown[];
-        tables?: unknown[];
-        barsEvaluated?: number;
-        timeframe?: string;
-        durationMs?: number;
-      };
-    }>(
-      "/api/pine/run",
-      { strategyId: "smc-mtf-ob-sweeps-v15-6", symbol: "OANDA:XAUUSD", timeframe: "15m" },
-      45_000,
-    );
-    if (!d.ok || !d.result) throw new Error("SMC V15.6 run failed");
-    const r = d.result;
-    if (typeof r.barsEvaluated !== "number" || r.barsEvaluated <= 0) {
-      throw new Error(`Expected SMC barsEvaluated > 0, got ${String(r.barsEvaluated)}`);
-    }
-    const latencyMs = r.durationMs ?? -1;
-    if (latencyMs <= 0 || latencyMs > 25_000) {
-      throw new Error(`SMC V15.6 latency guard tripped: durationMs=${latencyMs} (budget <=25000ms)`);
-    }
-    return `bars=${r.barsEvaluated} tf=${r.timeframe ?? "?"} ms=${latencyMs} (<=25s) plots=${r.plots?.length ?? 0} boxes=${r.boxes?.length ?? 0} lines=${r.lines?.length ?? 0} labels=${r.labels?.length ?? 0} tables=${r.tables?.length ?? 0}`;
-  });
+  await check("PineTS", "Run 4,934-line SMC V15.6 Strategy (OANDA:XAUUSD 15m)", () => runPineSmcV156Audit(postJson));
 
-  await check("PineTS", "Result Cache, Singleflight & Bar-Fingerprint Invalidation", async () => {
-    const bus = new KernelEventBus();
-    const eng = new PineEngineService({ strategiesDir: join(process.cwd(), "strategies"), bus });
-    const bars = Array.from({ length: 120 }, (_, i) => ({
-      time: 1_700_000_000_000 + i * 900_000,
-      open: 100 + i * 0.2,
-      high: 101 + i * 0.2,
-      low: 99 + i * 0.2,
-      close: 100.5 + i * 0.2,
-      volume: 1000 + i,
-    }));
-    const tCold0 = performance.now();
-    const [p1, p2] = await Promise.all([
-      eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars }),
-      eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars }),
-    ]);
-    const coldMs = performance.now() - tCold0;
-    const tWarm0 = performance.now();
-    const p3 = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars });
-    const warmMs = performance.now() - tWarm0;
-    if (p1.plots.length !== p2.plots.length || p1.plots.length !== p3.plots.length) {
-      throw new Error("Cached/singleflight PineTS plot count mismatch");
-    }
-    const mutatedBars = bars.map((b, idx) => (idx === bars.length - 1 ? { ...b, close: b.close + 25 } : b));
-    const p4 = await eng.run({ strategyId: "ema-rsi-momentum", symbol: "SPY", timeframe: "15m", bars: mutatedBars });
-    const p3Last = p3.plots[0]?.data?.at(-1)?.value;
-    const p4Last = p4.plots[0]?.data?.at(-1)?.value;
-    if (p3Last === p4Last) {
-      throw new Error(`Expected bar-mutation to invalidate PineTS cache, got identical last plot=${p3Last}`);
-    }
-    return `cold=${coldMs.toFixed(1)}ms warm=${warmMs.toFixed(2)}ms singleflight=ok invalidatedOnTick=ok`;
-  });
+  await check("PineTS", "Result Cache, Singleflight & Bar-Fingerprint Invalidation", runPineResultCacheAudit);
 
   await check("PineTSHeap", "SMC V15.6 Post-Run Heap Retention Fix (disposePineContext)", runPineTsHeapAudit);
 
@@ -260,161 +178,13 @@ async function main() {
 
   await check("PineTSCache", "50x Rapid Symbol/TF Switches, 1m Live-Tick Slot Superseding & Steady-State Heap Guard", runPineTsCacheSwitchAudit);
 
-  await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", async () => {
-    const res = await fetch(`${BASE}/api/pine/run`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ source: "//@version=6\nindicator('Broken')\nplot(undefined_var_xyz", symbol: "BTCUSDT" }),
-    });
-    const text = await res.text();
-    if (res.status >= 500 || !text.includes("error")) throw new Error(`Unexpected response (HTTP ${res.status}): ${text.slice(0, 150)}`);
-    const payload = JSON.parse(text) as { ok?: boolean; error?: string };
-    const m = (payload.error ?? "").match(/\bat\s+(\d+):(\d+)\b/i);
-    if (!m || Number(m[1]) !== 3) {
-      throw new Error(`Expected syntax error pointing to line 3, got: ${payload.error}`);
-    }
-    return `gracefully handled (HTTP ${res.status}, line=${m[1]}:${m[2]})`;
-  });
+  await check("PineTS", "Invalid Pine Script Graceful Error Handling & Line Parser", () => runPineInvalidScriptAudit(BASE));
 
-  await check("PineTS", "Pine Signal Marker De-Cluttering (1m Overlap & Label Condensing)", async () => {
-    const t0 = 1_766_500_000;
-    const denseTrades = Array.from({ length: 30 }, (_, i) => ({
-      id: i + 1,
-      entryId: i % 2 === 0 ? "Long Entry" : "Short Entry",
-      exitId: i % 3 === 0 ? "Take Profit" : i % 3 === 1 ? "Stop Loss" : "Close entry(s) order Long",
-      entryTime: t0 + i * 60,
-      entryPrice: 50_000 + i * 10,
-      exitTime: t0 + i * 60 + 30,
-      exitPrice: 50_050 + i * 10,
-      size: i % 2 === 0 ? 1 : -1,
-      profit: 50,
-      status: "closed" as const,
-    }));
-    const kept1m = declutterPineTrades(denseTrades, "1m");
-    if (kept1m.length === 0 || kept1m.length > 16) {
-      throw new Error(`Expected 1..16 markers on 1m, got ${kept1m.length}`);
-    }
-    for (let i = 1; i < kept1m.length; i++) {
-      const gap = kept1m[i]!.time - kept1m[i - 1]!.time;
-      if (gap < 120) throw new Error(`Expected >=120s gap on 1m markers, got ${gap}s`);
-    }
-    if (kept1m[kept1m.length - 1]!.time !== denseTrades[denseTrades.length - 1]!.exitTime) {
-      throw new Error("Newest 1m marker (latest exit) must be preserved");
-    }
-    if (
-      condenseTradeLabel("Long Entry", "entry", "buy") !== "L" ||
-      condenseTradeLabel("Short Entry", "entry", "sell") !== "S" ||
-      condenseTradeLabel("Take Profit", "exit", "sell") !== "TP" ||
-      condenseTradeLabel("Stop Loss", "exit", "sell") !== "SL" ||
-      condenseTradeLabel("Close entry(s) order Long", "exit", "sell") !== "X"
-    ) {
-      throw new Error("Unexpected condensed trade label mapping");
-    }
-    const dupLabels = Array.from({ length: 30 }, (_, i) => ({
-      id: `lb-${i}`,
-      x: i < 5 ? t0 : t0 + i * 60,
-      y: i < 5 ? 100 : 100 + i,
-      xloc: "bar_time" as const,
-      yloc: "price" as const,
-      text: i < 5 ? "BOS" : `L${i}`,
-      style: "label_up",
-      size: "small" as const,
-    }));
-    const keptLabels = declutterPineLabels(dupLabels, "1m");
-    if (keptLabels.length > 24 || keptLabels.filter((l) => l.text === "BOS").length > 1) {
-      throw new Error(`Expected deduped <=24 labels on 1m, got ${keptLabels.length}`);
-    }
-    return `1m trades 60->${kept1m.length} markers (minGap>=120s, newestKept=true), labels 30->${keptLabels.length}`;
-  });
+  await check("PineTS", "Pine Signal Marker De-Cluttering (1m Overlap & Label Condensing)", runPineMarkerDeclutterAudit);
 
-  await check("PineTS", "Strategy Backtest Tearsheet & SVG Equity Geometry", async () => {
-    const empty = buildPineBacktestTearsheet({ strategy: null, trades: [] });
-    if (empty !== null) throw new Error("Expected null tearsheet for indicator-only script");
+  await check("PineTS", "Strategy Backtest Tearsheet & SVG Equity Geometry", runPineTearsheetSvgAudit);
 
-    const ts = buildPineBacktestTearsheet({
-      strategy: {
-        initialCapital: 100_000,
-        equity: 101_000,
-        netProfit: 1_000,
-        grossProfit: 2_000,
-        grossLoss: 1_000,
-        openProfit: 0,
-        maxDrawdown: 500,
-        maxDrawdownPct: 0.5,
-        winTrades: 2,
-        lossTrades: 1,
-        evenTrades: 0,
-        totalClosedTrades: 3,
-        winRatePct: 66.7,
-        profitFactor: 2,
-        sharpeRatio: null,
-        positionSize: 0,
-        positionAvgPrice: 0,
-      },
-      trades: [
-        { id: 3, entryId: "L3", entryPrice: 100, entryTime: 300, exitPrice: 110, exitTime: 400, size: 10, profit: 500, status: "closed" },
-        { id: 9, entryId: "OPEN", entryPrice: 105, entryTime: 450, size: 1, status: "open" },
-        { id: 2, entryId: "S2", entryPrice: 100, entryTime: 150, exitPrice: 105, exitTime: 250, size: -10, profit: -1_000, status: "closed" },
-        { id: 1, entryId: "L1", entryPrice: 100, entryTime: 50, exitPrice: 115, exitTime: 100, size: 10, profit: 1_500, status: "closed" },
-        { id: 8, entryId: "NAN", entryPrice: 100, entryTime: 90, exitTime: 95, size: 1, profit: Number.NaN, status: "closed" },
-      ],
-    });
-    if (!ts || ts.closedTrades !== 3 || ts.openTrades !== 1 || ts.wins !== 2 || ts.losses !== 1) {
-      throw new Error(`Unexpected tearsheet counts: ${JSON.stringify(ts)}`);
-    }
-    if (
-      Math.abs(ts.netProfit - 1_000) > 1e-6 ||
-      Math.abs(ts.maxDrawdown - 1_000) > 1e-6 ||
-      Math.abs((ts.profitFactor ?? 0) - 2.0) > 1e-6 ||
-      Math.abs((ts.expectancy ?? 0) - 1_000 / 3) > 1e-6 ||
-      Math.abs((ts.avgWin ?? 0) - 1_000) > 1e-6 ||
-      Math.abs((ts.avgLoss ?? 0) - -1_000) > 1e-6
-    ) {
-      throw new Error(`Unexpected tearsheet math: ${JSON.stringify(ts)}`);
-    }
-
-    const svg = buildEquitySvgGeometry(ts.equityPoints, 280, 64);
-    if (!svg.linePath.startsWith("M") || !svg.areaPath.endsWith("Z") || /NaN|Infinity/.test(svg.linePath + svg.areaPath)) {
-      throw new Error(`Invalid SVG equity geometry: ${JSON.stringify(svg)}`);
-    }
-    const allWins = buildPineBacktestTearsheet({
-      strategy: null,
-      trades: [{ id: 1, entryId: "L", entryPrice: 10, entryTime: 1, exitTime: 2, size: 1, profit: 250, status: "closed" }],
-    });
-    if (!allWins || !allWins.profitFactorInfinite || allWins.profitFactor !== null) {
-      throw new Error(`Expected infinite PF flag on 100%-win tearsheet, got ${JSON.stringify(allWins)}`);
-    }
-    return `closed=3 open=1 net=$${ts.netProfit} maxDd=$${ts.maxDrawdown} pf=${ts.profitFactor} exp=$${ts.expectancy?.toFixed(2)} infPf=ok svg=ok`;
-  });
-
-  await check("PineTS", "Cross-TF Atomic Run Matrix & Live EURUSD Parity (6 TFs)", async () => {
-    const tfs: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
-    for (const tf of tfs) {
-      const d = await postJson<{
-        ok?: boolean;
-        result?: { symbol?: string; timeframe?: string; barsEvaluated?: number; durationMs?: number };
-      }>("/api/pine/run", {
-        strategyId: "ema-rsi-momentum",
-        symbol: "BTCUSDT",
-        timeframe: tf,
-      });
-      if (!d.ok || !d.result) throw new Error(`Pine run failed for BTCUSDT ${tf}`);
-      if (d.result.symbol?.toUpperCase() !== "BTCUSDT" || d.result.timeframe !== tf) {
-        throw new Error(`Atomic mismatch for BTCUSDT ${tf}: got ${d.result.symbol} ${d.result.timeframe}`);
-      }
-      if (typeof d.result.barsEvaluated !== "number" || d.result.barsEvaluated <= 0) {
-        throw new Error(`Expected barsEvaluated > 0 on ${tf}, got ${String(d.result.barsEvaluated)}`);
-      }
-    }
-    const eur = await getJson<{ ok?: boolean; bars?: Array<{ close?: number }> }>(
-      "/api/market/bars?symbol=EURUSD&timeframe=15m&limit=10",
-    );
-    const eurClose = eur.bars?.[eur.bars.length - 1]?.close ?? 0;
-    if (!eur.ok || !(eurClose > 0.5 && eurClose < 2.0)) {
-      throw new Error(`Expected live EURUSD FX quote in (0.5, 2.0), got ${eurClose}`);
-    }
-    return `6/6 TFs atomic (bars=250 each), EURUSD live=${eurClose.toFixed(5)}`;
-  });
+  await check("PineTS", "Cross-TF Atomic Run Matrix & Live EURUSD Parity (6 TFs)", () => runPineCrossTfMatrixAudit(getJson, postJson));
 
   // 4. Unified 360° Market Intelligence (Edge-Stats + Whale Options + Trackers + TV TA)
   await check("Intel360", "Unified /api/intel/summary (Edge + Whale + Trackers + TV)", () => runIntelSummaryAudit(getJson));
@@ -619,210 +389,11 @@ async function main() {
 
     await check("JournalE2E", "Edge Score v2 Stability (0 Trades, 100% Wins, 100% Losses, Breakeven)", () => runJournalEdgeScoreStabilityAudit(tempRoot));
 
-    await check("AlertsE2E", "Persistent Price Alerts CRUD, SQLite Restart & Tick Trigger", async () => {
-      const badCreate = await qaApp.request("/alerts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ symbol: "BTCUSDT", targetPrice: -50, condition: "above" }),
-      });
-      if (badCreate.status !== 400) {
-        throw new Error(`Expected HTTP 400 for negative targetPrice, got ${badCreate.status}`);
-      }
-      const missingPatch = await qaApp.request("/alerts/non-existent-id", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ active: false }),
-      });
-      if (missingPatch.status !== 404) {
-        throw new Error(`Expected HTTP 404 for missing alert PATCH, got ${missingPatch.status}`);
-      }
-
-      const aboveRes = await appJson<{ ok: boolean; alert: { id: string; symbol: string; targetPrice: number; condition: string; active: boolean; triggered: boolean } }>("/alerts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ symbol: "btcusdt", targetPrice: 51_000, condition: "above", note: "Breakout watch" }),
-      });
-      const belowRes = await appJson<{ ok: boolean; alert: { id: string; active: boolean; triggered: boolean } }>("/alerts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ symbol: "EURUSD", targetPrice: 1.055, condition: "below", note: "FX support" }),
-      });
-      if (!aboveRes.ok || aboveRes.alert.symbol !== "BTCUSDT" || !belowRes.ok) {
-        throw new Error(`Unexpected create alert response: ${JSON.stringify({ aboveRes, belowRes })}`);
-      }
-
-      const triggeredEvents: Array<{ id: string; triggeredPrice: number | null }> = [];
-      const off = tempKernel!.bus.on("alertTriggered", (evt) => {
-        triggeredEvents.push({ id: evt.id, triggeredPrice: evt.triggeredPrice });
-      });
-      try {
-        tempKernel!.bus.emit("tick", {
-          symbol: "BTCUSDT",
-          timeframe: "15m",
-          price: 51_250,
-          time: Date.now(),
-          change24hPct: 2.5,
-          bar: { time: Date.now(), open: 50_900, high: 51_300, low: 50_850, close: 51_250, volume: 10 },
-          source: "qa-synthetic",
-        });
-      } finally {
-        off();
-      }
-      if (triggeredEvents.length !== 1 || triggeredEvents[0]!.id !== aboveRes.alert.id || triggeredEvents[0]!.triggeredPrice !== 51_250) {
-        throw new Error(`Expected exactly 1 alertTriggered event for BTCUSDT, got ${JSON.stringify(triggeredEvents)}`);
-      }
-
-      // Verify SQLite persistence across fresh LuxAlgoKernel reload pointing to the exact same dataDir
-      const reloadKernel = new LuxAlgoKernel({
-        rootDir: process.cwd(),
-        dataDir: join(tempRoot, "data"),
-        strategiesDir: join(tempRoot, "strategies"),
-        defaultFeedMode: "synthetic-us",
-        defaultSymbol: "BTCUSDT",
-        defaultTimeframe: "15m",
-        startingEquity: 100_000,
-      });
-      try {
-        const reloaded = reloadKernel.listAlerts();
-        const rAbove = reloaded.find((a) => a.id === aboveRes.alert.id);
-        const rBelow = reloaded.find((a) => a.id === belowRes.alert.id);
-        if (!rAbove || !rAbove.triggered || rAbove.active || rAbove.triggeredPrice !== 51_250) {
-          throw new Error(`Reloaded ABOVE alert state mismatch: ${JSON.stringify(rAbove)}`);
-        }
-        if (!rBelow || rBelow.triggered || !rBelow.active || rBelow.targetPrice !== 1.055) {
-          throw new Error(`Reloaded BELOW alert state mismatch: ${JSON.stringify(rBelow)}`);
-        }
-      } finally {
-        await reloadKernel.stop();
-      }
-
-      // Re-arm triggered alert via PATCH, then delete both cleanly
-      const rearmed = await appJson<{ ok: boolean; alert: { active: boolean; triggered: boolean; triggeredAt: string | null } }>(
-        `/alerts/${encodeURIComponent(aboveRes.alert.id)}`,
-        {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ active: true, reset: true }),
-        },
-      );
-      if (!rearmed.ok || !rearmed.alert.active || rearmed.alert.triggered || rearmed.alert.triggeredAt !== null) {
-        throw new Error(`Failed to re-arm alert: ${JSON.stringify(rearmed)}`);
-      }
-
-      await appJson(`/alerts/${encodeURIComponent(aboveRes.alert.id)}`, { method: "DELETE" });
-      await appJson(`/alerts/${encodeURIComponent(belowRes.alert.id)}`, { method: "DELETE" });
-      const finalList = await appJson<{ alerts: unknown[] }>("/alerts");
-      if (finalList.alerts.length !== 0) {
-        throw new Error(`Expected 0 alerts after delete, got ${finalList.alerts.length}`);
-      }
-      return "badCreate=HTTP400 missing=HTTP404 tickTriggered=51250 sqliteReload=ok rearm=ok deleted=2";
-    });
+    await check("AlertsE2E", "Persistent Price Alerts CRUD, SQLite Restart & Tick Trigger", () => runAlertsE2eAudit(tempKernel!, qaApp, appJson, tempRoot));
 
     await check("IntelE2E", "Partial-Failure Resilience & /intel/edge Validation", () => runIntelPartialOutageAudit(tempKernel!, qaApp));
 
-    await check("BackupE2E", "Zero-Secret Guard, Counts, Alerts Round-Trip & Invalid HTTP 400", async () => {
-      tempKernel!.pine.saveStrategy("qa-backup-strat", "//@version=6\nindicator('QA')\nplot(close)", true);
-      tempKernel!.agents.addMemory({ category: "playbook", symbol: "BTCUSDT", content: "QA backup playbook note", source: "user" });
-      tempKernel!.createAlert({ symbol: "BTCUSDT", targetPrice: 60000, condition: "above", note: "QA active alert" });
-      const pausedAlert = tempKernel!.createAlert({ symbol: "EURUSD", targetPrice: 1.055, condition: "below", note: "QA paused alert" });
-      tempKernel!.updateAlert(pausedAlert.id, { active: false });
-
-      const expRes = await qaApp.request("/system/backup");
-      if (expRes.status !== 200) throw new Error(`Expected HTTP 200 from /system/backup, got ${expRes.status}`);
-      const expJson = (await expRes.json()) as { ok: boolean; backup: Record<string, unknown> };
-
-      const inspectedWrapped = parseAndInspectBackup(expJson);
-      if (
-        !inspectedWrapped.ok ||
-        inspectedWrapped.strategiesCount < 1 ||
-        inspectedWrapped.memoryCount < 1 ||
-        inspectedWrapped.alertsCount !== 2
-      ) {
-        throw new Error(`Unexpected backup inspection: ${JSON.stringify(inspectedWrapped)}`);
-      }
-      if (!buildBackupFilename(inspectedWrapped.exportedAt).endsWith(".json")) {
-        throw new Error("Unexpected backup filename format");
-      }
-
-      const leakedFake = "AIza" + "SyFakeTestKey0123456789012345";
-      const leakCheck = parseAndInspectBackup({
-        ...expJson.backup,
-        agentMemory: [{ category: "playbook", content: `leak ${leakedFake}` }],
-      });
-      if (leakCheck.ok || leakCheck.secretFindings.length === 0) {
-        throw new Error("Expected secret-leak guard to block leaked Google API key pattern");
-      }
-      const badSchema = parseAndInspectBackup({ schema: "unknown-v0", secretsRedacted: true });
-      const noFlag = parseAndInspectBackup({ ...expJson.backup, secretsRedacted: false });
-      if (badSchema.ok || noFlag.ok) {
-        throw new Error("Expected invalid schema and missing secretsRedacted flag to be blocked");
-      }
-
-      const badRestore = await qaApp.request("/system/restore", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ backup: { foo: "bar" } }),
-      });
-      const leakRestore = await qaApp.request("/system/restore", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          backup: { ...expJson.backup, agentMemory: [{ category: "playbook", content: leakedFake }] },
-        }),
-      });
-      if (badRestore.status !== 400 || leakRestore.status !== 400) {
-        throw new Error(`Expected HTTP 400 on bad/leaked restore, got bad=${badRestore.status} leak=${leakRestore.status}`);
-      }
-
-      const restoreKernel = new LuxAlgoKernel({
-        rootDir: process.cwd(),
-        dataDir: join(tempRoot, "data-backup-restore"),
-        strategiesDir: join(tempRoot, "strategies-backup-restore"),
-        defaultFeedMode: "synthetic-us",
-        defaultSymbol: "BTCUSDT",
-        defaultTimeframe: "15m",
-        startingEquity: 100_000,
-      });
-      try {
-        const restoreApp = createApiApp(restoreKernel);
-        const r1 = await restoreApp.request("/system/restore", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ backup: expJson.backup, replaceJournal: false }),
-        });
-        if (r1.status !== 200) throw new Error(`Expected HTTP 200 restoring valid backup, got ${r1.status}`);
-        const s1 = (await r1.json()) as {
-          ok: boolean;
-          summary: { restoredStrategies: number; restoredMemory: number; restoredAlerts: number };
-        };
-        const restoredAlerts = restoreKernel.listAlerts();
-        const activeCount = restoredAlerts.filter((a) => a.active).length;
-        const pausedCount = restoredAlerts.filter((a) => !a.active).length;
-        if (
-          !s1.ok ||
-          s1.summary.restoredStrategies < 1 ||
-          s1.summary.restoredMemory < 1 ||
-          s1.summary.restoredAlerts !== 2 ||
-          activeCount !== 1 ||
-          pausedCount !== 1
-        ) {
-          throw new Error(`Unexpected restore summary/alerts: ${JSON.stringify({ s1, restoredAlerts })}`);
-        }
-        // Re-restore must deduplicate alerts cleanly
-        const r2 = await restoreApp.request("/system/restore", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ backup: expJson.backup, replaceJournal: false }),
-        });
-        const s2 = (await r2.json()) as { summary: { restoredAlerts: number } };
-        if (s2.summary.restoredAlerts !== 0) {
-          throw new Error(`Expected 0 duplicate alerts on re-restore, got ${s2.summary.restoredAlerts}`);
-        }
-      } finally {
-        await restoreKernel.stop();
-      }
-      return "wrapped=ok counts=ok secretGuard=ok badSchema=HTTP400 leakServer=HTTP400 alertsRoundTrip=2(1active,1paused) dedupe=ok";
-    });
+    await check("BackupE2E", "Zero-Secret Guard, Counts, Alerts Round-Trip & Invalid HTTP 400", () => runBackupE2eAudit(tempKernel!, qaApp, tempRoot));
   } finally {
     if (tempKernel) {
       await tempKernel.stop();
