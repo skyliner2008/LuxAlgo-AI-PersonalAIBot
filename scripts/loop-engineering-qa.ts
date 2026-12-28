@@ -26,7 +26,7 @@ import { runAgentConfUXCheck, runAgentExportUXCheck, runAgentMatrixUXCheck, runA
 import { runExposureGuardUXCheck, runGraduationUXCheck, runGuardTrendUXCheck, runOrderPreviewUXCheck, runPayoutTrackUXCheck, runRiskBurnUXCheck, runRiskConsistUXCheck, runRiskDaysUXCheck, runRiskGaugeUXCheck, runRiskHistUXCheck, runRiskReadyUXCheck, runRiskResetUXCheck, runRiskRuinUXCheck, runRiskSizeUXCheck } from "./qa/risk-core-ux-audit.js";
 import { runChartAlertsUXCheck, runChartExpUXCheck, runChartUXCheck, runPineCalmarUXCheck, runPineClusterUXCheck, runPineCompareUXCheck, runPineComplexityUXCheck, runPineDeltaUXCheck, runPineDirtyUXCheck, runPineFreshUXCheck, runPineHealthUXCheck, runPineLatUXCheck, runPineLibUXCheck, runPineOpenUXCheck, runPineRecovUXCheck, runPineRegimeUXCheck, runPineStreakUXCheck, runPineTplUXCheck, runRecentUXCheck } from "./qa/chart-terminal-ux-audit.js";
 import { runConsSyncUXCheck, runConvFunnelUXCheck, runFloorCushUXCheck, runKellySizeUXCheck, runLatQualUXCheck, runOutcomeAuditUXCheck, runPulseCadenceUXCheck, runPulseCalUXCheck, runRiskAsymUXCheck, runRiskEtaUXCheck, runRiskFrontierUXCheck, runRiskPfFloorUXCheck, runRiskSlopeUXCheck, runRuinTailUXCheck, runSymFocusUXCheck, runTokEffUXCheck, runTokenEffUXCheck, runToolRelUXCheck, runTrigYieldUXCheck } from "./qa/risk-agents-ux-audit.js";
-import { runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
+import { runConcurrentWalBurstAudit, runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
 import { runEdgeStatsPresetAudit, runIntelPartialOutageAudit, runIntelSummaryAudit } from "./qa/intel-audit.js";
 import { runCongSkewUXCheck, runContractAuditUXCheck, runEdgeQualUXCheck, runEntityDivUXCheck, runFedCadenceUXCheck, runInsiderClusUXCheck, runInsiderRoleUXCheck, runInstConvUXCheck, runIntelExportUXCheck, runMarketPulseUXCheck, runNetFlowUXCheck, runRatingBreadthUXCheck, runTrackerAgeUXCheck, runTrackersUXCheck, runWatchlistFilterUXCheck, runWhaleExpUXCheck, runWhalePcrUXCheck, runWhalePinUXCheck, runWhaleTierUXCheck, runWhaleUXCheck } from "./qa/intel-whale-ux-audit.js";
 import { runExecAuditUXCheck, runExecCapUXCheck, runExecDirUXCheck, runExecutionFilterUXCheck, runFillLatencyUXCheck, runGuardrailUXCheck, runJournalCalUXCheck, runJournalHoldUXCheck, runJournalHourUXCheck, runJournalMonthlyUXCheck, runJournalRollUXCheck, runJournalSessionUXCheck, runJournalStreakUXCheck, runJournalTagUXCheck, runJournalUXCheck, runJrnFeeUXCheck, runJrnOutlierUXCheck, runJrnSideUXCheck, runJrnSymRankUXCheck, runPnlDriverUXCheck, runPosRiskUXCheck, runVenueCostUXCheck, runVenueMatrixUXCheck } from "./qa/journal-exec-ux-audit.js";
@@ -63,23 +63,33 @@ async function check(category: string, name: string, fn: () => Promise<string>):
     results.push({ name, category, ok: true, ms: Math.round(performance.now() - t0), detail });
     console.log(`[PASS] [${category}] ${name} (${Math.round(performance.now() - t0)}ms) — ${detail}`);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const causeObj = err instanceof Error ? (err as { cause?: unknown }).cause : undefined;
+    const causeMsg = causeObj instanceof Error ? ` (${causeObj.message})` : causeObj ? ` (${String(causeObj)})` : "";
+    const msg = `${baseMsg}${causeMsg}`;
     results.push({ name, category, ok: false, ms: Math.round(performance.now() - t0), detail: msg });
     console.error(`[FAIL] [${category}] ${name} (${Math.round(performance.now() - t0)}ms) — ${msg}`);
   }
 }
 
 async function getJson<T = Record<string, unknown>>(path: string, timeoutMs = 20_000): Promise<T> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${BASE}${path}`, { signal: ac.signal });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 240)}`);
-    return JSON.parse(text) as T;
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${BASE}${path}`, { signal: ac.signal });
+      const text = await res.text();
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 240)}`);
+      return JSON.parse(text) as T;
+    } catch (err) {
+      const cause = err instanceof Error ? (err as { cause?: { code?: string } }).cause : undefined;
+      if (attempt === 0 && cause?.code === "ECONNRESET") continue;
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw new Error(`GET ${path} exhausted retries`);
 }
 
 async function postJson<T = Record<string, unknown>>(
@@ -681,6 +691,8 @@ async function main() {
   await check("CrashRecovery", "Execution & Journal Crash-Recovery SQLite Reconciliation Audit", runCrashRecoveryAudit);
 
   await check("SqliteWalAudit", "SQLite WAL Mode & idx_exec_time_id Covering Index Across 2,200 Simulated Fills", runSqliteWalFillAudit);
+
+  await check("WalConcurrentBurst", "SQLite WAL Concurrent Execution & Alerts Burst Stress Audit", runConcurrentWalBurstAudit);
 
   await check("MarketCircuitBreaker", "Provider Circuit Breaker (3-fail -> 45s cooldown) & Stale-Cache Failover Parity", runMarketCircuitBreakerAudit);
 
