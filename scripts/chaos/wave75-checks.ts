@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPersistentSimulator } from "../../packages/engines/execution/src/persistent-simulator.js";
-import { evaluateVolTargetScaler } from "../../packages/llm-router/src/index.js";
+import { evaluatePortfolioVolBudget, evaluateVolTargetScaler } from "../../packages/llm-router/src/index.js";
 import { evaluatePreTradeAdmission } from "../../packages/llm-router/src/order-admission.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -308,6 +308,114 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe72Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 73: Correlation-Adjusted Portfolio Volatility Budget Guard Parity (TS == Kotlin <= 1e-6)
+  let pvb73Passed = false;
+  let pvb73Detail = "";
+  try {
+    const clearSingle = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [],
+      candidate: { symbol: "BTCUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 },
+    });
+    const taperSameCluster = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 },
+      baseRiskMultiplier: 0.8,
+    });
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200; // 0.5544571905...
+    const clearCross = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "OANDA:EURUSD", side: "long", notionalUsd: 20_000, annualVolPct: 10.0 },
+    });
+    const hedgeBelow = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "short", notionalUsd: 20_000, annualVolPct: 50.0 },
+    });
+    const hedgeOver = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 40_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "short", notionalUsd: 5_000, annualVolPct: 50.0 },
+    });
+    const blkOver = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 40_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: 50.0 },
+    });
+    const blkMinFloor = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 25_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 30_000, annualVolPct: 50.0 },
+    });
+    const blkNoTaper = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 20_000, annualVolPct: 50.0 },
+      taperEnabled: false,
+    });
+    const invEq = evaluatePortfolioVolBudget({
+      equity: 0,
+      existingPositions: [],
+      candidate: { symbol: "BTCUSDT", side: "long", notionalUsd: 10_000, annualVolPct: 50.0 },
+    });
+    const invVol = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [],
+      candidate: { symbol: "BTCUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 },
+    });
+    const reduceEx = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [],
+      candidate: { symbol: "BTCUSDT", side: "short", notionalUsd: 20_000, annualVolPct: -5.0 },
+      isReduceOnly: true,
+    });
+    const stopEx = evaluatePortfolioVolBudget({
+      equity: 100_000,
+      existingPositions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 40_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "BTCUSDT", side: "short", notionalUsd: 40_000, annualVolPct: 50.0 },
+      isStopExit: true,
+    });
+
+    if (
+      clearSingle.allowed && clearSingle.band === "CLEAR_FULL" && clearSingle.candidateCluster === "CRYPTO_MAJOR" &&
+      Math.abs(clearSingle.projectedPortfolioVolPct - 10.0) <= 1e-6 && clearSingle.scaleFactor === 1.0 &&
+      taperSameCluster.allowed && taperSameCluster.band === "VOL_BUDGET_TAPERED" &&
+      taperSameCluster.reason === "PORTFOLIO_VOL_BUDGET_TAPERED" &&
+      Math.abs(taperSameCluster.projectedPortfolioVolPct - Math.sqrt(370)) <= 1e-6 &&
+      Math.abs(taperSameCluster.scaleFactor - expectedSStar) <= 1e-6 &&
+      Math.abs(taperSameCluster.finalNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(taperSameCluster.finalPortfolioVolPct - 15.0) <= 1e-6 &&
+      Math.abs(taperSameCluster.riskMultiplier - 0.8 * expectedSStar) <= 1e-6 &&
+      clearCross.allowed && clearCross.band === "CLEAR_FULL" && clearCross.candidateCluster === "FX_ANTI_USD" &&
+      Math.abs(clearCross.projectedPortfolioVolPct - Math.sqrt(112)) <= 1e-6 && clearCross.scaleFactor === 1.0 &&
+      hedgeBelow.allowed && hedgeBelow.band === "CLEAR_FULL" && hedgeBelow.hedgeReducedRisk &&
+      Math.abs(hedgeBelow.projectedPortfolioVolPct - Math.sqrt(30)) <= 1e-6 && hedgeBelow.marginalVolPct < 0 &&
+      hedgeOver.allowed && hedgeOver.band === "HEDGE_VOL_REDUCTION" && hedgeOver.hedgeReducedRisk &&
+      Math.abs(hedgeOver.projectedPortfolioVolPct - Math.sqrt(321.25)) <= 1e-6 && hedgeOver.scaleFactor === 1.0 &&
+      !blkOver.allowed && blkOver.band === "VOL_BUDGET_BLOCKED" && blkOver.reason === "PORTFOLIO_VOL_BUDGET_EXCEEDED" &&
+      blkOver.scaleFactor === 0 && blkOver.finalNotionalUsd === 0 &&
+      !blkMinFloor.allowed && blkMinFloor.band === "VOL_BUDGET_BLOCKED" && blkMinFloor.finalNotionalUsd === 0 &&
+      !blkNoTaper.allowed && blkNoTaper.band === "VOL_BUDGET_BLOCKED" &&
+      !invEq.allowed && invEq.band === "INVALID_VOL_BUDGET_INPUT" && invEq.reason === "INVALID_PORTFOLIO_VOL_INPUT" &&
+      !invVol.allowed && invVol.band === "INVALID_VOL_BUDGET_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 && reduceEx.finalNotionalUsd === 20_000 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      pvb73Passed = true;
+      pvb73Detail = `solo=10% tap=${expectedSStar.toFixed(4)}x(15%) cross=10.58% hedge=5.48%/17.92%(ok) sat=blk floor<0.25=blk inv=blk exit=1.0x`;
+    } else {
+      pvb73Detail = JSON.stringify({
+        taper: [taperSameCluster.band, taperSameCluster.scaleFactor, taperSameCluster.finalPortfolioVolPct],
+        hedgeOver: [hedgeOver.band, hedgeOver.projectedPortfolioVolPct],
+        blkMinFloor: [blkMinFloor.band, blkMinFloor.scaleFactor],
+      });
+    }
+  } catch (e) {
+    pvb73Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "trailing-ratchet-execution-oco-sync-replay",
@@ -329,6 +437,13 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe72Passed,
       durationMs: 0,
       detail: pipe72Detail,
+    },
+    {
+      id: "portfolio-vol-budget-parity",
+      name: "Correlation-Adjusted Portfolio Volatility Budget Guard Parity (TS == Kotlin)",
+      passed: pvb73Passed,
+      durationMs: 0,
+      detail: pvb73Detail,
     },
   ];
 }
