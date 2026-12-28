@@ -161,3 +161,158 @@ export function evaluateWalkForwardOverfitDecay(params: {
     reason,
   };
 }
+
+export const DEFAULT_ECMA_WINDOW_TRADES = 10;
+export const DEFAULT_ECMA_TAPER_MULTIPLIER = 0.5;
+
+export type EcmaRegimeState =
+  | "WARMUP_INSUFFICIENT"
+  | "REDUCE_ONLY_EXEMPT"
+  | "BELOW_ECMA_TAPER"
+  | "RECLAIMED_NORMAL"
+  | "ABOVE_ECMA_NORMAL";
+export type EcmaFilterReason = "ECMA_BELOW_MA_TAPER" | "ECMA_RECLAIMED";
+
+export interface EquityCurveMaResult {
+  sampleSufficient: boolean;
+  windowTrades: number;
+  validPointCount: number;
+  currentEquity: number;
+  movingAverage: number | null;
+  spreadPct: number | null;
+  belowMa: boolean;
+  reclaimed: boolean;
+  taperApplied: boolean;
+  allowOrder: boolean;
+  riskMultiplier: number;
+  regime: EcmaRegimeState;
+  reason: EcmaFilterReason | null;
+}
+
+/**
+ * Rolling-N-trade Equity-Curve Moving-Average (ECMA) Regime Filter.
+ * Tapers risk to `0.5x` below ECMA, restores `1.0x` on reclaim, and exempts
+ * `reduceOnly` closes. Exact `<= 1e-6` parity with Mobile `state/WalkForwardGuard.kt`.
+ */
+export function evaluateEquityCurveMaFilter(params: {
+  equityCurve: readonly number[];
+  windowTrades?: number;
+  baseRiskMultiplier?: number;
+  taperMultiplier?: number;
+  priorBelowMa?: boolean;
+  isReduceOnly?: boolean;
+}): EquityCurveMaResult {
+  const safeWindow =
+    params.windowTrades !== undefined && Number.isFinite(params.windowTrades) && params.windowTrades > 0
+      ? Math.floor(params.windowTrades)
+      : DEFAULT_ECMA_WINDOW_TRADES;
+  const safeBase =
+    params.baseRiskMultiplier !== undefined && Number.isFinite(params.baseRiskMultiplier) && params.baseRiskMultiplier >= 0
+      ? params.baseRiskMultiplier
+      : 1;
+  const safeTaper =
+    params.taperMultiplier !== undefined &&
+    Number.isFinite(params.taperMultiplier) &&
+    params.taperMultiplier > 0 &&
+    params.taperMultiplier <= 1
+      ? params.taperMultiplier
+      : DEFAULT_ECMA_TAPER_MULTIPLIER;
+  const priorBelowMa = params.priorBelowMa ?? false;
+  const isReduceOnly = params.isReduceOnly ?? false;
+
+  const clean = params.equityCurve.filter((v) => Number.isFinite(v) && v > 0);
+  if (clean.length < safeWindow) {
+    return {
+      sampleSufficient: false,
+      windowTrades: safeWindow,
+      validPointCount: clean.length,
+      currentEquity: clean.length > 0 ? clean[clean.length - 1]! : 0,
+      movingAverage: null,
+      spreadPct: null,
+      belowMa: false,
+      reclaimed: false,
+      taperApplied: false,
+      allowOrder: true,
+      riskMultiplier: safeBase,
+      regime: "WARMUP_INSUFFICIENT",
+      reason: null,
+    };
+  }
+
+  const slice = clean.slice(-safeWindow);
+  const currentEquity = slice[slice.length - 1]!;
+  let sum = 0;
+  for (const v of slice) sum += v;
+  const movingAverage = sum / safeWindow;
+  const spreadPct = ((currentEquity - movingAverage) / movingAverage) * 100;
+  const epsilon = movingAverage * 1e-9;
+  const belowMa = currentEquity + epsilon < movingAverage;
+  const reclaimed = priorBelowMa && !belowMa;
+
+  if (isReduceOnly) {
+    return {
+      sampleSufficient: true,
+      windowTrades: safeWindow,
+      validPointCount: clean.length,
+      currentEquity,
+      movingAverage,
+      spreadPct,
+      belowMa,
+      reclaimed,
+      taperApplied: false,
+      allowOrder: true,
+      riskMultiplier: safeBase,
+      regime: "REDUCE_ONLY_EXEMPT",
+      reason: null,
+    };
+  }
+  if (belowMa) {
+    return {
+      sampleSufficient: true,
+      windowTrades: safeWindow,
+      validPointCount: clean.length,
+      currentEquity,
+      movingAverage,
+      spreadPct,
+      belowMa: true,
+      reclaimed: false,
+      taperApplied: true,
+      allowOrder: true,
+      riskMultiplier: safeBase * safeTaper,
+      regime: "BELOW_ECMA_TAPER",
+      reason: "ECMA_BELOW_MA_TAPER",
+    };
+  }
+  if (reclaimed) {
+    return {
+      sampleSufficient: true,
+      windowTrades: safeWindow,
+      validPointCount: clean.length,
+      currentEquity,
+      movingAverage,
+      spreadPct,
+      belowMa: false,
+      reclaimed: true,
+      taperApplied: false,
+      allowOrder: true,
+      riskMultiplier: safeBase,
+      regime: "RECLAIMED_NORMAL",
+      reason: "ECMA_RECLAIMED",
+    };
+  }
+  return {
+    sampleSufficient: true,
+    windowTrades: safeWindow,
+    validPointCount: clean.length,
+    currentEquity,
+    movingAverage,
+    spreadPct,
+    belowMa: false,
+    reclaimed: false,
+    taperApplied: false,
+    allowOrder: true,
+    riskMultiplier: safeBase,
+    regime: "ABOVE_ECMA_NORMAL",
+    reason: null,
+  };
+}

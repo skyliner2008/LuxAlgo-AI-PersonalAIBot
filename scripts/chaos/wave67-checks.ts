@@ -2,7 +2,10 @@
  * Wave 67 deterministic cross-platform guard parity checks (Check 55+),
  * kept separate from `wave66-checks.ts` and `replay-checks.ts` (`<= 900` lines).
  */
-import { evaluateSignalConfidenceCalibration } from "../../packages/llm-router/src/index.js";
+import {
+  evaluateEquityCurveMaFilter,
+  evaluateSignalConfidenceCalibration,
+} from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -91,6 +94,35 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     confDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 56: Equity-Curve Moving-Average (ECMA) Regime Filter Parity (TS == Kotlin <= 1e-6)
+  let ecmaPassed = false;
+  let ecmaDetail = "";
+  try {
+    const warmup = evaluateEquityCurveMaFilter({ equityCurve: [100_000, 101_000, 102_000, 103_000], windowTrades: 5 });
+    const above = evaluateEquityCurveMaFilter({ equityCurve: [Number.NaN, -500, 100_000, 101_000, 102_000, 103_000, 104_000], windowTrades: 5 });
+    const below = evaluateEquityCurveMaFilter({ equityCurve: [104_000, 103_000, 102_000, 101_000, 99_000], windowTrades: 5 });
+    const reclaimed = evaluateEquityCurveMaFilter({ equityCurve: [100_000, 100_000, 100_000, 100_000, 100_000], windowTrades: 5, priorBelowMa: true });
+    const exempt = evaluateEquityCurveMaFilter({ equityCurve: [104_000, 103_000, 102_000, 101_000, 99_000], windowTrades: 5, isReduceOnly: true });
+
+    if (
+      !warmup.sampleSufficient && warmup.regime === "WARMUP_INSUFFICIENT" && warmup.movingAverage === null && warmup.riskMultiplier === 1 &&
+      above.sampleSufficient && above.validPointCount === 5 && above.regime === "ABOVE_ECMA_NORMAL" &&
+      Math.abs((above.movingAverage ?? 0) - 102_000) <= 1e-6 &&
+      Math.abs((above.spreadPct ?? 0) - (2_000 / 102_000) * 100) <= 1e-6 &&
+      below.regime === "BELOW_ECMA_TAPER" && below.reason === "ECMA_BELOW_MA_TAPER" && below.belowMa && below.taperApplied &&
+      Math.abs((below.movingAverage ?? 0) - 101_800) <= 1e-6 && Math.abs(below.riskMultiplier - 0.5) <= 1e-6 &&
+      reclaimed.regime === "RECLAIMED_NORMAL" && reclaimed.reason === "ECMA_RECLAIMED" && reclaimed.reclaimed && reclaimed.riskMultiplier === 1 &&
+      exempt.regime === "REDUCE_ONLY_EXEMPT" && exempt.belowMa && !exempt.taperApplied && exempt.riskMultiplier === 1
+    ) {
+      ecmaPassed = true;
+      ecmaDetail = `warm=4/5(1.0x) above=104K/102K(1.0x) below=99K/101.8K(0.5x) reclaim=100K(1.0x) reduceOnly=ok`;
+    } else {
+      ecmaDetail = JSON.stringify({ warmup: warmup.regime, above: above.movingAverage, below: below.riskMultiplier, reclaimed: reclaimed.regime, exempt: exempt.regime });
+    }
+  } catch (e) {
+    ecmaDetail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -98,6 +130,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: confPassed,
       durationMs: 0,
       detail: confDetail,
+    },
+    {
+      id: "ecma-regime-filter",
+      name: "Equity-Curve Moving-Average (ECMA) Regime Filter Parity (TS == Kotlin)",
+      passed: ecmaPassed,
+      durationMs: 0,
+      detail: ecmaDetail,
     },
   ];
 }

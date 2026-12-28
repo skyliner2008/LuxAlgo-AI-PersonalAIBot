@@ -96,4 +96,57 @@ class WalkForwardGuardParityTest {
         assertTrue(abs((infPf.expectancyDecayRatio ?: 0.0) - 2.0) <= 1e-6)
         assertTrue(abs(infPf.riskMultiplier - 1.0) <= 1e-6)
     }
+
+    @Test
+    fun equityCurveMaRegimeFilterMatchesWeb() {
+        val warmup = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(100_000.0, 101_000.0, 102_000.0, 103_000.0),
+            windowTrades = 5,
+        )
+        assertFalse(warmup.sampleSufficient)
+        assertEquals("WARMUP_INSUFFICIENT", warmup.regime)
+        assertNull(warmup.movingAverage)
+        assertTrue(abs(warmup.riskMultiplier - 1.0) <= 1e-6)
+
+        val above = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(Double.NaN, -500.0, 100_000.0, 101_000.0, 102_000.0, 103_000.0, 104_000.0),
+            windowTrades = 5,
+        )
+        assertTrue(above.sampleSufficient)
+        assertEquals(5, above.validPointCount)
+        assertEquals("ABOVE_ECMA_NORMAL", above.regime)
+        assertTrue(abs((above.movingAverage ?: 0.0) - 102_000.0) <= 1e-6)
+        assertTrue(abs((above.spreadPct ?: 0.0) - ((2_000.0 / 102_000.0) * 100.0)) <= 1e-6)
+        assertFalse(above.belowMa || above.taperApplied)
+        assertTrue(abs(above.riskMultiplier - 1.0) <= 1e-6)
+
+        val below = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(104_000.0, 103_000.0, 102_000.0, 101_000.0, 99_000.0),
+            windowTrades = 5,
+        )
+        assertEquals("BELOW_ECMA_TAPER", below.regime)
+        assertEquals("ECMA_BELOW_MA_TAPER", below.reason)
+        assertTrue(below.belowMa && below.taperApplied && below.allowOrder)
+        assertTrue(abs((below.movingAverage ?: 0.0) - 101_800.0) <= 1e-6)
+        assertTrue(abs(below.riskMultiplier - 0.5) <= 1e-6)
+
+        val reclaimed = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(100_000.0, 100_000.0, 100_000.0, 100_000.0, 100_000.0),
+            windowTrades = 5,
+            priorBelowMa = true,
+        )
+        assertEquals("RECLAIMED_NORMAL", reclaimed.regime)
+        assertEquals("ECMA_RECLAIMED", reclaimed.reason)
+        assertTrue(reclaimed.reclaimed && !reclaimed.belowMa && !reclaimed.taperApplied)
+        assertTrue(abs(reclaimed.riskMultiplier - 1.0) <= 1e-6)
+
+        val exempt = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(104_000.0, 103_000.0, 102_000.0, 101_000.0, 99_000.0),
+            windowTrades = 5,
+            isReduceOnly = true,
+        )
+        assertEquals("REDUCE_ONLY_EXEMPT", exempt.regime)
+        assertTrue(exempt.belowMa && !exempt.taperApplied && exempt.allowOrder)
+        assertTrue(abs(exempt.riskMultiplier - 1.0) <= 1e-6)
+    }
 }

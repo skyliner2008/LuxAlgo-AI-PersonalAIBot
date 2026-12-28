@@ -27,6 +27,22 @@ data class WalkForwardDecayResult(
     val reason: String?,
 )
 
+data class EquityCurveMaResult(
+    val sampleSufficient: Boolean,
+    val windowTrades: Int,
+    val validPointCount: Int,
+    val currentEquity: Double,
+    val movingAverage: Double?,
+    val spreadPct: Double?,
+    val belowMa: Boolean,
+    val reclaimed: Boolean,
+    val taperApplied: Boolean,
+    val allowOrder: Boolean,
+    val riskMultiplier: Double,
+    val regime: String,
+    val reason: String?,
+)
+
 /**
  * Walk-Forward In-Sample vs Out-of-Sample (IS/OOS) Overfit-Decay Calibration Guard.
  * Detects regime decay when OOS expectancy or profit-factor degrades below
@@ -160,5 +176,61 @@ internal object QuantWalkForwardGuard {
             riskMultiplier = riskMultiplier,
             reason = reason,
         )
+    }
+
+    const val DEFAULT_ECMA_WINDOW_TRADES = 10
+    const val DEFAULT_ECMA_TAPER_MULTIPLIER = 0.5
+
+    fun evaluateEquityCurveMaFilter(
+        equityCurve: List<Double>,
+        windowTrades: Int = DEFAULT_ECMA_WINDOW_TRADES,
+        baseRiskMultiplier: Double = 1.0,
+        taperMultiplier: Double = DEFAULT_ECMA_TAPER_MULTIPLIER,
+        priorBelowMa: Boolean = false,
+        isReduceOnly: Boolean = false,
+    ): EquityCurveMaResult {
+        val safeWindow = if (windowTrades > 0) floor(windowTrades.toDouble()).toInt() else DEFAULT_ECMA_WINDOW_TRADES
+        val safeBase = if (baseRiskMultiplier.isFinite() && baseRiskMultiplier >= 0.0) baseRiskMultiplier else 1.0
+        val safeTaper = if (taperMultiplier.isFinite() && taperMultiplier > 0.0 && taperMultiplier <= 1.0) {
+            taperMultiplier
+        } else {
+            DEFAULT_ECMA_TAPER_MULTIPLIER
+        }
+
+        val clean = equityCurve.filter { it.isFinite() && it > 0.0 }
+        if (clean.size < safeWindow) {
+            return EquityCurveMaResult(
+                sampleSufficient = false,
+                windowTrades = safeWindow,
+                validPointCount = clean.size,
+                currentEquity = clean.lastOrNull() ?: 0.0,
+                movingAverage = null,
+                spreadPct = null,
+                belowMa = false,
+                reclaimed = false,
+                taperApplied = false,
+                allowOrder = true,
+                riskMultiplier = safeBase,
+                regime = "WARMUP_INSUFFICIENT",
+                reason = null,
+            )
+        }
+
+        val slice = clean.subList(clean.size - safeWindow, clean.size)
+        val currentEquity = slice.last()
+        var sum = 0.0
+        for (v in slice) sum += v
+        val movingAverage = sum / safeWindow.toDouble()
+        val spreadPct = ((currentEquity - movingAverage) / movingAverage) * 100.0
+        val epsilon = movingAverage * 1e-9
+        val belowMa = currentEquity + epsilon < movingAverage
+        val reclaimed = priorBelowMa && !belowMa
+
+        return when {
+            isReduceOnly -> EquityCurveMaResult(true, safeWindow, clean.size, currentEquity, movingAverage, spreadPct, belowMa, reclaimed, false, true, safeBase, "REDUCE_ONLY_EXEMPT", null)
+            belowMa -> EquityCurveMaResult(true, safeWindow, clean.size, currentEquity, movingAverage, spreadPct, true, false, true, true, safeBase * safeTaper, "BELOW_ECMA_TAPER", "ECMA_BELOW_MA_TAPER")
+            reclaimed -> EquityCurveMaResult(true, safeWindow, clean.size, currentEquity, movingAverage, spreadPct, false, true, false, true, safeBase, "RECLAIMED_NORMAL", "ECMA_RECLAIMED")
+            else -> EquityCurveMaResult(true, safeWindow, clean.size, currentEquity, movingAverage, spreadPct, false, false, false, true, safeBase, "ABOVE_ECMA_NORMAL", null)
+        }
     }
 }
