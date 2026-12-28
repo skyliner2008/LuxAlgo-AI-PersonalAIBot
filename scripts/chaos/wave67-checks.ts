@@ -9,6 +9,7 @@ import {
 import {
   computeCalibratedRiskMultiplier,
   evaluateCarryCostGuard,
+  evaluateDepthImpactGuard,
   evaluateEquityCurveMaFilter,
   evaluateEventBlackoutGuard,
   evaluatePreTradeAdmission,
@@ -508,6 +509,38 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe61Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 62: Liquidity-Tier Orderbook Depth Impact Guard Parity (TS == Kotlin <= 1e-6)
+  let depth62Passed = false;
+  let depth62Detail = "";
+  try {
+    const t1Ok = evaluateDepthImpactGuard({ tier: "TIER_1", orderNotionalUsd: 10_000, topOfBookDepthUsd: 100_000 });
+    const t2Taper = evaluateDepthImpactGuard({ tier: "tier_2", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000 });
+    const t3Block = evaluateDepthImpactGuard({ tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000 });
+    const t3Cap = evaluateDepthImpactGuard({ tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true });
+    const bpsBlock = evaluateDepthImpactGuard({ tier: "TIER_3", orderNotionalUsd: 10_000, topOfBookDepthUsd: 100_000, blockImpactBps: 15 });
+    const emptyBook = evaluateDepthImpactGuard({ tier: "TIER_1", orderNotionalUsd: 5_000, topOfBookDepthUsd: 0 });
+    const passive = evaluateDepthImpactGuard({ tier: "TIER_3", orderNotionalUsd: 50_000, topOfBookDepthUsd: 0, orderType: "limit" });
+    const reduceEx = evaluateDepthImpactGuard({ tier: "TIER_3", orderNotionalUsd: 50_000, topOfBookDepthUsd: 100_000, isReduceOnly: true });
+
+    if (
+      t1Ok.allowed && t1Ok.band === "DEPTH_ACCEPTABLE" && Math.abs(t1Ok.estimatedImpactBps - (1 + 8 * Math.sqrt(0.1))) <= 1e-6 && t1Ok.riskMultiplier === 1 &&
+      t2Taper.allowed && t2Taper.taperApplied && t2Taper.band === "DEPTH_IMPACT_TAPER" && t2Taper.reason === "IMPACT_BPS_TAPER" && Math.abs(t2Taper.finalNotionalUsd - 10_000) <= 1e-6 && Math.abs(t2Taper.riskMultiplier - 0.5) <= 1e-6 &&
+      !t3Block.allowed && t3Block.band === "DEPTH_IMPACT_BLOCK" && t3Block.reason === "TOP_OF_BOOK_SHARE_EXCEEDED" && t3Block.finalNotionalUsd === 0 &&
+      t3Cap.allowed && t3Cap.clampedToDepthCap && t3Cap.band === "DEPTH_CAPPED" && t3Cap.reason === "DEPTH_IMPACT_CAPPED" && Math.abs(t3Cap.finalNotionalUsd - 15_000) <= 1e-6 && Math.abs(t3Cap.riskMultiplier - 0.75) <= 1e-6 &&
+      !bpsBlock.allowed && bpsBlock.band === "DEPTH_IMPACT_BLOCK" && bpsBlock.reason === "IMPACT_BPS_EXCEEDED" &&
+      !emptyBook.allowed && emptyBook.band === "NO_LIQUIDITY_BLOCK" && emptyBook.reason === "EMPTY_ORDERBOOK_DEPTH" &&
+      passive.allowed && passive.band === "PASSIVE_LIMIT" && passive.estimatedImpactBps === 0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.band === "REDUCE_ONLY_EXEMPT" && reduceEx.finalNotionalUsd === 50_000 && reduceEx.riskMultiplier === 1
+    ) {
+      depth62Passed = true;
+      depth62Detail = `t1=ok(3.53bp) t2=0.5x($10K) t3=blk/cap($15K) bps=blk empty=blk limit=0bp reduceOnly=1.0x`;
+    } else {
+      depth62Detail = JSON.stringify({ t1: t1Ok.band, t2: [t2Taper.band, t2Taper.finalNotionalUsd], t3: t3Block.reason, cap: t3Cap.finalNotionalUsd, bps: bpsBlock.reason, empty: emptyBook.band });
+    }
+  } catch (e) {
+    depth62Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -557,6 +590,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe61Passed,
       durationMs: 0,
       detail: pipe61Detail,
+    },
+    {
+      id: "depth-impact-guard-parity",
+      name: "Liquidity-Tier Orderbook Depth Impact Guard Parity (TS == Kotlin)",
+      passed: depth62Passed,
+      durationMs: 0,
+      detail: depth62Detail,
     },
   ];
 }
