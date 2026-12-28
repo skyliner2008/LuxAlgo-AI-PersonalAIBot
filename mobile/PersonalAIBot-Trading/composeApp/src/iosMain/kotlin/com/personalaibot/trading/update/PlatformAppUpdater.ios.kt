@@ -1,8 +1,8 @@
 package com.personalaibot.trading.update
 
 actual object PlatformAppUpdater {
-    actual fun currentVersionName(): String = "1.18.0"
-    actual fun currentVersionCode(): Int = 19
+    actual fun currentVersionName(): String = "1.19.0"
+    actual fun currentVersionCode(): Int = 20
 
     actual suspend fun downloadApk(
         url: String,
