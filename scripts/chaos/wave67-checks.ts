@@ -13,8 +13,10 @@ import {
   evaluateEquityCurveMaFilter,
   evaluateEventBlackoutGuard,
   evaluatePreTradeAdmission,
+  evaluateRolloverAuctionGuard,
   evaluateSignalConfidenceCalibration,
   evaluateWalkForwardOverfitDecay,
+  isUsEasternDstUtc,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -613,6 +615,51 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe63Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 64: Session-Open Auction & Daily FX Rollover Illiquidity Guard Parity (TS == Kotlin <= 1e-6)
+  let roll64Passed = false;
+  let roll64Detail = "";
+  try {
+    const min = 60_000;
+    const fxHard = evaluateRolloverAuctionGuard({ assetClass: "fx", nowMs: 1_784_152_800_000 });
+    const fxPreBuf = evaluateRolloverAuctionGuard({ assetClass: "fx", nowMs: 1_784_152_320_000, baseRiskMultiplier: 0.8 });
+    const fxPostBuf = evaluateRolloverAuctionGuard({ assetClass: "fx", nowMs: 1_784_153_880_000 });
+    const fxClear = evaluateRolloverAuctionGuard({ assetClass: "fx", nowMs: 1_784_154_060_000 });
+    const metalsHard = evaluateRolloverAuctionGuard({ assetClass: "metals", nowMs: 1_784_152_500_000 });
+    const eqEst = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_768_487_520_000 });
+    const eqEdt = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_784_122_320_000 });
+    const eqEdtPost = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_784_122_680_000 });
+    const eqEdtClear = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_784_125_920_000 });
+    const eqSat = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_784_381_520_000 });
+    const cryptoClear = evaluateRolloverAuctionGuard({ assetClass: "crypto", nowMs: 1_784_152_800_000 });
+    const reduceEx = evaluateRolloverAuctionGuard({ assetClass: "fx", nowMs: 1_784_152_800_000, baseRiskMultiplier: 0, isReduceOnly: true });
+    const stopEx = evaluateRolloverAuctionGuard({ assetClass: "equity", nowMs: 1_784_122_320_000, isStopExit: true });
+
+    if (
+      !fxHard.allowed && fxHard.band === "HARD_BLOCK" && fxHard.reason === "FX_ROLLOVER_ILLIQUIDITY_BLOCK" && fxHard.remainingWindowMs === 15 * min &&
+      fxPreBuf.allowed && fxPreBuf.taperApplied && fxPreBuf.remainingWindowMs === 3 * min && Math.abs(fxPreBuf.riskMultiplier - 0.4) <= 1e-6 &&
+      fxPostBuf.allowed && fxPostBuf.taperApplied && fxPostBuf.remainingWindowMs === 2 * min &&
+      fxClear.allowed && fxClear.band === "CLEAR" &&
+      !metalsHard.allowed && metalsHard.remainingWindowMs === 20 * min &&
+      !eqEst.allowed && !eqEst.isUsEasternDst && eqEst.reason === "EQUITY_OPEN_AUCTION_BLOCK" && eqEst.remainingWindowMs === 3 * min &&
+      !eqEdt.allowed && eqEdt.isUsEasternDst && eqEdt.reason === "EQUITY_OPEN_AUCTION_BLOCK" && eqEdt.remainingWindowMs === 3 * min &&
+      eqEdtPost.allowed && eqEdtPost.taperApplied && eqEdtPost.reason === "EQUITY_OPEN_AUCTION_TAPER" && Math.abs(eqEdtPost.riskMultiplier - 0.5) <= 1e-6 &&
+      eqEdtClear.allowed && eqEdtClear.band === "CLEAR" &&
+      eqSat.allowed && eqSat.band === "CLEAR" &&
+      cryptoClear.allowed && cryptoClear.band === "CLEAR" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.inHardBlock && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.inHardBlock && stopEx.band === "EXIT_EXEMPT" &&
+      !isUsEasternDstUtc(1_772_953_199_000) && isUsEasternDstUtc(1_772_953_200_000) &&
+      isUsEasternDstUtc(1_793_512_799_000) && !isUsEasternDstUtc(1_793_512_800_000)
+    ) {
+      roll64Passed = true;
+      roll64Detail = `fx=22:00blk(15m)/21:52(0.4x) eqEST/EDT=09:32blk/09:38(0.5x)/sat=ok dst=ok crypto=ok exit=1.0x`;
+    } else {
+      roll64Detail = JSON.stringify({ fxHard: fxHard.band, fxPreBuf: fxPreBuf.riskMultiplier, eqEst: [eqEst.allowed, eqEst.isUsEasternDst], eqEdt: [eqEdt.allowed, eqEdt.isUsEasternDst] });
+    }
+  } catch (e) {
+    roll64Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -676,6 +723,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe63Passed,
       durationMs: 0,
       detail: pipe63Detail,
+    },
+    {
+      id: "rollover-auction-guard-parity",
+      name: "Session-Open Auction & Daily FX Rollover Illiquidity Guard Parity (TS == Kotlin)",
+      passed: roll64Passed,
+      durationMs: 0,
+      detail: roll64Detail,
     },
   ];
 }
