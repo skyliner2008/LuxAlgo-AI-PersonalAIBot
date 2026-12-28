@@ -79,6 +79,9 @@ class GeminiLiveSpeechReader(
     private var stoppingFlag: Boolean = false
 
     @Volatile
+    private var sessionEpoch: Long = 0L
+
+    @Volatile
     private var modelCooldowns: Map<String, Long> = emptyMap()
 
     companion object {
@@ -154,6 +157,7 @@ class GeminiLiveSpeechReader(
 
         stop()
         stoppingFlag = false
+        val myEpoch = ++sessionEpoch
         _state.value = SpeechReaderState(speakingMessageId = messageId, loading = true)
 
         val cleanedText = content
@@ -181,8 +185,10 @@ class GeminiLiveSpeechReader(
             val playOk = PlatformVoiceAudio.startPlayback(forMediaPlayback = true)
             if (!playOk) {
                 AppLog.e(LogTags.VOICE, "ReadAloud failed: AudioTrack init failed")
-                _state.value = SpeechReaderState()
-                onErrorToast(GeminiVoiceCascadeHelper.speakerInitFailMessage(uiLang))
+                if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                    _state.value = SpeechReaderState()
+                    onErrorToast(GeminiVoiceCascadeHelper.speakerInitFailMessage(uiLang))
+                }
                 return@launch
             }
 
@@ -194,7 +200,7 @@ class GeminiLiveSpeechReader(
                     nowMs = currentTimeMillis(),
                 )
                 for (model in candidates) {
-                    if (stoppingFlag || gotAudio) break
+                    if (stoppingFlag || !GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch) || gotAudio) break
                     val err = runCatching {
                         gotAudio = if (model == "gemini-4-live") {
                             streamBidiSummaryAudio(
@@ -203,8 +209,11 @@ class GeminiLiveSpeechReader(
                                 voiceName = safeVoice,
                                 systemInstruction = sysPrompt,
                                 prompt = userPrompt,
+                                ownerEpoch = myEpoch,
                                 onFirstAudio = {
-                                    _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                    if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                                        _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                    }
                                 },
                             )
                         } else {
@@ -215,14 +224,17 @@ class GeminiLiveSpeechReader(
                                 bcp47Lang = targetLang.bcp47,
                                 systemInstruction = sysPrompt,
                                 prompt = userPrompt,
+                                ownerEpoch = myEpoch,
                                 onFirstAudio = {
-                                    _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                    if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                                        _state.value = SpeechReaderState(speakingMessageId = messageId, loading = false)
+                                    }
                                 },
                             )
                         }
                     }.exceptionOrNull()
 
-                    if (err is CancellationException || stoppingFlag) return@launch
+                    if (err is CancellationException || stoppingFlag || !GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) return@launch
                     if (gotAudio) {
                         modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
                     } else {
@@ -232,7 +244,7 @@ class GeminiLiveSpeechReader(
                     }
                 }
 
-                if (!gotAudio && !stoppingFlag) {
+                if (!gotAudio && !stoppingFlag && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
                     val reason = lastErr?.message ?: "No audio received"
                     AppLog.e(LogTags.VOICE, "ReadAloud failed on all Live models: $reason")
                     onErrorToast(GeminiVoiceCascadeHelper.readAloudFailedMessage(uiLang, reason))
@@ -242,16 +254,18 @@ class GeminiLiveSpeechReader(
                 // Clean hardware drain: plays EVERY remaining PCM chunk & hardware mixer tail (~680ms)
                 // WITHOUT calling pause()/flush() so final Thai/English syllables are NEVER cut off!
                 AppLog.d(LogTags.VOICE, "ReadAloud stream finished (${currentTimeMillis() - t0}ms), draining AudioTrack queue cleanly...")
-                if (!stoppingFlag) {
+                if (!stoppingFlag && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
                     PlatformVoiceAudio.drainAndStopPlayback(maxWaitMs = 180_000L)
                 }
                 AppLog.i(LogTags.VOICE, "ReadAloud completed cleanly | msgId=$messageId totalMs=${currentTimeMillis() - t0}")
             } finally {
-                if (stoppingFlag || PlatformVoiceAudio.isPlaybackQueueActive()) {
-                    PlatformVoiceAudio.stopPlayback()
-                }
-                if (_state.value.speakingMessageId == messageId) {
-                    _state.value = SpeechReaderState()
+                if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                    if (stoppingFlag || PlatformVoiceAudio.isPlaybackQueueActive()) {
+                        PlatformVoiceAudio.stopPlayback()
+                    }
+                    if (_state.value.speakingMessageId == messageId) {
+                        _state.value = SpeechReaderState()
+                    }
                 }
             }
         }
@@ -259,6 +273,7 @@ class GeminiLiveSpeechReader(
 
     fun stop() {
         val prevId = _state.value.speakingMessageId
+        sessionEpoch++
         stoppingFlag = true
         readJob?.cancel()
         readJob = null
@@ -279,6 +294,7 @@ class GeminiLiveSpeechReader(
         voiceName: String,
         systemInstruction: String,
         prompt: String,
+        ownerEpoch: Long,
         onFirstAudio: () -> Unit,
     ): Boolean {
         val t0 = currentTimeMillis()
@@ -312,7 +328,7 @@ class GeminiLiveSpeechReader(
 
                 var sentPrompt = false
                 var drainState = AudioDrainState()
-                while (isActive && !stoppingFlag) {
+                while (isActive && !stoppingFlag && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, ownerEpoch)) {
                     val waitMs = drainState.receiveTimeoutMs()
                     val recv = withTimeoutOrNull(waitMs) { incoming.receiveCatching() } ?: break
                     val frame = recv.getOrNull() ?: break
@@ -378,7 +394,7 @@ class GeminiLiveSpeechReader(
                 }
             }
         }
-        if (totalTokens > 0) onTokensUsed(totalTokens)
+        if (totalTokens > 0 && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, ownerEpoch)) onTokensUsed(totalTokens)
         return audioChunks > 0
     }
 
@@ -389,6 +405,7 @@ class GeminiLiveSpeechReader(
         bcp47Lang: String,
         systemInstruction: String,
         prompt: String,
+        ownerEpoch: Long,
         onFirstAudio: () -> Unit,
     ): Boolean {
         val t0 = currentTimeMillis()
@@ -418,7 +435,7 @@ class GeminiLiveSpeechReader(
         if (createResp.status.value !in 200..299) {
             throw IllegalStateException("HTTP ${createResp.status.value}: ${createRaw.take(150)}")
         }
-        val interactionId = (json.parseToJsonElement(createRaw).jsonObject["id"] as? JsonPrimitive)?.contentOrNull
+        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(json, createRaw)?.get("id") as? JsonPrimitive)?.contentOrNull
             ?: throw IllegalStateException("Missing interaction id")
 
         var audioChunks = 0
@@ -443,7 +460,7 @@ class GeminiLiveSpeechReader(
                 var sentInput = false
                 var audioStopped = false
                 var done = false
-                while (isActive && !stoppingFlag && !done) {
+                while (isActive && !stoppingFlag && !done && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, ownerEpoch)) {
                     val waitMs = when {
                         audioStopped && audioChunks > 0 -> 2_500L
                         audioChunks > 0 -> 10_000L
@@ -510,7 +527,7 @@ class GeminiLiveSpeechReader(
                 runCatching { send(Frame.Text("""{"event_type":"interaction.complete"}""")) }
             }
         }
-        if (totalTokens > 0) onTokensUsed(totalTokens)
+        if (totalTokens > 0 && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, ownerEpoch)) onTokensUsed(totalTokens)
         return audioChunks > 0
     }
 

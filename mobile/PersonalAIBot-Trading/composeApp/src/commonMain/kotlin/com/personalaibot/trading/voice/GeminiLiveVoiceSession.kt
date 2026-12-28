@@ -103,6 +103,9 @@ class GeminiLiveVoiceSession(
     private var stoppingFlag: Boolean = false
 
     @Volatile
+    private var sessionEpoch: Long = 0L
+
+    @Volatile
     private var modelCooldowns: Map<String, Long> = emptyMap()
 
     fun start(
@@ -172,6 +175,7 @@ class GeminiLiveVoiceSession(
     ) {
         stopInternal(resetUi = false)
         stoppingFlag = false
+        val myEpoch = ++sessionEpoch
         mutedFlag = false
         drainChannels()
 
@@ -194,7 +198,7 @@ class GeminiLiveVoiceSession(
             var lastErr: Throwable? = null
             var completedCleanly = false
             for ((idx, model) in candidates.withIndex()) {
-                if (stoppingFlag) return@launch
+                if (stoppingFlag || !GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) return@launch
                 _voiceState.update {
                     it.copy(
                         status = VoiceLiveStatus.CONNECTING,
@@ -211,7 +215,7 @@ class GeminiLiveVoiceSession(
                 var modelSucceeded = false
                 var attempts = 0
                 var lastModelErr: Throwable? = null
-                while (!stoppingFlag && attempts <= GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
+                while (!stoppingFlag && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch) && attempts <= GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
                     val outcome = runCatching {
                         if (model == "gemini-4-live") {
                             runBidiVoiceSession(apiKey, model, systemInstruction, voiceName)
@@ -232,8 +236,10 @@ class GeminiLiveVoiceSession(
                         attempts++
                         val backoff = GeminiVoiceSessionHelper.reconnectBackoffMs(attempts - 1)
                         AppLog.w(LogTags.VOICE, "$model graceful reconnect #$attempts/${GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS} after ${backoff}ms (${err.message})")
-                        drainPlaybackBeforeRelease()
-                        cleanupHardware()
+                        if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                            drainPlaybackBeforeRelease()
+                            cleanupHardware()
+                        }
                         delay(backoff)
                         continue
                     }
@@ -241,9 +247,11 @@ class GeminiLiveVoiceSession(
                     break
                 }
 
-                if (modelSucceeded || stoppingFlag) {
-                    modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
-                    drainPlaybackBeforeRelease()
+                if (modelSucceeded || stoppingFlag || !GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                    if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                        modelCooldowns = GeminiVoiceCascadeHelper.recordSuccess(modelCooldowns, model)
+                        drainPlaybackBeforeRelease()
+                    }
                     completedCleanly = true
                     break
                 }
@@ -251,9 +259,12 @@ class GeminiLiveVoiceSession(
                 lastErr = err
                 modelCooldowns = GeminiVoiceCascadeHelper.recordFailure(modelCooldowns, model, err.message, currentTimeMillis())
                 AppLog.w(LogTags.VOICE, "$model live voice failed (${err.message}) -> trying next candidate")
-                cleanupHardware()
+                if (GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) {
+                    cleanupHardware()
+                }
             }
 
+            if (!GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch)) return@launch
             cleanupHardware()
             if (completedCleanly) {
                 AppLog.i(LogTags.VOICE, "Gemini Live Voice session ended cleanly")
@@ -309,6 +320,7 @@ class GeminiLiveVoiceSession(
     }
 
     private fun stopInternal(resetUi: Boolean) {
+        sessionEpoch++
         stoppingFlag = true
         val ws = activeWs
         val isLive = activeIsLiveInteractions

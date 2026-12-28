@@ -134,6 +134,9 @@ object GeminiVoiceSessionHelper {
         attemptIndex == 1 -> 900L
         else -> 1_600L
     }
+
+    /** Prevents a cancelled earlier voice/reader job from tearing down a newer session's audio hardware. */
+    fun isCurrentEpoch(activeEpoch: Long, ownerEpoch: Long): Boolean = activeEpoch == ownerEpoch
 }
 
 /**
