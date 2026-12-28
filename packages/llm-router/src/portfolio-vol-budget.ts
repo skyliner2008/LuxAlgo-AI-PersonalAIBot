@@ -1,7 +1,7 @@
 /**
  * Correlation-Adjusted Portfolio Volatility Budget Guard.
  * Computes signed portfolio annualized volatility across correlation clusters (reusing
- * `resolveCorrelationCluster` from `./risk-guards.js` in a strict acyclic DAG):
+ * `resolveCorrelationCluster` from `./correlation-cluster.js` in a strict acyclic DAG):
  *  - Same cluster pair correlation defaults to `0.85` (cross-cluster `0.20`, self `1.0`).
  *  - Opposite-side same-cluster hedges yield negative marginal volatility and pass cleanly
  *    (even when already above budget -> `HEDGE_VOL_REDUCTION`).
@@ -12,7 +12,7 @@
  * Exact `<= 1e-6` parity with Mobile `state/PortfolioVolBudget.kt`.
  */
 
-import { resolveCorrelationCluster } from "./risk-guards.js";
+import { resolveCorrelationCluster } from "./correlation-cluster.js";
 
 export const PORTFOLIO_VOL_BUDGET_DEFAULT_MAX_PCT = 15.0;
 export const PORTFOLIO_VOL_BUDGET_DEFAULT_SAME_CLUSTER_CORR = 0.85;

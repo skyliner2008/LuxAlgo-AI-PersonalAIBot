@@ -416,6 +416,136 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
     pvb73Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 74: PortfolioVolBudget 17-Stage Admission Pipeline Integration & Replay Audit (TS == Kotlin <= 1e-6)
+  let pipe74Passed = false;
+  let pipe74Detail = "";
+  try {
+    const min = 60_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z
+    const tRollTail = 1_784_153_400_000; // 2026-07-15T22:10:00Z
+    const ev = (offsetMin: number, direction: string) => ({ timestampMs: tRollBuf + offsetMin * min, direction });
+    const evTail = (offsetMin: number, direction: string) => ({ timestampMs: tRollTail + offsetMin * min, direction });
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5TailEvents = [evTail(-40, "bull"), evTail(-35, "bear"), evTail(-25, "bull"), evTail(-18, "bear"), evTail(-12, "bull"), evTail(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+    const pvbTaper = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+    };
+    const pvbSat = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 40_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 10_000, annualVolPct: 50.0 },
+    };
+    const pvbInvalid = {
+      existingPositions: [],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 10_000, annualVolPct: -5.0 },
+    };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult17 = 0.01171875 * expectedSStar;
+
+    const combo17 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const combo16 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const pvbOnly = evaluatePreTradeAdmission({ ...baseInput, portfolioVolBudget: pvbTaper });
+    const pvbSatBlk = evaluatePreTradeAdmission({ ...baseInput, portfolioVolBudget: pvbSat });
+    const pvbInvBlk = evaluatePreTradeAdmission({ ...baseInput, portfolioVolBudget: pvbInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, portfolioVolBudget: pvbInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: tRollTail - 3_600_000,
+      nowMs: tRollTail,
+      quoteTimestampMs: tRollTail - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: tRollTail }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5TailEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: pvbInvalid,
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    const expectedReduceStages =
+      "SESSION_BLACKOUT,MACRO_EVENT_BLACKOUT,ROLLOVER_AUCTION,SPREAD_VELOCITY,REGIME_FLIP,VOL_TARGET,PORTFOLIO_VOL_BUDGET,DAILY_ACTIVITY_LOCK";
+
+    if (
+      combo17.allowed && combo17.evaluatedStages.length === 17 &&
+      combo17.portfolioVolBudgetBand === "VOL_BUDGET_TAPERED" &&
+      combo17.volTargetBand === "VOL_SCALED_DOWN" && combo17.depthImpactBand === "DEPTH_CAPPED" &&
+      Math.abs(combo17.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo17.effectiveRiskMultiplier - expectedMult17) <= 1e-6 &&
+      Math.abs(combo17.effectiveRiskPerTradePct - 2.0 * expectedMult17) <= 1e-6 &&
+      combo16.allowed && combo16.evaluatedStages.length === 16 && combo16.portfolioVolBudgetBand === null &&
+      Math.abs(combo16.finalOrderNotionalUsd - 15_000) <= 1e-6 &&
+      pvbOnly.allowed && pvbOnly.evaluatedStages.length === 10 && pvbOnly.portfolioVolBudgetBand === "VOL_BUDGET_TAPERED" &&
+      Math.abs(pvbOnly.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      !pvbSatBlk.allowed && pvbSatBlk.rejectedStage === "PORTFOLIO_VOL_BUDGET" &&
+      pvbSatBlk.reason === "PORTFOLIO_VOL_BUDGET_EXCEEDED" && pvbSatBlk.portfolioVolBudgetBand === "VOL_BUDGET_BLOCKED" &&
+      pvbSatBlk.evaluatedStages.length === 2 && pvbSatBlk.finalOrderNotionalUsd === 0 &&
+      !pvbInvBlk.allowed && pvbInvBlk.rejectedStage === "PORTFOLIO_VOL_BUDGET" &&
+      pvbInvBlk.reason === "INVALID_PORTFOLIO_VOL_INPUT" && pvbInvBlk.portfolioVolBudgetBand === "INVALID_VOL_BUDGET_INPUT" &&
+      pvbInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.portfolioVolBudgetBand === "EXIT_EXEMPT" &&
+      stopEx.effectiveRiskMultiplier === 1.0 && stopEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.portfolioVolBudgetBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.join(",") === expectedReduceStages &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.portfolioVolBudgetBand === null
+    ) {
+      pipe74Passed = true;
+      pipe74Detail = `combo17=${expectedMult17.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) satBlk@2 invBlk@2 stopEx=1.0x@10 reduceOnly=1.0x@8 compat=9/16`;
+    } else {
+      pipe74Detail = JSON.stringify({
+        combo17: [combo17.allowed, combo17.evaluatedStages.length, combo17.portfolioVolBudgetBand, combo17.finalOrderNotionalUsd, combo17.effectiveRiskMultiplier],
+        pvbSatBlk: [pvbSatBlk.rejectedStage, pvbSatBlk.reason, pvbSatBlk.evaluatedStages.length],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.portfolioVolBudgetBand],
+      });
+    }
+  } catch (e) {
+    pipe74Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "trailing-ratchet-execution-oco-sync-replay",
@@ -444,6 +574,13 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pvb73Passed,
       durationMs: 0,
       detail: pvb73Detail,
+    },
+    {
+      id: "portfolio-vol-budget-17-stage-admission-replay",
+      name: "PortfolioVolBudget 17-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe74Passed,
+      durationMs: 0,
+      detail: pipe74Detail,
     },
   ];
 }
