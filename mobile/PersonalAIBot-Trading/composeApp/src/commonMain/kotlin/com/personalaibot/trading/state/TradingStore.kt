@@ -5,32 +5,26 @@ import com.personalaibot.trading.indicators.CustomPineScript
 import com.personalaibot.trading.logging.AppLog
 import com.personalaibot.trading.logging.LogTags
 import com.personalaibot.trading.logging.maskSecret
-import com.personalaibot.trading.ui.screens.AlertLadderHelper
 import com.personalaibot.trading.ui.screens.AlertLadderLevel
 import com.personalaibot.trading.model.AiPersonaConfig
 import com.personalaibot.trading.model.BottomTab
 import com.personalaibot.trading.model.ChartStyle
 import com.personalaibot.trading.model.DecisionMark
-import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.i18n.stringsFor
 import com.personalaibot.trading.model.LiveSessionSnapshot
-import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.RiskGuardrailsConfig
-import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.SeedMarketData
 import com.personalaibot.trading.model.SignalOpportunityItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.TradingViewSearchResult
 import com.personalaibot.trading.model.WatchlistCategory
 import com.personalaibot.trading.model.WatchlistItem
-import com.personalaibot.trading.ui.screens.AlertsHelper
 import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
 import com.personalaibot.trading.network.StandaloneMarketClient
 import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.LocalPrefs
-import com.personalaibot.trading.storage.LocalPrefsBackupCodec
 import com.personalaibot.trading.update.AppUpdateState
 import com.personalaibot.trading.update.PlatformAppUpdater
 import com.personalaibot.trading.theme.formatPrice
@@ -45,7 +39,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
@@ -62,8 +55,8 @@ class TradingStore {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private var geminiApiKey: String = LocalPrefs.getString("gemini_api_key", "")
-    private val savedWatchlist: List<WatchlistItem> = loadWatchlist()
-    private val savedAlerts: List<PriceAlertItem> = loadAlerts()
+    private val savedWatchlist: List<WatchlistItem> = TradingStorePrefsCodec.loadWatchlist(json)
+    private val savedAlerts: List<PriceAlertItem> = TradingStorePrefsCodec.loadAlerts(json)
     private val savedLang: AppLang = AppLang.fromCode(LocalPrefs.getString("app_lang", "th"))
     private val savedStyle: ChartStyle = ChartStyle.fromId(LocalPrefs.getString("chart_style", "candles"))
     private val savedTf: String = LocalPrefs.getString("active_tf", "15m").ifBlank { "15m" }
@@ -75,7 +68,7 @@ class TradingStore {
     private val savedPersona: AiPersonaConfig = QuantSessionCoordinator.loadPersonaConfig()
     private val savedActiveIndicators: Set<String> = ChartAndWatchlistCoordinator.loadActiveIndicators()
     private val savedCustomPines: List<CustomPineScript> = ChartAndWatchlistCoordinator.loadCustomPineScripts(json)
-    private val savedGuardrails: RiskGuardrailsConfig = loadRiskGuardrails()
+    private val savedGuardrails: RiskGuardrailsConfig = TradingStorePrefsCodec.loadRiskGuardrails(json)
     private val savedPinnedChatIds: Set<String> = ChatTranscriptHelper.decodePinnedIds(LocalPrefs.getString("pinned_chat_ids_v1", ""))
     private val savedAutoReadReplies: Boolean = VoiceAutoReadHelper.decodeAutoReadPref(
         LocalPrefs.getString(VoiceAutoReadHelper.PREF_KEY_AUTO_READ, "false"),
@@ -128,26 +121,12 @@ class TradingStore {
     )
     val state: StateFlow<TradingUiState> = _state.asStateFlow()
 
-    private var alertIdSeq: Long = 0L
     private var realizedWins = 0
     private var realizedLosses = 0
     private var grossWinUsd = 0.0
     private var grossLossUsd = 0.0
     private var highWaterMarkUsd = 100_000.0
     private var dailyStartEquityUsd = 100_000.0
-
-    @kotlinx.serialization.Serializable
-    private data class PersistedPaperPortfolio(
-        val cash: Double = 100_000.0,
-        val highWaterMark: Double = 100_000.0,
-        val dailyStartEquity: Double = 100_000.0,
-        val realizedWins: Int = 0,
-        val realizedLosses: Int = 0,
-        val grossWinUsd: Double = 0.0,
-        val grossLossUsd: Double = 0.0,
-        val positions: List<PositionItem> = emptyList(),
-        val journal: JournalSnapshot = JournalSnapshot(),
-    )
 
     private fun currentPaperPortfolioState(cur: TradingUiState = _state.value): PaperPortfolioState =
         PaperPortfolioState(
@@ -184,6 +163,12 @@ class TradingStore {
             )
         }
     }
+
+    private val alertsDelegate = TradingStoreAlertsDelegate(
+        state = _state,
+        onPersistAlerts = { TradingStorePrefsCodec.persistAlerts(json, it) },
+        onToast = ::showToast,
+    )
 
     private val quantSession = QuantSessionCoordinator(
         scope = scope,
@@ -223,7 +208,7 @@ class TradingStore {
         currentPaperPortfolioState = ::currentPaperPortfolioState,
         applyPaperPortfolioState = ::applyPaperPortfolioState,
         onClosePosition = { id, reason -> closePosition(id, closeReason = reason) },
-        onPersistAlerts = ::persistAlerts,
+        onPersistAlerts = { TradingStorePrefsCodec.persistAlerts(json, it) },
         onToast = ::showToast,
     )
 
@@ -232,7 +217,7 @@ class TradingStore {
         market = market,
         json = json,
         state = _state,
-        onPersistWatchlist = ::persistWatchlist,
+        onPersistWatchlist = { TradingStorePrefsCodec.persistWatchlist(json, it) },
         onPositionsMarkToMarket = ::updatePositionsMarkToMarket,
         onEvaluatePriceAlerts = ::evaluatePriceAlerts,
         onRefreshIntel = ::refreshIntelForActiveSymbol,
@@ -271,34 +256,6 @@ class TradingStore {
     fun reembedMemoryNow() = quantSession.reembedMemoryNow()
     fun runManualSleepCycle() = quantSession.runManualSleepCycle()
 
-    private fun loadWatchlist(): List<WatchlistItem> {
-        val raw = LocalPrefs.getString("watchlist_v1", "")
-        if (raw.isNotBlank()) {
-            val (parsed, dropped) = LocalPrefsBackupCodec.decodeWatchlist(raw, json)
-            if (dropped > 0) AppLog.w(LogTags.APP, "Recovered watchlist_v1 (dropped=$dropped corrupt entries)")
-            if (parsed.isNotEmpty()) return parsed
-        }
-        return SeedMarketData.defaultWatchlist()
-    }
-
-    private fun persistWatchlist(list: List<WatchlistItem>) {
-        runCatching { LocalPrefs.putString("watchlist_v1", json.encodeToString(list)) }
-    }
-
-    private fun loadAlerts(): List<PriceAlertItem> {
-        val raw = LocalPrefs.getString("alerts_v1", "")
-        if (raw.isNotBlank()) {
-            val (parsed, dropped) = LocalPrefsBackupCodec.decodeAlerts(raw, json)
-            if (dropped > 0) AppLog.w(LogTags.APP, "Recovered alerts_v1 (dropped=$dropped corrupt entries)")
-            return parsed
-        }
-        return emptyList()
-    }
-
-    private fun persistAlerts(list: List<PriceAlertItem>) {
-        runCatching { LocalPrefs.putString("alerts_v1", json.encodeToString(list)) }
-    }
-
     fun selectTab(tab: BottomTab) {
         AppLog.d(LogTags.APP, "Tab selected -> $tab (active=${_state.value.activeSymbol} ${_state.value.activeTimeframe})")
         _state.update { it.copy(activeTab = tab) }
@@ -311,14 +268,7 @@ class TradingStore {
         LocalPrefs.putString("app_lang", lang.code)
         AppLog.i(LogTags.APP, "App UI Language changed -> ${lang.code} (${lang.label})")
         _state.update { it.copy(lang = lang) }
-        val toast = when (lang) {
-            AppLang.TH -> "เปลี่ยนภาษาเป็น ${lang.displayWithFlag} แล้ว"
-            AppLang.ZH -> "已切换界面语言为 ${lang.displayWithFlag}"
-            AppLang.VI -> "Đã đổi ngôn ngữ sang ${lang.displayWithFlag}"
-            AppLang.ID -> "Bahasa diubah ke ${lang.displayWithFlag}"
-            AppLang.EN -> "Switched language to ${lang.displayWithFlag}"
-        }
-        showToast(toast)
+        showToast(TradingStorePrefsCodec.languageChangedToast(lang))
     }
 
     fun selectCategory(cat: WatchlistCategory) {
@@ -369,8 +319,9 @@ class TradingStore {
     // ── On-Device Paper Portfolio, OCO Brackets, Persistence & Prop Risk Gate ──
     private fun persistPaperPortfolio() {
         val cur = _state.value
-        runCatching {
-            val payload = PersistedPaperPortfolio(
+        TradingStorePrefsCodec.persistPaperPortfolio(
+            json = json,
+            payload = PersistedPaperPortfolio(
                 cash = cur.cash,
                 highWaterMark = highWaterMarkUsd,
                 dailyStartEquity = dailyStartEquityUsd,
@@ -380,46 +331,37 @@ class TradingStore {
                 grossLossUsd = grossLossUsd,
                 positions = cur.positions,
                 journal = cur.journal,
-            )
-            LocalPrefs.putString("paper_portfolio_v1", json.encodeToString(payload))
-        }.onFailure {
-            AppLog.w(LogTags.TRADE, "persistPaperPortfolio failed: ${it.message}")
-        }
+            ),
+        )
     }
 
     private fun restorePaperPortfolio() {
-        val raw = LocalPrefs.getString("paper_portfolio_v1", "")
-        if (raw.isBlank()) return
-        runCatching {
-            val saved = json.decodeFromString<PersistedPaperPortfolio>(raw)
-            realizedWins = saved.realizedWins
-            realizedLosses = saved.realizedLosses
-            grossWinUsd = saved.grossWinUsd
-            grossLossUsd = saved.grossLossUsd
-            highWaterMarkUsd = saved.highWaterMark.coerceAtLeast(100_000.0)
-            dailyStartEquityUsd = saved.dailyStartEquity.coerceAtLeast(1.0)
-            val unreal = saved.positions.sumOf { it.unrealizedPnl }
-            val eq = saved.cash + unreal
-            _state.update {
-                it.copy(
-                    cash = saved.cash,
+        val saved = TradingStorePrefsCodec.loadPaperPortfolio(json) ?: return
+        realizedWins = saved.realizedWins
+        realizedLosses = saved.realizedLosses
+        grossWinUsd = saved.grossWinUsd
+        grossLossUsd = saved.grossLossUsd
+        highWaterMarkUsd = saved.highWaterMark.coerceAtLeast(100_000.0)
+        dailyStartEquityUsd = saved.dailyStartEquity.coerceAtLeast(1.0)
+        val unreal = saved.positions.sumOf { it.unrealizedPnl }
+        val eq = saved.cash + unreal
+        _state.update {
+            it.copy(
+                cash = saved.cash,
+                equity = eq,
+                unrealizedPnl = unreal,
+                positions = saved.positions,
+                journal = saved.journal,
+                riskHud = QuantPaperEngine.computeRiskHud(
                     equity = eq,
-                    unrealizedPnl = unreal,
-                    positions = saved.positions,
-                    journal = saved.journal,
-                    riskHud = QuantPaperEngine.computeRiskHud(
-                        equity = eq,
-                        highWaterMark = highWaterMarkUsd,
-                        dailyStartEquity = dailyStartEquityUsd,
-                        existingRuleName = it.riskHud.ruleName,
-                        dailyLossLimitUsd = it.riskGuardrails.maxDailyLossUsd,
-                    ),
-                )
-            }
-            AppLog.i(LogTags.TRADE, "Restored paper portfolio | equity=${formatPrice(eq, 2)} positions=${saved.positions.size} closed=${saved.journal.closedTrades}")
-        }.onFailure {
-            AppLog.w(LogTags.TRADE, "restorePaperPortfolio failed: ${it.message}")
+                    highWaterMark = highWaterMarkUsd,
+                    dailyStartEquity = dailyStartEquityUsd,
+                    existingRuleName = it.riskHud.ruleName,
+                    dailyLossLimitUsd = it.riskGuardrails.maxDailyLossUsd,
+                ),
+            )
         }
+        AppLog.i(LogTags.TRADE, "Restored paper portfolio | equity=${formatPrice(eq, 2)} positions=${saved.positions.size} closed=${saved.journal.closedTrades}")
     }
 
     /** Multi-factor quantitative confluence engine (EMA + RSI + MACD + TV TA + SMC S/R + Wilder ATR14 sizing). */
@@ -532,21 +474,9 @@ class TradingStore {
 
     private fun updatePositionsMarkToMarket() = marketTick.updatePositionsMarkToMarket()
 
-    private fun loadRiskGuardrails(): RiskGuardrailsConfig {
-        val raw = LocalPrefs.getString("risk_guardrails_v1", "")
-        if (raw.isBlank()) return RiskGuardrailsConfig()
-        val (cfg, degraded) = LocalPrefsBackupCodec.decodeRiskGuardrails(raw, json)
-        if (degraded) AppLog.w(LogTags.TRADE, "Recovered risk_guardrails_v1 from partial/corrupt JSON")
-        return cfg
-    }
-
-    private fun persistRiskGuardrails(cfg: RiskGuardrailsConfig) {
-        runCatching { LocalPrefs.putString("risk_guardrails_v1", json.encodeToString(cfg)) }
-    }
-
     fun saveRiskGuardrails(config: RiskGuardrailsConfig) {
         val clean = QuantPaperEngine.sanitizeGuardrails(config)
-        persistRiskGuardrails(clean)
+        TradingStorePrefsCodec.persistRiskGuardrails(json, clean)
         if (clean.killSwitchArmed) {
             autoBot.cancelJobs()
             LocalPrefs.putString("autonomy_mode", "paused")
@@ -576,7 +506,7 @@ class TradingStore {
         val next = !_state.value.killSwitchOn
         AppLog.w(LogTags.APP, "Kill Switch toggled -> $next")
         val updatedCfg = _state.value.riskGuardrails.copy(killSwitchArmed = next)
-        persistRiskGuardrails(updatedCfg)
+        TradingStorePrefsCodec.persistRiskGuardrails(json, updatedCfg)
         if (next) {
             autoBot.cancelJobs()
             LocalPrefs.putString("autonomy_mode", "paused")
@@ -640,147 +570,20 @@ class TradingStore {
 
 
 
-    // ── On-Device Price Alerts (delegated to AlertMutationsCoordinator) ─────
-    fun addPriceAlert(symbol: String, condition: String, targetPrice: Double, note: String) {
-        val res = AlertMutationsCoordinator.createAlert(
-            existing = _state.value.alerts,
-            symbol = symbol,
-            fallbackSymbol = _state.value.activeSymbol,
-            condition = condition,
-            targetPrice = targetPrice,
-            note = note,
-            alertId = "al-${currentTimeMillis()}-${++alertIdSeq}",
-        ) ?: run {
-            showToast(stringsFor(_state.value.lang).alertsInvalidPrice)
-            return
-        }
-        val (next, alert) = res
-        val dec = if (alert.targetPrice < 10.0) 5 else 2
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        showToast("Alert set: ${alert.symbol} ${alert.condition} ${formatPrice(alert.targetPrice, dec)}")
-    }
-
-    fun addPriceAlertLadder(symbol: String, levels: List<AlertLadderLevel>, skippedCount: Int = 0) {
-        val lang = _state.value.lang
-        val nowMs = currentTimeMillis()
-        val (next, created) = AlertMutationsCoordinator.createAlertLadder(
-            existing = _state.value.alerts,
-            symbol = symbol,
-            fallbackSymbol = _state.value.activeSymbol,
-            levels = levels,
-            idFactory = { "al-$nowMs-${++alertIdSeq}" },
-        )
-        if (created.isEmpty()) {
-            val msg = when (lang) {
-                AppLang.TH -> "มีแจ้งเตือน S/R ครบทุกระดับแล้ว"
-                AppLang.EN -> "All S/R ladder alerts already exist"
-                AppLang.ZH -> "S/R 阶梯提醒已全部存在"
-                AppLang.VI -> "Tất cả cảnh báo bậc thang S/R đã tồn tại"
-                AppLang.ID -> "Semua alert tangga S/R sudah ada"
-            }
-            showToast(msg)
-            return
-        }
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        val added = created.size
-        val toast = when (lang) {
-            AppLang.TH -> if (skippedCount > 0) "เพิ่มแจ้งเตือน S/R $added ระดับ (ข้ามซ้ำ $skippedCount)" else "เพิ่มแจ้งเตือน S/R $added ระดับแล้ว"
-            AppLang.EN -> if (skippedCount > 0) "Added $added S/R alerts (skipped $skippedCount dup)" else "Added $added S/R ladder alerts"
-            AppLang.ZH -> if (skippedCount > 0) "已添加 $added 个 S/R 提醒 (跳过 $skippedCount 个重复)" else "已添加 $added 个 S/R 阶梯提醒"
-            AppLang.VI -> if (skippedCount > 0) "Đã thêm $added cảnh báo S/R (bỏ qua $skippedCount trùng)" else "Đã thêm $added cảnh báo bậc thang S/R"
-            AppLang.ID -> if (skippedCount > 0) "Menambah $added alert S/R (lewati $skippedCount duplikat)" else "Menambah $added alert tangga S/R"
-        }
-        showToast(toast)
-    }
-
-    fun toggleAlert(id: String) {
-        val next = AlertMutationsCoordinator.toggleAlert(_state.value.alerts, id)
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-    }
-
-    fun rearmAlert(id: String) {
-        val (next, rearmed) = AlertMutationsCoordinator.rearmAlert(_state.value.alerts, id)
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        rearmed?.let {
-            val s = stringsFor(_state.value.lang)
-            val dec = if (it.targetPrice < 10.0) 5 else 2
-            showToast("${s.alertsRearmBtn}: ${it.symbol} ${it.condition} ${formatPrice(it.targetPrice, dec)}")
-        }
-    }
-
-    fun updatePriceAlert(id: String, condition: String, targetPrice: Double, note: String) {
-        val s = stringsFor(_state.value.lang)
-        if (!targetPrice.isFinite() || targetPrice <= 0.0) {
-            showToast(s.alertsInvalidPrice)
-            return
-        }
-        val (next, updatedItem) = AlertMutationsCoordinator.updateAlert(_state.value.alerts, id, condition, targetPrice, note)
-        if (updatedItem == null) return
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        val dec = if (targetPrice < 10.0) 5 else 2
-        showToast("${s.alertsSaveBtn}: ${updatedItem.symbol} ${updatedItem.condition} ${formatPrice(targetPrice, dec)}")
-    }
-
-    fun deleteAlert(id: String) {
-        val next = AlertMutationsCoordinator.deleteAlert(_state.value.alerts, id)
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-    }
-
-    fun clearTriggeredAlerts() {
-        val before = _state.value.alerts
-        val next = AlertsHelper.clearTriggered(before)
-        val removed = before.size - next.size
-        if (removed <= 0) return
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        val s = stringsFor(_state.value.lang)
-        showToast("✓ ${s.alertsClearTriggered} ($removed)")
-    }
-
-    fun pauseAllActiveAlerts() {
-        val before = _state.value.alerts
-        val changed = before.count { it.active && !it.triggered }
-        if (changed <= 0) return
-        val next = AlertsHelper.pauseAllActive(before)
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        val msg = when (_state.value.lang) {
-            AppLang.TH -> "พักการแจ้งเตือนทั้งหมดแล้ว ($changed)"
-            AppLang.EN -> "Paused $changed active alert(s)"
-            AppLang.ZH -> "已暂停 $changed 个启用提醒"
-            AppLang.VI -> "Đã tạm dừng $changed cảnh báo"
-            AppLang.ID -> "Menjeda $changed alert aktif"
-        }
-        showToast(msg)
-    }
-
-    fun resumeAllPausedAlerts() {
-        val before = _state.value.alerts
-        val changed = before.count { !it.active && !it.triggered }
-        if (changed <= 0) return
-        val next = AlertsHelper.resumeAllPaused(before)
-        _state.update { it.copy(alerts = next) }
-        persistAlerts(next)
-        val msg = when (_state.value.lang) {
-            AppLang.TH -> "เปิดการแจ้งเตือนที่พักไว้แล้ว ($changed)"
-            AppLang.EN -> "Resumed $changed paused alert(s)"
-            AppLang.ZH -> "已恢复 $changed 个已暂停提醒"
-            AppLang.VI -> "Đã bật lại $changed cảnh báo"
-            AppLang.ID -> "Melanjutkan $changed alert terjeda"
-        }
-        showToast(msg)
-    }
-
-    fun notifyAlertsExported() {
-        val s = stringsFor(_state.value.lang)
-        showToast("✓ ${s.alertsExportCopied}")
-    }
+    // ── Delegated Price Alerts (`TradingStoreAlertsDelegate`) ────────────────
+    fun addPriceAlert(symbol: String, condition: String, targetPrice: Double, note: String) =
+        alertsDelegate.addPriceAlert(symbol, condition, targetPrice, note)
+    fun addPriceAlertLadder(symbol: String, levels: List<AlertLadderLevel>, skippedCount: Int = 0) =
+        alertsDelegate.addPriceAlertLadder(symbol, levels, skippedCount)
+    fun toggleAlert(id: String) = alertsDelegate.toggleAlert(id)
+    fun rearmAlert(id: String) = alertsDelegate.rearmAlert(id)
+    fun updatePriceAlert(id: String, condition: String, targetPrice: Double, note: String) =
+        alertsDelegate.updatePriceAlert(id, condition, targetPrice, note)
+    fun deleteAlert(id: String) = alertsDelegate.deleteAlert(id)
+    fun clearTriggeredAlerts() = alertsDelegate.clearTriggeredAlerts()
+    fun pauseAllActiveAlerts() = alertsDelegate.pauseAllActiveAlerts()
+    fun resumeAllPausedAlerts() = alertsDelegate.resumeAllPausedAlerts()
+    fun notifyAlertsExported() = alertsDelegate.notifyAlertsExported()
 
     // ── Delegated App Updater (`AppUpdateCoordinator`) ───────────────────────
     fun checkForAppUpdate(silent: Boolean = false) = appUpdater.checkForAppUpdate(silent)
