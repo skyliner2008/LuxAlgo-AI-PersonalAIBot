@@ -47,6 +47,7 @@ data class PreTradeAdmissionInput(
     val regimeFlip: RegimeFlipGuardInput? = null,
     val volTarget: VolTargetScalerInput? = null,
     val portfolioVolBudget: PortfolioVolBudgetInput? = null,
+    val adaptiveKelly: AdaptiveKellyInput? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -67,6 +68,7 @@ data class PreTradeAdmissionResult(
     val regimeFlipBand: String? = null,
     val volTargetBand: String? = null,
     val portfolioVolBudgetBand: String? = null,
+    val adaptiveKellyBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,
@@ -76,7 +78,7 @@ data class PreTradeAdmissionResult(
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 17 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 18 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation. Exact parity with Web
  * `packages/llm-router/src/order-admission.ts`.
  */
@@ -103,6 +105,9 @@ internal object QuantPreTradeAdmission {
         var portfolioVolBudgetMult = 1.0
         var portfolioVolBudgetExempted = false
         var pvbFinalNotionalUsd: Double? = null
+        var adaptiveKellyBand: String? = null
+        var adaptiveKellyMult = 1.0
+        var adaptiveKellyExempted = false
         fun reject(
             stage: String,
             reason: String?,
@@ -126,6 +131,7 @@ internal object QuantPreTradeAdmission {
             regimeFlipBand = regimeFlipBand,
             volTargetBand = volTargetBand,
             portfolioVolBudgetBand = portfolioVolBudgetBand,
+            adaptiveKellyBand = adaptiveKellyBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = 0.0,
@@ -250,6 +256,23 @@ internal object QuantPreTradeAdmission {
             if (!pvbGuard.exemptedExit) pvbFinalNotionalUsd = pvbGuard.finalNotionalUsd
         }
 
+        // 1h. Drawdown-Adaptive Kelly Fractional Decay Guard (only when adaptiveKelly is supplied)
+        val akInput = input.adaptiveKelly
+        if (akInput != null) {
+            evaluated.add("ADAPTIVE_KELLY")
+            val akGuard = QuantAdaptiveKellyGuard.evaluateAdaptiveKellyDecay(
+                akInput.copy(
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            adaptiveKellyBand = akGuard.band
+            adaptiveKellyMult = akGuard.riskMultiplier
+            adaptiveKellyExempted = akGuard.exemptedExit
+            if (!akGuard.allowed) return reject("ADAPTIVE_KELLY", akGuard.reason)
+        }
+
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
         val dailyLock = QuantSessionBlackoutGuard.evaluateDailyTradeCapAndProfitLock(
@@ -282,13 +305,15 @@ internal object QuantPreTradeAdmission {
                         spreadVelocityExempted ||
                         regimeFlipExempted ||
                         volTargetExempted ||
-                        portfolioVolBudgetExempted,
+                        portfolioVolBudgetExempted ||
+                        adaptiveKellyExempted,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
                 spreadVelocityBand = spreadVelocityBand,
                 regimeFlipBand = regimeFlipBand,
                 volTargetBand = volTargetBand,
                 portfolioVolBudgetBand = portfolioVolBudgetBand,
+                adaptiveKellyBand = adaptiveKellyBand,
                 carryBand = null,
                 depthImpactBand = null,
                 finalOrderNotionalUsd = input.proposedNotionalUsd,
@@ -389,14 +414,16 @@ internal object QuantPreTradeAdmission {
                 spreadVelocityMult *
                 regimeFlipMult *
                 volTargetMult *
-                portfolioVolBudgetMult
+                portfolioVolBudgetMult *
+                adaptiveKellyMult
         var effectiveRiskPerTradePct = if (
             input.macroEvents.isNotEmpty() ||
             rollInput != null ||
             svInput != null ||
             rfInput != null ||
             vtInput != null ||
-            pvbInput != null
+            pvbInput != null ||
+            akInput != null
         ) {
             input.baseRiskPerTradePct * effectiveRiskMultiplier
         } else {
@@ -458,6 +485,7 @@ internal object QuantPreTradeAdmission {
             regimeFlipBand = regimeFlipBand,
             volTargetBand = volTargetBand,
             portfolioVolBudgetBand = portfolioVolBudgetBand,
+            adaptiveKellyBand = adaptiveKellyBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = finalOrderNotionalUsd,
