@@ -2,7 +2,7 @@
  * Wave 77 deterministic cross-platform risk-sizing parity checks (Checks 75+)
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
-import { evaluateAdaptiveKellyDecay } from "../../packages/llm-router/src/index.js";
+import { evaluateAdaptiveKellyDecay, evaluateLossStreakRecovery } from "../../packages/llm-router/src/index.js";
 import { evaluatePreTradeAdmission } from "../../packages/llm-router/src/order-admission.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -187,6 +187,67 @@ export async function runWave77ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe76Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 77: Consecutive-Loss Cool-Off & Recovery Ramp Guard Parity (TS == Kotlin <= 1e-6)
+  let streak77Passed = false;
+  let streak77Detail = "";
+  try {
+    const t0 = 1_784_152_320_000;
+    const min = 60_000;
+    const hr = 60 * min;
+    const clearEmpty = evaluateLossStreakRecovery({ closedTradePnls: [], nowMs: t0, baseRiskMultiplier: 0.8 });
+    const clear2 = evaluateLossStreakRecovery({ closedTradePnls: [50, -10, -20], nowMs: t0 });
+    const taper3 = evaluateLossStreakRecovery({ closedTradePnls: [50, -10, 0, -20, -5], nowMs: t0, baseRiskMultiplier: 0.8 });
+    const taper4 = evaluateLossStreakRecovery({ closedTradePnls: [10, -1, -2, -3, -4], nowMs: t0 });
+    const coolActive = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5], nowMs: t0, lastLossTimestampMs: t0 - hr });
+    const coolNoTs = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5], nowMs: t0 });
+    const recoveryExact = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5], nowMs: t0, lastLossTimestampMs: t0 - 4 * hr, baseRiskMultiplier: 0.8 });
+    const recoveryBeSticky = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5, 0.0], nowMs: t0, lastLossTimestampMs: t0 - 5 * hr });
+    const winResets = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5, 12.5], nowMs: t0, lastLossTimestampMs: t0 - 5 * hr });
+    const newLossRecools = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5, -6], nowMs: t0, lastLossTimestampMs: t0 - 10 * min });
+    const capNoUp = evaluateLossStreakRecovery({ closedTradePnls: [10, -1, -2, -3], nowMs: t0, taperScale: 1.8 });
+    const invPnl = evaluateLossStreakRecovery({ closedTradePnls: [10, Number.NaN], nowMs: t0 });
+    const invFutureTs = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5], nowMs: t0, lastLossTimestampMs: t0 + 1_000 });
+    const invNow = evaluateLossStreakRecovery({ closedTradePnls: [], nowMs: -5 });
+    const reduceEx = evaluateLossStreakRecovery({ closedTradePnls: [Number.NaN], nowMs: -1, isReduceOnly: true });
+    const stopEx = evaluateLossStreakRecovery({ closedTradePnls: [-1, -2, -3, -4, -5], nowMs: t0, lastLossTimestampMs: t0 - 1_000, isStopExit: true });
+
+    if (
+      clearEmpty.allowed && clearEmpty.band === "CLEAR_FULL" && clearEmpty.consecutiveLosses === 0 && Math.abs(clearEmpty.riskMultiplier - 0.8) <= 1e-6 &&
+      clear2.allowed && clear2.band === "CLEAR_FULL" && clear2.consecutiveLosses === 2 && clear2.scaleFactor === 1.0 &&
+      taper3.allowed && taper3.band === "STREAK_TAPER_HALF" && taper3.reason === "LOSS_STREAK_TAPERED" &&
+      taper3.consecutiveLosses === 3 && taper3.breakevensSkipped === 1 && taper3.scaleFactor === 0.5 && Math.abs(taper3.riskMultiplier - 0.4) <= 1e-6 &&
+      taper4.allowed && taper4.band === "STREAK_TAPER_HALF" && taper4.consecutiveLosses === 4 && taper4.scaleFactor === 0.5 &&
+      !coolActive.allowed && coolActive.band === "COOLDOWN_BLOCKED" && coolActive.reason === "LOSS_STREAK_COOLDOWN_ACTIVE" &&
+      coolActive.cooldownActive && !coolActive.inRecoveryRamp && coolActive.cooldownRemainingMs === 3 * hr && coolActive.riskMultiplier === 0.0 &&
+      !coolNoTs.allowed && coolNoTs.band === "COOLDOWN_BLOCKED" && coolNoTs.cooldownEndsAtMs === null && coolNoTs.cooldownRemainingMs === 4 * hr &&
+      recoveryExact.allowed && recoveryExact.band === "RECOVERY_RAMP_HALF" && recoveryExact.reason === "LOSS_STREAK_RECOVERY_RAMP" &&
+      !recoveryExact.cooldownActive && recoveryExact.inRecoveryRamp && recoveryExact.cooldownRemainingMs === 0 &&
+      recoveryExact.scaleFactor === 0.5 && Math.abs(recoveryExact.riskMultiplier - 0.4) <= 1e-6 &&
+      recoveryBeSticky.allowed && recoveryBeSticky.band === "RECOVERY_RAMP_HALF" && recoveryBeSticky.consecutiveLosses === 5 &&
+      recoveryBeSticky.breakevensSkipped === 1 && recoveryBeSticky.inRecoveryRamp &&
+      winResets.allowed && winResets.band === "CLEAR_FULL" && winResets.consecutiveLosses === 0 && !winResets.inRecoveryRamp && winResets.scaleFactor === 1.0 &&
+      !newLossRecools.allowed && newLossRecools.band === "COOLDOWN_BLOCKED" && newLossRecools.consecutiveLosses === 6 && newLossRecools.cooldownRemainingMs === 230 * min &&
+      capNoUp.allowed && capNoUp.band === "STREAK_TAPER_HALF" && capNoUp.scaleFactor === 1.0 &&
+      !invPnl.allowed && invPnl.band === "INVALID_LOSS_STREAK_INPUT" && invPnl.reason === "INVALID_LOSS_STREAK_PARAMS" &&
+      !invFutureTs.allowed && invFutureTs.band === "INVALID_LOSS_STREAK_INPUT" &&
+      !invNow.allowed && invNow.band === "INVALID_LOSS_STREAK_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      streak77Passed = true;
+      streak77Detail = `clr0/2=1.0x tap3/4=0.5x(be=1) cool5=blk(180m/noTs=240m) rec240m=0.5x(beSticky) win=1.0x recool6=230m cap1.8->1.0x inv=blk exit=1.0x`;
+    } else {
+      streak77Detail = JSON.stringify({
+        taper3: [taper3.band, taper3.consecutiveLosses, taper3.breakevensSkipped, taper3.riskMultiplier],
+        coolActive: [coolActive.band, coolActive.cooldownRemainingMs],
+        recoveryExact: [recoveryExact.band, recoveryExact.inRecoveryRamp, recoveryExact.riskMultiplier],
+        winResets: [winResets.band, winResets.consecutiveLosses],
+      });
+    }
+  } catch (e) {
+    streak77Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "adaptive-kelly-drawdown-decay-parity",
@@ -201,6 +262,13 @@ export async function runWave77ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe76Passed,
       durationMs: 0,
       detail: pipe76Detail,
+    },
+    {
+      id: "loss-streak-recovery-guard-parity",
+      name: "Consecutive-Loss Cool-Off & Recovery Ramp Guard Parity (TS == Kotlin)",
+      passed: streak77Passed,
+      durationMs: 0,
+      detail: streak77Detail,
     },
   ];
 }
