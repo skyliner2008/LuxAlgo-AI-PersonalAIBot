@@ -89,6 +89,7 @@ import { exportWorkspaceBackup, restoreWorkspaceBackup } from "../apps/terminal/
 import { runSafetyChaosSuite } from "../apps/terminal/server/chaos.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { runReplayAndGuardParityChecks } from "./chaos/replay-checks.js";
+import { runWave66ParityChecks } from "./chaos/wave66-checks.js";
 import {
   BREAKEVEN_RUNNER_BUFFER_BPS,
   MAX_SCALED_SLIPPAGE_BPS,
@@ -1727,6 +1728,7 @@ async function main(): Promise<void> {
     }
 
     const replayChecks = await runReplayAndGuardParityChecks();
+    const wave66Checks = await runWave66ParityChecks();
 
     const allChecks = [
       ...report.checks,
@@ -1955,6 +1957,7 @@ async function main(): Promise<void> {
         detail: volLiqDetail,
       },
       ...replayChecks,
+      ...wave66Checks,
     ];
 
     for (const check of allChecks) {
