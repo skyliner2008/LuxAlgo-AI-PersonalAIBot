@@ -3,8 +3,13 @@
  * kept separate from `wave66-checks.ts` and `replay-checks.ts` (`<= 900` lines).
  */
 import {
+  evaluateNonWideningStopReprice,
+  validateOcoBracketInvariant,
+} from "../../packages/engines/execution/src/persistent-simulator.js";
+import {
   evaluateEquityCurveMaFilter,
   evaluateSignalConfidenceCalibration,
+  evaluateWalkForwardOverfitDecay,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -123,6 +128,78 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     ecmaDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 57: Combined Walk-Forward, ECMA, Confidence-Calibration & OCO Non-Widening Replay Audit (TS == Kotlin <= 1e-6)
+  let replay67Passed = false;
+  let replay67Detail = "";
+  try {
+    const pairs = (w: number, l: number, n: number) => Array.from({ length: n * 2 }, (_, i) => (i % 2 === 0 ? w : l));
+    const wf = evaluateWalkForwardOverfitDecay({
+      inSampleRMultiples: pairs(2.0, -1.0, 10),
+      outOfSampleRMultiples: pairs(1.4, -1.0, 5),
+    });
+    const ecmaDown = evaluateEquityCurveMaFilter({
+      equityCurve: [104_000, 103_000, 102_000, 101_000, 99_000],
+      windowTrades: 5,
+      baseRiskMultiplier: wf.riskMultiplier,
+    });
+    const confTap = evaluateSignalConfidenceCalibration({
+      proposedSide: "long",
+      rawConfidence: 0.65,
+      votes: [
+        { agent: "analyst", stance: "long" },
+        { agent: "regime", stance: "long" },
+        { agent: "mtf", stance: "long" },
+        { agent: "risk", stance: "neutral" },
+      ],
+      regimeAlignment: "aligned",
+      mtfAlignment: "aligned",
+    });
+    const confBlk = evaluateSignalConfidenceCalibration({
+      proposedSide: "long",
+      rawConfidence: 0.72,
+      votes: [
+        { agent: "analyst", stance: "long" },
+        { agent: "regime", stance: "long" },
+        { agent: "mtf", stance: "short" },
+        { agent: "risk", stance: "short" },
+      ],
+      regimeAlignment: "aligned",
+      mtfAlignment: "aligned",
+    });
+    const effRisk = ecmaDown.riskMultiplier * confTap.riskMultiplier;
+
+    const brkOk = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 50_000, quantity: 1, takeProfitPrice: 51_000, stopLossPrice: 49_500 });
+    const slWiden = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 49_500, proposedStopPrice: 49_200, markPrice: 52_000 });
+    const slTighten = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 49_500, proposedStopPrice: 50_040, markPrice: 52_000 });
+    const tp1Part = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 51_000, quantity: 1, takeProfitPrice: 51_000, stopLossPrice: 49_500, triggeredLeg: "tp", triggeredFillQty: 0.5 });
+    const tp2Full = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 52_000, quantity: 0.5, takeProfitPrice: 52_000, stopLossPrice: 50_040, triggeredLeg: "tp", triggeredFillQty: 0.5 });
+    const ecmaRec = evaluateEquityCurveMaFilter({
+      equityCurve: [99_000, 100_000, 100_500, 101_000, 102_000],
+      windowTrades: 5,
+      priorBelowMa: true,
+    });
+
+    if (
+      wf.reason === "OVERFIT_DECAY_TAPER" && Math.abs(wf.riskMultiplier - 0.5) <= 1e-6 &&
+      ecmaDown.regime === "BELOW_ECMA_TAPER" && Math.abs(ecmaDown.riskMultiplier - 0.25) <= 1e-6 &&
+      confTap.band === "TAPERED_BAND" && Math.abs(effRisk - 0.15) <= 1e-6 &&
+      confBlk.band === "BELOW_MIN_BLOCK" && !confBlk.allowAutoEntry &&
+      brkOk.valid && Math.abs((brkOk.rewardToRisk ?? 0) - 2.0) <= 1e-6 &&
+      !slWiden.allowed && slWiden.reason === "STOP_WIDENING_FORBIDDEN" &&
+      slTighten.allowed && Math.abs(slTighten.improvementUsdPerUnit - 540) <= 1e-6 &&
+      !tp1Part.shouldCancelSibling && Math.abs(tp1Part.siblingNextQty - 0.5) <= 1e-6 &&
+      tp2Full.shouldCancelSibling && tp2Full.siblingNextQty === 0 &&
+      ecmaRec.regime === "RECLAIMED_NORMAL" && ecmaRec.reclaimed && ecmaRec.riskMultiplier === 1
+    ) {
+      replay67Passed = true;
+      replay67Detail = `wf=0.5x->ecma=0.25x->conf=0.15x split=blk slWiden=blk slBe=+540 tp1=0.5/tp2=0 reclaim=1.0x`;
+    } else {
+      replay67Detail = JSON.stringify({ wf: wf.riskMultiplier, ecmaDown: ecmaDown.riskMultiplier, effRisk, slWiden: slWiden.reason, tp1: tp1Part.siblingNextQty, tp2: tp2Full.siblingNextQty, rec: ecmaRec.regime });
+    }
+  } catch (e) {
+    replay67Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -137,6 +214,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: ecmaPassed,
       durationMs: 0,
       detail: ecmaDetail,
+    },
+    {
+      id: "walkforward-oco-ecma-confidence-replay",
+      name: "Walk-Forward, OCO Non-Widening, ECMA & Confidence-Calibration Replay Audit (TS == Kotlin)",
+      passed: replay67Passed,
+      durationMs: 0,
+      detail: replay67Detail,
     },
   ];
 }

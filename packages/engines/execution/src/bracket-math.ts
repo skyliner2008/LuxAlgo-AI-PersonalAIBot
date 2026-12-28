@@ -491,19 +491,18 @@ export function validateOcoBracketInvariant(params: {
   const minDistPrice = params.markPrice * (safeMinBps / 10_000);
   const epsilon = params.markPrice * 1e-9;
 
-  if (hasTp) {
-    if (isLong ? tp <= params.entryPrice + epsilon : tp >= params.entryPrice - epsilon) {
-      return invalid("TP_WRONG_SIDE_OF_ENTRY");
-    }
-  }
-  if (hasSl) {
-    if (isLong ? sl >= params.entryPrice - epsilon : sl <= params.entryPrice + epsilon) {
-      return invalid("SL_WRONG_SIDE_OF_ENTRY");
-    }
-  }
-
   const triggeredLeg = params.triggeredLeg ?? null;
   if (triggeredLeg === null) {
+    if (hasTp) {
+      if (isLong ? tp <= params.entryPrice + epsilon : tp >= params.entryPrice - epsilon) {
+        return invalid("TP_WRONG_SIDE_OF_ENTRY");
+      }
+    }
+    if (hasSl) {
+      if (isLong ? sl >= params.entryPrice - epsilon : sl <= params.entryPrice + epsilon) {
+        return invalid("SL_WRONG_SIDE_OF_ENTRY");
+      }
+    }
     if (hasTp && (isLong ? tp < params.markPrice + minDistPrice - epsilon : tp > params.markPrice - minDistPrice + epsilon)) {
       return invalid("TP_TOO_CLOSE_TO_MARK");
     }

@@ -80,18 +80,17 @@ internal object QuantOcoBracketGuard {
         val minDistPrice = markPrice * (safeMinBps / 10_000.0)
         val epsilon = markPrice * 1e-9
 
-        if (hasTp) {
-            if (if (isLong) tp <= entryPrice + epsilon else tp >= entryPrice - epsilon) {
-                return invalid("TP_WRONG_SIDE_OF_ENTRY")
-            }
-        }
-        if (hasSl) {
-            if (if (isLong) sl >= entryPrice - epsilon else sl <= entryPrice + epsilon) {
-                return invalid("SL_WRONG_SIDE_OF_ENTRY")
-            }
-        }
-
         if (triggeredLeg == null) {
+            if (hasTp) {
+                if (if (isLong) tp <= entryPrice + epsilon else tp >= entryPrice - epsilon) {
+                    return invalid("TP_WRONG_SIDE_OF_ENTRY")
+                }
+            }
+            if (hasSl) {
+                if (if (isLong) sl >= entryPrice - epsilon else sl <= entryPrice + epsilon) {
+                    return invalid("SL_WRONG_SIDE_OF_ENTRY")
+                }
+            }
             if (hasTp && if (isLong) tp < markPrice + minDistPrice - epsilon else tp > markPrice - minDistPrice + epsilon) {
                 return invalid("TP_TOO_CLOSE_TO_MARK")
             }

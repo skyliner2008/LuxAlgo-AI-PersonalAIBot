@@ -396,4 +396,74 @@ class DecisionPipelineReplayAuditTest {
         assertTrue(ddHit.breached && ddHit.maxBreached && !ddHit.allowNewEntries && ddHit.allowReduceOnly)
         assertEquals("max-loss", ddHit.breachReason)
     }
+
+    @Test
+    fun walkForwardOcoEcmaAndConfidenceReplayMatchesWeb() {
+        fun pairs(w: Double, l: Double, n: Int): List<Double> = buildList { repeat(n) { add(w); add(l) } }
+
+        val wf = QuantPaperEngine.evaluateWalkForwardOverfitDecay(
+            inSampleRMultiples = pairs(2.0, -1.0, 10),
+            outOfSampleRMultiples = pairs(1.4, -1.0, 5),
+        )
+        assertEquals("OVERFIT_DECAY_TAPER", wf.reason)
+        assertTrue(abs(wf.riskMultiplier - 0.5) <= 1e-6)
+
+        val ecmaDown = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(104_000.0, 103_000.0, 102_000.0, 101_000.0, 99_000.0),
+            windowTrades = 5,
+            baseRiskMultiplier = wf.riskMultiplier,
+        )
+        assertEquals("BELOW_ECMA_TAPER", ecmaDown.regime)
+        assertTrue(abs(ecmaDown.riskMultiplier - 0.25) <= 1e-6)
+
+        val confTap = QuantPaperEngine.evaluateSignalConfidenceCalibration(
+            proposedSide = "long",
+            rawConfidence = 0.65,
+            votes = listOf(
+                AgentVoteInput("analyst", "long"),
+                AgentVoteInput("regime", "long"),
+                AgentVoteInput("mtf", "long"),
+                AgentVoteInput("risk", "neutral"),
+            ),
+            regimeAlignment = "aligned",
+            mtfAlignment = "aligned",
+        )
+        val confBlk = QuantPaperEngine.evaluateSignalConfidenceCalibration(
+            proposedSide = "long",
+            rawConfidence = 0.72,
+            votes = listOf(
+                AgentVoteInput("analyst", "long"),
+                AgentVoteInput("regime", "long"),
+                AgentVoteInput("mtf", "short"),
+                AgentVoteInput("risk", "short"),
+            ),
+            regimeAlignment = "aligned",
+            mtfAlignment = "aligned",
+        )
+        assertEquals("TAPERED_BAND", confTap.band)
+        assertTrue(abs(ecmaDown.riskMultiplier * confTap.riskMultiplier - 0.15) <= 1e-6)
+        assertEquals("BELOW_MIN_BLOCK", confBlk.band)
+        assertFalse(confBlk.allowAutoEntry)
+
+        val brkOk = QuantPaperEngine.validateOcoBracketInvariant("buy", 50_000.0, 50_000.0, 1.0, 51_000.0, 49_500.0)
+        val slWiden = QuantPaperEngine.evaluateNonWideningStopReprice("buy", 49_500.0, 49_200.0, 52_000.0)
+        val slTighten = QuantPaperEngine.evaluateNonWideningStopReprice("buy", 49_500.0, 50_040.0, 52_000.0)
+        val tp1Part = QuantPaperEngine.validateOcoBracketInvariant("buy", 50_000.0, 51_000.0, 1.0, 51_000.0, 49_500.0, triggeredLeg = "tp", triggeredFillQty = 0.5)
+        val tp2Full = QuantPaperEngine.validateOcoBracketInvariant("buy", 50_000.0, 52_000.0, 0.5, 52_000.0, 50_040.0, triggeredLeg = "tp", triggeredFillQty = 0.5)
+        val ecmaRec = QuantPaperEngine.evaluateEquityCurveMaFilter(
+            equityCurve = listOf(99_000.0, 100_000.0, 100_500.0, 101_000.0, 102_000.0),
+            windowTrades = 5,
+            priorBelowMa = true,
+        )
+
+        assertTrue(brkOk.valid && abs((brkOk.rewardToRisk ?: 0.0) - 2.0) <= 1e-6)
+        assertFalse(slWiden.allowed)
+        assertEquals("STOP_WIDENING_FORBIDDEN", slWiden.reason)
+        assertTrue(slTighten.allowed && abs(slTighten.improvementUsdPerUnit - 540.0) <= 1e-6)
+        assertFalse(tp1Part.shouldCancelSibling)
+        assertTrue(abs(tp1Part.siblingNextQty - 0.5) <= 1e-6)
+        assertTrue(tp2Full.shouldCancelSibling && abs(tp2Full.siblingNextQty) <= 1e-6)
+        assertEquals("RECLAIMED_NORMAL", ecmaRec.regime)
+        assertTrue(ecmaRec.reclaimed && abs(ecmaRec.riskMultiplier - 1.0) <= 1e-6)
+    }
 }
