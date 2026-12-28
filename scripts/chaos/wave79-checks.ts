@@ -4,6 +4,7 @@
  */
 import {
   evaluatePreTradeAdmission,
+  evaluateSlippageBudgetGuard,
   evaluateWeekendGapGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
@@ -246,6 +247,58 @@ export async function runWave79ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe80Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 81: Slippage-Budget & Liquidity-Shock Auto-Downgrade Guard Parity (TS == Kotlin <= 1e-6)
+  let slip81Passed = false;
+  let slip81Detail = "";
+  try {
+    const clrExact = evaluateSlippageBudgetGuard({ entrySlippageBps: 10, exitSlippageBps: 15, expectedTpEdgeBps: 100, roundTripFeeBps: 4, baseRiskMultiplier: 0.8 });
+    const tapJust = evaluateSlippageBudgetGuard({ entrySlippageBps: 12, exitSlippageBps: 14, expectedTpEdgeBps: 100, roundTripFeeBps: 4, baseRiskMultiplier: 0.8 });
+    const tapExact45 = evaluateSlippageBudgetGuard({ entrySlippageBps: 20, exitSlippageBps: 25, expectedTpEdgeBps: 100, roundTripFeeBps: 4 });
+    const blkOver45 = evaluateSlippageBudgetGuard({ entrySlippageBps: 21, exitSlippageBps: 25, expectedTpEdgeBps: 100, roundTripFeeBps: 4 });
+    const blkNegEdge = evaluateSlippageBudgetGuard({ entrySlippageBps: 10, exitSlippageBps: 10, expectedTpEdgeBps: 100, roundTripFeeBps: 85 });
+    const capNoUp = evaluateSlippageBudgetGuard({ entrySlippageBps: 15, exitSlippageBps: 15, expectedTpEdgeBps: 100, taperScale: 1.8 });
+    const invNan = evaluateSlippageBudgetGuard({ entrySlippageBps: Number.NaN, exitSlippageBps: 5, expectedTpEdgeBps: 100 });
+    const invZeroEdge = evaluateSlippageBudgetGuard({ entrySlippageBps: 5, exitSlippageBps: 5, expectedTpEdgeBps: 0 });
+    const invNegSlip = evaluateSlippageBudgetGuard({ entrySlippageBps: -1, exitSlippageBps: 5, expectedTpEdgeBps: 100 });
+    const invBadThr = evaluateSlippageBudgetGuard({ entrySlippageBps: 5, exitSlippageBps: 5, expectedTpEdgeBps: 100, taperRatioThreshold: 0.5, blockRatioThreshold: 0.4 });
+    const reduceEx = evaluateSlippageBudgetGuard({ entrySlippageBps: Number.NaN, exitSlippageBps: -5, expectedTpEdgeBps: 0, isReduceOnly: true });
+    const stopEx = evaluateSlippageBudgetGuard({ entrySlippageBps: 50, exitSlippageBps: 50, expectedTpEdgeBps: 100, isStopExit: true });
+
+    if (
+      clrExact.allowed && clrExact.band === "CLEAR_FULL" && clrExact.reason === null &&
+      Math.abs(clrExact.slippageToEdgeRatio - 0.25) <= 1e-6 && Math.abs(clrExact.netEdgeBps - 71) <= 1e-6 &&
+      Math.abs(clrExact.riskMultiplier - 0.8) <= 1e-6 &&
+      tapJust.allowed && tapJust.band === "SLIPPAGE_TAPER_HALF" && tapJust.reason === "SLIPPAGE_BUDGET_TAPER" &&
+      Math.abs(tapJust.slippageToEdgeRatio - 0.26) <= 1e-6 && Math.abs(tapJust.netEdgeBps - 70) <= 1e-6 &&
+      Math.abs(tapJust.riskMultiplier - 0.4) <= 1e-6 &&
+      tapExact45.allowed && tapExact45.band === "SLIPPAGE_TAPER_HALF" && Math.abs(tapExact45.slippageToEdgeRatio - 0.45) <= 1e-6 &&
+      Math.abs(tapExact45.scaleFactor - 0.5) <= 1e-6 && Math.abs(tapExact45.netEdgeBps - 51) <= 1e-6 &&
+      !blkOver45.allowed && blkOver45.band === "SLIPPAGE_BUDGET_BLOCKED" && blkOver45.reason === "SLIPPAGE_BUDGET_EXCEEDED" &&
+      Math.abs(blkOver45.slippageToEdgeRatio - 0.46) <= 1e-6 && blkOver45.riskMultiplier === 0 &&
+      !blkNegEdge.allowed && blkNegEdge.band === "SLIPPAGE_BUDGET_BLOCKED" && blkNegEdge.reason === "NEGATIVE_NET_EDGE_BLOCK" &&
+      Math.abs(blkNegEdge.netEdgeBps - -5) <= 1e-6 &&
+      capNoUp.allowed && capNoUp.band === "SLIPPAGE_TAPER_HALF" && capNoUp.scaleFactor === 1.0 &&
+      !invNan.allowed && invNan.band === "INVALID_SLIPPAGE_INPUT" && invNan.reason === "INVALID_SLIPPAGE_PARAMS" &&
+      !invZeroEdge.allowed && invZeroEdge.band === "INVALID_SLIPPAGE_INPUT" &&
+      !invNegSlip.allowed && invNegSlip.band === "INVALID_SLIPPAGE_INPUT" &&
+      !invBadThr.allowed && invBadThr.band === "INVALID_SLIPPAGE_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      slip81Passed = true;
+      slip81Detail = `r25=0.8x(net71) r26=0.4x(net70) r45=0.5x(net51) r46=blk negEdge(-5)=blk cap1.8->1.0x inv=4xblk exit=1.0x`;
+    } else {
+      slip81Detail = JSON.stringify({
+        clrExact: [clrExact.band, clrExact.slippageToEdgeRatio, clrExact.netEdgeBps],
+        tapJust: [tapJust.band, tapJust.riskMultiplier],
+        blkOver45: [blkOver45.band, blkOver45.reason],
+        blkNegEdge: [blkNegEdge.band, blkNegEdge.reason, blkNegEdge.netEdgeBps],
+      });
+    }
+  } catch (e) {
+    slip81Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "weekend-gap-preclose-guard-parity",
@@ -260,6 +313,13 @@ export async function runWave79ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe80Passed,
       durationMs: 0,
       detail: pipe80Detail,
+    },
+    {
+      id: "slippage-budget-guard-parity",
+      name: "Slippage-Budget & Liquidity-Shock Auto-Downgrade Guard Parity (TS == Kotlin)",
+      passed: slip81Passed,
+      durationMs: 0,
+      detail: slip81Detail,
     },
   ];
 }
