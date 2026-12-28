@@ -36,34 +36,16 @@ import { runMcpProtocolAudit } from "./qa/mcp-audit.js";
 import { runPineIsolationFuzzAudit } from "./qa/pine-audit.js";
 import { runPineTsCacheSwitchAudit, runPineTsHeapAudit, runPineTsStressAudit } from "./qa/pinets-suite-audit.js";
 import { runJournalCsvRoundTripAudit, runJournalEdgeScoreStabilityAudit, runJournalOverviewCheck, runRiskMonteCarloAudit, runRiskStateCheck } from "./qa/risk-journal-audit.js";
-import { JournalEngineService } from "../packages/engines/journal/src/index.js";
 import { PineEngineService } from "../packages/engines/pine/src/index.js";
-import { KernelEventBus, checkpointAllSqliteWal, checkpointSqliteWal, openSqlite, type Timeframe } from "../packages/shared/src/index.js";
-import { computeWsBackoffMs, isWsFeedStale } from "../apps/terminal/web/src/wsReconnect.js";
+import { KernelEventBus, type Timeframe } from "../packages/shared/src/index.js";
 import { summarizeEngineHealth } from "../apps/terminal/web/src/diagnostics.js";
-import { computeOrderMixAudit } from "../apps/terminal/web/src/orderMixAudit.js";
-import { auditExecutionBrackets } from "../apps/terminal/web/src/execBracketAudit.js";
-import { computeExecFillQuality, formatSlippageBps } from "../apps/terminal/web/src/execFillQuality.js";
-import { computeJournalDrawdownDuration, formatUnderwaterSpan } from "../apps/terminal/web/src/journalDrawdownDuration.js";
-import { computeOpenOrderGaps, formatRestingAge } from "../apps/terminal/web/src/execOpenOrderGap.js";
-import { evaluateJournalPfStability } from "../apps/terminal/web/src/journalPfStability.js";
-import { computeExecPositionAges } from "../apps/terminal/web/src/execPositionAge.js";
-import { computeWeekdaySkewFromTrades } from "../apps/terminal/web/src/journalWeekdaySkew.js";
-import { computeJournalSizingDiscipline } from "../apps/terminal/web/src/journalSizingDiscipline.js";
-import { computeJournalMistakeCost } from "../apps/terminal/web/src/journalMistakeCost.js";
-import { computeExecSideFillRatio } from "../apps/terminal/web/src/execSideFillRatio.js";
-import { computeExecPartialFillAudit } from "../apps/terminal/web/src/execPartialFillAudit.js";
-import { computeJournalHoldEfficiency } from "../apps/terminal/web/src/journalHoldEfficiency.js";
 import { condenseTradeLabel, declutterPineLabels, declutterPineTrades } from "../apps/terminal/web/src/pineMarkers.js";
 import { buildBackupFilename, parseAndInspectBackup } from "../apps/terminal/web/src/workspaceBackup.js";
-import { createOverlayLayerCache, serializeDecisionMarksSignature } from "../apps/terminal/web/src/chartOverlayCache.js";
-import { buildPulseExportFilename, countInsightsByStance, filterLiveInsights, formatInsightPrice, formatLivePulseMarkdown, listDistinctInsightSymbols } from "../apps/terminal/web/src/livePulseExport.js";
-import { classifyMtfTrend, computeAtrOrderPreview, summarizeMtfConfluence } from "../apps/terminal/web/src/mtfAnalysis.js";
-import { classifyWorkingOrderKind, countOrdersByKind, filterWorkingOrders, groupOrdersBySymbol, summarizeOrderNotional } from "../apps/terminal/web/src/ordersFilter.js";
-import { computeTagPerformance, formatFilteredTradesCsv } from "../apps/terminal/web/src/journalTags.js";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../apps/terminal/web/src/pineTearsheet.js";
-import { PROP_SCENARIO_PRESETS, computeDrawdownStress, validateRiskConfigDraft } from "../apps/terminal/web/src/riskScenarios.js";
 import type { SystemDiagnosticsView } from "../apps/terminal/web/src/types.js";
+import { runBracketAuditUXCheck, runFillQualUXCheck, runMtfUXCheck, runOrderGapUXCheck, runOrderMixUXCheck, runOrdersUXCheck, runPartialFillUXCheck, runPosAgeUXCheck, runSideFillUXCheck } from "./qa/inline-exec-ux-audit.js";
+import { runDdDurationUXCheck, runHoldEffUXCheck, runJrnDowUXCheck, runJrnMistakeUXCheck, runJrnPfStabUXCheck, runJrnSizingUXCheck, runPulseUXCheck, runRiskUXCheck, runTagPerfUXCheck } from "./qa/inline-journal-risk-ux-audit.js";
+import { runApiValidationAudit, runChartMemoAudit, runCrossPlatformParityAudit, runWsResilienceAudit } from "./qa/system-parity-audit.js";
 
 const BASE = process.env.LUXALGO_BASE_URL || "http://127.0.0.1:4000";
 
@@ -861,187 +843,15 @@ async function main() {
 
   await check("JournalUX", "Interactive Equity SVG & Per-Symbol Breakdown", runJournalUXCheck);
 
-  await check("MtfUX", "MTF HTF EMA-20/50 Confluence & ATR(14) Quick Order Ticket", async () => {
-    const mkBars = (start: number, step: number, count: number) =>
-      Array.from({ length: count }, (_, i) => {
-        const c = start + step * i;
-        return { time: 1_700_000_000_000 + i * 900_000, open: c - step * 0.4, high: c + Math.abs(step) * 0.6 + 0.5, low: c - Math.abs(step) * 0.6 - 0.5, close: c, volume: 100 };
-      });
-    const bull15m = classifyMtfTrend("15m", mkBars(100, 1.2, 60));
-    const bull1h = classifyMtfTrend("1h", mkBars(100, 1.0, 60));
-    const bull4h = classifyMtfTrend("4h", mkBars(100, 0.8, 60));
-    const flat1d = classifyMtfTrend("1d", mkBars(100, 0, 15));
-    if (
-      bull15m.direction !== "bull" ||
-      bull1h.direction !== "bull" ||
-      bull4h.direction !== "bull" ||
-      flat1d.direction !== "neutral"
-    ) {
-      throw new Error(`Unexpected MTF directions: ${JSON.stringify([bull15m, bull1h, bull4h, flat1d])}`);
-    }
-    if (summarizeMtfConfluence([bull15m, bull1h, bull4h, flat1d]) !== "bull") {
-      throw new Error("Expected 3-of-4 BULL HTF confluence");
-    }
-    const bearBars = mkBars(200, -1.0, 60);
-    const bear1d = classifyMtfTrend("1d", bearBars);
-    if (bear1d.direction !== "bear" || summarizeMtfConfluence([bull15m, bull1h, bull4h, bear1d]) !== "neutral") {
-      throw new Error(`Expected mixed neutral confluence when 1d bears: ${JSON.stringify(bear1d)}`);
-    }
-
-    // Golden Wilder ATR(14) parity vector matching Mobile Kotlin CrossPlatformMathParityTest
-    let px = 500;
-    const goldenBars = Array.from({ length: 60 }, (_, i) => {
-      const d = Math.sin(i * 0.45) * 3.2 + Math.cos(i * 0.17) * 1.4;
-      const o = px;
-      const c = px + d;
-      px = c;
-      return {
-        time: 1_700_000_000_000 + i * 900_000,
-        open: o,
-        high: Math.max(o, c) + 1.1 + (i % 4) * 0.35,
-        low: Math.min(o, c) - 1.0 - (i % 3) * 0.3,
-        close: c,
-        volume: 100,
-      };
-    });
-    const lastClose = goldenBars[goldenBars.length - 1]!.close;
-    const atrPreview = computeAtrOrderPreview(goldenBars, lastClose, 100_000, 0.75);
-    const cappedPreview = computeAtrOrderPreview(goldenBars, lastClose, 100_000, 1.5, 4_000);
-    const fxBars = mkBars(1.07, 0.0002, 40).map((b) => ({
-      ...b,
-      high: b.close + 0.001,
-      low: b.close - 0.001,
-    }));
-    const fxPreview = computeAtrOrderPreview(fxBars, 1.07093, 100_000, 0.75);
-    if (
-      Math.abs(atrPreview.atr14 - 5.166278707461258) > 1e-4 ||
-      Math.abs(atrPreview.riskReward - 2.0) > 1e-4 ||
-      cappedPreview.notionalUsd !== 4_000 ||
-      !cappedPreview.cappedByLimit ||
-      fxPreview.priceDecimals !== 5 ||
-      fxPreview.longTp <= 1.07093 ||
-      fxPreview.longSl >= 1.07093
-    ) {
-      throw new Error(`Unexpected ATR preview: ${JSON.stringify({ atrPreview, cappedPreview, fxPreview })}`);
-    }
-    return `bull3of4=ok mixed=ok atr=${atrPreview.atr14.toFixed(4)} rr=1:${atrPreview.riskReward.toFixed(1)} cap=$${cappedPreview.notionalUsd} fx5dp=ok`;
-  });
+  await check("MtfUX", "MTF HTF EMA-20/50 Confluence & ATR(14) Quick Order Ticket", runMtfUXCheck);
 
   await check("GuardrailUX", "Execution Guardrail Validator, Bounds & Quick Presets", runGuardrailUXCheck);
 
-  await check("PulseUX", "Agents Live Pulse Filter, FX Precision & Markdown Export", async () => {
-    const sample = [
-      {
-        id: "i1",
-        at: "2026-12-25T12:00:00Z",
-        symbol: "FX:EURUSD",
-        price: 1.07093,
-        bias: "long" as const,
-        confidence: 78,
-        summary: "HTF breakout above EMA20.",
-        providerUsed: "gemini-live",
-        modelUsed: "gemini-live-1",
-        toolCalls: [{ id: "t1", name: "market_get_snapshot", durationMs: 12, ok: true, resultPreview: "ok" }],
-        tokensUsed: 420,
-        tpmUtilizationPct: 12,
-      },
-      {
-        id: "i2",
-        at: "2026-12-25T12:01:00Z",
-        symbol: "BTCUSDT",
-        price: 50346.95,
-        bias: "short" as const,
-        confidence: 65,
-        summary: "Swept intraday highs.",
-        providerUsed: "local",
-        modelUsed: "quant-fallback",
-        toolCalls: [],
-        tokensUsed: 0,
-        tpmUtilizationPct: 12,
-      },
-      {
-        id: "i3",
-        at: "2026-12-25T12:02:00Z",
-        symbol: "btcusdt",
-        price: 50310.1,
-        bias: "neutral" as const,
-        confidence: 50,
-        summary: "Consolidating inside range.",
-        providerUsed: "local",
-        modelUsed: "quant-fallback",
-        toolCalls: [],
-        tokensUsed: 0,
-        tpmUtilizationPct: 12,
-      },
-    ];
-    const counts = countInsightsByStance(sample);
-    const syms = listDistinctInsightSymbols(sample);
-    const filtered = filterLiveInsights(sample, { stance: "short", symbol: "btcusdt" });
-    const md = formatLivePulseMarkdown(sample);
-    const emptyMd = formatLivePulseMarkdown([]);
-    const fn = buildPulseExportFilename(new Date("2026-12-25T12:00:00Z"));
-    if (
-      counts.all !== 3 || counts.long !== 1 || counts.short !== 1 || counts.neutral !== 1 ||
-      syms.join(",") !== "BTCUSDT,FX:EURUSD" ||
-      filtered.length !== 1 || filtered[0]?.id !== "i2" ||
-      formatInsightPrice(1.07093) !== "1.07093" ||
-      formatInsightPrice(50346.95) !== "50346.95" ||
-      !md.includes("BULLISH/LONG (78%) @ $1.07093") ||
-      !md.includes("420 tok · 1 tools") ||
-      !emptyMd.includes("No live pulse insights") ||
-      fn !== "luxalgo-live-pulse-2026-12-25.md"
-    ) {
-      throw new Error(`Unexpected PulseUX results: ${JSON.stringify({ counts, syms, filtered, fn })}`);
-    }
-    return `counts=3(1/1/1) syms=2 fx5dp=1.07093 md=ok file=${fn}`;
-  });
+  await check("PulseUX", "Agents Live Pulse Filter, FX Precision & Markdown Export", runPulseUXCheck);
 
   await check("RecentUX", "Terminal Recent Symbols Persistence, Pin & Cap", runRecentUXCheck);
 
-  await check("RiskUX", "Prop-Firm Scenario Presets & Drawdown Stress Calculator", async () => {
-    const ftmo = PROP_SCENARIO_PRESETS.find((p) => p.id === "ftmo-100k");
-    const apex = PROP_SCENARIO_PRESETS.find((p) => p.id === "apex-50k-trailing");
-    if (!ftmo || !apex || PROP_SCENARIO_PRESETS.length < 4) {
-      throw new Error(`Missing prop scenario presets: ${JSON.stringify(PROP_SCENARIO_PRESETS)}`);
-    }
-    const ftmoStress = computeDrawdownStress({
-      accountSize: ftmo.accountSize,
-      dailyLossPct: ftmo.dailyLossPct,
-      maxLossPct: ftmo.maxLossPct,
-      riskPerTradePct: ftmo.maxRiskPerTradePct,
-      payoutBufferUsd: ftmo.payoutBufferUsd,
-    });
-    const apexStress = computeDrawdownStress({
-      accountSize: apex.accountSize,
-      dailyLossPct: apex.dailyLossPct,
-      maxLossPct: apex.maxLossPct,
-      riskPerTradePct: apex.maxRiskPerTradePct,
-      payoutBufferUsd: apex.payoutBufferUsd,
-    });
-    const fragile = computeDrawdownStress({
-      accountSize: 100_000,
-      dailyLossPct: 5,
-      maxLossPct: 10,
-      riskPerTradePct: 3,
-      payoutBufferUsd: 0,
-    });
-    if (
-      ftmoStress.consecutiveLossesToDaily !== 5 ||
-      ftmoStress.consecutiveLossesToMax !== 10 ||
-      ftmoStress.survivalTier !== "safe" ||
-      apexStress.consecutiveLossesToDaily !== 6 ||
-      Math.abs(apexStress.bufferRatioPct - 80) > 1e-4 ||
-      fragile.consecutiveLossesToMax !== 3 ||
-      fragile.survivalTier !== "fragile" ||
-      !fragile.steps.some((s) => s.breached) ||
-      validateRiskConfigDraft({ dailyLossPct: 12, maxLossPct: 10, maxRiskPerTradePct: 1 }) ||
-      validateRiskConfigDraft({ dailyLossPct: Number.NaN, maxLossPct: 10, maxRiskPerTradePct: 1 }) ||
-      !validateRiskConfigDraft({ dailyLossPct: 5, maxLossPct: 10, maxRiskPerTradePct: 1 })
-    ) {
-      throw new Error(`Unexpected RiskUX results: ${JSON.stringify({ ftmoStress, apexStress, fragile })}`);
-    }
-    return `presets=4 ftmo=${ftmoStress.consecutiveLossesToMax}x(${ftmoStress.survivalTier}) apexBuf=80% fragile=3x validate=ok`;
-  });
+  await check("RiskUX", "Prop-Firm Scenario Presets & Drawdown Stress Calculator", runRiskUXCheck);
 
   await check("PineLibUX", "Local Custom Script Library Save, Rename, Dedupe & Bounds", runPineLibUXCheck);
 
@@ -1069,54 +879,11 @@ async function main() {
 
   await check("RiskHistUX", "Monte Carlo History Cap (5), Dedupe, Delta & Corrupt Fallback", runRiskHistUXCheck);
 
-  await check("OrdersUX", "Working Orders Kind Counts, Grouping, Notional & Symbol Filter", async () => {
-    const sample = [
-      { id: "o1", clientOrderId: "p1:tp", symbol: "BTCUSDT", side: "sell" as const, type: "limit" as const, status: "open", quantity: 0.2, limitPrice: 95000, filledQuantity: 0 },
-      { id: "o2", clientOrderId: "p1:sl", symbol: "BTCUSDT", side: "sell" as const, type: "stop" as const, status: "open", quantity: 0.2, stopPrice: 88000, filledQuantity: 0 },
-      { id: "o3", symbol: "EURUSD", side: "buy" as const, type: "limit" as const, status: "open", quantity: 10000, limitPrice: 1.07234, filledQuantity: 0 },
-      { id: "o4", symbol: "AAPL", side: "buy" as const, type: "stop" as const, status: "open", notional: 5000, filledQuantity: 0 },
-    ];
-    const counts = countOrdersByKind(sample);
-    const groups = groupOrdersBySymbol(sample);
-    const btcOnly = filterWorkingOrders(sample, "btcusdt");
-    const notional = summarizeOrderNotional(sample);
-    if (
-      classifyWorkingOrderKind(sample[0]) !== "tp" ||
-      classifyWorkingOrderKind(sample[1]) !== "sl" ||
-      counts.total !== 4 || counts.tp !== 1 || counts.sl !== 1 || counts.limit !== 1 || counts.stop !== 1 ||
-      groups[0].symbol !== "BTCUSDT" || groups[0].orders.length !== 2 ||
-      btcOnly.length !== 2 ||
-      Math.abs(notional - (19000 + 17600 + 10723.4 + 5000)) > 1e-4
-    ) {
-      throw new Error(`Unexpected OrdersUX result: ${JSON.stringify({ counts, groups: groups.map((g) => g.symbol), btcOnly: btcOnly.length, notional })}`);
-    }
-    return `total=4(1TP/1SL/1LMT/1STP) top=${groups[0].symbol}(2) notional=$${Math.round(notional)}`;
-  });
+  await check("OrdersUX", "Working Orders Kind Counts, Grouping, Notional & Symbol Filter", runOrdersUXCheck);
 
   await check("AgentMetricsUX", "Agents Avg/P95 Latency, Tool Success Rate & TPM Sparkbar", runAgentMetricsUXCheck);
 
-  await check("TagPerfUX", "Setup Tag Performance Breakdown & Filtered Safe CSV Export", async () => {
-    const sample = [
-      { symbol: "BTCUSDT", direction: "long", status: "win" as const, avgEntry: 90000, avgExit: 91000, netPnl: 300, annotations: { tags: ["SMC OB", "Breakout"] }, note: "=SUM(1,2)" },
-      { symbol: "EURUSD", direction: "short", status: "loss" as const, avgEntry: 1.08012, avgExit: 1.08512, netPnl: -100, annotations: { tags: ["smc ob"] } },
-      { symbol: "XAUUSD", direction: "long", status: "win" as const, avgEntry: 2650, avgExit: 2665, netPnl: 150, annotations: { tags: ["FVG"] } },
-      { symbol: "AAPL", direction: "long", status: "open" as const, avgEntry: 220, netPnl: 999, annotations: { tags: ["FVG"] } },
-      { symbol: "ETHUSDT", direction: "long", status: "loss" as const, avgEntry: 3000, netPnl: Number.NaN, annotations: { tags: ["FVG"] } },
-    ];
-    const rows = computeTagPerformance(sample);
-    const smc = rows.find((r) => r.tag.toLowerCase() === "smc ob");
-    const fvg = rows.find((r) => r.tag.toLowerCase() === "fvg");
-    const csv = formatFilteredTradesCsv(sample.slice(0, 2));
-    if (
-      rows.length !== 3 ||
-      !smc || smc.trades !== 2 || smc.wins !== 1 || smc.losses !== 1 || smc.netPnl !== 200 || smc.winRatePct !== 50 || smc.profitFactor !== 3 ||
-      !fvg || fvg.trades !== 1 || !fvg.profitFactorIsInfinite || fvg.profitFactor !== null ||
-      !csv.includes("'=SUM(1,2)") || !csv.includes("1.08012") || !csv.includes("SMC OB | Breakout")
-    ) {
-      throw new Error(`Unexpected TagPerfUX result: ${JSON.stringify({ rows, csv })}`);
-    }
-    return `tags=${rows.length} smc=${smc.winRatePct}%/PF=${smc.profitFactor} fvgInf=ok fx5dp=ok csvGuard=ok`;
-  });
+  await check("TagPerfUX", "Setup Tag Performance Breakdown & Filtered Safe CSV Export", runTagPerfUXCheck);
 
   await check("ChartAlertsUX", "Chart Symbol Alert Grouping, Nearest Distance % & Triggered", runChartAlertsUXCheck);
 
@@ -1174,63 +941,7 @@ async function main() {
 
   await check("JournalRollUX", "Rolling-10 Edge Drift vs Lifetime Baseline & Guards", runJournalRollUXCheck);
 
-  await check("OrderMixUX", "Order-Type Mix & ≥40% Symbol Concentration Audit", async () => {
-    const baseOrd = (id: string, symbol: string, type: "market" | "limit" | "stop", cid: string, status: string, qty: number, px: number) => ({
-      id,
-      symbol,
-      side: "sell" as const,
-      type,
-      status: status as "new" | "filled",
-      quantity: qty,
-      filledQuantity: 0,
-      limitPrice: type === "limit" ? px : undefined,
-      stopPrice: type === "stop" ? px : undefined,
-      clientOrderId: cid,
-      submittedAt: "2026-12-26T10:00:00Z",
-      updatedAt: "2026-12-26T10:00:00Z",
-    });
-    const heavy = computeOrderMixAudit(
-      [
-        { symbol: "BTCUSDT", quantity: 0.15, averageEntryPrice: 50000, currentPrice: 50000 }, // $7500 (75%)
-        { symbol: "ETHUSDT", quantity: 1.0, averageEntryPrice: 2500, currentPrice: 2500 },    // $2500 (25%)
-        { symbol: "DUST", quantity: 1e-10, averageEntryPrice: 100, currentPrice: 100 },       // ignored
-      ],
-      [
-        baseOrd("1", "BTCUSDT", "market", "m1", "new", 0.01, 50000),
-        baseOrd("2", "SOLUSDT", "limit", "l1", "new", 10, 100), // extra non-position symbol? No, let's check combined!
-        baseOrd("3", "ETHUSDT", "stop", "s1", "new", 0.5, 2400),
-        baseOrd("4", "BTCUSDT", "limit", "b1:tp", "new", 0.15, 55000),
-        baseOrd("5", "BTCUSDT", "stop", "b1:sl", "new", 0.15, 48000),
-        baseOrd("6", "BTCUSDT", "limit", "old:tp", "filled", 1, 50000), // excluded
-      ],
-    );
-    const balanced = computeOrderMixAudit(
-      [
-        { symbol: "A", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
-        { symbol: "B", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
-        { symbol: "C", quantity: 10, averageEntryPrice: 100, currentPrice: 100 },
-      ],
-      [],
-    );
-    if (
-      heavy.kindMix.total !== 5 ||
-      heavy.kindMix.market !== 1 ||
-      heavy.kindMix.limit !== 1 ||
-      heavy.kindMix.stop !== 1 ||
-      heavy.kindMix.tp !== 1 ||
-      heavy.kindMix.sl !== 1 ||
-      !heavy.hasOverweightWarning ||
-      heavy.topSymbol !== "BTCUSDT" ||
-      heavy.overweightCount !== 1 ||
-      balanced.hasOverweightWarning ||
-      balanced.symbolShares.length !== 3
-    ) {
-      throw new Error(
-        `Unexpected OrderMixUX: heavy=${JSON.stringify(heavy)} balanced=${JSON.stringify(balanced)}`,
-      );
-    }
-    return `mix=M1/L1/S1/TP1/SL1 top=BTCUSDT(${heavy.topSharePct.toFixed(1)}%) overweight=1 balanced=ok`;
-  });
+  await check("OrderMixUX", "Order-Type Mix & ≥40% Symbol Concentration Audit", runOrderMixUXCheck);
 
   await check("GuardTrendUX", "Guardrail Block-Rate Trend & Top Blocking Rules", runGuardTrendUXCheck);
 
@@ -1252,50 +963,7 @@ async function main() {
 
   await check("ChartExpUX", "Active-Symbol Net Break-Even & Exposure Banner", runChartExpUXCheck);
 
-  await check("BracketAuditUX", "Orphaned & Partial OCO Bracket Leg Audit", async () => {
-    const mkPos = (symbol: string, quantity: number) => ({
-      symbol,
-      quantity,
-      marketValue: Math.abs(quantity) * 100,
-      averageEntryPrice: 100,
-      currentPrice: 100,
-      unrealizedPnl: 0,
-      unrealizedPnlPct: 0,
-    });
-    const mkOrd = (id: string, symbol: string, type: string, clientOrderId: string, status = "open") => ({
-      id,
-      symbol,
-      side: "sell" as const,
-      type: type as "limit" | "stop" | "market",
-      quantity: 1,
-      status,
-      clientOrderId,
-      createdAt: "2026-12-26T10:00:00.000Z",
-    });
-    const res = auditExecutionBrackets(
-      [mkPos("FX:EURUSD", 1000), mkPos("BTCUSDT", 0.1), mkPos("NVDA", 10), mkPos("DUST", 0)],
-      [
-        mkOrd("1", "EURUSD", "limit", "oco-1:tp"),
-        mkOrd("2", "EURUSD", "stop", "oco-1:sl"),
-        mkOrd("3", "BTCUSDT", "limit", "oco-2:tp"), // tp_only
-        mkOrd("4", "SOLUSDT", "stop", "oco-3:sl"), // orphaned!
-        mkOrd("5", "AAPL", "limit", "entry-limit-1"), // standalone entry -> NOT orphaned
-        mkOrd("6", "XRPUSDT", "limit", "oco-4:tp", "canceled"), // non-working -> ignored
-      ],
-    );
-    if (
-      res.orphanedCount !== 1 ||
-      res.orphanedOrders[0]?.id !== "4" ||
-      res.completeCount !== 1 ||
-      res.tpOnlyCount !== 1 ||
-      res.slOnlyCount !== 0 ||
-      res.unbracketedCount !== 1 ||
-      !res.hasIssues
-    ) {
-      throw new Error(`Unexpected BracketAuditUX: ${JSON.stringify(res)}`);
-    }
-    return `orphans=1(SOLUSDT) complete=1 tpOnly=1 unbracketed=1 standaloneExcluded=ok`;
-  });
+  await check("BracketAuditUX", "Orphaned & Partial OCO Bracket Leg Audit", runBracketAuditUXCheck);
 
   await check("JournalHoldUX", "Hold-Duration Bucket Performance Strip & Guards", runJournalHoldUXCheck);
 
@@ -1305,62 +973,7 @@ async function main() {
 
   await check("TokenEffUX", "4-Agent Token Efficiency & 65K TPM Headroom Audit", runTokenEffUXCheck);
 
-  await check("FillQualUX", "Execution Order Fill/Reject Rate & Slippage Quality Strip", async () => {
-    const mkOrd = (
-      id: string,
-      side: "buy" | "sell",
-      type: "market" | "limit" | "stop",
-      status: string,
-      filledQty: number,
-      filledPx?: number,
-      limitPx?: number,
-      stopPx?: number,
-    ) => ({
-      id,
-      symbol: "BTCUSDT",
-      side,
-      type,
-      status,
-      filledQuantity: filledQty,
-      ...(filledPx !== undefined ? { filledAvgPrice: filledPx } : {}),
-      ...(limitPx !== undefined ? { limitPrice: limitPx } : {}),
-      ...(stopPx !== undefined ? { stopPrice: stopPx } : {}),
-    });
-    // 1. Clean: 2 filled (buy +10bp adverse, sell -10bp improvement -> avg 0.0bp), 1 canceled, 1 open
-    const clean = computeExecFillQuality([
-      mkOrd("1", "buy", "limit", "filled", 1, 100.1, 100.0), // +10bp
-      mkOrd("2", "sell", "stop", "filled", 1, 100.1, undefined, 100.0), // -10bp (sold higher)
-      mkOrd("3", "buy", "limit", "canceled", 0, undefined, 95.0),
-      mkOrd("4", "buy", "limit", "open", 0, undefined, 90.0),
-    ]);
-    // 2. Degraded: 1 filled (+20bp), 1 rejected (50% reject rate)
-    const bad = computeExecFillQuality([
-      mkOrd("5", "buy", "limit", "filled", 1, 100.2, 100.0),
-      mkOrd("6", "sell", "market", "rejected", 0),
-    ]);
-    const empty = computeExecFillQuality([]);
-    if (
-      clean.terminalOrders !== 3 ||
-      clean.workingCount !== 1 ||
-      clean.filledCount !== 2 ||
-      clean.canceledCount !== 1 ||
-      clean.rejectedCount !== 0 ||
-      clean.slippageSamples !== 2 ||
-      clean.avgSlippageBps === null ||
-      Math.abs(clean.avgSlippageBps) > 1e-6 ||
-      clean.worstSlippageBps === null ||
-      Math.abs(clean.worstSlippageBps - 10) > 1e-6 ||
-      clean.tier !== "healthy" ||
-      bad.rejectRatePct !== 50 ||
-      bad.tier !== "degraded" ||
-      empty.tier !== "no_data" ||
-      formatSlippageBps(2.44) !== "+2.4 bp" ||
-      formatSlippageBps(null) !== "—"
-    ) {
-      throw new Error(`Unexpected FillQualUX: clean=${JSON.stringify(clean)} bad=${JSON.stringify(bad)} empty=${JSON.stringify(empty)}`);
-    }
-    return `clean=67%fill(avg=0.0bp,worst=+10.0bp) bad=50%rej(degraded) empty=no_data`;
-  });
+  await check("FillQualUX", "Execution Order Fill/Reject Rate & Slippage Quality Strip", runFillQualUXCheck);
 
   await check("CongSkewUX", "Congress Party & Buy/Sell Skew Strip", runCongSkewUXCheck);
 
@@ -1368,44 +981,7 @@ async function main() {
 
   await check("MarketPulseUX", "Multi-Asset Sentiment Consensus Strip & Guards", runMarketPulseUXCheck);
 
-  await check("DdDurationUX", "Journal Underwater Drawdown Duration & Recovery Audit", async () => {
-    const day = (n: number, v: number) => ({
-      t: new Date(Date.parse("2026-12-01T00:00:00.000Z") + n * 86_400_000).toISOString(),
-      cumNetPnl: v,
-    });
-    // Episode 1: peak 200 (day 0) -> 50 (day 2) -> 250 (day 4, recovered!). Episode 2: peak 250 -> 150 (day 5) -> 210 (day 6, recovering 60%)
-    const rec = computeJournalDrawdownDuration([
-      day(0, 200),
-      day(1, 100),
-      day(2, 50),
-      day(4, 250),
-      day(5, 150),
-      day(6, 210),
-    ]);
-    // Opening loss from $0 baseline
-    const openLoss = computeJournalDrawdownDuration([day(0, -100)]);
-    const empty = computeJournalDrawdownDuration([]);
-    if (
-      rec.pointCount !== 6 ||
-      rec.episodeCount !== 2 ||
-      !rec.currentlyUnderwater ||
-      rec.currentDrawdownUsd !== 40 ||
-      rec.maxDrawdownUsd !== 150 ||
-      rec.currentUnderwaterTrades !== 2 ||
-      rec.currentUnderwaterDays !== 2 ||
-      rec.maxUnderwaterTrades !== 2 ||
-      rec.maxUnderwaterDays !== 2 ||
-      Math.abs(rec.recoveryProgressPct - 60) > 1e-6 ||
-      rec.tier !== "recovering" ||
-      !openLoss.currentlyUnderwater ||
-      openLoss.currentDrawdownUsd !== 100 ||
-      empty.tier !== "no_data" ||
-      formatUnderwaterSpan(2, 2.5) !== "2t · 2.5d"
-    ) {
-      throw new Error(`Unexpected DdDurationUX: rec=${JSON.stringify(rec)} open=${JSON.stringify(openLoss)} empty=${JSON.stringify(empty)}`);
-    }
-    return `ep=2 cur=2t·2.0d(-$40,rec=60%,recovering) maxDD=$150 openLoss=ok`;
-  });
+  await check("DdDurationUX", "Journal Underwater Drawdown Duration & Recovery Audit", runDdDurationUXCheck);
 
   await check("ContractAuditUX", "Gov-Contract Award Concentration & Top Agency Strip", runContractAuditUXCheck);
 
@@ -1425,53 +1001,7 @@ async function main() {
 
   await check("MemAuditUX", "Agents Studio Memory Staleness & Category Audit", runMemAuditUXCheck);
 
-  await check("OrderGapUX", "Execution Open-Order Distance-To-Fill Ladder Strip", async () => {
-    const now = Date.parse("2026-12-26T12:00:00.000Z");
-    const res = computeOpenOrderGaps(
-      [
-        {
-          id: "o1",
-          symbol: "BINANCE:BTCUSDT",
-          side: "buy",
-          type: "limit",
-          limitPrice: 99_600,
-          submittedAt: "2026-12-26T11:30:00.000Z", // 30m
-        },
-        {
-          id: "o2",
-          symbol: "ETHUSDT",
-          side: "sell",
-          type: "limit",
-          limitPrice: 3_900, // mark 4000 -> crossed!
-          submittedAt: "2026-12-26T09:00:00.000Z", // 3.0h
-        },
-        {
-          id: "o3",
-          symbol: "NVDA",
-          side: "buy",
-          type: "stop",
-          stopPrice: 150, // no mark
-        },
-      ],
-      [{ symbol: "BTCUSDT", price: 100_000 }],
-      [{ symbol: "ETHUSDT", currentPrice: 4_000 }],
-      now,
-    );
-    const empty = computeOpenOrderGaps([], [], [], now);
-    if (
-      res.totalOrders !== 3 ||
-      res.pricedOrders !== 2 ||
-      res.nearCount !== 1 ||
-      res.crossedCount !== 1 ||
-      res.noMarkCount !== 1 ||
-      res.closestOrder?.id !== "o2" ||
-      formatRestingAge(res.oldestAgeMs) !== "3.0h" ||
-      empty.totalOrders !== 0
-    ) {
-      throw new Error(`Unexpected OrderGapUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
-    }
-    return `total=3 near=1(BTCUSDT -0.40%) crossed=1(ETHUSDT) oldest=3.0h noMark=1`;
-  });
+  await check("OrderGapUX", "Execution Open-Order Distance-To-Fill Ladder Strip", runOrderGapUXCheck);
 
   await check("WhalePcrUX", "Cross-Market Whale Put/Call Ratio & Extreme Skew Gauge", runWhalePcrUXCheck);
 
@@ -1505,49 +1035,7 @@ async function main() {
 
   await check("KellySizeUX", "Risk Tab Kelly-Fraction & Optimal Position-Risk Pill", runKellySizeUXCheck);
 
-  await check("JrnPfStabUX", "Journal Tab Profit-Factor Stability & Win-Loss Asymmetry Strip", async () => {
-    // Reversed timestamps confirm chronological sorting before splitting H1 vs H2.
-    const expanding = evaluateJournalPfStability([
-      { status: "closed", closedAt: "2026-12-08T00:00:00Z", netPnl: -100 },
-      { status: "closed", closedAt: "2026-12-07T00:00:00Z", netPnl: 200 },
-      { status: "closed", closedAt: "2026-12-06T00:00:00Z", netPnl: -100 },
-      { status: "closed", closedAt: "2026-12-05T00:00:00Z", netPnl: 200 },
-      { status: "closed", closedAt: "2026-12-04T00:00:00Z", netPnl: -100 },
-      { status: "closed", closedAt: "2026-12-03T00:00:00Z", netPnl: 100 },
-      { status: "closed", closedAt: "2026-12-02T00:00:00Z", netPnl: -100 },
-      { status: "closed", closedAt: "2026-12-01T00:00:00Z", netPnl: 100 },
-    ]);
-    const decaying = evaluateJournalPfStability([
-      { netPnl: 200 }, { netPnl: -100 }, { netPnl: 200 }, { netPnl: -100 },
-      { netPnl: 80 }, { netPnl: -100 }, { netPnl: 80 }, { netPnl: -100 },
-    ]);
-    const stable = evaluateJournalPfStability([
-      { netPnl: 150 }, { netPnl: -100 }, { netPnl: 150 }, { netPnl: -100 },
-      { netPnl: 160 }, { netPnl: -100 }, { netPnl: 160 }, { netPnl: -100 },
-    ]);
-    const infUp = evaluateJournalPfStability([
-      { netPnl: 100 }, { netPnl: -100 }, { netPnl: 100 },
-      { netPnl: 100 }, { netPnl: 100 }, { netPnl: 100 },
-    ]);
-    const shortList = evaluateJournalPfStability([{ netPnl: 100 }, { netPnl: -50 }]);
-    if (
-      expanding.tier !== "expanding" ||
-      expanding.pfDelta === null ||
-      Math.abs(expanding.pfDelta - 1.0) > 1e-6 ||
-      expanding.asymmetryDelta === null ||
-      Math.abs(expanding.asymmetryDelta - 1.0) > 1e-6 ||
-      decaying.tier !== "decaying" ||
-      stable.tier !== "stable" ||
-      infUp.tier !== "expanding" ||
-      infUp.secondHalf.profitFactorIsInfinite !== true ||
-      shortList.tier !== "insufficient"
-    ) {
-      throw new Error(
-        `Unexpected JrnPfStabUX: exp=${JSON.stringify(expanding)} dec=${JSON.stringify(decaying)} st=${JSON.stringify(stable)} inf=${JSON.stringify(infUp)} sh=${JSON.stringify(shortList)}`,
-      );
-    }
-    return `exp=1.00->2.00(+1.00) dec=2.00->0.80 st=1.50->1.60 inf=ok short=ok`;
-  });
+  await check("JrnPfStabUX", "Journal Tab Profit-Factor Stability & Win-Loss Asymmetry Strip", runJrnPfStabUXCheck);
 
   await check("ConsSyncUX", "Agents Studio Consensus-Agreement & Dissent Rate Strip", runConsSyncUXCheck);
 
@@ -1559,78 +1047,13 @@ async function main() {
 
   await check("RuinTailUX", "Risk Tab Monte Carlo Payout-Target & Tail-Risk Ruin Matrix Strip", runRuinTailUXCheck);
 
-  await check("HoldEffUX", "Journal Tab Holding-Time vs Return Efficiency Bucket Strip", async () => {
-    const res = computeJournalHoldEfficiency([
-      // 10m scalp: +$100 -> $600/h (best $/h!)
-      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-01T00:10:00Z", netPnl: 100 },
-      // 1h intraday: +$150 -> $150/h
-      { status: "closed", openedAt: "2026-12-01T01:00:00Z", closedAt: "2026-12-01T02:00:00Z", netPnl: 150 },
-      // 10h swing: -$50 -> -$5/h
-      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-01T10:00:00Z", netPnl: -50 },
-      // 2d position: +$240 -> $5/h (best expectancy!)
-      { status: "closed", openedAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-03T00:00:00Z", netPnl: 240 },
-      // Ignored invalid/open trades
-      { status: "open", openedAt: "2026-12-04T00:00:00Z", netPnl: 99 },
-      { status: "closed", openedAt: "2026-12-05T02:00:00Z", closedAt: "2026-12-05T01:00:00Z", netPnl: 50 },
-    ]);
-    const scalp = res.buckets[0]!;
-    if (
-      res.totalClosed !== 4 ||
-      res.skippedCount !== 1 ||
-      res.bestEfficiencyId !== "lt15m" ||
-      res.bestExpectancyId !== "gt1d" ||
-      scalp.pnlPerHourUsd === null ||
-      Math.abs(scalp.pnlPerHourUsd - 600) > 1e-4
-    ) {
-      throw new Error(`Unexpected HoldEffUX: ${JSON.stringify(res)}`);
-    }
-    return `closed=4 skip=1 best$/h=lt15m($600/h) bestExp=gt1d($240/t)`;
-  });
+  await check("HoldEffUX", "Journal Tab Holding-Time vs Return Efficiency Bucket Strip", runHoldEffUXCheck);
 
   await check("TokEffUX", "Agents Studio Tokens-Per-Actionable-Decision Audit", runTokEffUXCheck);
 
   await check("PineRegimeUX", "Terminal PineTS Bar-Range Volatility & Signal-Density Regime Pill", runPineRegimeUXCheck);
 
-  await check("PosAgeUX", "Execution Open-Position Aging & Overnight Carry Exposure Strip", async () => {
-    const now = Date.parse("2026-12-27T00:00:00Z");
-    const res = computeExecPositionAges(
-      [
-        { symbol: "BTCUSDT", quantity: 1, marketValue: 50_000 },
-        { symbol: "ETHUSDT", quantity: -2, marketValue: -20_000 },
-        { symbol: "SOLUSDT", quantity: 10, marketValue: 10_000, openedAt: "2026-12-26T20:00:00Z" },
-        { symbol: "XAUUSD", quantity: 1, marketValue: 20_000 }, // unmatched
-      ],
-      [
-        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 0.5, submittedAt: "2026-12-22T00:00:00Z" },
-        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 0.5, submittedAt: "2026-12-25T12:00:00Z" },
-        { symbol: "ETHUSDT", side: "sell", status: "filled", filledQuantity: 2, submittedAt: "2026-12-25T12:00:00Z" },
-        { symbol: "BTCUSDT", side: "buy", status: "filled", filledQuantity: 1, submittedAt: "2026-12-01T00:00:00Z" }, // older filled qty already covered
-      ],
-      now,
-    );
-    const empty = computeExecPositionAges([], [], now);
-    const multi = res.buckets.find((b) => b.bucket === "multi_day")!;
-    const over = res.buckets.find((b) => b.bucket === "overnight")!;
-    const intra = res.buckets.find((b) => b.bucket === "intraday")!;
-    const unk = res.buckets.find((b) => b.bucket === "unknown")!;
-    if (
-      res.tier !== "aged" ||
-      res.totalPositions !== 4 ||
-      res.knownCount !== 3 ||
-      res.unknownCount !== 1 ||
-      res.oldestSymbol !== "BTCUSDT" ||
-      Math.abs((res.oldestAgeMs ?? 0) - 5 * 86_400_000) > 1000 ||
-      Math.abs(res.overnightSharePct - 70) > 1e-6 ||
-      multi.count !== 1 ||
-      over.count !== 1 ||
-      intra.count !== 1 ||
-      unk.count !== 1 ||
-      empty.tier !== "no_positions"
-    ) {
-      throw new Error(`Unexpected PosAgeUX: res=${JSON.stringify(res)} empty=${JSON.stringify(empty)}`);
-    }
-    return `aged=70%carry oldest=BTCUSDT(5.0d) buckets=1i/1o/1m/1u empty=ok`;
-  });
+  await check("PosAgeUX", "Execution Open-Position Aging & Overnight Carry Exposure Strip", runPosAgeUXCheck);
 
   await check("RatingBreadthUX", "Intelligence Screener Sector/Exchange & Rating Concentration Strip", runRatingBreadthUXCheck);
 
@@ -1640,100 +1063,11 @@ async function main() {
 
   await check("RiskPfFloorUX", "Risk Tab Break-Even Win-Rate Margin & Implied PF Floor Strip", runRiskPfFloorUXCheck);
 
-  await check("JrnDowUX", "Journal Day-Of-Week Expectancy & Concentration Skew Strip", async () => {
-    // 2026-12-21=Mon, 22=Tue, 23=Wed, 25=Fri, 26=Sat
-    const conc = computeWeekdaySkewFromTrades([
-      { status: "closed", closedAt: "2026-12-21T10:00:00Z", netPnl: 100 }, // Mon
-      { status: "closed", closedAt: "2026-12-21T14:00:00Z", netPnl: 100 }, // Mon -> $200, $100/t
-      { status: "closed", closedAt: "2026-12-22T10:00:00Z", netPnl: 400 }, // Tue -> $400, $400/t
-      { status: "closed", closedAt: "2026-12-25T10:00:00Z", netPnl: -150 }, // Fri -> -$150, -$150/t
-      { status: "closed", closedAt: "2026-12-26T10:00:00Z", netPnl: -50 }, // Sat -> -$50, -$50/t
-      { status: "open", closedAt: "2026-12-23T10:00:00Z", netPnl: 999 }, // ignored
-    ]);
-    const empty = computeWeekdaySkewFromTrades([]);
-    if (
-      conc.activeDays !== 4 ||
-      conc.greenDays !== 2 ||
-      conc.redDays !== 2 ||
-      conc.topProfitDayKey !== "tue" ||
-      Math.abs(conc.topProfitSharePct - (400 / 600) * 100) > 1e-6 ||
-      conc.skewTier !== "concentrated" ||
-      conc.bestExpDay?.key !== "tue" ||
-      conc.worstExpDay?.key !== "fri" ||
-      conc.midweek.netPnl !== 400 ||
-      conc.edgeDays.netPnl !== 50 ||
-      conc.weekend.netPnl !== -50 ||
-      empty.skewTier !== "empty"
-    ) {
-      throw new Error(`Unexpected JrnDowUX: conc=${JSON.stringify(conc)} empty=${JSON.stringify(empty)}`);
-    }
-    return `conc=tue(67%,$400/t) worst=fri(-$150/t) mid=$400 edge=$50 wknd=-$50 empty=ok`;
-  });
+  await check("JrnDowUX", "Journal Day-Of-Week Expectancy & Concentration Skew Strip", runJrnDowUXCheck);
 
-  await check("JrnSizingUX", "Journal Position-Sizing Discipline & Tilt Audit Strip", async () => {
-    const tilted = computeJournalSizingDiscipline([
-      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
-      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 40 },
-      { status: "loss", quantity: 1, avgEntry: 1000, netPnl: -20 },
-      { status: "loss", quantity: 3, avgEntry: 1000, netPnl: -250 }, // 3x median -> tilted
-      { status: "open", quantity: 10, avgEntry: 1000, netPnl: -999 }, // ignored
-    ]);
-    const disc = computeJournalSizingDiscipline([
-      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
-      { status: "win", quantity: 1.05, avgEntry: 1000, netPnl: 40 },
-      { status: "loss", quantity: 0.95, avgEntry: 1000, netPnl: -20 },
-    ]);
-    const shortSample = computeJournalSizingDiscipline([
-      { status: "win", quantity: 1, avgEntry: 1000, netPnl: 50 },
-    ]);
-    const empty = computeJournalSizingDiscipline([]);
-    if (
-      tilted.tier !== "tilted" ||
-      tilted.totalClosed !== 4 ||
-      tilted.medianNotional !== 1000 ||
-      tilted.oversized.count !== 1 ||
-      tilted.oversized.netPnl !== -250 ||
-      tilted.disciplined.count !== 3 ||
-      tilted.disciplined.netPnl !== 70 ||
-      disc.tier !== "disciplined" ||
-      shortSample.tier !== "insufficient" ||
-      empty.tier !== "empty"
-    ) {
-      throw new Error(
-        `Unexpected JrnSizingUX: tilted=${JSON.stringify(tilted)} disc=${JSON.stringify(disc)} short=${JSON.stringify(shortSample)} empty=${JSON.stringify(empty)}`,
-      );
-    }
-    return `tilted=1/4(-$250,cv=${(tilted.cv * 100).toFixed(0)}%) disc=ok short=ok empty=ok`;
-  });
+  await check("JrnSizingUX", "Journal Position-Sizing Discipline & Tilt Audit Strip", runJrnSizingUXCheck);
 
-  await check("JrnMistakeUX", "Journal Mistake-Tag Cost Attribution Strip", async () => {
-    const severe = computeJournalMistakeCost([
-      { status: "loss", netPnl: -200, annotations: { mistakes: ["FOMO", "fomo"] } }, // deduped per trade
-      { status: "loss", netPnl: -100, annotations: { mistakes: ["Late Stop"] } },
-      { status: "loss", netPnl: -100, annotations: { mistakes: [] } },
-      { status: "open", netPnl: -999, annotations: { mistakes: ["FOMO"] } }, // ignored
-    ]);
-    const contained = computeJournalMistakeCost([
-      { status: "loss", netPnl: -10, annotations: { mistakes: ["Slippage"] } },
-      { status: "loss", netPnl: -90 },
-    ]);
-    const empty = computeJournalMistakeCost([{ status: "win", netPnl: 100 }]);
-    if (
-      severe.tier !== "severe" ||
-      severe.taggedTradeCount !== 2 ||
-      severe.totalMistakeLossUsd !== 300 ||
-      Math.abs(severe.mistakeShareOfGrossLossPct - 75) > 1e-6 ||
-      severe.topMistake?.label !== "FOMO" ||
-      severe.topMistake.count !== 1 ||
-      contained.tier !== "contained" ||
-      empty.tier !== "empty"
-    ) {
-      throw new Error(
-        `Unexpected JrnMistakeUX: sev=${JSON.stringify(severe)} con=${JSON.stringify(contained)} e=${JSON.stringify(empty)}`,
-      );
-    }
-    return `severe=FOMO($200,75%share,dedup=ok) contained=ok empty=ok`;
-  });
+  await check("JrnMistakeUX", "Journal Mistake-Tag Cost Attribution Strip", runJrnMistakeUXCheck);
 
   await check("TrigYieldUX", "Agents Studio Trigger-Source Yield & Manual-vs-Auto Ratio Strip", runTrigYieldUXCheck);
 
@@ -1747,86 +1081,9 @@ async function main() {
 
   await check("PineStreakUX", "Terminal PineTS Strategy Win/Loss Streak & Recovery-Run Strip", runPineStreakUXCheck);
 
-  await check("SideFillUX", "Execution Order-Side Imbalance & Fill-Ratio Audit Strip", async () => {
-    const res = computeExecSideFillRatio([
-      { side: "buy", status: "filled", filledQuantity: 1 },
-      { side: "buy", status: "filled", filledQuantity: 1 },
-      { side: "buy", status: "filled", filledQuantity: 1 },
-      { side: "sell", status: "canceled", filledQuantity: 0 },
-      { side: "invalid", status: "filled", filledQuantity: 1 }, // skipped
-    ]);
-    const balanced = computeExecSideFillRatio([
-      { side: "buy", status: "filled", filledQuantity: 1 },
-      { side: "sell", status: "filled", filledQuantity: 1 },
-    ]);
-    const empty = computeExecSideFillRatio([]);
-    if (
-      res.totalOrders !== 4 ||
-      res.skippedOrders !== 1 ||
-      res.imbalanceTier !== "buy_skew" ||
-      Math.abs(res.buy.fillRatePct - 100) > 1e-6 ||
-      Math.abs(res.sell.fillRatePct - 0) > 1e-6 ||
-      !res.fillGapAlert ||
-      balanced.imbalanceTier !== "balanced" ||
-      balanced.fillGapAlert ||
-      empty.imbalanceTier !== "empty"
-    ) {
-      throw new Error(`Unexpected SideFillUX: res=${JSON.stringify(res)} bal=${JSON.stringify(balanced)} e=${JSON.stringify(empty)}`);
-    }
-    return `buySkew=75%(B:100%/S:0%,gapWarn=ok) skip=1 bal=ok empty=ok`;
-  });
+  await check("SideFillUX", "Execution Order-Side Imbalance & Fill-Ratio Audit Strip", runSideFillUXCheck);
 
-  await check("PartialFillUX", "Execution Partial-Fill Residual Exposure & Completion Audit Strip", async () => {
-    const now = Date.parse("2026-12-27T01:00:00Z");
-    const stale = computeExecPartialFillAudit(
-      [
-        {
-          symbol: "btcusdt",
-          status: "partially_filled",
-          quantity: 2,
-          filledQuantity: 0.5,
-          filledAvgPrice: 100_000,
-          submittedAt: "2026-12-27T00:15:00Z", // 45m -> stale
-        },
-        {
-          symbol: "ETHUSDT",
-          status: "canceled",
-          quantity: 10,
-          filledQuantity: 4,
-          limitPrice: 3_000,
-        },
-        {
-          symbol: "SOLUSDT",
-          status: "filled",
-          quantity: 5,
-          filledQuantity: 5, // ignored
-        },
-      ],
-      now,
-    );
-    const abandoned = computeExecPartialFillAudit(
-      [{ symbol: "ETHUSDT", status: "canceled", quantity: 10, filledQuantity: 2 }],
-      now,
-    );
-    const none = computeExecPartialFillAudit([], now);
-    if (
-      stale.tier !== "stale" ||
-      stale.activePartialCount !== 1 ||
-      stale.abandonedPartialCount !== 1 ||
-      stale.totalPartialCount !== 2 ||
-      Math.abs(stale.avgCompletionPct - 25) > 1e-6 ||
-      Math.abs(stale.residualNotionalUsd - 150_000) > 1e-6 ||
-      !stale.stalePartial ||
-      stale.oldestSymbol !== "BTCUSDT" ||
-      abandoned.tier !== "abandoned" ||
-      none.tier !== "none"
-    ) {
-      throw new Error(
-        `Unexpected PartialFillUX: stale=${JSON.stringify(stale)} ab=${JSON.stringify(abandoned)} none=${JSON.stringify(none)}`,
-      );
-    }
-    return `stale=1/2(25%,$150k,45m) abandoned=ok none=ok`;
-  });
+  await check("PartialFillUX", "Execution Partial-Fill Residual Exposure & Completion Audit Strip", runPartialFillUXCheck);
 
   await check("WhalePinUX", "Intelligence Whale Expiry Gamma-Pin Concentration Strip", runWhalePinUXCheck);
 
@@ -1841,263 +1098,14 @@ async function main() {
     return `version=${d.backup?.version ?? "v1"} secretsRedacted=true`;
   });
 
-  await check("Parity", "Cross-Platform Paper Trading & ATR Math (TS == Kotlin <= 1e-4)", async () => {
-    // 1. Wilder ATR(14) unclamped vector (basePrice = 500)
-    const bars: Array<{ h: number; l: number; c: number }> = [];
-    let px = 500;
-    for (let i = 0; i < 60; i++) {
-      const d = Math.sin(i * 0.45) * 3.2 + Math.cos(i * 0.17) * 1.4;
-      const o = px;
-      const c = px + d;
-      bars.push({
-        h: Math.max(o, c) + 1.1 + (i % 4) * 0.35,
-        l: Math.min(o, c) - 1.0 - (i % 3) * 0.3,
-        c,
-      });
-      px = c;
-    }
-    const tr = [bars[0]!.h - bars[0]!.l];
-    for (let i = 1; i < bars.length; i++) {
-      const b = bars[i]!;
-      const pc = bars[i - 1]!.c;
-      tr.push(Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc)));
-    }
-    let atr = tr.slice(0, 14).reduce((a, b) => a + b, 0) / 14;
-    for (let i = 14; i < tr.length; i++) atr = (tr[i]! + 13 * atr) / 14;
-    const last = bars[bars.length - 1]!.c;
-    const atrPct = Math.min(4, Math.max(0.25, (atr / last) * 100));
-    const slPct = Math.min(2.8, Math.max(0.5, atrPct * 1.5));
-    const tpPct = Math.min(5.6, Math.max(1.0, slPct * 2.0));
-    const near = (a: number, b: number, label: string, tol = 1e-4) => {
-      if (Math.abs(a - b) > tol) throw new Error(`${label} parity mismatch: ts=${a} kt=${b}`);
-    };
-    near(atr, 5.166278707461258, "ATR(14)");
-    near(last * (1 - slPct / 100), 495.20354018111556, "Long SL");
-    near(last * (1 + tpPct / 100), 518.4517943646912, "Long TP");
-
-    // 2. Real @luxalgo/journal-core metrics vs Mobile QuantPaperEngine (4bp taker fees + breakeven + PF/WR)
-    const parityDir = mkdtempSync(join(tmpdir(), "luxalgo-parity-"));
-    const bus = new KernelEventBus();
-    const jSvc = new JournalEngineService({ dataDir: parityDir, bus, initialBalance: 100_000 });
-    try {
-      const feeRate = 0.0004;
-      let fillSeq = 0;
-      const pushRoundTrip = (baseMs: number, exitPrice: number, exactZeroOverrideFee?: number) => {
-        const buyId = `parity-${++fillSeq}`;
-        const sellId = `parity-${++fillSeq}`;
-        jSvc.recordFill({
-          id: buyId,
-          orderId: buyId,
-          accountId: "sim",
-          symbol: "PAR",
-          side: "buy",
-          quantity: 100,
-          price: 100,
-          fee: 10_000 * feeRate,
-          executedAt: new Date(baseMs).toISOString(),
-          source: "simulator",
-          assetClass: "crypto",
-        });
-        jSvc.recordFill({
-          id: sellId,
-          orderId: sellId,
-          accountId: "sim",
-          symbol: "PAR",
-          side: "sell",
-          quantity: 100,
-          price: exitPrice,
-          fee: exactZeroOverrideFee ?? exitPrice * 100 * feeRate,
-          executedAt: new Date(baseMs + 60_000).toISOString(),
-          source: "simulator",
-          assetClass: "crypto",
-        });
-      };
-      const t0 = Date.parse("2026-12-01T00:00:00.000Z");
-      pushRoundTrip(t0, 102.0); // +191.92
-      const ov1 = jSvc.getOverview();
-      if (!ov1.metrics.profitFactorIsInfinite || ov1.metrics.profitFactor !== null) {
-        throw new Error(`Expected infinite PF on 1/1 win, got ${JSON.stringify(ov1.metrics)}`);
-      }
-      pushRoundTrip(t0 + 120_000, 100.08, 4.0); // exact $0.00 breakeven (gross $8 - $4 entry - $4 exit)
-      pushRoundTrip(t0 + 240_000, 103.0); // +291.88
-      pushRoundTrip(t0 + 360_000, 99.0); // -107.96
-      const ov4 = jSvc.getOverview();
-      near(ov4.metrics.netPnl, 375.84, "netPnl");
-      near(ov4.metrics.winRate ?? -1, 0.5, "winRate");
-      near(ov4.metrics.profitFactor ?? -1, 4.481289366432011, "profitFactor");
-      if (ov4.metrics.closedTrades !== 4 || ov4.metrics.wins !== 2) {
-        throw new Error(`Expected 2 wins / 4 closed, got ${ov4.metrics.wins}/${ov4.metrics.closedTrades}`);
-      }
-    } finally {
-      jSvc.close();
-      try {
-        rmSync(parityDir, { recursive: true, force: true });
-      } catch {
-        // best-effort Windows cleanup
-      }
-    }
-    return "atr=5.1663 sl/tp=ok fee=4bp net=$375.84 wr=50.0% pf=4.4813(<=1e-4)";
-  });
+  await check("Parity", "Cross-Platform Paper Trading & ATR Math (TS == Kotlin <= 1e-4)", runCrossPlatformParityAudit);
 
   // 11. WebSocket Connectivity & Resilience
-  await check("Resilience", "WS Exponential Backoff, Stale Watchdog & SQLite WAL Checkpoint", async () => {
-    const d0 = computeWsBackoffMs(0, { random: 0.5 });
-    const d1 = computeWsBackoffMs(1, { random: 0.5 });
-    const d2 = computeWsBackoffMs(2, { random: 0.5 });
-    const d8 = computeWsBackoffMs(8, { random: 1.0 });
-    if (d0 !== 1000 || d1 !== 2000 || d2 !== 4000 || d8 !== 30000) {
-      throw new Error(`Backoff mismatch: d0=${d0} d1=${d1} d2=${d2} d8=${d8}`);
-    }
-    if (isWsFeedStale(1000, 50_000, 60_000) || !isWsFeedStale(1000, 65_000, 60_000)) {
-      throw new Error("isWsFeedStale threshold mismatch");
-    }
-    const walDir = mkdtempSync(join(tmpdir(), "luxalgo-wal-qa-"));
-    const db = openSqlite(join(walDir, "wal-test.db"));
-    try {
-      db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT);");
-      const stmt = db.prepare("INSERT INTO t (val) VALUES (?)");
-      for (let i = 0; i < 25; i += 1) stmt.run(`row-${i}`);
-      const passiveOk = checkpointSqliteWal(db, "PASSIVE");
-      const allRes = checkpointAllSqliteWal("TRUNCATE");
-      const cnt = db.prepare("SELECT COUNT(*) as c FROM t").get<{ c: number }>()?.c ?? 0;
-      if (!passiveOk || allRes.errors !== 0 || allRes.checkpointed < 1 || cnt !== 25) {
-        throw new Error(`WAL checkpoint failed: passive=${passiveOk} all=${JSON.stringify(allRes)} cnt=${cnt}`);
-      }
-      db.close();
-      return `backoff=1/2/4/30s stale=60s wal=passive+truncate(25rows,0err)`;
-    } finally {
-      try {
-        rmSync(walDir, { recursive: true, force: true });
-      } catch {
-        // best-effort cleanup
-      }
-    }
-  });
+  await check("Resilience", "WS Exponential Backoff, Stale Watchdog & SQLite WAL Checkpoint", runWsResilienceAudit);
 
-  await check("ApiValidation", "Modular Route Split & Strict HTTP 400 Input Validation", async () => {
-    const stubKernel = {
-      market: { getState: () => ({ activeSymbol: "BTCUSDT", activeTimeframe: "15m" }) },
-      execution: { getActiveVenueId: () => "simulator", listWatchAccounts: () => [] },
-      getTools: () => [],
-      getAutonomyMode: () => "co-pilot",
-    } as unknown as LuxAlgoKernel;
-    const app = createApiApp(stubKernel);
-    const badCases: Array<[string, RequestInit?]> = [
-      ["/market/bars?limit=-5"],
-      ["/market/bars?limit=9999"],
-      ["/market/bars?symbol=BAD%20SYM%3BDROP"],
-      ["/market/bars?timeframe=2y"],
-      ["/market/tradingview/search?market=mars"],
-      ["/intel/whale/recent?limit=-10"],
-      ["/execution/signals?limit=0"],
-      ["/execution/orders/bad..id", { method: "DELETE" }],
-      ["/execution/order", { method: "POST", body: "{not-json" }],
-      ["/risk/simulate", { method: "POST", body: JSON.stringify({ winRate: 1.5, paths: 200 }) }],
-      ["/risk/simulate", { method: "POST", body: JSON.stringify({ paths: 500000 }) }],
-      ["/journal/calendar?year=1800&month=13"],
-      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "   " }) }],
-      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "x".repeat(8500) }) }],
-      ["/autonomy", { method: "POST", body: JSON.stringify({ mode: "yolo" }) }],
-      ["/pine/strategies", { method: "POST", body: JSON.stringify({ id: "bad/id", source: "plot(close)" }) }],
-      ["/alerts", { method: "POST", body: JSON.stringify({ symbol: "BTCUSDT", targetPrice: -10, condition: "above" }) }],
-      ["/execution/simulator/reset", { method: "POST", body: JSON.stringify({ startingEquity: -500 }) }],
-      // Wave 56 fuzz cases: null-byte, RTL override, path-traversal, emoji, CRLF, empty/array, UTF-8 byte-cap overflow
-      ["/market/bars?symbol=BTC%00USDT"],
-      ["/market/bars?symbol=%E2%80%AEBTCUSDT"],
-      ["/market/bars?symbol=..%2F..%2FETC%2FPASSWD"],
-      ["/market/bars?symbol=%F0%9F%9A%80BTC"],
-      ["/alerts", { method: "POST", body: JSON.stringify({ symbol: "BTC\n\rUSDT", targetPrice: 100, condition: "above" }) }],
-      ["/execution/order", { method: "POST", body: JSON.stringify({ symbol: "BTC\u0000USDT", side: "buy", type: "market", quantity: 1 }) }],
-      ["/risk/simulate", { method: "POST", body: "[]" }],
-      ["/execution/order", { method: "POST", body: "" }],
-      ["/agents/memory", { method: "POST", body: JSON.stringify({ content: "ก".repeat(200_000) }) }],
-      ["/pine/strategies", { method: "POST", body: JSON.stringify({ id: "fuzz-big", source: "x".repeat(520_000) }) }],
-      ["/execution/order", { method: "POST", body: '{"__proto__":{"polluted":true},"symbol":"../ETC"}' }],
-    ];
-    for (const [path, init] of badCases) {
-      const res = await app.request(path, {
-        ...init,
-        headers: init?.body !== undefined ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
-      });
-      if (res.status !== 400) {
-        throw new Error(`Expected HTTP 400 for ${path}, got ${res.status}`);
-      }
-    }
-    if ((Object.prototype as Record<string, unknown>)["polluted"] !== undefined) {
-      throw new Error("Prototype pollution detected via JSON body!");
-    }
-    // Concurrent burst audit: 24 parallel mixed /health + malformed mutations -> 0 HTTP 500s
-    const burst = await Promise.all(
-      Array.from({ length: 24 }, async (_, idx) => {
-        if (idx % 3 === 0) {
-          const r = await app.request("/health");
-          return { kind: "health", status: r.status };
-        }
-        const [p, init] = badCases[idx % badCases.length]!;
-        const r = await app.request(p, {
-          ...init,
-          headers: init?.body !== undefined ? { "content-type": "application/json", ...(init.headers ?? {}) } : init?.headers,
-        });
-        return { kind: "bad", status: r.status };
-      }),
-    );
-    const badHealth = burst.filter((x) => x.kind === "health" && x.status !== 200).length;
-    const badFuzz = burst.filter((x) => x.kind === "bad" && x.status !== 400).length;
-    const server500s = burst.filter((x) => x.status >= 500).length;
-    if (badHealth > 0 || badFuzz > 0 || server500s > 0) {
-      throw new Error(`Concurrent burst failed: badHealth=${badHealth} badFuzz=${badFuzz} 500s=${server500s}`);
-    }
-    return `cases=${badCases.length}/${badCases.length}->400 utf8Cap=ok pathTrav=blocked burst=24(0x500) health=200`;
-  });
+  await check("ApiValidation", "Modular Route Split & Strict HTTP 400 Input Validation", runApiValidationAudit);
 
-  await check("ChartMemo", "VelaChartView Static Pine Overlay Memoization & Redraw Skip", async () => {
-    const cache = createOverlayLayerCache();
-    const basePine = {
-      strategyId: "smc-test",
-      symbol: "BTCUSDT",
-      timeframe: "15m" as const,
-      bars: 250,
-      runtimeMs: 12,
-      plots: [{ key: "ema20", title: "EMA20", overlay: true, color: "#22c55e", data: [{ time: 1_700_000_000, value: 50_000 }] }],
-      trades: [{ id: "t1", entryId: "L1", entryPrice: 50_000, entryTime: 1_700_000_000, size: 0.1, status: "open" as const }],
-      boxes: [],
-      lines: [],
-      labels: [],
-      tables: [],
-      latestSignal: null,
-      strategy: null,
-    };
-    const posA = [{ symbol: "BTCUSDT", quantity: 0.1, averageEntryPrice: 50_000, markPrice: 50_100, unrealizedPnl: 10, marketValue: 5_010 }];
-    const posB = [{ symbol: "BTCUSDT", quantity: 0.1, averageEntryPrice: 50_000, markPrice: 50_200, unrealizedPnl: 20, marketValue: 5_020 }];
-
-    const r1 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: posA as never, openOrders: [], alerts: [] }, true);
-    if (!r1.changed || !r1.model || r1.stats.pineRebuilds !== 1 || r1.stats.modelPushes !== 1) {
-      throw new Error(`Initial build mismatch: ${JSON.stringify(r1.stats)}`);
-    }
-    const seriesRef1 = r1.model.series;
-    for (let i = 0; i < 10; i++) {
-      const skipped = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: [{ ...posA[0]! }] as never, openOrders: [], alerts: [] }, false);
-      if (skipped.changed || skipped.model !== null) {
-        throw new Error(`Expected redraw skip on tick ${i}`);
-      }
-    }
-    const r2 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: basePine as never, positions: posB as never, openOrders: [], alerts: [] }, false);
-    if (!r2.changed || !r2.model || r2.model.series !== seriesRef1 || r2.stats.pineRebuilds !== 1 || r2.stats.modelPushes !== 2 || r2.stats.skippedRedraws !== 10) {
-      throw new Error(`Static Pine layer was not reused on PnL tick: ${JSON.stringify(r2.stats)} sameRef=${r2.model?.series === seriesRef1}`);
-    }
-    const nextPine = { ...basePine, trades: [...basePine.trades, { id: "t2", entryId: "S1", entryPrice: 50_300, entryTime: 1_700_000_900, exitId: "TP", exitPrice: 50_000, exitTime: 1_700_001_800, size: -0.1, profit: 30, status: "closed" as const }] };
-    const r3 = cache.buildIfChanged("inst", { symbol: "BTCUSDT", timeframe: "15m", pineResult: nextPine as never, positions: posB as never, openOrders: [], alerts: [] }, false);
-    if (!r3.changed || r3.stats.pineRebuilds !== 2 || r3.stats.modelPushes !== 3) {
-      throw new Error(`Expected Pine rebuild on new run: ${JSON.stringify(r3.stats)}`);
-    }
-    const marksBase = [{ id: "m1", time: 1_700_000_000, symbol: "BTCUSDT", action: "buy" as const, price: 50_000, source: "agent" as const, title: "Entry", summary: "ok" }];
-    const sig1 = serializeDecisionMarksSignature(marksBase, "BTCUSDT");
-    const sig2 = serializeDecisionMarksSignature([...marksBase, { id: "m2", time: 1_700_000_300, symbol: "XAUUSD", action: "sell" as const, price: 2_600, source: "agent" as const, title: "Gold", summary: "ok" }], "BTCUSDT");
-    if (sig1 !== sig2) {
-      throw new Error(`Decision marks signature changed for unrelated symbol`);
-    }
-    return `pineRebuilds=1->1->2 skipped=10/10 sameSeriesRef=true marksIso=ok`;
-  });
+  await check("ChartMemo", "VelaChartView Static Pine Overlay Memoization & Redraw Skip", runChartMemoAudit);
 
   await check("CrashRecovery", "Execution & Journal Crash-Recovery SQLite Reconciliation Audit", runCrashRecoveryAudit);
 
