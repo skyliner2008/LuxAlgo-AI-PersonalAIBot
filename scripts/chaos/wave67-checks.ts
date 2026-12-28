@@ -7,6 +7,7 @@ import { computeCalibratedRiskMultiplier, evaluateEquityCurveMaFilter, evaluateS
 import { runWave70ParityChecks } from "./wave70-checks.js";
 import { runWave73ParityChecks } from "./wave73-checks.js";
 import { runWave75ParityChecks } from "./wave75-checks.js";
+import { runWave77ParityChecks } from "./wave77-checks.js";
 
 export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 55: Signal Confidence Calibration & Multi-Agent Disagreement Dampener Parity (TS == Kotlin <= 1e-6)
@@ -341,5 +342,6 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     ...(await runWave70ParityChecks()),
     ...(await runWave73ParityChecks()),
     ...(await runWave75ParityChecks()),
+    ...(await runWave77ParityChecks()),
   ];
 }

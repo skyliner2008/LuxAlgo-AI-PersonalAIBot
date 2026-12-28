@@ -7,3 +7,4 @@ export * from "./regime-scoring.js";
 export * from "./memory-policy.js";
 export * from "./orchestrator.js";
 export * from "./portfolio-vol-budget.js";
+export * from "./adaptive-kelly-guard.js";
