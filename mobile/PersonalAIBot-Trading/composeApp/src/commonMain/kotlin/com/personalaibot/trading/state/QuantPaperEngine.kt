@@ -1,15 +1,8 @@
 package com.personalaibot.trading.state
 
-import com.personalaibot.trading.indicators.IndicatorMath
-import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.MarketBar
-import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.RiskGuardrailsConfig
 import com.personalaibot.trading.model.RiskHudSnapshot
-import com.personalaibot.trading.model.SeedMarketData
-import com.personalaibot.trading.theme.formatPrice
-import kotlin.math.abs
-import kotlin.math.floor
 
 data class QuantizedTrailingStopResult(
     val activated: Boolean,
@@ -226,60 +219,18 @@ object QuantPaperEngine {
      * 5) SMC 40-Bar Key Level / BOS Proximity (±10)
      * Plus Wilder ATR(14) volatility-adjusted 2:1 R:R SL/TP and 0.75% risk-based position sizing.
      */
-    fun efficiencyRatio(closes: List<Double>, period: Int = 20): Double? {
-        if (closes.size < period + 1 || period < 1) return null
-        val start = closes.size - 1 - period
-        val end = closes.size - 1
-        val netMove = abs(closes[end] - closes[start])
-        var path = 0.0
-        for (i in start + 1..end) {
-            path += abs(closes[i] - closes[i - 1])
-        }
-        return if (!path.isFinite() || path <= 1e-12) 0.0 else (netMove / path).coerceIn(0.0, 1.0)
-    }
+    fun efficiencyRatio(closes: List<Double>, period: Int = 20): Double? =
+        QuantConfluenceEngine.efficiencyRatio(closes, period)
 
-    /** Exact parity with Web `computeHtfBiasFromEmas`. */
-    fun computeHtfBiasFromEmas(price: Double?, emaFast: Double?, emaSlow: Double?): String? {
-        if (price == null || emaFast == null || emaSlow == null) return null
-        if (!price.isFinite() || !emaFast.isFinite() || !emaSlow.isFinite()) return null
-        if (price <= 0.0 || emaFast <= 0.0 || emaSlow <= 0.0) return null
-        return when {
-            price > emaFast && emaFast > emaSlow -> "long"
-            price < emaFast && emaFast < emaSlow -> "short"
-            else -> "neutral"
-        }
-    }
+    fun computeHtfBiasFromEmas(price: Double?, emaFast: Double?, emaSlow: Double?): String? =
+        QuantConfluenceEngine.computeHtfBiasFromEmas(price, emaFast, emaSlow)
 
-    fun computeHtfBiasFromBars(htfBars: List<MarketBar>, fastPeriod: Int = 9, slowPeriod: Int = 20): String? {
-        if (htfBars.size < slowPeriod) return null
-        val closes = htfBars.map { it.close }
-        val fast = IndicatorMath.ema(closes, fastPeriod).lastOrNull()
-        val slow = IndicatorMath.ema(closes, slowPeriod).lastOrNull()
-        return computeHtfBiasFromEmas(closes.lastOrNull(), fast, slow)
-    }
+    fun computeHtfBiasFromBars(htfBars: List<MarketBar>, fastPeriod: Int = 9, slowPeriod: Int = 20): String? =
+        QuantConfluenceEngine.computeHtfBiasFromBars(htfBars, fastPeriod, slowPeriod)
 
-    /** Aggregates consecutive LTF bars by `factor` to derive a higher-timeframe bias without extra network calls. */
-    fun deriveHtfBiasFromLtfBars(bars: List<MarketBar>, factor: Int = 4): String? {
-        if (factor < 2 || bars.size < factor * 20) return null
-        val synthetic = bars.chunked(factor).map { chunk ->
-            MarketBar(
-                time = chunk.last().time,
-                open = chunk.first().open,
-                high = chunk.maxOf { it.high },
-                low = chunk.minOf { it.low },
-                close = chunk.last().close,
-                volume = chunk.sumOf { it.volume },
-            )
-        }
-        return computeHtfBiasFromBars(synthetic, 9, 20)
-    }
+    fun deriveHtfBiasFromLtfBars(bars: List<MarketBar>, factor: Int = 4): String? =
+        QuantConfluenceEngine.deriveHtfBiasFromLtfBars(bars, factor)
 
-    /**
-     * Dynamic ATR-based breakeven & trailing-stop ratchet (exact parity with Web `computeDynamicStopUpdate`).
-     * - Once favorable move >= `breakevenTriggerAtr * atrValue`, locks fee-covered breakeven (`feeBufferPct`).
-     * - Once favorable move >= `trailTriggerAtr * atrValue`, trails `trailDistanceAtr * atrValue` behind `currentPrice`.
-     * - Strictly monotonic: stops NEVER loosen or cross `currentPrice`.
-     */
     fun computeDynamicStopUpdate(
         side: String,
         entryPrice: Double,
@@ -290,55 +241,10 @@ object QuantPaperEngine {
         breakevenTriggerAtr: Double = 1.0,
         trailTriggerAtr: Double = 1.5,
         trailDistanceAtr: Double = 1.2,
-    ): DynamicStopUpdate {
-        if (
-            currentStopLoss == null ||
-            !currentStopLoss.isFinite() ||
-            !entryPrice.isFinite() ||
-            !currentPrice.isFinite() ||
-            !atrValue.isFinite() ||
-            entryPrice <= 0.0 ||
-            currentPrice <= 0.0 ||
-            atrValue <= 0.0
-        ) {
-            return DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
-        }
-        val isLong = side.equals("long", ignoreCase = true)
-        val move = if (isLong) currentPrice - entryPrice else entryPrice - currentPrice
-        val beStop = if (isLong) entryPrice * (1.0 + feeBufferPct) else entryPrice * (1.0 - feeBufferPct)
+    ): DynamicStopUpdate = QuantConfluenceEngine.computeDynamicStopUpdate(
+        side, entryPrice, currentPrice, currentStopLoss, atrValue, feeBufferPct, breakevenTriggerAtr, trailTriggerAtr, trailDistanceAtr,
+    )
 
-        val candidate: Double
-        val mode: DynamicStopMode
-        when {
-            move >= trailTriggerAtr * atrValue -> {
-                val trailCandidate = if (isLong) {
-                    currentPrice - trailDistanceAtr * atrValue
-                } else {
-                    currentPrice + trailDistanceAtr * atrValue
-                }
-                candidate = if (isLong) maxOf(beStop, trailCandidate) else minOf(beStop, trailCandidate)
-                mode = DynamicStopMode.TRAILING
-            }
-            move >= breakevenTriggerAtr * atrValue -> {
-                candidate = beStop
-                mode = DynamicStopMode.BREAKEVEN
-            }
-            else -> return DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
-        }
-
-        val improved = if (isLong) {
-            candidate > currentStopLoss + 1e-12 && candidate < currentPrice - 1e-12
-        } else {
-            candidate < currentStopLoss - 1e-12 && candidate > currentPrice + 1e-12
-        }
-        return if (improved) DynamicStopUpdate(candidate, mode)
-        else DynamicStopUpdate(currentStopLoss, DynamicStopMode.UNCHANGED)
-    }
-
-    /**
-     * Deterministic trailing-stop activation threshold + minimum step-increment quantization.
-     * Exact `<= 1e-6` parity with Web `evaluateQuantizedTrailingStop` (`bracket-math.ts`).
-     */
     fun evaluateQuantizedTrailingStop(
         side: String,
         entryPrice: Double,
@@ -349,48 +255,9 @@ object QuantPaperEngine {
         activationDistance: Double,
         minStepIncrement: Double,
         tickSize: Double? = null,
-    ): QuantizedTrailingStopResult {
-        if (
-            !entryPrice.isFinite() || !currentPrice.isFinite() ||
-            !currentStopPrice.isFinite() || !trailDistance.isFinite() ||
-            !minStepIncrement.isFinite() ||
-            entryPrice <= 0.0 || currentPrice <= 0.0 || trailDistance <= 0.0 || minStepIncrement <= 0.0
-        ) {
-            return QuantizedTrailingStopResult(false, false, currentStopPrice, highWaterPrice, 0L)
-        }
-        val isLong = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
-        val baseHwm = if (highWaterPrice.isFinite() && highWaterPrice > 0.0) highWaterPrice else entryPrice
-        val nextHwm = if (isLong) maxOf(baseHwm, currentPrice) else minOf(baseHwm, currentPrice)
-        val safeAct = if (activationDistance.isFinite() && activationDistance > 0.0) activationDistance else 0.0
-        val excursion = if (isLong) nextHwm - entryPrice else entryPrice - nextHwm
-        if (excursion + 1e-9 < safeAct) {
-            return QuantizedTrailingStopResult(false, false, currentStopPrice, nextHwm, 0L)
-        }
-        val rawCandidate = if (isLong) nextHwm - trailDistance else nextHwm + trailDistance
-        val rawGain = if (isLong) rawCandidate - currentStopPrice else currentStopPrice - rawCandidate
-        if (rawGain + 1e-9 < minStepIncrement) {
-            return QuantizedTrailingStopResult(true, false, currentStopPrice, nextHwm, 0L)
-        }
-        val steps = floor(rawGain / minStepIncrement + 1e-9).toLong()
-        var candidate = if (isLong) {
-            currentStopPrice + steps.toDouble() * minStepIncrement
-        } else {
-            currentStopPrice - steps.toDouble() * minStepIncrement
-        }
-        if (tickSize != null && tickSize.isFinite() && tickSize > 0.0) {
-            candidate = floor(candidate / tickSize + 0.5 + 1e-9) * tickSize
-        }
-        val validTighten = if (isLong) {
-            candidate > currentStopPrice + 1e-9 && candidate < currentPrice - 1e-9
-        } else {
-            candidate < currentStopPrice - 1e-9 && candidate > currentPrice + 1e-9
-        }
-        return if (validTighten && steps > 0L) {
-            QuantizedTrailingStopResult(true, true, candidate, nextHwm, steps)
-        } else {
-            QuantizedTrailingStopResult(true, false, currentStopPrice, nextHwm, 0L)
-        }
-    }
+    ): QuantizedTrailingStopResult = QuantConfluenceEngine.evaluateQuantizedTrailingStop(
+        side, entryPrice, highWaterPrice, currentPrice, currentStopPrice, trailDistance, activationDistance, minStepIncrement, tickSize,
+    )
 
     fun computeConfluence(
         bars: List<MarketBar>,
@@ -406,145 +273,9 @@ object QuantPaperEngine {
         htfBias: String? = null,
         symbol: String = "",
         applyVolatilityScaling: Boolean = false,
-    ): QuantConfluenceResult {
-        val price = activePrice.coerceAtLeast(0.0001)
-        val closes = bars.map { it.close }
-        val rsi = tvRsi ?: IndicatorMath.rsi(closes, 14).lastOrNull() ?: SeedMarketData.computeRsi14(bars) ?: 50.0
-        val ema20 = ema20Series.lastOrNull() ?: IndicatorMath.ema(closes, 20).lastOrNull() ?: price
-        val ema50 = ema50Series.lastOrNull() ?: IndicatorMath.ema(closes, 50).lastOrNull() ?: price
-        val (sup, res) = SeedMarketData.computeSupportResistance(bars, 40)
-
-        // Canonical Vela MACD(12,26,9) histogram
-        val (_, _, macdHistSeries) = IndicatorMath.macd(closes, 12, 26, 9)
-        val macdHist = macdHistSeries.lastOrNull() ?: 0.0
-
-        // Canonical Wilder ATR(14) for dynamic volatility-adjusted SL & TP (disciplined 2:1 R:R)
-        val wilderAtr = IndicatorMath.atr(bars, 14).lastOrNull()
-        val atr14 = wilderAtr ?: run {
-            val trs = mutableListOf<Double>()
-            for (i in 1 until bars.size) {
-                val h = bars[i].high
-                val l = bars[i].low
-                val pc = bars[i - 1].close
-                trs += maxOf(h - l, abs(h - pc), abs(l - pc))
-            }
-            if (trs.isNotEmpty()) trs.takeLast(14).average() else price * 0.01
-        }
-        val atrPct = ((atr14 / price) * 100.0).coerceIn(0.25, 4.0)
-        val slPct = (atrPct * 1.5).coerceIn(0.5, 2.8)
-        val tpPct = (slPct * 2.0).coerceIn(1.0, 5.6)
-
-        // Risk-based position sizing: configured risk% / SL%, capped at min(25% equity, maxPositionNotionalUsd), $50 increments
-        val safeEquity = equity.coerceAtLeast(1_000.0)
-        val safeRiskPct = if (riskPerTradePct.isFinite()) riskPerTradePct.coerceIn(0.1, 5.0) else 0.75
-        val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(500.0, 100_000.0) else 20_000.0
-        val riskBudget = safeEquity * (safeRiskPct / 100.0)
-        val volScale = if (applyVolatilityScaling) {
-            computeVolatilityScaleFactor(atrPct = atrPct, baselineAtrPct = resolveBaselineAtrPct(symbol))
-        } else 1.0
-        val rawNotional = (riskBudget / (slPct / 100.0)) * volScale
-        val maxCap = minOf(safeEquity * 0.25, safeMaxPos).coerceAtLeast(500.0)
-        val steppedNotional = (rawNotional.coerceIn(500.0, maxCap) / 50.0).toInt() * 50.0
-
-        var score = 0
-        // 1. Trend Structure (±28)
-        if (price > ema20 && ema20 > ema50) score += 28
-        else if (price < ema20 && ema20 < ema50) score -= 28
-        else if (price > ema20) score += 12
-        else if (price < ema20) score -= 12
-
-        // 2. RSI(14) Momentum (±20)
-        when {
-            rsi in 52.0..70.0 -> score += 20
-            rsi in 30.0..48.0 -> score -= 20
-            rsi > 74.0 -> score -= 8
-            rsi < 26.0 -> score += 8
-        }
-
-        // 3. MACD Histogram (±16)
-        if (macdHist > 0.0) score += 16 else if (macdHist < 0.0) score -= 16
-
-        // 4. TradingView Live TA (±20)
-        when (tvRating.uppercase()) {
-            "STRONG_BUY" -> score += 20
-            "BUY" -> score += 12
-            "SELL" -> score -= 12
-            "STRONG_SELL" -> score -= 20
-        }
-
-        // 5. SMC Key Level / BOS Proximity (±10)
-        val range = (res - sup).coerceAtLeast(price * 0.002)
-        val posInRange = ((price - sup) / range).coerceIn(0.0, 1.0)
-        if (posInRange >= 0.85 && price > ema20) score += 10
-        else if (posInRange <= 0.15 && price < ema20) score -= 10
-
-        // ADX(14) + Kaufman Efficiency Ratio(20/28) regime/chop filter prevents noisy whipsaw flips
-        val adx14 = if (bars.size >= 28) IndicatorMath.adx(bars, 14, 14).first.lastOrNull() else null
-        val er20 = if (bars.size >= 28) efficiencyRatio(closes, 20) else null
-        val er28 = if (bars.size >= 29) efficiencyRatio(closes, 28) else null
-        val effectiveEr = if (er20 != null && er28 != null) minOf(er20, er28) else er20
-        // Catch both low-ADX dead chop AND wide mean-reverting swings where dual-horizon ER(20/28) collapses (<0.18)
-        val isChoppyRange = enableRegimeFilter && bars.size >= 28 && effectiveEr != null && (
-            (adx14 != null && adx14 < 18.0 && effectiveEr < 0.25) || effectiveEr < 0.18
-        )
-        val isVolSpike = enableRegimeFilter && bars.size >= 28 && atrPct >= 2.8 && effectiveEr != null && effectiveEr < 0.28
-
-        // HTF alignment weighting: opposed penalty ALWAYS applies; lagging HTF bonus must NEVER override chop/spike suppression!
-        var htfAdjustedScore = score.coerceIn(-100, 100)
-        var htfTag = ""
-        val cleanHtf = htfBias?.lowercase()
-        if (enableRegimeFilter && (cleanHtf == "long" || cleanHtf == "short") && htfAdjustedScore != 0) {
-            val ltfLong = htfAdjustedScore > 0
-            val aligned = (ltfLong && cleanHtf == "long") || (!ltfLong && cleanHtf == "short")
-            if (aligned) {
-                if (!isChoppyRange && !isVolSpike) {
-                    htfAdjustedScore = (htfAdjustedScore + if (ltfLong) 12 else -12).coerceIn(-100, 100)
-                    htfTag = " · HTF+"
-                }
-            } else {
-                htfAdjustedScore = (htfAdjustedScore + if (ltfLong) -22 else 22).coerceIn(-100, 100)
-                htfTag = " · HTF-"
-            }
-        }
-        val rawClampedScore = htfAdjustedScore
-        val regimeFactor = when {
-            isVolSpike -> 0.50
-            isChoppyRange -> 0.45
-            else -> 1.0
-        }
-        val clampedScore = (rawClampedScore * regimeFactor).toInt().coerceIn(-100, 100)
-        val entryThreshold = if (isChoppyRange || isVolSpike) 38 else 22
-        val bias = when {
-            clampedScore >= entryThreshold -> "long"
-            clampedScore <= -entryThreshold -> "short"
-            else -> "neutral"
-        }
-        val confidence = when (bias) {
-            "neutral" -> (42 + abs(clampedScore) / 2).coerceIn(42, 54)
-            else -> (55 + (abs(clampedScore) * 0.38).toInt()).coerceIn(60, 92)
-        }
-        val regimeTag = when {
-            isVolSpike -> " · SPIKE"
-            isChoppyRange -> " · CHOP"
-            else -> ""
-        }
-        val breakdown =
-            "Score ${if (clampedScore >= 0) "+$clampedScore" else "$clampedScore"}/100 · RSI ${formatPrice(rsi, 1)} · ATR ${formatPrice(atrPct, 2)}% · TV $tvRating$htfTag$regimeTag"
-        return QuantConfluenceResult(
-            bias = bias,
-            confidence = confidence,
-            score = clampedScore,
-            rsi = rsi,
-            macdHist = macdHist,
-            atrPct = atrPct,
-            slPct = slPct,
-            tpPct = tpPct,
-            notionalUsd = steppedNotional.coerceAtLeast(500.0),
-            support = sup,
-            resistance = res,
-            breakdown = breakdown,
-        )
-    }
+    ): QuantConfluenceResult = QuantConfluenceEngine.computeConfluence(
+        bars, activePrice, ema20Series, ema50Series, tvRating, tvRsi, equity, riskPerTradePct, maxPositionNotionalUsd, enableRegimeFilter, htfBias, symbol, applyVolatilityScaling,
+    )
 
     fun submitPaperOrder(
         portfolio: PaperPortfolioState,
@@ -578,274 +309,13 @@ object QuantPaperEngine {
         enforceInstrumentPrecision: Boolean = false,
         enforceMarginGuard: Boolean = false,
         requestedLeverage: Double? = null,
-    ): OrderSubmitOutcome {
-        if (killSwitchOn) {
-            return OrderSubmitOutcome(
-                accepted = false,
-                state = portfolio,
-                rejectCode = "KILL_SWITCH",
-                rejectReason = "Blocked by Master Kill Switch",
-            )
-        }
-        if (quoteTimestampMs != null && timeframe != null && openedAtMs > 0L) {
-            val qf = evaluateQuoteFreshnessGuard(timeframe = timeframe, quoteTimestampMs = quoteTimestampMs, nowMs = openedAtMs)
-            if (!qf.allowed) {
-                val msg = when (qf.reason) {
-                    "MISSING_QUOTE_TIMESTAMP" -> "BLOCKED: Missing quote timestamp for $displaySymbol ($timeframe)"
-                    "FUTURE_QUOTE_CLOCK_SKEW" -> "BLOCKED: Future clock skew on quote for $displaySymbol"
-                    else -> "BLOCKED: Stale quote ${(qf.ageMs ?: 0L) / 1000L}s exceeds ${qf.maxAgeMs / 1000L}s $timeframe cap"
-                }
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = qf.reason ?: "STALE_QUOTE_REJECTED",
-                    rejectReason = msg,
-                )
-            }
-        }
-        if (bid != null || ask != null || spreadBps != null || (prevClose != null && openPrice != null)) {
-            val sg = evaluateSpreadAndGapGuard(
-                symbol = displaySymbol,
-                bid = bid,
-                ask = ask,
-                spreadBps = spreadBps,
-                prevClose = prevClose,
-                openPrice = openPrice,
-                minutesSinceOpen = minutesSinceOpen,
-            )
-            if (!sg.allowed) {
-                val msg = when (sg.reason) {
-                    "INVALID_QUOTE_SPREAD" -> "BLOCKED: Invalid or crossed quote spread for $displaySymbol"
-                    "EXCESSIVE_SPREAD_CAP" -> "BLOCKED: Spread ${formatPrice(sg.spreadBps ?: 0.0, 1)}bp exceeds ${formatPrice(sg.maxSpreadBps, 1)}bp ${sg.assetClass} cap"
-                    else -> "BLOCKED: Market-open gap ${formatPrice(sg.openGapBps ?: 0.0, 1)}bp exceeds ${formatPrice(sg.maxOpenGapBps, 1)}bp ${sg.assetClass} cap"
-                }
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = sg.reason ?: "EXCESSIVE_SPREAD_CAP",
-                    rejectReason = msg,
-                )
-            }
-        }
-        if (enforceConsecutiveLossBreaker) {
-            val closed = portfolio.journal.recentClosedTrades
-            val consec = countConsecutiveLosses(closed.map { it.netPnlUsd })
-            val lastLossMs = closed.firstOrNull { it.netPnlUsd < -1e-9 }?.closedAtMs ?: 0L
-            val cb = evaluateCircuitBreaker(
-                equity = portfolio.equity,
-                dailyStartEquity = portfolio.dailyStartEquity,
-                dailyLossLimitUsd = dailyLossLimitUsd,
-                consecutiveLosses = consec,
-                maxConsecutiveLosses = maxConsecutiveLosses,
-                lastLossAtMs = lastLossMs,
-                nowMs = openedAtMs,
-                cooldownMs = consecutiveLossCooldownMs,
-            )
-            if (cb.blocked) {
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = cb.reason ?: "CIRCUIT_BREAKER",
-                    rejectReason = if (cb.reason == "DAILY_LOSS_LIMIT") {
-                        "BLOCKED: Daily loss limit reached"
-                    } else {
-                        "BLOCKED: Consecutive-loss cooldown (${consec} losses)"
-                    },
-                )
-            }
-        }
-        val safeMaxPos = if (maxPositionNotionalUsd.isFinite()) maxPositionNotionalUsd.coerceIn(MIN_NOTIONAL_USD, 100_000.0) else MAX_NOTIONAL_USD
-        if (enforceInstrumentPrecision) {
-            val spec = resolveInstrumentPrecision(displaySymbol)
-            if (!notionalUsd.isFinite() || !price.isFinite() || price <= 0.0 || notionalUsd <= 0.0) {
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = "INVALID_ORDER_PARAMS",
-                    rejectReason = "BLOCKED: Invalid order price or notional for $displaySymbol",
-                )
-            }
-            if (notionalUsd + 1e-9 < spec.minNotionalUsd) {
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = "MIN_NOTIONAL_VIOLATION",
-                    rejectReason = "BLOCKED: Order $${formatPrice(notionalUsd, 2)} below $${formatPrice(spec.minNotionalUsd, 2)} min notional",
-                )
-            }
-        }
-        if (notionalUsd.isFinite() && notionalUsd > safeMaxPos) {
-            return OrderSubmitOutcome(
-                accepted = false,
-                state = portfolio,
-                rejectCode = "MAX_POSITION_NOTIONAL",
-                rejectReason = "BLOCKED: Order $${formatPrice(notionalUsd, 0)} exceeds max position cap $${formatPrice(safeMaxPos, 0)}",
-            )
-        }
-        val cleanNotional = if (enforceInstrumentPrecision) {
-            notionalUsd.coerceAtMost(safeMaxPos)
-        } else {
-            (if (notionalUsd.isFinite()) notionalUsd else MIN_NOTIONAL_USD).coerceIn(MIN_NOTIONAL_USD, safeMaxPos)
-        }
-        val effectiveSlPct = (slPct ?: 1.5).coerceAtLeast(0.1)
-        val estRiskUsd = cleanNotional * (effectiveSlPct / 100.0)
-        val effectiveHud = computeRiskHud(
-            equity = portfolio.equity,
-            highWaterMark = portfolio.highWaterMark,
-            dailyStartEquity = portfolio.dailyStartEquity,
-            existingRuleName = portfolio.riskHud.ruleName,
-            dailyLossLimitUsd = dailyLossLimitUsd,
-        )
-        val strictDailyHeadroom = minOf(portfolio.riskHud.dailyHeadroom, effectiveHud.dailyHeadroom)
-        val strictMaxHeadroom = minOf(portfolio.riskHud.maxHeadroom, effectiveHud.maxHeadroom)
-        if (
-            strictDailyHeadroom <= 0.0 ||
-            strictMaxHeadroom <= 0.0 ||
-            estRiskUsd > strictDailyHeadroom ||
-            estRiskUsd > strictMaxHeadroom
-        ) {
-            return OrderSubmitOutcome(
-                accepted = false,
-                state = portfolio.copy(riskHud = effectiveHud),
-                rejectCode = "PROP_RISK_GATE",
-                rejectReason = "BLOCKED by Prop Risk Gate: Est. risk $${formatPrice(estRiskUsd, 0)} exceeds remaining headroom",
-            )
-        }
-        if (enforceMarginGuard) {
-            val mg = evaluateMarginLiquidationGuard(
-                equity = portfolio.equity,
-                symbol = displaySymbol,
-                proposedNotionalUsd = cleanNotional,
-                positions = portfolio.positions.map { MarginPositionInput(symbol = it.symbol, notionalUsd = abs(it.marketValue)) },
-                requestedLeverage = requestedLeverage,
-            )
-            if (!mg.allowed) {
-                val msg = when (mg.reason) {
-                    "LEVERAGE_CAP_EXCEEDED" ->
-                        "BLOCKED: Requested leverage exceeds ${formatPrice(mg.maxLeverage, 0)}x ${mg.assetClass} cap"
-                    "MARGIN_CALL_ACTIVE" ->
-                        "BLOCKED: Active margin call (equity $${formatPrice(portfolio.equity, 0)} <= maint $${formatPrice(mg.maintenanceMarginUsd, 0)})"
-                    "INSUFFICIENT_FREE_MARGIN" ->
-                        "BLOCKED: Free margin $${formatPrice(mg.freeMarginUsd, 0)} below required $${formatPrice(mg.requiredInitialMarginUsd, 0)}"
-                    else ->
-                        "BLOCKED: Margin guard rejected order (${mg.reason}) for $displaySymbol"
-                }
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = mg.reason ?: "INSUFFICIENT_FREE_MARGIN",
-                    rejectReason = msg,
-                )
-            }
-        }
-        val totalExposure = portfolio.positions.sumOf { it.marketValue }
-        if (totalExposure + cleanNotional > portfolio.equity * MAX_EXPOSURE_MULTIPLIER) {
-            return OrderSubmitOutcome(
-                accepted = false,
-                state = portfolio,
-                rejectCode = "MAX_EXPOSURE",
-                rejectReason = "BLOCKED: Total open exposure exceeds 2x equity cap",
-            )
-        }
-        if (enforceCorrelationGuard) {
-            val sideStr = if (action.equals("buy", ignoreCase = true)) "long" else "short"
-            val cg = evaluatePortfolioCorrelationGuard(
-                equity = portfolio.equity,
-                symbol = displaySymbol,
-                side = sideStr,
-                proposedNotionalUsd = cleanNotional,
-                positions = portfolio.positions.map {
-                    PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
-                },
-                maxGrossExposurePct = maxGrossExposurePct,
-                maxClusterExposurePct = maxClusterExposurePct,
-                maxSameSideClusterPositions = maxSameSideClusterPositions,
-            )
-            if (!cg.allowed) {
-                val msg = when (cg.reason) {
-                    "PORTFOLIO_GROSS_EXPOSURE_CAP" ->
-                        "BLOCKED: Portfolio gross exposure $${formatPrice(cg.projectedGrossExposureUsd, 0)} exceeds $${formatPrice(cg.maxGrossExposureUsd, 0)} cap"
-                    "CORRELATED_EXPOSURE_CAP" ->
-                        "BLOCKED: Correlated ${cg.targetCluster} ${sideStr.uppercase()} $${formatPrice(cg.projectedClusterExposureUsd, 0)} exceeds $${formatPrice(cg.maxClusterExposureUsd, 0)} cap"
-                    else ->
-                        "BLOCKED: Already holding ${cg.sameSideClusterPositions} correlated ${cg.targetCluster} ${sideStr.uppercase()} position(s)"
-                }
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = cg.reason ?: "CORRELATED_EXPOSURE_CAP",
-                    rejectReason = msg,
-                )
-            }
-        }
-
-        val rawPrice = price.coerceAtLeast(0.0001)
-        val slippedPrice = if (enableLiquiditySlippage) {
-            applySlippageToFillPrice(rawPrice, action, resolveAssetSlippageBps(displaySymbol))
-        } else rawPrice
-        val safePrice: Double
-        val qty: Double
-        val finalNotional: Double
-        if (enforceInstrumentPrecision) {
-            val prec = normalizeOrderPrecision(displaySymbol, cleanNotional / slippedPrice, slippedPrice)
-            if (!prec.allowed) {
-                return OrderSubmitOutcome(
-                    accepted = false,
-                    state = portfolio,
-                    rejectCode = prec.reason ?: "LOT_STEP_BELOW_MIN",
-                    rejectReason = "BLOCKED: Order precision rejected (${prec.reason}) for $displaySymbol",
-                )
-            }
-            safePrice = prec.roundedPrice
-            qty = prec.roundedQuantity
-            finalNotional = prec.notionalUsd
-        } else {
-            safePrice = slippedPrice
-            qty = cleanNotional / safePrice
-            finalNotional = cleanNotional
-        }
-        val entryFee = finalNotional * TAKER_FEE_RATE
-        val isBuy = action.equals("buy", ignoreCase = true)
-        val rawTp = tpPct?.let { if (isBuy) safePrice * (1.0 + it / 100.0) else safePrice * (1.0 - it / 100.0) }
-        val rawSl = slPct?.let { if (isBuy) safePrice * (1.0 - it / 100.0) else safePrice * (1.0 + it / 100.0) }
-        val tp = if (enforceInstrumentPrecision) rawTp?.let { roundPriceToTick(displaySymbol, it) } else rawTp
-        val sl = if (enforceInstrumentPrecision) rawSl?.let { roundPriceToTick(displaySymbol, it) } else rawSl
-
-        val pos = PositionItem(
-            id = positionId,
-            symbol = displaySymbol,
-            side = if (isBuy) "long" else "short",
-            quantity = qty,
-            marketValue = finalNotional,
-            averageEntryPrice = safePrice,
-            currentPrice = safePrice,
-            takeProfit = tp,
-            stopLoss = sl,
-            unrealizedPnl = 0.0,
-            unrealizedPnlPct = 0.0,
-            openedAtMs = openedAtMs.coerceAtLeast(0L),
-        )
-        val nextCash = portfolio.cash - entryFee
-        val nextPositions = listOf(pos) + portfolio.positions
-        val nextUnreal = nextPositions.sumOf { it.unrealizedPnl }
-        val nextEquity = nextCash + nextUnreal
-        val nextHwm = maxOf(portfolio.highWaterMark, nextEquity)
-        val nextState = portfolio.copy(
-            cash = nextCash,
-            equity = nextEquity,
-            unrealizedPnl = nextUnreal,
-            highWaterMark = nextHwm,
-            positions = nextPositions,
-            journal = portfolio.journal.copy(totalTrades = portfolio.journal.totalTrades + 1),
-            riskHud = computeRiskHud(nextEquity, nextHwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
-        )
-        return OrderSubmitOutcome(
-            accepted = true,
-            state = nextState,
-            createdPosition = pos,
-            entryFeeUsd = entryFee,
-        )
-    }
+    ): OrderSubmitOutcome = QuantOrderSubmitter.submitPaperOrder(
+        portfolio, killSwitchOn, displaySymbol, action, price, notionalUsd, tpPct, slPct, positionId,
+        maxPositionNotionalUsd, dailyLossLimitUsd, openedAtMs, enforceConsecutiveLossBreaker, maxConsecutiveLosses,
+        consecutiveLossCooldownMs, enforceCorrelationGuard, maxGrossExposurePct, maxClusterExposurePct,
+        maxSameSideClusterPositions, enableLiquiditySlippage, bid, ask, spreadBps, prevClose, openPrice,
+        minutesSinceOpen, quoteTimestampMs, timeframe, enforceInstrumentPrecision, enforceMarginGuard, requestedLeverage,
+    )
 
     fun markToMarket(
         portfolio: PaperPortfolioState,
