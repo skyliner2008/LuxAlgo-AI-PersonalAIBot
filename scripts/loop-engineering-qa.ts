@@ -23,6 +23,11 @@ import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { runAgentsE2eAuditSuite, runLiveGuardrailZeroDustAudit } from "./qa/agents-audit.js";
 import { runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
+import {
+  runEdgeStatsPresetAudit,
+  runIntelPartialOutageAudit,
+  runIntelSummaryAudit,
+} from "./qa/intel-audit.js";
 import { runKernelRestartIntegrityAudit } from "./qa/kernel-restart-audit.js";
 import {
   runMarketCircuitBreakerAudit,
@@ -36,6 +41,13 @@ import {
   runPineTsHeapAudit,
   runPineTsStressAudit,
 } from "./qa/pinets-suite-audit.js";
+import {
+  runJournalCsvRoundTripAudit,
+  runJournalEdgeScoreStabilityAudit,
+  runJournalOverviewCheck,
+  runRiskMonteCarloAudit,
+  runRiskStateCheck,
+} from "./qa/risk-journal-audit.js";
 import { JournalEngineService } from "../packages/engines/journal/src/index.js";
 import { PineEngineService } from "../packages/engines/pine/src/index.js";
 import {
@@ -754,34 +766,9 @@ async function main() {
   });
 
   // 4. Unified 360° Market Intelligence (Edge-Stats + Whale Options + Trackers + TV TA)
-  await check("Intel360", "Unified /api/intel/summary (Edge + Whale + Trackers + TV)", async () => {
-    const d = await getJson<{
-      ok?: boolean;
-      edgeStats?: { snapshot?: { edges?: unknown[] }; presets?: unknown[] };
-      whale?: { resolvedUnderlying?: string; topEvents?: unknown[]; gex?: { totalGex?: number } };
-      trackers?: { congress?: unknown[]; insiders?: unknown[]; fed?: unknown[] };
-      tradingviewTa?: { close?: number } | null;
-    }>("/api/intel/summary?symbol=AAPL");
-    if (!d.ok) throw new Error("intel/summary ok=false");
-    return `edges=${d.edgeStats?.snapshot?.edges?.length ?? 0} presets=${d.edgeStats?.presets?.length ?? 0} whales=${d.whale?.topEvents?.length ?? 0} trackers=${(d.trackers?.congress?.length ?? 0) + (d.trackers?.insiders?.length ?? 0)}`;
-  });
+  await check("Intel360", "Unified /api/intel/summary (Edge + Whale + Trackers + TV)", () => runIntelSummaryAudit(getJson));
 
-  await check("EdgeStats", "Run Preset Query (gap-fill on SPY)", async () => {
-    const d = await postJson<{
-      ok?: boolean;
-      result?: { n?: number; successes?: number; estimate?: number; ci95?: [number, number] };
-    }>("/api/intel/edge/preset", {
-      presetId: "gap-fill",
-      symbol: "SPY",
-    });
-    if (!d.ok || !d.result) throw new Error("edge preset failed");
-    const { n, successes, estimate } = d.result;
-    if (typeof n !== "number" || n <= 0) throw new Error(`Expected n > 0, got ${String(n)}`);
-    if (typeof estimate !== "number" || !Number.isFinite(estimate) || estimate < 0 || estimate > 1) {
-      throw new Error(`Expected finite estimate in [0,1], got ${String(estimate)}`);
-    }
-    return `n=${n} successes=${successes ?? "?"} estimate=${(estimate * 100).toFixed(1)}%`;
-  });
+  await check("EdgeStats", "Run Preset Query (gap-fill on SPY)", () => runEdgeStatsPresetAudit(postJson));
 
   // 5. Loop Engineering System Diagnostics
   await check("System", "9-Engine Loop Diagnostics & Summary Helper (/api/system/diagnostics)", async () => {
@@ -810,58 +797,9 @@ async function main() {
   });
 
   // 7. Prop Firm Risk & Monte Carlo
-  await check("Risk", "Risk State & Pre-Trade Check", async () => {
-    const st = await getJson<{ ok?: boolean; hud?: { dailyHeadroom?: number; maxHeadroom?: number } }>("/api/risk/state");
-    if (!st.hud) throw new Error("Missing risk.hud");
-    return `dailyHeadroom=$${st.hud.dailyHeadroom} maxHeadroom=$${st.hud.maxHeadroom}`;
-  });
+  await check("Risk", "Risk State & Pre-Trade Check", () => runRiskStateCheck(getJson));
 
-  await check("Risk", "Prop-Firm Monte Carlo Simulation (200 paths)", async () => {
-    const mc = await postJson<{
-      ok?: boolean;
-      result?: {
-        perAttempt?: { passProbability?: number };
-        funded?: {
-          blownProbability?: number;
-          horizonTradingDays?: number;
-          payoutProbability?: number;
-          avgPayoutEvents?: number;
-        };
-        ev?: { evTotal?: number };
-      };
-    }>("/api/risk/simulate", {
-      paths: 200,
-      winRate: 0.55,
-      avgWinR: 1.8,
-      avgLossR: 1.0,
-    });
-    if (!mc.ok || !mc.result) throw new Error("Monte Carlo returned ok=false");
-    const passProb = mc.result.perAttempt?.passProbability;
-    const blownProb = mc.result.funded?.blownProbability;
-    const payoutProb = mc.result.funded?.payoutProbability;
-    const avgPayouts = mc.result.funded?.avgPayoutEvents;
-    const horizonDays = mc.result.funded?.horizonTradingDays;
-    const evTotal = mc.result.ev?.evTotal;
-    if (typeof passProb !== "number" || !Number.isFinite(passProb) || passProb < 0 || passProb > 1) {
-      throw new Error(`Expected finite perAttempt.passProbability in [0,1], got ${String(passProb)}`);
-    }
-    if (typeof blownProb !== "number" || !Number.isFinite(blownProb) || blownProb < 0 || blownProb > 1) {
-      throw new Error(`Expected finite funded.blownProbability in [0,1], got ${String(blownProb)}`);
-    }
-    if (
-      typeof horizonDays !== "number" ||
-      horizonDays <= 0 ||
-      typeof payoutProb !== "number" ||
-      !Number.isFinite(payoutProb) ||
-      payoutProb < 0 ||
-      payoutProb > 1 ||
-      typeof avgPayouts !== "number" ||
-      !Number.isFinite(avgPayouts)
-    ) {
-      throw new Error(`Invalid funded stats: ${JSON.stringify(mc.result.funded)}`);
-    }
-    return `passProb=${(passProb * 100).toFixed(1)}% blownProb=${(blownProb * 100).toFixed(1)}% payoutProb=${(payoutProb * 100).toFixed(1)}% avgPayouts=${avgPayouts.toFixed(1)}x horizon=${horizonDays}d ev=$${Math.round(evTotal ?? 0)}`;
-  });
+  await check("Risk", "Prop-Firm Monte Carlo Simulation (200 paths)", () => runRiskMonteCarloAudit(postJson));
 
   // 7b. Unified MCP JSON-RPC Endpoint
   await check("MCP", "Unified /mcp JSON-RPC Reachability", async () => {
@@ -881,10 +819,7 @@ async function main() {
     return `equity=$${d.equity?.equity ?? 0} killSwitch=${d.status?.killSwitch?.on ?? false}`;
   });
 
-  await check("Journal", "Journal Overview & Edge Score v2", async () => {
-    const d = await getJson<{ ok?: boolean; metrics?: { totalTrades?: number }; edgeScore?: { score?: number | null } }>("/api/journal/overview");
-    return `trades=${d.metrics?.totalTrades ?? 0} edgeScore=${d.edgeScore?.score ?? "unlocking"}`;
-  });
+  await check("Journal", "Journal Overview & Edge Score v2", () => runJournalOverviewCheck(getJson));
 
   // 9. Agents & Gemini Live
   await check("Agents", "Agents State & 26 Tools Registry", async () => {
@@ -1029,128 +964,9 @@ async function main() {
 
     await runAgentsE2eAuditSuite(check, qaApp, appJson);
 
-    await check("JournalE2E", "CSV Export -> Import Round-Trip & Duplicate Deduplication", async () => {
-      const bus = new KernelEventBus();
-      const srcDir = mkdtempSync(join(tempRoot, "jrn-src-"));
-      const dstDir = mkdtempSync(join(tempRoot, "jrn-dst-"));
-      const src = new JournalEngineService({ dataDir: srcDir, bus, initialBalance: 100_000 });
-      const dst = new JournalEngineService({ dataDir: dstDir, bus, initialBalance: 100_000 });
-      try {
-        // Seed multi-asset fills incl. 2 identical partial fills at the exact same millisecond,
-        // exchange-prefixed OANDA:XAUUSD, and 5dp EURUSD short trade
-        src.recordFill({ id: "rt-1", accountId: "paper-sim", symbol: "BTCUSDT", side: "buy", quantity: 0.0125, price: 50_000.5, fee: 0.25, executedAt: "2026-12-20T10:15:30.123Z", assetClass: "crypto" });
-        src.recordFill({ id: "rt-2", accountId: "paper-sim", symbol: "BTCUSDT", side: "buy", quantity: 0.0125, price: 50_000.5, fee: 0.25, executedAt: "2026-12-20T10:15:30.123Z", assetClass: "crypto" });
-        src.recordFill({ id: "rt-3", accountId: "paper-sim", symbol: "BTCUSDT", side: "sell", quantity: 0.025, price: 51_000.5, fee: 0.5, executedAt: "2026-12-20T11:20:45.456Z", assetClass: "crypto" });
-        src.recordFill({ id: "rt-4", accountId: "paper-sim", symbol: "OANDA:XAUUSD", side: "buy", quantity: 1, price: 2_650.25, fee: 1.5, executedAt: "2026-12-21T08:00:00.000Z", assetClass: "cfd" });
-        src.recordFill({ id: "rt-5", accountId: "paper-sim", symbol: "OANDA:XAUUSD", side: "sell", quantity: 1, price: 2_670.25, fee: 1.5, executedAt: "2026-12-21T09:00:00.500Z", assetClass: "cfd" });
-        src.recordFill({ id: "rt-6", accountId: "paper-sim", symbol: "EURUSD", side: "sell", quantity: 10_000, price: 1.07255, fee: 0.7, executedAt: "2026-12-22T14:05:10.789Z", assetClass: "forex" });
-        src.recordFill({ id: "rt-7", accountId: "paper-sim", symbol: "EURUSD", side: "buy", quantity: 10_000, price: 1.07055, fee: 0.7, executedAt: "2026-12-22T16:10:20.001Z", assetClass: "forex" });
+    await check("JournalE2E", "CSV Export -> Import Round-Trip & Duplicate Deduplication", () => runJournalCsvRoundTripAudit(tempRoot, qaApp));
 
-        // Verify HTTP GET /journal/export.csv endpoint contract on qaApp
-        const httpCsvRes = await qaApp.request("/journal/export.csv");
-        const ct = httpCsvRes.headers.get("content-type") ?? "";
-        const cd = httpCsvRes.headers.get("content-disposition") ?? "";
-        const httpCsvText = await httpCsvRes.text();
-        if (httpCsvRes.status !== 200 || !ct.includes("text/csv") || !cd.includes("attachment") || !httpCsvText.startsWith("Date,Time,Symbol,Quantity,Price,Side,Commission")) {
-          throw new Error(`Unexpected /journal/export.csv response: status=${httpCsvRes.status} ct=${ct} cd=${cd} head=${httpCsvText.slice(0, 80)}`);
-        }
-
-        const exportedCsv = src.exportCsv();
-        const emptyRep = dst.importStatement("   \n  ", "qa-rt");
-        if (emptyRep.insertedCount !== 0 || emptyRep.errors.length === 0) {
-          throw new Error(`Expected empty CSV rejection, got ${JSON.stringify(emptyRep)}`);
-        }
-
-        const first = dst.importStatement(exportedCsv, "qa-rt");
-        if (first.formatId !== "tradervue" || first.parsedCount !== 7 || first.insertedCount !== 7 || first.duplicateCount !== 0) {
-          throw new Error(`First CSV import mismatch: ${JSON.stringify(first)}`);
-        }
-
-        // Re-importing the exact same CSV MUST insert 0 rows and skip all 7 duplicates
-        const second = dst.importStatement(exportedCsv, "qa-rt");
-        if (second.insertedCount !== 0 || second.duplicateCount !== 7) {
-          throw new Error(`Re-import created duplicates! ${JSON.stringify(second)}`);
-        }
-
-        const srcOv = src.getOverview();
-        const dstOv = dst.getOverview();
-        const hasXau = dstOv.trades.some((t) => t.symbol === "OANDA:XAUUSD");
-        const msMatch = dstOv.trades.some((t) => t.openedAt === "2026-12-20T10:15:30.123Z");
-        if (
-          dstOv.executionCount !== srcOv.executionCount ||
-          dstOv.metrics.closedTrades !== srcOv.metrics.closedTrades ||
-          Math.abs(dstOv.metrics.netPnl - srcOv.metrics.netPnl) > 1e-6 ||
-          Math.abs(dstOv.metrics.fees - srcOv.metrics.fees) > 1e-6 ||
-          !hasXau ||
-          !msMatch
-        ) {
-          throw new Error(
-            `Round-trip parity mismatch: src=(exec=${srcOv.executionCount},closed=${srcOv.metrics.closedTrades},net=${srcOv.metrics.netPnl},fees=${srcOv.metrics.fees}) dst=(exec=${dstOv.executionCount},closed=${dstOv.metrics.closedTrades},net=${dstOv.metrics.netPnl},fees=${dstOv.metrics.fees},xau=${hasXau},ms=${msMatch})`,
-          );
-        }
-        return `fmt=${first.formatId} fills=7/7 reimportDupes=${second.duplicateCount} netPnl=$${dstOv.metrics.netPnl.toFixed(2)} xauPrefix=ok msPrecision=ok`;
-      } finally {
-        src.close();
-        dst.close();
-      }
-    });
-
-    await check("JournalE2E", "Edge Score v2 Stability (0 Trades, 100% Wins, 100% Losses, Breakeven)", async () => {
-      const bus = new KernelEventBus();
-      const assertFiniteEdge = (label: string, ov: ReturnType<JournalEngineService["getOverview"]>) => {
-        const comps = Object.values(ov.edgeScore.components);
-        if (comps.some((v) => !Number.isFinite(v) || v < 0 || v > 100)) {
-          throw new Error(`[${label}] Non-finite/out-of-range Edge components: ${JSON.stringify(ov.edgeScore.components)}`);
-        }
-        if (ov.edgeScore.score !== null && (!Number.isFinite(ov.edgeScore.score) || ov.edgeScore.score < 0 || ov.edgeScore.score > 100)) {
-          throw new Error(`[${label}] Invalid Edge score: ${ov.edgeScore.score}`);
-        }
-        if (!Number.isFinite(ov.metrics.netPnl) || !Number.isFinite(ov.metrics.maxDrawdown)) {
-          throw new Error(`[${label}] Non-finite metrics: ${JSON.stringify(ov.metrics)}`);
-        }
-      };
-
-      const seedScenario = (tag: string, deltas: number[]) => {
-        const dir = mkdtempSync(join(tempRoot, `jrn-${tag}-`));
-        const jrn = new JournalEngineService({ dataDir: dir, bus, initialBalance: 100_000 });
-        try {
-          deltas.forEach((d, idx) => {
-            const day = String(10 + idx).padStart(2, "0");
-            jrn.recordFill({ id: `${tag}-o-${idx}`, accountId: "sim", symbol: "SPY", side: "buy", quantity: 10, price: 100, fee: 0, executedAt: `2026-12-${day}T10:00:00.000Z`, assetClass: "equity" });
-            jrn.recordFill({ id: `${tag}-c-${idx}`, accountId: "sim", symbol: "SPY", side: "sell", quantity: 10, price: 100 + d, fee: 0, executedAt: `2026-12-${day}T11:00:00.000Z`, assetClass: "equity" });
-          });
-          return jrn.getOverview();
-        } finally {
-          jrn.close();
-        }
-      };
-
-      const zero = seedScenario("zero", []);
-      assertFiniteEdge("zero", zero);
-      if (zero.edgeScore.score !== null || zero.metrics.winRate !== null || zero.metrics.profitFactor !== null || zero.metrics.profitFactorIsInfinite) {
-        throw new Error(`Unexpected 0-trade state: ${JSON.stringify({ m: zero.metrics, e: zero.edgeScore })}`);
-      }
-
-      const wins = seedScenario("wins", [5, 5, 5, 5, 5]);
-      assertFiniteEdge("wins", wins);
-      if (wins.metrics.winRate !== 1 || !wins.metrics.profitFactorIsInfinite || wins.metrics.profitFactor !== null || wins.edgeScore.score === null) {
-        throw new Error(`Unexpected 100%-win state: ${JSON.stringify({ m: wins.metrics, e: wins.edgeScore })}`);
-      }
-
-      const losses = seedScenario("losses", [-5, -5, -5, -5, -5]);
-      assertFiniteEdge("losses", losses);
-      if (losses.metrics.winRate !== 0 || losses.metrics.profitFactor !== 0 || losses.metrics.profitFactorIsInfinite || losses.edgeScore.score === null) {
-        throw new Error(`Unexpected 100%-loss state: ${JSON.stringify({ m: losses.metrics, e: losses.edgeScore })}`);
-      }
-
-      const even = seedScenario("even", [0, 0, 0, 0, 0]);
-      assertFiniteEdge("even", even);
-      if (even.metrics.winRate !== 0 || even.metrics.netPnl !== 0 || even.metrics.profitFactor !== null || even.metrics.profitFactorIsInfinite || even.edgeScore.score === null) {
-        throw new Error(`Unexpected breakeven state: ${JSON.stringify({ m: even.metrics, e: even.edgeScore })}`);
-      }
-
-      return `zero=null wins=${wins.edgeScore.score}(infPF) losses=${losses.edgeScore.score}(pf=0) even=${even.edgeScore.score}(ddNeutral=50)`;
-    });
+    await check("JournalE2E", "Edge Score v2 Stability (0 Trades, 100% Wins, 100% Losses, Breakeven)", () => runJournalEdgeScoreStabilityAudit(tempRoot));
 
     await check("AlertsE2E", "Persistent Price Alerts CRUD, SQLite Restart & Tick Trigger", async () => {
       const badCreate = await qaApp.request("/alerts", {
@@ -1251,59 +1067,7 @@ async function main() {
       return "badCreate=HTTP400 missing=HTTP404 tickTriggered=51250 sqliteReload=ok rearm=ok deleted=2";
     });
 
-    await check("IntelE2E", "Partial-Failure Resilience & /intel/edge Validation", async () => {
-      const origTrackers = tempKernel!.trackers.getSummaryForSymbol.bind(tempKernel!.trackers);
-      const origWhale = tempKernel!.whale.getSummaryForSymbol.bind(tempKernel!.whale);
-      tempKernel!.trackers.getSummaryForSymbol = async () => {
-        throw new Error("simulated tracker outage");
-      };
-      tempKernel!.whale.getSummaryForSymbol = () => {
-        throw new Error("simulated whale outage");
-      };
-      try {
-        const res = await qaApp.request("/intel/summary?symbol=OANDA:XAUUSD");
-        if (res.status !== 200) {
-          throw new Error(`Expected graceful HTTP 200 on partial intel failure, got ${res.status}`);
-        }
-        const body = (await res.json()) as {
-          ok?: boolean;
-          fetchedAt?: string;
-          health?: { trackers?: { ok?: boolean }; whale?: { ok?: boolean }; edgeStats?: { ok?: boolean } };
-          whale?: { topEvents?: unknown[] };
-          trackers?: { congress?: unknown[]; insiders?: unknown[]; contracts?: unknown[]; fed?: unknown[] };
-        };
-        if (
-          !body.ok ||
-          !body.fetchedAt ||
-          Number.isNaN(Date.parse(body.fetchedAt)) ||
-          body.health?.trackers?.ok !== false ||
-          body.health?.whale?.ok !== false ||
-          !Array.isArray(body.whale?.topEvents) ||
-          !Array.isArray(body.trackers?.congress) ||
-          !Array.isArray(body.trackers?.fed)
-        ) {
-          throw new Error(`Unexpected degraded /intel/summary schema: ${JSON.stringify(body)}`);
-        }
-      } finally {
-        tempKernel!.trackers.getSummaryForSymbol = origTrackers;
-        tempKernel!.whale.getSummaryForSymbol = origWhale;
-      }
-
-      const badDsl = await qaApp.request("/intel/edge/query", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ symbol: "SPY", dsl: "   " }),
-      });
-      const badPreset = await qaApp.request("/intel/edge/preset", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ symbol: "SPY", presetId: "" }),
-      });
-      if (badDsl.status !== 400 || badPreset.status !== 400) {
-        throw new Error(`Expected HTTP 400 on empty DSL/presetId, got dsl=${badDsl.status} preset=${badPreset.status}`);
-      }
-      return "partialOutage=HTTP200 healthFlags=ok safeArrays=ok emptyDsl=HTTP400 emptyPreset=HTTP400";
-    });
+    await check("IntelE2E", "Partial-Failure Resilience & /intel/edge Validation", () => runIntelPartialOutageAudit(tempKernel!, qaApp));
 
     await check("BackupE2E", "Zero-Secret Guard, Counts, Alerts Round-Trip & Invalid HTTP 400", async () => {
       tempKernel!.pine.saveStrategy("qa-backup-strat", "//@version=6\nindicator('QA')\nplot(close)", true);
