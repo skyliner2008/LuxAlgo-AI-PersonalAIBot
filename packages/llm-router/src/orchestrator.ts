@@ -1,24 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { openSqlite, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
-import {
-  GeminiLiveSessionManager,
-  normalizeLiveThinkingLevel,
-  resolveEffectiveLiveTransport,
-  sanitizeGeminiLiveModel,
-} from "./live-engine.js";
-import { runLlmWithTools, sanitizeGeminiModel } from "./router.js";
-import { computeHtfBiasFromEmas, evaluateQuantRegimeSignal } from "./regime-scoring.js";
+import { GeminiLiveSessionManager } from "./live-engine.js";
+import { runLlmWithTools } from "./router.js";
 import { findSupersededMemoryIds, rankAgentMemories } from "./memory-policy.js";
+import {
+  initAgentSchema,
+  loadInitialAgentSettings,
+  mergeAgentSettingsPatch,
+  runStage1MarketAnalyst,
+} from "./orchestrator-cycle.js";
 import {
   buildLiveSystemInstructionText,
   buildLocalQuantChatReply,
-  buildMarketAnalystFallbackSummary,
-  buildMarketAnalystPrompt,
   buildRealtimePulseFallbackSummary,
   buildRealtimePulsePrompt,
   parseLlmBiasJson,
 } from "./orchestrator-prompts.js";
-import { buildTrailingStopPlan, evaluateStage2RiskOfficer, executeStage3Order } from "./orchestrator-risk.js";
+import { evaluateStage2RiskOfficer, executeStage3Order } from "./orchestrator-risk.js";
 import type {
   AgentMemoryNote,
   AgentRunRecord,
@@ -68,60 +66,8 @@ export class MultiAgentOrchestrator {
   constructor(options: { dbPath: string; ctx: OrchestratorContext; env?: NodeJS.ProcessEnv }) {
     this.ctx = options.ctx;
     this.db = openSqlite(options.dbPath);
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS agent_kv (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS agent_memory (
-        id TEXT PRIMARY KEY,
-        created_at TEXT NOT NULL,
-        category TEXT NOT NULL,
-        symbol TEXT,
-        content TEXT NOT NULL,
-        source TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS agent_runs (
-        id TEXT PRIMARY KEY,
-        started_at TEXT NOT NULL,
-        symbol TEXT NOT NULL,
-        final_action TEXT NOT NULL,
-        json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_runs_started ON agent_runs(started_at DESC);
-    `);
-
-    const env = options.env ?? process.env;
-    const defaultGeminiKey = env.GEMINI_API_KEY ?? "";
-    const { model: defaultModel } = sanitizeGeminiModel(env.GEMINI_MODEL ?? "gemini-helium");
-    const { model: defaultLiveModel } = sanitizeGeminiLiveModel(env.GEMINI_LIVE_MODEL ?? "gemini-live-1");
-
-    const savedSettings = this.db.prepare("SELECT value FROM agent_kv WHERE key = ?").get<{ value: string }>("settings");
-    const parsed = savedSettings ? (JSON.parse(savedSettings.value) as Partial<LlmSettings>) : {};
-    const effectiveGeminiKey = parsed.geminiApiKey || defaultGeminiKey;
-    const { model: cleanLiveModel } = sanitizeGeminiLiveModel(parsed.liveModel ?? defaultLiveModel);
-    const effectiveTransport = resolveEffectiveLiveTransport(cleanLiveModel, parsed.liveTransport ?? "live-interactions");
-
-    this.settings = {
-      provider: parsed.provider ?? (effectiveGeminiKey ? "gemini-live" : "local-quant"),
-      geminiApiKey: effectiveGeminiKey,
-      geminiModel: sanitizeGeminiModel(parsed.geminiModel ?? defaultModel).model,
-      liveModel: cleanLiveModel,
-      liveTransport: effectiveTransport,
-      liveVoice: parsed.liveVoice || "Fola",
-      liveThinkingLevel: normalizeLiveThinkingLevel(cleanLiveModel, parsed.liveThinkingLevel ?? "minimal"),
-      liveOutputMode: parsed.liveOutputMode ?? "text+audio",
-      liveTpmLimit: parsed.liveTpmLimit && parsed.liveTpmLimit >= 5_000 ? parsed.liveTpmLimit : 65_000,
-      realtimePulseEnabled: Boolean(parsed.realtimePulseEnabled ?? false),
-      realtimePulseIntervalSec: Math.max(5, Math.min(300, parsed.realtimePulseIntervalSec ?? 15)),
-      openaiBaseUrl: parsed.openaiBaseUrl ?? (env.OLLAMA_BASE_URL || "http://localhost:11434/v1"),
-      openaiApiKey: parsed.openaiApiKey ?? (env.OPENAI_API_KEY || ""),
-      openaiModel: parsed.openaiModel ?? "llama3.2",
-      temperature: parsed.temperature ?? 0.2,
-      maxToolRounds: parsed.maxToolRounds ?? 5,
-      minConfidenceToTrade: parsed.minConfidenceToTrade ?? 60,
-      autoReflectOnClose: parsed.autoReflectOnClose ?? true,
-    };
+    initAgentSchema(this.db);
+    this.settings = loadInitialAgentSettings(this.db, options.env ?? process.env);
 
     this.live = new GeminiLiveSessionManager({
       tpmLimit: this.settings.liveTpmLimit,
@@ -165,38 +111,7 @@ export class MultiAgentOrchestrator {
   }
 
   updateSettings(patch: Partial<LlmSettings>): ReturnType<MultiAgentOrchestrator["getSettings"]> {
-    const nextGeminiKey =
-      patch.geminiApiKey !== undefined && !patch.geminiApiKey.startsWith("••••")
-        ? patch.geminiApiKey.trim()
-        : this.settings.geminiApiKey;
-    const nextOpenAiKey =
-      patch.openaiApiKey !== undefined && !patch.openaiApiKey.startsWith("••••")
-        ? patch.openaiApiKey.trim()
-        : this.settings.openaiApiKey;
-
-    const { model: cleanModel } = sanitizeGeminiModel(patch.geminiModel ?? this.settings.geminiModel);
-    const { model: cleanLiveModel } = sanitizeGeminiLiveModel(patch.liveModel ?? this.settings.liveModel);
-    const cleanTransport = resolveEffectiveLiveTransport(cleanLiveModel, patch.liveTransport ?? this.settings.liveTransport);
-    const cleanThinking = normalizeLiveThinkingLevel(cleanLiveModel, patch.liveThinkingLevel ?? this.settings.liveThinkingLevel);
-    const cleanTpm = Math.max(5_000, Math.round(patch.liveTpmLimit ?? this.settings.liveTpmLimit));
-    const cleanInterval = Math.max(5, Math.min(300, Math.round(patch.realtimePulseIntervalSec ?? this.settings.realtimePulseIntervalSec)));
-
-    this.settings = {
-      ...this.settings,
-      ...patch,
-      geminiApiKey: nextGeminiKey,
-      openaiApiKey: nextOpenAiKey,
-      geminiModel: cleanModel,
-      liveModel: cleanLiveModel,
-      liveTransport: cleanTransport,
-      liveThinkingLevel: cleanThinking,
-      liveTpmLimit: cleanTpm,
-      realtimePulseIntervalSec: cleanInterval,
-    };
-
-    if (patch.geminiApiKey && !patch.geminiApiKey.startsWith("••••") && nextGeminiKey && !patch.provider && this.settings.provider === "local-quant") {
-      this.settings.provider = "gemini-live";
-    }
+    this.settings = mergeAgentSettingsPatch(this.settings, patch);
 
     this.live.tpm.setLimitTpm(this.settings.liveTpmLimit);
     this.syncPulseLoopState();
@@ -556,145 +471,30 @@ export class MultiAgentOrchestrator {
     const stages: AgentStageTrace[] = [];
 
     // ── STAGE 1: MARKET ANALYST AGENT ──────────────────────────────────────────
-    const analystTools: ToolCallTrace[] = [];
-    const [mktRes, pineRes, edgeRes, whaleRes, trkRes, tvRes] = await Promise.all([
-      this.invokeTool("market_get_snapshot", { symbol }),
-      this.invokeTool("pine_run_strategy", { symbol }),
-      this.invokeTool("edge_symbol_snapshot", { symbol }),
-      this.invokeTool("whale_symbol_summary", { symbol }),
-      this.invokeTool("trackers_symbol_summary", { symbol }),
-      this.invokeTool("tradingview_get_ta", { symbol }),
-    ]);
-    analystTools.push(mktRes.trace, pineRes.trace, edgeRes.trace, whaleRes.trace, trkRes.trace, tvRes.trace);
-
-    const mkt = mktRes.data as { price?: number; change24hPct?: number } | null;
-    const pine = pineRes.data as {
-      strategyId?: string;
-      latestSignal?: { action: "buy" | "sell"; price: number; message: string } | null;
-      strategy?: { netProfit?: number; winRatePct?: number; profitFactor?: number | null } | null;
-    } | null;
-    const edge = edgeRes.data as { edges?: Array<{ title: string; rate: number | null; n: number; status: string }> } | null;
-    const whale = whaleRes.data as {
-      resolvedUnderlying?: string;
-      gex?: { totalGex?: number; zeroGamma?: number | null } | null;
-      topEvents?: Array<{ kind: string; side: string; premium: number; score: { total: number } }>;
-    } | null;
-    const tv = tvRes.data as {
-      close?: number;
-      rating?: string;
-      rsi?: number | null;
-      macd?: number | null;
-      adx?: number | null;
-      atr?: number | null;
-      ema20?: number | null;
-      ema50?: number | null;
-      ema200?: number | null;
-    } | null;
-    const memoryNotes = this.recallMemoryForPrompt(symbol, 6);
-    const currentPrice = mkt?.price ?? pine?.latestSignal?.price ?? 100;
-    const orbEdge = edge?.edges?.find((e) => e.title.includes("ORB"));
-    const whaleMatchesSymbol = Boolean(whale?.resolvedUnderlying) && whale!.resolvedUnderlying!.toUpperCase() === symbol.toUpperCase();
-    const bullWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "buy").length : 0;
-    const bearWhales = whaleMatchesSymbol ? (whale?.topEvents ?? []).filter((e) => e.side === "sell").length : 0;
-    const derivedHtfBias =
-      params?.htfBias ??
-      computeHtfBiasFromEmas(tv?.close ?? currentPrice, tv?.ema50, tv?.ema200) ??
-      computeHtfBiasFromEmas(tv?.close ?? currentPrice, tv?.ema20, tv?.ema50);
-    const regimeEval = evaluateQuantRegimeSignal({
-      pineAction: pine?.latestSignal?.action ?? null,
-      tvRating: tv?.rating ?? null,
-      tvRsi: tv?.rsi ?? null,
-      tvAdx: tv?.adx ?? null,
-      orbRate: orbEdge?.rate ?? null,
-      orbN: orbEdge?.n ?? null,
-      whaleMatchesSymbol,
-      bullWhales,
-      bearWhales,
-      htfBias: derivedHtfBias,
-    });
-    let bias: "long" | "short" | "neutral" = regimeEval.bias;
-    let confidence = regimeEval.confidence;
-    let providerUsed = "local-quant";
-    let modelUsed = "deterministic-quant-v1";
-    let tokensUsed = 0;
-    let analystSummary = buildMarketAnalystFallbackSummary({
+    const analystOut = await runStage1MarketAnalyst({
       symbol,
-      currentPrice,
+      settings: this.settings,
+      liveManager: this.live,
+      getTools: () => this.ctx.getTools(),
+      memoryNotes: this.recallMemoryForPrompt(symbol, 6),
+      invokeTool: (name, args) => this.invokeTool(name, args),
+      chartImageBase64: params?.chartImageBase64,
+      htfBias: params?.htfBias,
+    });
+    const {
       bias,
       confidence,
-      pineStrategyId: pine?.strategyId,
-      pineMessage: pine?.latestSignal?.message,
-      tvRating: tv?.rating,
-      tvRsi: tv?.rsi,
-      orbEdge,
-      whaleMatchesSymbol,
-      whaleUnderlying: whale?.resolvedUnderlying,
-      bullWhales,
-      bearWhales,
-    });
-    let analystThoughts: string[] = [
-      `Loaded ${memoryNotes.length} Playbook/Reflection memory notes.`,
-      `Synthesized PineTS + TradingView TA + edge-stats + whale-options + market-trackers signals.`,
-    ];
-
-    if (this.settings.provider !== "local-quant") {
-      const llmPrompt = buildMarketAnalystPrompt({
-        symbol,
-        currentPrice,
-        memoryNotes,
-        pineLatestSignal: pine?.latestSignal,
-        pineStrategy: pine?.strategy,
-        tv,
-        edges: edge?.edges ?? [],
-        whaleUnderlying: whale?.resolvedUnderlying,
-        whaleGex: whale?.gex,
-        whaleTopEvents: whale?.topEvents ?? [],
-        trackersData: trkRes.data,
-      });
-      const turn = await runLlmWithTools({
-        settings: this.settings,
-        systemInstruction: "You are a disciplined quantitative trading analyst. Respond with compact valid JSON only.",
-        prompt: llmPrompt,
-        tools: this.settings.provider === "gemini-live" ? this.ctx.getTools() : [],
-        liveManager: this.live,
-        multimodal: {
-          text: llmPrompt,
-          includeAudioOutput: false,
-          ...(params?.chartImageBase64
-            ? { images: [{ dataB64: params.chartImageBase64, mimeType: "image/jpeg", label: "chart" }] }
-            : {}),
-        },
-      });
-      providerUsed = turn.providerUsed;
-      modelUsed = turn.modelUsed;
-      if (typeof turn.tokensUsed === "number" && Number.isFinite(turn.tokensUsed) && turn.tokensUsed > 0) {
-        tokensUsed = Math.round(turn.tokensUsed);
-      }
-      if (turn.toolCalls.length > 0) analystTools.push(...turn.toolCalls);
-      if (turn.thoughts.length > 0) analystThoughts = [...analystThoughts, ...turn.thoughts];
-      if (turn.text) {
-        const parsed = parseLlmBiasJson(turn.text, 360);
-        if (parsed.bias) bias = parsed.bias;
-        if (parsed.confidence !== undefined) confidence = parsed.confidence;
-        if (parsed.rationale) analystSummary = `Bias: ${bias.toUpperCase()} (${confidence}%) — ${parsed.rationale}`;
-        else if (parsed.fallbackText) analystSummary = parsed.fallbackText;
-      }
-    }
-
-    const stopLoss = Number((bias === "long" ? currentPrice * (1 - 0.015) : currentPrice * (1 + 0.015)).toFixed(2));
-    const takeProfit = Number((bias === "long" ? currentPrice * (1 + 0.03) : currentPrice * (1 - 0.03)).toFixed(2));
-    const atrValue = typeof tv?.atr === "number" && Number.isFinite(tv.atr) && tv.atr > 0 ? tv.atr : currentPrice * 0.01;
-    const trailingPlan = buildTrailingStopPlan({ bias, currentPrice, stopLoss, atrValue });
-
-    stages.push({
-      role: "analyst",
-      title: "1. Market Analyst Agent",
-      status: "ok",
-      summary: analystSummary,
-      thoughts: analystThoughts,
-      toolCalls: analystTools,
-      data: { bias, confidence, currentPrice, stopLoss, takeProfit, htfBias: derivedHtfBias, htfAlignment: regimeEval.htfAlignment, trailingPlan },
-    });
+      currentPrice,
+      stopLoss,
+      takeProfit,
+      atrValue,
+      trailingPlan,
+      providerUsed,
+      modelUsed,
+      tokensUsed,
+      analystSummary,
+    } = analystOut;
+    stages.push(analystOut.stage);
 
     // ── STAGE 2: RISK OFFICER AGENT ────────────────────────────────────────────
     const riskOut = await evaluateStage2RiskOfficer({

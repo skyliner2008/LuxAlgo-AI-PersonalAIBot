@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   simulatedBars,
-  type BracketSpec,
   type PortBar,
   type PortBarRequest,
   type PortCapabilities,
@@ -59,6 +58,21 @@ import {
   type PrecisionAssetClass,
   type PrecisionRejectReason,
 } from "./instrument-precision.js";
+import {
+  MAX_ANCHORS_PER_SYMBOL,
+  buildPersistedSimSnapshot,
+  computeSimFillPriceAt,
+  healSimBootState,
+  publicSimOrder,
+  reconcileOcoAndRunnerLegs,
+  spawnSimBracketLegs,
+  syncSimParentLegs,
+  validateAndApplyOrderPatch,
+  type MakeSimOrderRequest,
+  type PersistedSimSnapshot,
+  type SimOrder,
+  type SimPosition,
+} from "./simulator-helpers.js";
 
 export {
   BREAKEVEN_RUNNER_BUFFER_BPS,
@@ -101,37 +115,6 @@ export {
   type PrecisionRejectReason,
   type QuantizedTrailingStopResult,
 };
-
-interface SimPosition {
-  quantity: number;
-  avgEntryPrice: number;
-}
-
-type SimOrder = PortOrder & {
-  timeInForce: string;
-  watermark?: number;
-  trailAmount?: number;
-  trailPercent?: number;
-  ocoSiblingId?: string;
-  ocoCancelIds?: string[];
-  runnerStopOrderId?: string;
-  runnerQty?: number;
-  runnerBeStopPrice?: number;
-  parentId?: string;
-  bracketSpec?: BracketSpec | undefined;
-};
-
-interface PersistedSimSnapshot {
-  startingEquity: number;
-  cash: number;
-  positions: Array<[string, SimPosition]>;
-  orders: Array<[string, SimOrder]>;
-  byClientId: Array<[string, string]>;
-  prices: Array<[string, number]>;
-  anchors: Array<[string, PriceAnchor[]]>;
-  lastCarryAtMs?: number;
-  accruedCarryUsd?: number;
-}
 
 export interface PersistentSimulatorOptions {
   id: string;
@@ -198,8 +181,6 @@ const CAPABILITIES: PortCapabilities = {
   fractional: true,
 };
 
-const MAX_ANCHORS_PER_SYMBOL = 600;
-
 export function createPersistentSimulator(options: PersistentSimulatorOptions): PersistentSimulatorPort {
   const db: NodeSqliteDatabase = openSqlite(options.dbPath);
   db.exec(`
@@ -222,46 +203,17 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
   let accruedCarryUsd = 0;
 
   const persist = (): void => {
-    const trimmedAnchors: Array<[string, PriceAnchor[]]> = [];
-    for (const [sym, list] of anchors.entries()) {
-      trimmedAnchors.push([sym, list.slice(-MAX_ANCHORS_PER_SYMBOL)]);
-    }
-    const openOrders: Array<[string, SimOrder]> = [];
-    const closedOrders: Array<[string, SimOrder]> = [];
-    for (const entry of orders.entries()) {
-      const status = entry[1].status;
-      if (status === "open" || status === "pending") openOrders.push(entry);
-      else closedOrders.push(entry);
-    }
-    // Always retain EVERY live open/pending order (prevents silently dropping older GTC OCO/SL legs
-    // once historical closed fills pass 1,000), plus the latest 1,000 closed orders.
-    const persistedOrders = [...closedOrders.slice(-1000), ...openOrders];
-    const persistedOrderIds = new Set(persistedOrders.map(([id]) => id));
-    const persistedClientIds: Array<[string, string]> = [];
-    const seenClientIds = new Set<string>();
-    for (const [, ord] of persistedOrders) {
-      if (ord.clientOrderId && !seenClientIds.has(ord.clientOrderId)) {
-        seenClientIds.add(ord.clientOrderId);
-        persistedClientIds.push([ord.clientOrderId, ord.id]);
-      }
-    }
-    for (const [cid, oid] of byClientId.entries()) {
-      if (persistedOrderIds.has(oid) && !seenClientIds.has(cid)) {
-        seenClientIds.add(cid);
-        persistedClientIds.push([cid, oid]);
-      }
-    }
-    const snapshot: PersistedSimSnapshot = {
+    const snapshot = buildPersistedSimSnapshot({
       startingEquity,
       cash,
-      positions: [...positions.entries()],
-      orders: persistedOrders,
-      byClientId: persistedClientIds,
-      prices: [...prices.entries()],
-      anchors: trimmedAnchors,
+      positions,
+      orders,
+      byClientId,
+      prices,
+      anchors,
       lastCarryAtMs,
       accruedCarryUsd,
-    };
+    });
     db.prepare(
       `INSERT INTO simulator_state (id, snapshot_json, updated_at)
        VALUES (?, ?, ?)
@@ -296,47 +248,12 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     persist();
   }
 
-  const publicOrder = (order: SimOrder): PortOrder => {
-    const {
-      timeInForce: _t,
-      watermark: _w,
-      trailAmount: _ta,
-      trailPercent: _tp,
-      ocoSiblingId: _o,
-      parentId: _p,
-      bracketSpec: _b,
-      ...pub
-    } = order;
-    return structuredClone(pub);
-  };
-
-  const syncParentLegs = (order: SimOrder): void => {
-    if (!order.parentId) return;
-    const parent = orders.get(order.parentId);
-    if (!parent?.legs) return;
-    parent.legs = parent.legs.map((leg) => (leg.id === order.id ? publicOrder(order) : leg));
-  };
+  const syncParentLegs = (order: SimOrder): void => syncSimParentLegs(orders, order);
 
   // Boot crash-recovery reconciliation: restore missing clientOrderId indexes and cancel
   // orphaned open child bracket legs left behind when a symbol already went flat.
-  if (saved?.snapshot_json) {
-    let healed = false;
-    for (const order of orders.values()) {
-      if (order.clientOrderId && !byClientId.has(order.clientOrderId)) {
-        byClientId.set(order.clientOrderId, order.id);
-        healed = true;
-      }
-      if (
-        order.parentId !== undefined &&
-        (order.status === "open" || order.status === "pending") &&
-        !positions.has(order.symbol)
-      ) {
-        order.status = "canceled";
-        syncParentLegs(order);
-        healed = true;
-      }
-    }
-    if (healed) persist();
+  if (saved?.snapshot_json && healSimBootState(orders, byClientId, positions)) {
+    persist();
   }
 
   const mark = (symbol: string, price: number): void => {
@@ -352,12 +269,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     return prices.get(symbol) ?? options.defaultFillPrice;
   };
 
-  type MakeRequest = Omit<PortOrderRequest, "clientOrderId" | "timeInForce"> & {
-    clientOrderId?: string;
-    timeInForce: string;
-  };
-
-  const makeOrder = (request: MakeRequest, parentId?: string): SimOrder => {
+  const makeOrder = (request: MakeSimOrderRequest, parentId?: string): SimOrder => {
     const order: SimOrder = {
       id: randomUUID(),
       ...(request.clientOrderId ? { clientOrderId: request.clientOrderId } : {}),
@@ -379,118 +291,6 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     orders.set(order.id, order);
     if (order.clientOrderId) byClientId.set(order.clientOrderId, order.id);
     return order;
-  };
-
-  const spawnBracketLegs = (parent: SimOrder): void => {
-    if (!parent.bracketSpec) return;
-    const spec = parent.bracketSpec;
-    parent.bracketSpec = undefined;
-    const exitSide = parent.side === "buy" ? "sell" : "buy";
-    const quantity = parent.filledQuantity;
-    const entryRef = parent.filledAvgPrice ?? prices.get(parent.symbol) ?? options.defaultFillPrice;
-    const legs: SimOrder[] = [];
-
-    if (
-      options.enablePartialTp1Runner &&
-      spec.takeProfitPrice !== undefined &&
-      spec.stopLossPrice !== undefined &&
-      entryRef > 0
-    ) {
-      const [tp1Qty, runnerQty] = splitQuantityForPartialTp(quantity, PARTIAL_TP_FRACTION);
-      if (tp1Qty > 1e-8 && runnerQty > 1e-8) {
-        const tp1Price = Number(
-          computePartialTp1Level(parent.side, entryRef, spec.takeProfitPrice, PARTIAL_TP_FRACTION).toFixed(8),
-        );
-        const beStopPrice = Number(
-          computeBreakevenRunnerStop(parent.side, entryRef, BREAKEVEN_RUNNER_BUFFER_BPS).toFixed(8),
-        );
-        const tp1Leg = makeOrder(
-          {
-            symbol: parent.symbol,
-            side: exitSide,
-            type: "limit",
-            quantity: tp1Qty,
-            limitPrice: tp1Price,
-            timeInForce: "gtc",
-            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp1`,
-          },
-          parent.id,
-        );
-        const tp2Leg = makeOrder(
-          {
-            symbol: parent.symbol,
-            side: exitSide,
-            type: "limit",
-            quantity: runnerQty,
-            limitPrice: spec.takeProfitPrice,
-            timeInForce: "gtc",
-            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp2`,
-          },
-          parent.id,
-        );
-        const slLeg = makeOrder(
-          {
-            symbol: parent.symbol,
-            side: exitSide,
-            type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
-            quantity,
-            stopPrice: spec.stopLossPrice,
-            ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
-            timeInForce: "gtc",
-            clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
-          },
-          parent.id,
-        );
-        tp1Leg.runnerStopOrderId = slLeg.id;
-        tp1Leg.runnerQty = runnerQty;
-        tp1Leg.runnerBeStopPrice = beStopPrice;
-        tp2Leg.ocoSiblingId = slLeg.id;
-        slLeg.ocoSiblingId = tp2Leg.id;
-        slLeg.ocoCancelIds = [tp1Leg.id, tp2Leg.id];
-        legs.push(tp1Leg, tp2Leg, slLeg);
-        parent.legs = legs.map(publicOrder);
-        return;
-      }
-    }
-
-    if (spec.takeProfitPrice !== undefined) {
-      legs.push(
-        makeOrder(
-          {
-            symbol: parent.symbol,
-            side: exitSide,
-            type: "limit",
-            quantity,
-            limitPrice: spec.takeProfitPrice,
-            timeInForce: "gtc",
-            clientOrderId: `${parent.clientOrderId ?? parent.id}:tp`,
-          },
-          parent.id,
-        ),
-      );
-    }
-    if (spec.stopLossPrice !== undefined) {
-      legs.push(
-        makeOrder(
-          {
-            symbol: parent.symbol,
-            side: exitSide,
-            type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
-            quantity,
-            stopPrice: spec.stopLossPrice,
-            ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
-            timeInForce: "gtc",
-            clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
-          },
-          parent.id,
-        ),
-      );
-    }
-    if (legs.length === 2) {
-      legs[0]!.ocoSiblingId = legs[1]!.id;
-      legs[1]!.ocoSiblingId = legs[0]!.id;
-    }
-    parent.legs = legs.map(publicOrder);
   };
 
   const applyFill = (order: SimOrder, rawFillPrice: number): void => {
@@ -524,99 +324,21 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     order.filledAvgPrice = fillPrice;
     if (order.quantity === undefined) order.quantity = quantity;
 
-    if (order.ocoSiblingId) {
-      const sibling = orders.get(order.ocoSiblingId);
-      if (sibling && (sibling.status === "open" || sibling.status === "pending")) {
-        sibling.status = "canceled";
-        syncParentLegs(sibling);
-      }
-    }
-    if (order.ocoCancelIds && order.ocoCancelIds.length > 0) {
-      for (const cancelId of order.ocoCancelIds) {
-        const target = orders.get(cancelId);
-        if (target && (target.status === "open" || target.status === "pending")) {
-          target.status = "canceled";
-          syncParentLegs(target);
-        }
-      }
-    }
-    if (order.runnerStopOrderId) {
-      const slOrder = orders.get(order.runnerStopOrderId);
-      if (slOrder && (slOrder.status === "open" || slOrder.status === "pending")) {
-        if (order.runnerQty !== undefined && order.runnerQty > 0) {
-          slOrder.quantity = order.runnerQty;
-        }
-        if (order.runnerBeStopPrice !== undefined && order.runnerBeStopPrice > 0) {
-          const prevStop = slOrder.stopPrice;
-          if (slOrder.side === "sell") {
-            slOrder.stopPrice = prevStop !== undefined ? Math.max(prevStop, order.runnerBeStopPrice) : order.runnerBeStopPrice;
-          } else {
-            slOrder.stopPrice = prevStop !== undefined ? Math.min(prevStop, order.runnerBeStopPrice) : order.runnerBeStopPrice;
-          }
-        }
-        // Once TP1 fills, SL only guards the remaining runner alongside TP2
-        slOrder.ocoCancelIds = slOrder.ocoSiblingId ? [slOrder.ocoSiblingId] : undefined;
-        syncParentLegs(slOrder);
-      }
-    }
-    // If a manual close/reversal flattened the symbol, cancel any remaining open child bracket legs
-    // immediately so they can never phantom-fill on a flat account after ticks or restart.
-    if (wentFlat) {
-      for (const candidate of orders.values()) {
-        if (
-          candidate.id !== order.id &&
-          candidate.parentId !== undefined &&
-          candidate.symbol === order.symbol &&
-          (candidate.status === "open" || candidate.status === "pending")
-        ) {
-          candidate.status = "canceled";
-          syncParentLegs(candidate);
-        }
-      }
-    }
+    reconcileOcoAndRunnerLegs(orders, order, wentFlat);
     syncParentLegs(order);
-    spawnBracketLegs(order);
+    spawnSimBracketLegs({
+      parent: order,
+      prices,
+      defaultFillPrice: options.defaultFillPrice,
+      enablePartialTp1Runner: options.enablePartialTp1Runner,
+      makeOrder,
+    });
     persist();
-    options.onFill?.(publicOrder(order));
+    options.onFill?.(publicSimOrder(order));
   };
 
-  const fillPriceAt = (order: SimOrder, price: number): number | undefined => {
-    const withSlip = (px: number): number =>
-      options.enableLiquiditySlippage
-        ? applySlippageToFillPrice(px, order.side, resolveAssetSlippageBps(order.symbol))
-        : px;
-    switch (order.type) {
-      case "market":
-        return withSlip(price);
-      case "limit": {
-        const limit = order.limitPrice!;
-        if (order.side === "buy" ? price <= limit : price >= limit) return price;
-        return undefined;
-      }
-      case "stop": {
-        const stop = order.stopPrice!;
-        if (order.side === "buy" ? price >= stop : price <= stop) return withSlip(price);
-        return undefined;
-      }
-      case "stop_limit": {
-        const stop = order.stopPrice!;
-        const limit = order.limitPrice!;
-        const triggered = order.side === "buy" ? price >= stop : price <= stop;
-        if (!triggered) return undefined;
-        if (order.side === "buy" ? price <= limit : price >= limit) return price;
-        return undefined;
-      }
-      case "trailing_stop": {
-        if (order.watermark === undefined) order.watermark = price;
-        order.watermark = order.side === "sell" ? Math.max(order.watermark, price) : Math.min(order.watermark, price);
-        const distance = order.trailAmount ?? (order.watermark * (order.trailPercent ?? 0)) / 100;
-        const stop = order.side === "sell" ? order.watermark - distance : order.watermark + distance;
-        order.stopPrice = Number(stop.toFixed(8));
-        if (order.side === "sell" ? price <= stop : price >= stop) return withSlip(price);
-        return undefined;
-      }
-    }
-  };
+  const fillPriceAt = (order: SimOrder, price: number): number | undefined =>
+    computeSimFillPriceAt(order, price, options.enableLiquiditySlippage);
 
   const sweep = (symbol: string, price: number): PortOrder[] => {
     const filled: PortOrder[] = [];
@@ -625,7 +347,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       const fillPrice = fillPriceAt(order, price);
       if (fillPrice !== undefined) {
         applyFill(order, fillPrice);
-        filled.push(publicOrder(order));
+        filled.push(publicSimOrder(order));
       }
     }
     return filled;
@@ -654,7 +376,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
         throw new Error("simulator: notional sizing is only supported for market orders");
       }
       const existingId = byClientId.get(request.clientOrderId);
-      if (existingId) return publicOrder(orders.get(existingId)!);
+      if (existingId) return publicSimOrder(orders.get(existingId)!);
 
       const price = priceFor(request.symbol, request.referencePrice);
       let normalizedReq: PortOrderRequest = request;
@@ -684,13 +406,13 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       } else {
         persist();
       }
-      return publicOrder(order);
+      return publicSimOrder(order);
     },
 
     getOrder: async (orderId) => {
       const order = orders.get(orderId);
       if (!order) throw new Error(`simulator: no order ${orderId}`);
-      return publicOrder(order);
+      return publicSimOrder(order);
     },
 
     listOrders: async (listOptions) => {
@@ -699,7 +421,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       const matching = all.filter((order) =>
         status === "all" ? true : status === "open" ? order.status === "open" : order.status !== "open",
       );
-      return matching.slice(0, listOptions?.limit ?? 100).map(publicOrder);
+      return matching.slice(0, listOptions?.limit ?? 100).map(publicSimOrder);
     },
 
     cancelOrder: async (orderId) => {
@@ -718,53 +440,16 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       if (order.status !== "open" && order.status !== "pending") {
         throw new Error(`simulator: cannot modify ${order.status} order ${orderId}`);
       }
-      let changed = false;
-      if (patch.limitPrice !== undefined) {
-        if (!Number.isFinite(patch.limitPrice) || patch.limitPrice <= 0) {
-          throw new Error("simulator: limitPrice must be a positive finite number");
-        }
-        if (order.type !== "limit" && order.type !== "stop_limit") {
-          throw new Error(`simulator: ${order.type} order does not accept limitPrice`);
-        }
-        order.limitPrice = options.enableInstrumentPrecision
-          ? roundPriceToTick(order.symbol, patch.limitPrice)
-          : Number(patch.limitPrice.toFixed(8));
-        changed = true;
-      }
-      if (patch.stopPrice !== undefined) {
-        if (!Number.isFinite(patch.stopPrice) || patch.stopPrice <= 0) {
-          throw new Error("simulator: stopPrice must be a positive finite number");
-        }
-        if (order.type !== "stop" && order.type !== "stop_limit" && order.type !== "trailing_stop") {
-          throw new Error(`simulator: ${order.type} order does not accept stopPrice`);
-        }
-        order.stopPrice = options.enableInstrumentPrecision
-          ? roundPriceToTick(order.symbol, patch.stopPrice)
-          : Number(patch.stopPrice.toFixed(8));
-        changed = true;
-      }
-      if (patch.quantity !== undefined) {
-        if (!Number.isFinite(patch.quantity) || patch.quantity <= 0) {
-          throw new Error("simulator: quantity must be a positive finite number");
-        }
-        if (options.enableInstrumentPrecision) {
-          const refPx = order.limitPrice ?? order.stopPrice ?? prices.get(order.symbol) ?? options.defaultFillPrice;
-          const prec = normalizeOrderPrecision(order.symbol, patch.quantity, refPx);
-          if (!prec.allowed) {
-            throw new Error(`simulator: ${prec.reason} (${order.symbol}: qty=${prec.roundedQuantity}, notional=$${prec.notionalUsd.toFixed(2)})`);
-          }
-          order.quantity = prec.roundedQuantity;
-        } else {
-          order.quantity = Number(patch.quantity.toFixed(8));
-        }
-        changed = true;
-      }
-      if (!changed) {
-        throw new Error("simulator: provide at least one of limitPrice, stopPrice, or quantity");
-      }
+      validateAndApplyOrderPatch({
+        order,
+        patch,
+        prices,
+        defaultFillPrice: options.defaultFillPrice,
+        enableInstrumentPrecision: options.enableInstrumentPrecision,
+      });
       syncParentLegs(order);
       persist();
-      return publicOrder(order);
+      return publicSimOrder(order);
     },
 
     cancelAllOrders: async () => {
