@@ -1,8 +1,12 @@
 /**
- * Wave 81–82 deterministic cross-platform risk-sizing parity checks (Checks 83–84)
+ * Wave 81–82 deterministic cross-platform risk-sizing parity checks (Checks 83–85)
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
-import { evaluateMarginBufferGuard, evaluatePreTradeAdmission } from "../../packages/llm-router/src/index.js";
+import {
+  evaluateMarginBufferGuard,
+  evaluatePreTradeAdmission,
+  evaluateSignalFreshnessGuard,
+} from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -247,6 +251,76 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe84Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 85: Signal-Freshness & Stale-TTL Decay Guard Parity (TS == Kotlin <= 1e-6)
+  let sf85Passed = false;
+  let sf85Detail = "";
+  try {
+    const tNow = 1_784_152_320_000;
+    const freshExact = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 120_000, nowMs: tNow, baseRiskMultiplier: 0.8,
+    });
+    const skewMild = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow + 5_000, nowMs: tNow, baseRiskMultiplier: 0.8,
+    });
+    const skewBlk = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow + 5_001, nowMs: tNow,
+    });
+    const agingTap = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 120_001, nowMs: tNow, baseRiskMultiplier: 0.8,
+    });
+    const ttlExact = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 300_000, nowMs: tNow,
+    });
+    const ttlBlk = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 300_001, nowMs: tNow,
+    });
+    const capNoUp = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 180_000, nowMs: tNow, taperScale: 1.8,
+    });
+    const invNan = evaluateSignalFreshnessGuard({ signalTimestampMs: Number.NaN, nowMs: tNow });
+    const invNeg = evaluateSignalFreshnessGuard({ signalTimestampMs: -1, nowMs: tNow });
+    const invBounds = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 10_000, nowMs: tNow, taperAfterMs: 400_000, maxTtlMs: 300_000,
+    });
+    const reduceEx = evaluateSignalFreshnessGuard({
+      signalTimestampMs: Number.NaN, nowMs: -1, isReduceOnly: true,
+    });
+    const stopEx = evaluateSignalFreshnessGuard({
+      signalTimestampMs: tNow - 900_000, nowMs: tNow, isStopExit: true,
+    });
+
+    if (
+      freshExact.allowed && freshExact.band === "CLEAR_FRESH" && freshExact.reason === null &&
+      freshExact.ageMs === 120_000 && freshExact.remainingTtlMs === 180_000 &&
+      Math.abs(freshExact.riskMultiplier - 0.8) <= 1e-6 &&
+      skewMild.allowed && skewMild.band === "CLEAR_FRESH" && skewMild.ageMs === 0 && skewMild.remainingTtlMs === 300_000 &&
+      !skewBlk.allowed && skewBlk.band === "SIGNAL_FRESHNESS_BLOCKED" && skewBlk.reason === "FUTURE_SIGNAL_TIMESTAMP" &&
+      skewBlk.ageMs === -5_001 && skewBlk.riskMultiplier === 0 &&
+      agingTap.allowed && agingTap.band === "SIGNAL_AGING_TAPER_HALF" && agingTap.reason === "SIGNAL_STALE_TAPER" &&
+      agingTap.remainingTtlMs === 179_999 && Math.abs(agingTap.riskMultiplier - 0.4) <= 1e-6 &&
+      ttlExact.allowed && ttlExact.band === "SIGNAL_AGING_TAPER_HALF" && ttlExact.remainingTtlMs === 0 &&
+      !ttlBlk.allowed && ttlBlk.band === "SIGNAL_EXPIRED_BLOCKED" && ttlBlk.reason === "SIGNAL_TTL_EXCEEDED" &&
+      ttlBlk.remainingTtlMs === 0 && ttlBlk.riskMultiplier === 0 &&
+      capNoUp.allowed && capNoUp.scaleFactor === 1.0 &&
+      !invNan.allowed && invNan.band === "INVALID_SIGNAL_INPUT" && invNan.reason === "INVALID_SIGNAL_PARAMS" &&
+      !invNeg.allowed && invNeg.band === "INVALID_SIGNAL_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_SIGNAL_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      sf85Passed = true;
+      sf85Detail = `age120s=0.8x skew+5s=0ms skew+5.001s=blk age120.001s=0.4x ttl300s=0.5x ttl300.001s=blk cap1.8->1.0x inv=3xblk exit=1.0x`;
+    } else {
+      sf85Detail = JSON.stringify({
+        freshExact: [freshExact.band, freshExact.ageMs, freshExact.remainingTtlMs],
+        agingTap: [agingTap.band, agingTap.reason, agingTap.riskMultiplier],
+        ttlBlk: [ttlBlk.band, ttlBlk.reason],
+      });
+    }
+  } catch (e) {
+    sf85Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "margin-buffer-liquidation-guard-parity",
@@ -261,6 +335,13 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe84Passed,
       durationMs: 0,
       detail: pipe84Detail,
+    },
+    {
+      id: "signal-freshness-ttl-guard-parity",
+      name: "Signal-Freshness & Stale-TTL Decay Guard Parity (TS == Kotlin)",
+      passed: sf85Passed,
+      durationMs: 0,
+      detail: sf85Detail,
     },
   ];
 }
