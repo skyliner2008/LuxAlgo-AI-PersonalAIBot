@@ -42,6 +42,7 @@ data class PreTradeAdmissionInput(
     val isStopExit: Boolean = false,
     val macroEvents: List<MacroEventWindowInput> = emptyList(),
     val eventBlackoutTaperMultiplier: Double = QuantEventBlackoutGuard.DEFAULT_TAPER_MULTIPLIER,
+    val rolloverAuction: RolloverAuctionGuardInput? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -57,6 +58,7 @@ data class PreTradeAdmissionResult(
     val netRr: Double,
     val exemptedReduceOnly: Boolean,
     val eventBlackoutBand: String? = null,
+    val rolloverAuctionBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,
@@ -65,9 +67,9 @@ data class PreTradeAdmissionResult(
 /**
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
- * `MACRO_EVENT_BLACKOUT`, `CARRY_COST`, and `DEPTH_IMPACT` stages when supplied) in strict
- * deterministic priority order and short-circuits on the first blocking violation.
- * Exact parity with Web `packages/llm-router/src/order-admission.ts`.
+ * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `CARRY_COST`, and `DEPTH_IMPACT` stages when
+ * supplied) in strict deterministic priority order and short-circuits on the first blocking
+ * violation. Exact parity with Web `packages/llm-router/src/order-admission.ts`.
  */
 internal object QuantPreTradeAdmission {
 
@@ -76,6 +78,9 @@ internal object QuantPreTradeAdmission {
         var eventBlackoutBand: String? = null
         var eventBlackoutMult = 1.0
         var eventBlackoutExempted = false
+        var rolloverAuctionBand: String? = null
+        var rolloverMult = 1.0
+        var rolloverExempted = false
         fun reject(
             stage: String,
             reason: String?,
@@ -94,6 +99,7 @@ internal object QuantPreTradeAdmission {
             netRr = netRr,
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
+            rolloverAuctionBand = rolloverAuctionBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = 0.0,
@@ -129,6 +135,24 @@ internal object QuantPreTradeAdmission {
             if (!evtGuard.allowed) return reject("MACRO_EVENT_BLACKOUT", evtGuard.reason)
         }
 
+        // 1c. Session-Open Auction & Daily FX Rollover Illiquidity Guard (only when rolloverAuction is supplied)
+        val rollInput = input.rolloverAuction
+        if (rollInput != null) {
+            evaluated.add("ROLLOVER_AUCTION")
+            val rollGuard = QuantRolloverAuctionGuard.evaluateRolloverAuctionGuard(
+                rollInput.copy(
+                    nowMs = input.nowMs,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            rolloverAuctionBand = rollGuard.band
+            rolloverMult = rollGuard.riskMultiplier
+            rolloverExempted = rollGuard.exemptedExit
+            if (!rollGuard.allowed) return reject("ROLLOVER_AUCTION", rollGuard.reason)
+        }
+
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
         val dailyLock = QuantSessionBlackoutGuard.evaluateDailyTradeCapAndProfitLock(
@@ -153,8 +177,10 @@ internal object QuantPreTradeAdmission {
                 effectiveRiskPerTradePct = 0.0,
                 effectiveStopPrice = input.stopLossPrice,
                 netRr = 0.0,
-                exemptedReduceOnly = blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
+                exemptedReduceOnly =
+                    blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted || rolloverExempted,
                 eventBlackoutBand = eventBlackoutBand,
+                rolloverAuctionBand = rolloverAuctionBand,
                 carryBand = null,
                 depthImpactBand = null,
                 finalOrderNotionalUsd = input.proposedNotionalUsd,
@@ -248,8 +274,8 @@ internal object QuantPreTradeAdmission {
 
         // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
         var carryBand: String? = null
-        var effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult
-        var effectiveRiskPerTradePct = if (input.macroEvents.isNotEmpty()) {
+        var effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult * rolloverMult
+        var effectiveRiskPerTradePct = if (input.macroEvents.isNotEmpty() || rollInput != null) {
             input.baseRiskPerTradePct * effectiveRiskMultiplier
         } else {
             hwm.effectiveRiskPerTradePct
@@ -302,6 +328,7 @@ internal object QuantPreTradeAdmission {
             netRr = stopRr.netRr,
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
+            rolloverAuctionBand = rolloverAuctionBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = finalOrderNotionalUsd,

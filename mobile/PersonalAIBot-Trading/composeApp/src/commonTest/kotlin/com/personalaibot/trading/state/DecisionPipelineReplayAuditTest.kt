@@ -777,4 +777,116 @@ class DecisionPipelineReplayAuditTest {
         assertEquals(null, legacy9.depthImpactBand)
         assertEquals(20_000.0, legacy9.finalOrderNotionalUsd)
     }
+
+    @Test
+    fun rolloverDepthCarryAndEventAdmissionReplayMatchesWeb() {
+        val min = 60_000L
+        val tRollBuf = 1_784_152_320_000L // 2026-07-15T21:52:00Z
+        val tRollTail = 1_784_153_400_000L // 2026-07-15T22:10:00Z
+        val tEqOpen = 1_784_122_320_000L // 2026-07-15T13:32:00Z (09:32 EDT)
+        val base = PreTradeAdmissionInput(
+            symbol = "BINANCE:BTCUSDT",
+            side = "long",
+            timeframe = "15m",
+            entryPrice = 50_000.0,
+            stopLossPrice = 49_500.0,
+            takeProfitPrice = 52_000.0,
+            proposedNotionalUsd = 20_000.0,
+            equity = 100_000.0,
+            dailyStartEquity = 100_000.0,
+            intradayHighWaterMark = 100_000.0,
+            baseRiskPerTradePct = 2.0,
+            sessionStartMs = tRollBuf - 3_600_000L,
+            nowMs = tRollBuf,
+            quoteTimestampMs = tRollBuf - 1_000L,
+        )
+        val perpTaper = CarryCostGuardInput(
+            assetClass = "crypto",
+            side = "long",
+            expectedHoldHours = 24.0,
+            expectedTpBps = 80.0,
+            fundingRateBpsPer8h = 5.0,
+        )
+        val combo13 = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                macroEvents = listOf(MacroEventWindowInput("CPI", tRollBuf + 30L * min)),
+                rolloverAuction = RolloverAuctionGuardInput("fx", tRollBuf),
+                carryCost = perpTaper,
+                depthImpact = DepthImpactGuardInput("TIER_3", 20_000.0, 100_000.0, autoCapToMaxDepth = true),
+            ),
+        )
+        assertTrue(combo13.allowed)
+        assertEquals(13, combo13.evaluatedStages.size)
+        assertEquals("BUFFER_TAPER", combo13.eventBlackoutBand)
+        assertEquals("BUFFER_TAPER", combo13.rolloverAuctionBand)
+        assertEquals("CARRY_EDGE_TAPER", combo13.carryBand)
+        assertEquals("DEPTH_CAPPED", combo13.depthImpactBand)
+        assertTrue(abs(combo13.finalOrderNotionalUsd - 15_000.0) <= 1e-6)
+        assertTrue(abs(combo13.effectiveRiskMultiplier - 0.09375) <= 1e-6)
+        assertTrue(abs(combo13.effectiveRiskPerTradePct - 0.1875) <= 1e-6)
+
+        val rolloverOnly = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(rolloverAuction = RolloverAuctionGuardInput("fx", tRollBuf)),
+        )
+        assertTrue(rolloverOnly.allowed)
+        assertEquals(10, rolloverOnly.evaluatedStages.size)
+        assertTrue(abs(rolloverOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6)
+
+        val fxTailBlk = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                symbol = "OANDA:EURUSD",
+                sessionStartMs = tRollTail - 3_600_000L,
+                nowMs = tRollTail,
+                quoteTimestampMs = tRollTail - 1_000L,
+                rolloverAuction = RolloverAuctionGuardInput("fx", tRollTail),
+            ),
+        )
+        assertFalse(fxTailBlk.allowed)
+        assertEquals("ROLLOVER_AUCTION", fxTailBlk.rejectedStage)
+        assertEquals("FX_ROLLOVER_ILLIQUIDITY_BLOCK", fxTailBlk.reason)
+        assertEquals(listOf("SESSION_BLACKOUT", "ROLLOVER_AUCTION"), fxTailBlk.evaluatedStages)
+        assertEquals("HARD_BLOCK", fxTailBlk.rolloverAuctionBand)
+        assertEquals(0.0, fxTailBlk.finalOrderNotionalUsd)
+
+        val eqOpenBlk = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                symbol = "NASDAQ:AAPL",
+                sessionStartMs = tEqOpen - 3_600_000L,
+                nowMs = tEqOpen,
+                quoteTimestampMs = tEqOpen - 1_000L,
+                rolloverAuction = RolloverAuctionGuardInput("equity", tEqOpen),
+            ),
+        )
+        assertFalse(eqOpenBlk.allowed)
+        assertEquals("ROLLOVER_AUCTION", eqOpenBlk.rejectedStage)
+        assertEquals("EQUITY_OPEN_AUCTION_BLOCK", eqOpenBlk.reason)
+        assertEquals(2, eqOpenBlk.evaluatedStages.size)
+        assertEquals("HARD_BLOCK", eqOpenBlk.rolloverAuctionBand)
+
+        val reduceEx = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                symbol = "OANDA:EURUSD",
+                sessionStartMs = tRollTail - 3_600_000L,
+                nowMs = tRollTail,
+                quoteTimestampMs = tRollTail - 1_000L,
+                macroEvents = listOf(MacroEventWindowInput("FOMC", tRollTail)),
+                rolloverAuction = RolloverAuctionGuardInput("fx", tRollTail),
+                carryCost = CarryCostGuardInput("fx", "long", 24.0, 25.0, overnightSwapBpsPerNight = 4.0, isTripleSwapDay = true),
+                depthImpact = DepthImpactGuardInput("TIER_3", 20_000.0, 0.0),
+                isReduceOnly = true,
+            ),
+        )
+        assertTrue(reduceEx.allowed && reduceEx.exemptedReduceOnly)
+        assertEquals("EXIT_EXEMPT", reduceEx.eventBlackoutBand)
+        assertEquals("EXIT_EXEMPT", reduceEx.rolloverAuctionBand)
+        assertEquals(1.0, reduceEx.effectiveRiskMultiplier)
+        assertEquals(20_000.0, reduceEx.finalOrderNotionalUsd)
+        assertEquals(listOf("SESSION_BLACKOUT", "MACRO_EVENT_BLACKOUT", "ROLLOVER_AUCTION", "DAILY_ACTIVITY_LOCK"), reduceEx.evaluatedStages)
+
+        val legacy9 = QuantPreTradeAdmission.evaluatePreTradeAdmission(base)
+        assertTrue(legacy9.allowed)
+        assertEquals(9, legacy9.evaluatedStages.size)
+        assertEquals(null, legacy9.rolloverAuctionBand)
+        assertEquals(20_000.0, legacy9.finalOrderNotionalUsd)
+    }
 }

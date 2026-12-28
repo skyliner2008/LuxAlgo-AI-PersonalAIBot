@@ -345,6 +345,99 @@ export async function runWave70ParityChecks(): Promise<ChaosCheckEntry[]> {
     roll64Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 65: RolloverAuction + DepthImpact + Carry + Macro-Event 13-Stage Pipeline Replay Parity (TS == Kotlin <= 1e-6)
+  let pipe65Passed = false;
+  let pipe65Detail = "";
+  try {
+    const min = 60_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z (FX pre-rollover buffer taper 0.5x)
+    const tRollTail = 1_784_153_400_000; // 2026-07-15T22:10:00Z (outside SESSION_BLACKOUT, inside ROLLOVER_AUCTION)
+    const tEqOpen = 1_784_122_320_000; // 2026-07-15T13:32:00Z (09:32 EDT equity opening auction)
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const combo13 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      carryCost: { assetClass: "crypto", side: "long", expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true },
+    });
+    const rolloverOnly = evaluatePreTradeAdmission({ ...baseInput, rolloverAuction: { assetClass: "fx" } });
+    const fxTailBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: tRollTail - 3_600_000,
+      nowMs: tRollTail,
+      quoteTimestampMs: tRollTail - 1_000,
+      rolloverAuction: { assetClass: "fx" },
+    });
+    const eqOpenBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "NASDAQ:AAPL",
+      sessionStartMs: tEqOpen - 3_600_000,
+      nowMs: tEqOpen,
+      quoteTimestampMs: tEqOpen - 1_000,
+      rolloverAuction: { assetClass: "equity" },
+    });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: tRollTail - 3_600_000,
+      nowMs: tRollTail,
+      quoteTimestampMs: tRollTail - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: tRollTail }],
+      rolloverAuction: { assetClass: "fx" },
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+
+    if (
+      combo13.allowed && combo13.evaluatedStages.length === 13 &&
+      combo13.eventBlackoutBand === "BUFFER_TAPER" && combo13.rolloverAuctionBand === "BUFFER_TAPER" &&
+      combo13.carryBand === "CARRY_EDGE_TAPER" && combo13.depthImpactBand === "DEPTH_CAPPED" &&
+      Math.abs(combo13.finalOrderNotionalUsd - 15_000) <= 1e-6 &&
+      Math.abs(combo13.effectiveRiskMultiplier - 0.09375) <= 1e-6 &&
+      Math.abs(combo13.effectiveRiskPerTradePct - 0.1875) <= 1e-6 &&
+      rolloverOnly.allowed && rolloverOnly.evaluatedStages.length === 10 &&
+      Math.abs(rolloverOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !fxTailBlk.allowed && fxTailBlk.rejectedStage === "ROLLOVER_AUCTION" && fxTailBlk.reason === "FX_ROLLOVER_ILLIQUIDITY_BLOCK" &&
+      fxTailBlk.evaluatedStages.length === 2 && fxTailBlk.rolloverAuctionBand === "HARD_BLOCK" && fxTailBlk.finalOrderNotionalUsd === 0 &&
+      !eqOpenBlk.allowed && eqOpenBlk.rejectedStage === "ROLLOVER_AUCTION" && eqOpenBlk.reason === "EQUITY_OPEN_AUCTION_BLOCK" &&
+      eqOpenBlk.evaluatedStages.length === 2 && eqOpenBlk.rolloverAuctionBand === "HARD_BLOCK" &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.eventBlackoutBand === "EXIT_EXEMPT" && reduceEx.rolloverAuctionBand === "EXIT_EXEMPT" &&
+      reduceEx.effectiveRiskMultiplier === 1 && reduceEx.finalOrderNotionalUsd === 20_000 && reduceEx.evaluatedStages.length === 4 &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.rolloverAuctionBand === null && legacy9.finalOrderNotionalUsd === 20_000
+    ) {
+      pipe65Passed = true;
+      pipe65Detail = `combo13=0.09375x($15K/0.1875%) fxTail22:10=blk@2 eqOpen09:32=blk@2 rollOnly=1.0%@10 reduceOnly=1.0x@4 legacy=9`;
+    } else {
+      pipe65Detail = JSON.stringify({
+        combo13: [combo13.allowed, combo13.evaluatedStages.length, combo13.effectiveRiskMultiplier, combo13.rolloverAuctionBand],
+        fxTail: [fxTailBlk.rejectedStage, fxTailBlk.reason, fxTailBlk.evaluatedStages.length],
+        eqOpen: [eqOpenBlk.rejectedStage, eqOpenBlk.reason],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.rolloverAuctionBand],
+      });
+    }
+  } catch (e) {
+    pipe65Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "carry-cost-guard-parity",
@@ -387,6 +480,13 @@ export async function runWave70ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: roll64Passed,
       durationMs: 0,
       detail: roll64Detail,
+    },
+    {
+      id: "rollover-depth-carry-event-admission-pipeline-replay",
+      name: "RolloverAuction + DepthImpact + Carry + Macro-Event 13-Stage Pipeline Replay (TS == Kotlin)",
+      passed: pipe65Passed,
+      durationMs: 0,
+      detail: pipe65Detail,
     },
   ];
 }

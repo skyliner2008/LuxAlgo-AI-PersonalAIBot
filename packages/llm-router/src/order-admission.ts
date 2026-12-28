@@ -22,7 +22,15 @@ import {
   type EventBlackoutBand,
   type MacroEventWindowInput,
 } from "./event-blackout-guard.js";
-import { evaluateMarginLiquidationGuard } from "./margin-guard.js";
+import {
+  evaluateMarginLiquidationGuard,
+} from "./margin-guard.js";
+import {
+  ROLLOVER_GUARD_DEFAULT_TAPER_MULTIPLIER,
+  evaluateRolloverAuctionGuard,
+  type RolloverAuctionBand,
+  type RolloverAuctionGuardInput,
+} from "./rollover-guard.js";
 import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
@@ -50,6 +58,7 @@ import {
 export type AdmissionStage =
   | "SESSION_BLACKOUT"
   | "MACRO_EVENT_BLACKOUT"
+  | "ROLLOVER_AUCTION"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -103,6 +112,7 @@ export interface PreTradeAdmissionInput {
   isStopExit?: boolean;
   macroEvents?: readonly MacroEventWindowInput[];
   eventBlackoutTaperMultiplier?: number;
+  rolloverAuction?: Omit<RolloverAuctionGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -118,6 +128,7 @@ export interface PreTradeAdmissionResult {
   netRr: number;
   exemptedReduceOnly: boolean;
   eventBlackoutBand: EventBlackoutBand | null;
+  rolloverAuctionBand: RolloverAuctionBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -135,6 +146,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let eventBlackoutBand: EventBlackoutBand | null = null;
   let eventBlackoutMult = 1;
   let eventBlackoutExempted = false;
+  let rolloverAuctionBand: RolloverAuctionBand | null = null;
+  let rolloverMult = 1;
+  let rolloverExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -154,6 +168,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     netRr,
     exemptedReduceOnly: false,
     eventBlackoutBand,
+    rolloverAuctionBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -187,6 +202,23 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!evtGuard.allowed) return reject("MACRO_EVENT_BLACKOUT", evtGuard.reason);
   }
 
+  // 1c. Session-Open Auction & Daily FX Rollover Illiquidity Guard (only when rolloverAuction is supplied)
+  if (input.rolloverAuction) {
+    evaluated.push("ROLLOVER_AUCTION");
+    const rollGuard = evaluateRolloverAuctionGuard({
+      ...input.rolloverAuction,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      taperMultiplier: input.rolloverAuction.taperMultiplier ?? ROLLOVER_GUARD_DEFAULT_TAPER_MULTIPLIER,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    rolloverAuctionBand = rollGuard.band;
+    rolloverMult = rollGuard.riskMultiplier;
+    rolloverExempted = rollGuard.exemptedExit;
+    if (!rollGuard.allowed) return reject("ROLLOVER_AUCTION", rollGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -211,8 +243,10 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       effectiveRiskPerTradePct: 0,
       effectiveStopPrice: input.stopLossPrice,
       netRr: 0,
-      exemptedReduceOnly: blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
+      exemptedReduceOnly:
+        blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted || rolloverExempted,
       eventBlackoutBand,
+      rolloverAuctionBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -306,9 +340,11 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
 
   // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
   let carryBand: CarryGuardBand | null = null;
-  let effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult;
+  let effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult * rolloverMult;
   let effectiveRiskPerTradePct =
-    macroEvents.length > 0 ? input.baseRiskPerTradePct * effectiveRiskMultiplier : hwm.effectiveRiskPerTradePct;
+    macroEvents.length > 0 || input.rolloverAuction
+      ? input.baseRiskPerTradePct * effectiveRiskMultiplier
+      : hwm.effectiveRiskPerTradePct;
 
   if (input.carryCost) {
     evaluated.push("CARRY_COST");
@@ -353,6 +389,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     netRr: stopRr.netRr,
     exemptedReduceOnly: false,
     eventBlackoutBand,
+    rolloverAuctionBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,
