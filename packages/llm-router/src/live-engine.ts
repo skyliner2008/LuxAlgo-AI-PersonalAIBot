@@ -1,6 +1,4 @@
-import { randomUUID } from "node:crypto";
 import { GoogleGenAI, type Session } from "@google/genai";
-import { pcm24kChunksToWavBase64 } from "./pcm-wav.js";
 import { TpmBudgetGovernor } from "./tpm-governor.js";
 import {
   LIVE_RECONNECT_MAX_ATTEMPTS,
@@ -8,19 +6,33 @@ import {
   computeLiveReconnectDelayMs,
   normalizeLiveThinkingLevel,
   resolveEffectiveLiveTransport,
-  resolveTurnText,
   sanitizeGeminiLiveModel,
   type PendingTurn,
 } from "./live-lifecycle.js";
 import {
+  buildBidiConnectionCallbacks,
+  buildCompletedLiveTurnResult,
+  buildFallbackLiveTurnResult,
+  buildLiveSessionStatus,
+  buildTpmBlockedTurnResult,
+  closeBidiSessionSafely,
+  createAndConnectLiveInteractions,
+  createPendingTurnRecord,
+  detachLiveConnSafely,
+  dispatchBidiToolCalls,
+  dispatchLiveInteractionsToolCall,
+  reconnectLiveInteractions,
+  resolveLiveConnectTargets,
+  resolvePendingTurnCompletion,
+  resolvePendingTurnTimeout,
+  type CompletedPendingTurn,
+} from "./live-turn-helpers.js";
+import {
   applyBidiServerContent,
   applyLiveInteractionsTurnEvent,
   buildBidiConnectConfig,
-  buildBidiToolResponseEntry,
-  buildLiveInteractionsCreatePayload,
   dispatchBidiMultimodal,
   dispatchLiveInteractionsMultimodal,
-  executeAndRecordLiveToolCall,
   mintBrowserWebRtcSession,
   type LiveInteractionsConn,
 } from "./live-bidi-protocol.js";
@@ -31,7 +43,6 @@ import type {
   LlmSettings,
   LlmTurnResult,
   MultimodalTurnInput,
-  ToolCallTrace,
   ToolSpec,
 } from "./types.js";
 
@@ -138,7 +149,7 @@ export class GeminiLiveSessionManager {
     }
 
     const tpmStatus = this.tpm.getStatus(this.pulseMeta.intervalSec);
-    return {
+    return buildLiveSessionStatus({
       connected: this.connected,
       connecting: this.connecting,
       provider: settings?.provider ?? "gemini-live",
@@ -152,31 +163,13 @@ export class GeminiLiveSessionManager {
       lastActivityAt: this.lastActivityAt,
       lastError: this.lastError,
       reconnections: this.reconnections,
-      tpm: tpmStatus,
-      realtimePulse: {
-        ...this.pulseMeta,
-        effectiveIntervalSec: tpmStatus.recommendedPulseIntervalSec,
-      },
-    };
+      tpmStatus,
+      pulseMeta: this.pulseMeta,
+    });
   }
 
   private emitStatus(settings?: LlmSettings): void {
     this.onStatusChange?.(this.getStatus(settings));
-  }
-
-  private buildSettingsHash(settings: LlmSettings, lang: "en" | "th"): string {
-    const { model } = sanitizeGeminiLiveModel(settings.liveModel);
-    const transport = resolveEffectiveLiveTransport(model, settings.liveTransport);
-    const thinking = normalizeLiveThinkingLevel(model, settings.liveThinkingLevel);
-    return [
-      settings.geminiApiKey.slice(-6),
-      model,
-      transport,
-      settings.liveVoice || "Fola",
-      thinking,
-      settings.liveOutputMode || "text+audio",
-      lang,
-    ].join("|");
   }
 
   /**
@@ -185,36 +178,11 @@ export class GeminiLiveSessionManager {
    * staying inside the 65,000 TPM budget!
    */
   async ensureConnected(settings: LlmSettings, systemInstruction: string, lang: "en" | "th" = "en"): Promise<LiveSessionStatus> {
-    const apiKey = settings.geminiApiKey.trim();
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY is not configured.");
-    }
-
+    const target = resolveLiveConnectTargets(settings, lang);
     this.tpm.setLimitTpm(settings.liveTpmLimit || 65_000);
-    const { model, notice } = sanitizeGeminiLiveModel(settings.liveModel);
-    // Server-side discrete turns use gemini-live-1 or gemini-4-live
-    // (gemini-live-duplex-1 runs natively via Browser WebRTC ephemeral tokens).
-    const serverModel: "gemini-live-1" | "gemini-4-live" =
-      model === "gemini-4-live" ? "gemini-4-live" : "gemini-live-1";
-    const transport = resolveEffectiveLiveTransport(serverModel, settings.liveTransport);
-    const thinking = normalizeLiveThinkingLevel(serverModel, settings.liveThinkingLevel);
-    const voice = settings.liveVoice || "Fola";
-    const outputMode = settings.liveOutputMode || "text+audio";
-
-    const nextHash = this.buildSettingsHash(
-      { ...settings, liveModel: serverModel, liveTransport: transport, liveThinkingLevel: thinking },
-      lang,
-    );
-
-    if (this.connected && this.lastSettingsHash === nextHash) {
-      return this.getStatus(settings);
-    }
-    if (this.connectPromise && this.connectPromiseHash === nextHash) {
-      return this.connectPromise;
-    }
-    if (this.connected) {
-      await this.disconnect();
-    }
+    if (this.connected && this.lastSettingsHash === target.nextHash) return this.getStatus(settings);
+    if (this.connectPromise && this.connectPromiseHash === target.nextHash) return this.connectPromise;
+    if (this.connected) await this.disconnect();
 
     this.sessionEpoch += 1;
     const epoch = this.sessionEpoch;
@@ -222,16 +190,15 @@ export class GeminiLiveSessionManager {
     this.reconnectAttempts = 0;
     this.connecting = true;
     this.lastError = null;
-    this.requestedModelNotice =
-      model === "gemini-live-duplex-1"
-        ? "Server discrete turns routed via gemini-live-1; Browser WebRTC Voice/Video uses gemini-live-duplex-1 directly."
-        : notice;
-    this.activeModel = serverModel;
-    this.activeTransport = transport;
-    this.activeVoice = voice;
-    this.activeThinking = thinking;
-    this.activeOutputMode = outputMode;
+    this.requestedModelNotice = target.notice;
+    this.activeModel = target.serverModel;
+    this.activeTransport = target.transport;
+    this.activeVoice = target.voice;
+    this.activeThinking = target.thinking;
+    this.activeOutputMode = target.outputMode;
     this.emitStatus(settings);
+
+    const { apiKey, transport, nextHash } = target;
 
     const pendingConnect = (async (): Promise<LiveSessionStatus> => {
       try {
@@ -282,48 +249,25 @@ export class GeminiLiveSessionManager {
 
   private async openLiveInteractionsWs(systemInstruction: string, lang: "en" | "th", epoch: number): Promise<void> {
     if (!this.ai) throw new Error("GoogleGenAI client not initialized");
-    const createPayload = buildLiveInteractionsCreatePayload({
-      model: this.activeModel,
+    const conn = await createAndConnectLiveInteractions({
+      ai: this.ai,
+      model: this.activeModel === "gemini-4-live" ? "gemini-4-live" : "gemini-live-1",
       systemInstruction,
       tools: this.getToolsFn(),
       thinkingLevel: this.activeThinking,
       voice: this.activeVoice,
-      language: lang === "th" ? "th-TH" : "en-US",
+      lang,
+      isCurrent: () => this.sessionEpoch === epoch,
+      onInteractionId: (id) => { this.interactionId = id; },
     });
-
-    const created = (await this.ai.interactions.create(
-      createPayload as Parameters<typeof this.ai.interactions.create>[0],
-    )) as unknown as { id?: string };
-    if (!created?.id) {
-      throw new Error("Live Interactions create() returned no interaction id.");
-    }
-    this.interactionId = created.id;
-
-    const conn = (await this.ai.interactions.connect(
-      created.id,
-      { transport: "websocket", api_version: "v1beta" },
-      { timeout_ms: 20_000 },
-    )) as unknown as LiveInteractionsConn;
-
-    if (this.sessionEpoch !== epoch) {
-      try {
-        conn.detach();
-      } catch {
-        // ignore close race
-      }
-      return;
-    }
+    if (!conn) return;
     this.liveConn = conn;
     void this.pumpLiveInteractionsEvents(conn, epoch);
   }
 
   private scheduleLiveReconnect(conn: LiveInteractionsConn, epoch: number): void {
     const prevId = this.interactionId;
-    try {
-      conn.detach();
-    } catch {
-      // ignore detach race
-    }
+    detachLiveConnSafely(conn);
     if (this.sessionEpoch !== epoch) return;
     this.liveConn = null;
     this.connected = false;
@@ -339,18 +283,9 @@ export class GeminiLiveSessionManager {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.sessionEpoch !== epoch || this.liveConn !== null || !this.ai || !prevId) return;
-      void this.ai.interactions
-        .connect(prevId, { transport: "websocket", api_version: "v1beta" }, { timeout_ms: 20_000 })
-        .then((rawConn) => {
-          const nextConn = rawConn as unknown as LiveInteractionsConn;
-          if (this.sessionEpoch !== epoch) {
-            try {
-              nextConn.detach();
-            } catch {
-              // ignore detach race
-            }
-            return;
-          }
+      void reconnectLiveInteractions({ ai: this.ai, interactionId: prevId, isCurrent: () => this.sessionEpoch === epoch })
+        .then((nextConn) => {
+          if (!nextConn) return;
           this.liveConn = nextConn;
           this.connected = true;
           this.reconnectAttempts = 0;
@@ -432,26 +367,14 @@ export class GeminiLiveSessionManager {
   }
 
   private async handleLiveInteractionsFunctionCall(conn: LiveInteractionsConn, epoch: number, event: Record<string, unknown>): Promise<void> {
-    const callId = String(event.call_id ?? event.id ?? randomUUID());
-    const name = String(event.name ?? "");
-    const args = (event.arguments && typeof event.arguments === "object" ? event.arguments : {}) as Record<string, unknown>;
-    const toolMap = this.pendingTurn?.toolMap ?? new Map(this.getToolsFn().map((t) => [t.name, t]));
-    const out = await executeAndRecordLiveToolCall({
-      callId,
-      name,
-      args,
-      toolMap,
-      compactMode: Boolean(this.pendingTurn?.compactMode),
+    const err = await dispatchLiveInteractionsToolCall({
+      conn,
+      event,
       pendingTurn: this.pendingTurn,
+      getTools: this.getToolsFn,
+      isCurrent: () => this.liveConn === conn && this.sessionEpoch === epoch,
     });
-    if (this.liveConn !== conn || this.sessionEpoch !== epoch) return;
-    try {
-      await conn.send({ event_type: "function_result", call_id: callId, name, is_error: !out.ok, result: out.trimmed });
-    } catch (sendErr) {
-      if (this.sessionEpoch === epoch) {
-        this.lastError = sendErr instanceof Error ? sendErr.message : String(sendErr);
-      }
-    }
+    if (err && this.sessionEpoch === epoch) this.lastError = err;
   }
 
   private async openBidiGenerateContentWs(systemInstruction: string, epoch: number): Promise<void> {
@@ -468,44 +391,32 @@ export class GeminiLiveSessionManager {
     const session = await this.ai.live.connect({
       model: this.activeModel,
       config: config as Parameters<typeof this.ai.live.connect>[0]["config"],
-      callbacks: {
-        onmessage: (msg) => {
-          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
-          void this.handleBidiMessage(msg as unknown as Record<string, unknown>);
-        },
-        onerror: (err) => {
-          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
-          const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
+      callbacks: buildBidiConnectionCallbacks({
+        activeModel: this.activeModel,
+        isCurrent: () => this.sessionEpoch === epoch && (!openedSession || this.bidiSession === openedSession),
+        onMessage: (msg) => void this.handleBidiMessage(msg),
+        onError: (msg) => {
           this.lastError = msg;
-          console.warn(`[GeminiLive] BidiWS error (${this.activeModel}): ${msg}`);
           this.rejectPendingTurn(msg);
         },
-        onclose: () => {
-          if (this.sessionEpoch !== epoch || (openedSession && this.bidiSession !== openedSession)) return;
+        onClose: () => {
           this.connected = false;
           this.bidiSession = null;
           if (this.pendingTurn) {
             const p = this.pendingTurn;
             this.pendingTurn = null;
             clearPendingTurnTimers(p);
-            if (p.textChunks.length > 0 || p.transcriptMap.size > 0) {
-              this.finishPendingTurn(p, "bidi-close-partial");
-            } else {
-              p.reject(new Error("BidiGenerateContent WebSocket closed before turn completion."));
-            }
+            if (p.textChunks.length > 0 || p.transcriptMap.size > 0) this.finishPendingTurn(p, "bidi-close-partial");
+            else p.reject(new Error("BidiGenerateContent WebSocket closed before turn completion."));
           }
           this.emitStatus();
         },
-      },
+      }),
     });
 
     openedSession = session;
     if (this.sessionEpoch !== epoch) {
-      try {
-        session.close();
-      } catch {
-        // ignore close race
-      }
+      closeBidiSessionSafely(session);
       return;
     }
     this.bidiSession = session;
@@ -529,23 +440,13 @@ export class GeminiLiveSessionManager {
     } | undefined;
     if (toolCall?.functionCalls && toolCall.functionCalls.length > 0 && this.bidiSession) {
       if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-      const toolMap = this.pendingTurn?.toolMap ?? new Map(this.getToolsFn().map((t) => [t.name, t]));
-      const functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
-      for (const call of toolCall.functionCalls) {
-        const callId = call.id || randomUUID();
-        const name = call.name || "";
-        const out = await executeAndRecordLiveToolCall({
-          callId,
-          name,
-          args: call.args ?? {},
-          toolMap,
-          compactMode: Boolean(this.pendingTurn?.compactMode),
-          pendingTurn: this.pendingTurn,
-          onTouch: this.pendingTurn ? () => this.pendingTurn && this.touchPendingTurn(this.pendingTurn) : undefined,
-        });
-        functionResponses.push(buildBidiToolResponseEntry({ callId, name, ...out }));
-      }
-      this.bidiSession.sendToolResponse({ functionResponses });
+      await dispatchBidiToolCalls({
+        bidiSession: this.bidiSession,
+        functionCalls: toolCall.functionCalls,
+        pendingTurn: this.pendingTurn,
+        getTools: this.getToolsFn,
+        onTouch: this.pendingTurn ? () => this.pendingTurn && this.touchPendingTurn(this.pendingTurn) : undefined,
+      });
       if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
       return;
     }
@@ -598,35 +499,17 @@ export class GeminiLiveSessionManager {
   private handlePendingTurnTimeout(p: PendingTurn, reason: string): void {
     if (this.pendingTurn !== p) return;
     this.pendingTurn = null;
-    clearPendingTurnTimers(p);
-    const partialText = resolveTurnText(p);
-    const elapsedMs = Math.round(performance.now() - p.startedAtMs);
-    console.warn(
-      `[GeminiLive] Turn timeout (${this.activeModel}) reason=${reason} elapsed=${elapsedMs}ms chars=${partialText.length} audioChunks=${p.audioChunksB64.length}`,
-    );
-    if (partialText) {
-      p.resolve({
-        text: partialText,
-        thoughts: [...p.thoughts, `Gemini Live turn finished via ${reason} after ${(elapsedMs / 1000).toFixed(1)}s.`],
-        toolCalls: p.toolCalls,
-        audioChunksB64: p.audioChunksB64,
-        tokensUsed: Math.max(0, p.latestUsageTokens - p.baseUsageTokens),
-      });
+    const outcome = resolvePendingTurnTimeout({ pending: p, model: this.activeModel, reason });
+    if (outcome.partial) {
+      p.resolve(outcome.partial);
     } else {
-      p.reject(new Error(`Gemini Live (${this.activeModel}) timed out: ${reason}`));
+      p.reject(new Error(outcome.errorMessage));
     }
   }
 
   private finishPendingTurn(p: PendingTurn, reason = "complete"): void {
     if (this.pendingTurn === p) this.pendingTurn = null;
-    clearPendingTurnTimers(p);
-    const text = resolveTurnText(p);
-    const tokensUsed = Math.max(0, p.latestUsageTokens - p.baseUsageTokens);
-    const elapsedMs = Math.round(performance.now() - p.startedAtMs);
-    console.info(
-      `[GeminiLive] Turn OK (${this.activeModel}/${this.activeTransport}) reason=${reason} elapsed=${elapsedMs}ms chars=${text.length} audioChunks=${p.audioChunksB64.length} tools=${p.toolCalls.length} tok=${tokensUsed}`,
-    );
-    p.resolve({ text, thoughts: p.thoughts, toolCalls: p.toolCalls, audioChunksB64: p.audioChunksB64, tokensUsed });
+    p.resolve(resolvePendingTurnCompletion({ pending: p, model: this.activeModel, transport: this.activeTransport, reason }));
   }
 
   /**
@@ -654,19 +537,7 @@ export class GeminiLiveSessionManager {
       });
       const budget = this.tpm.canSpend(estimatedTokens);
       if (!budget.allowed) {
-        const waitSec = Math.ceil(budget.waitMs / 1000);
-        return {
-          providerUsed: "local-quant",
-          modelUsed: "tpm-governor-fallback",
-          text: "",
-          thoughts: [
-            `65,000 TPM Free-Tier budget guard active (${budget.status.usedTpm.toLocaleString()}/${budget.status.limitTpm.toLocaleString()} TPM, ${budget.status.utilizationPct}%). Next live slot in ~${waitSec}s — routed safely to Local Quant Mode.`,
-          ],
-          toolCalls: [],
-          durationMs: Number((performance.now() - started).toFixed(1)),
-          fallbackReason: `TPM Budget Guard (${budget.status.utilizationPct}% of ${budget.status.limitTpm.toLocaleString()} TPM; retry in ~${waitSec}s)`,
-          tpmStatus: budget.status,
-        };
+        return buildTpmBlockedTurnResult(budget, started);
       }
 
       this.tpm.record(estimatedTokens, "request");
@@ -678,34 +549,17 @@ export class GeminiLiveSessionManager {
 
         const idleTimeoutMs = params.timeoutMs ?? 28_000;
         const maxTurnMs = Math.max(120_000, idleTimeoutMs * 3);
-        const toolMap = new Map(tools.map((t) => [t.name, t]));
         const baseUsage = this.cumulativeSessionTokens;
 
-        const turnPromise = new Promise<{
-          text: string;
-          thoughts: string[];
-          toolCalls: ToolCallTrace[];
-          audioChunksB64: string[];
-          tokensUsed: number;
-        }>((resolve, reject) => {
-          const pending: PendingTurn = {
+        const turnPromise = new Promise<CompletedPendingTurn>((resolve, reject) => {
+          const pending = createPendingTurnRecord({
             resolve,
             reject,
-            textChunks: [],
-            transcriptMap: new Map(),
-            thoughts: [],
-            toolCalls: [],
-            audioChunksB64: [],
             baseUsageTokens: baseUsage,
-            latestUsageTokens: baseUsage,
-            startedAtMs: performance.now(),
             idleTimeoutMs,
-            idleTimer: null,
-            hardTimer: null,
-            drainTimer: null,
-            toolMap,
+            tools,
             compactMode: budget.compactMode,
-          };
+          });
           pending.hardTimer = setTimeout(() => {
             if (this.pendingTurn === pending) {
               this.handlePendingTurnTimeout(pending, `max turn cap (${maxTurnMs / 1000}s)`);
@@ -731,27 +585,19 @@ export class GeminiLiveSessionManager {
             ? completed.tokensUsed
             : estimatedTokens + Math.ceil((completed.text.length || 0) / 3);
         const tpmStatus = this.tpm.reconcile(estimatedTokens, actualTokens);
-        const includeAudio =
-          (multimodal?.includeAudioOutput ?? this.activeOutputMode === "text+audio") &&
-          completed.audioChunksB64.length > 0;
-        const audioWavBase64 = includeAudio ? pcm24kChunksToWavBase64(completed.audioChunksB64) : undefined;
-
         this.emitStatus(settings);
-        return {
-          providerUsed: "gemini-live",
-          modelUsed: `${this.activeModel} (${this.activeTransport})`,
-          text: completed.text || (audioWavBase64 ? "[Audio response delivered]" : "Completed live analysis."),
-          thoughts: [
-            ...(this.requestedModelNotice ? [this.requestedModelNotice] : []),
-            ...(budget.compactMode ? ["Compact TPM mode active to preserve 65,000 TPM Free-Tier budget."] : []),
-            ...completed.thoughts,
-          ],
-          toolCalls: completed.toolCalls,
-          durationMs: Number((performance.now() - started).toFixed(1)),
-          ...(audioWavBase64 ? { audioWavBase64 } : {}),
-          tokensUsed: actualTokens,
+        return buildCompletedLiveTurnResult({
+          activeModel: this.activeModel,
+          activeTransport: this.activeTransport,
+          activeOutputMode: this.activeOutputMode,
+          requestedModelNotice: this.requestedModelNotice,
+          compactMode: budget.compactMode,
+          completed,
+          multimodal,
+          actualTokens,
           tpmStatus,
-        };
+          startedMs: started,
+        });
       } catch (err) {
         if (!dispatched) {
           this.tpm.reconcile(estimatedTokens, 0);
@@ -759,16 +605,12 @@ export class GeminiLiveSessionManager {
         const reason = err instanceof Error ? err.message : String(err);
         this.lastError = reason;
         await this.disconnect().catch(() => {});
-        return {
-          providerUsed: "local-quant",
-          modelUsed: "deterministic-fallback",
-          text: "",
-          thoughts: [`Gemini Live (${this.activeModel}) fell back to Local Quant Engine: ${reason}`],
-          toolCalls: [],
-          durationMs: Number((performance.now() - started).toFixed(1)),
-          fallbackReason: reason,
+        return buildFallbackLiveTurnResult({
+          activeModel: this.activeModel,
+          reason,
+          startedMs: started,
           tpmStatus: this.tpm.getStatus(this.pulseMeta.intervalSec),
-        };
+        });
       }
     };
 
@@ -817,21 +659,13 @@ export class GeminiLiveSessionManager {
       try {
         await c.complete();
       } catch {
-        try {
-          c.detach();
-        } catch {
-          // ignore close race
-        }
+        detachLiveConnSafely(c);
       }
     }
     if (this.bidiSession) {
       const s = this.bidiSession;
       this.bidiSession = null;
-      try {
-        s.close();
-      } catch {
-        // ignore close race
-      }
+      closeBidiSessionSafely(s);
     }
     this.connected = false;
     this.interactionId = null;
