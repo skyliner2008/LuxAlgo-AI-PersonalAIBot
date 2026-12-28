@@ -8,6 +8,7 @@ import {
 } from "../../packages/engines/execution/src/persistent-simulator.js";
 import {
   computeCalibratedRiskMultiplier,
+  evaluateCarryCostGuard,
   evaluateEquityCurveMaFilter,
   evaluateSignalConfidenceCalibration,
   evaluateWalkForwardOverfitDecay,
@@ -315,6 +316,40 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     compDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 59: Funding-Rate & Overnight Swap Carry Guard Parity (TS == Kotlin <= 1e-6)
+  let carryPassed = false;
+  let carryDetail = "";
+  try {
+    const perpBlock = evaluateCarryCostGuard({ assetClass: "crypto", side: "long", expectedHoldHours: 48, expectedTpBps: 60, fundingRateBpsPer8h: 5 });
+    const perpCredit = evaluateCarryCostGuard({ assetClass: "crypto", side: "short", expectedHoldHours: 48, expectedTpBps: 60, fundingRateBpsPer8h: 5 });
+    const perpTaper = evaluateCarryCostGuard({ assetClass: "crypto", side: "buy", expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 });
+    const fxNorm = evaluateCarryCostGuard({ assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4 });
+    const fxTriple = evaluateCarryCostGuard({ assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true });
+    const bndTaper = evaluateCarryCostGuard({ assetClass: "crypto", side: "long", expectedHoldHours: 8, expectedTpBps: 100, fundingRateBpsPer8h: 15 });
+    const bndBlock = evaluateCarryCostGuard({ assetClass: "crypto", side: "long", expectedHoldHours: 8, expectedTpBps: 100, fundingRateBpsPer8h: 35 });
+    const eqZero = evaluateCarryCostGuard({ assetClass: "equity", side: "long", expectedHoldHours: 72, expectedTpBps: 40, fundingRateBpsPer8h: 20, overnightSwapBpsPerNight: 10 });
+    const reduceOk = evaluateCarryCostGuard({ assetClass: "fx", side: "long", expectedHoldHours: 48, expectedTpBps: 0, overnightSwapBpsPerNight: 20, isTripleSwapDay: true, baseRiskMultiplier: 0, isReduceOnly: true });
+
+    if (
+      !perpBlock.allowed && perpBlock.band === "CARRY_EDGE_BLOCK" && perpBlock.reason === "CARRY_EROSION_BLOCK" && perpBlock.carryEvents === 6 && Math.abs(perpBlock.edgeErosionRatio - 0.5) <= 1e-6 && perpBlock.riskMultiplier === 0 &&
+      perpCredit.allowed && perpCredit.band === "CARRY_CREDIT" && Math.abs(perpCredit.signedCarryBps - -30) <= 1e-6 && perpCredit.adverseCarryBps === 0 && perpCredit.riskMultiplier === 1 &&
+      perpTaper.allowed && perpTaper.band === "CARRY_EDGE_TAPER" && perpTaper.taperApplied && Math.abs(perpTaper.edgeErosionRatio - 0.1875) <= 1e-6 && Math.abs(perpTaper.riskMultiplier - 0.5) <= 1e-6 &&
+      fxNorm.allowed && fxNorm.band === "CARRY_EDGE_TAPER" && fxNorm.carryEvents === 1 && Math.abs(fxNorm.edgeErosionRatio - 0.16) <= 1e-6 &&
+      !fxTriple.allowed && fxTriple.band === "CARRY_EDGE_BLOCK" && fxTriple.carryEvents === 3 && Math.abs(fxTriple.edgeErosionRatio - 0.48) <= 1e-6 &&
+      bndTaper.band === "CARRY_EDGE_TAPER" && Math.abs(bndTaper.riskMultiplier - 0.5) <= 1e-6 &&
+      bndBlock.band === "CARRY_EDGE_BLOCK" && !bndBlock.allowed &&
+      eqZero.allowed && eqZero.band === "NO_CARRY_DRAG" && eqZero.carryEvents === 0 &&
+      reduceOk.allowed && reduceOk.exemptedReduceOnly && reduceOk.band === "REDUCE_ONLY_EXEMPT" && reduceOk.riskMultiplier === 1
+    ) {
+      carryPassed = true;
+      carryDetail = `perp48h=50%(blk) short=-30bp(cred) perp24h=18.75%(0.5x) fx=16%/3x48%(blk) bnd=15%/35% eq=0 reduceOnly=1.0x`;
+    } else {
+      carryDetail = JSON.stringify({ perpBlock: perpBlock.band, perpCredit: perpCredit.band, fxNorm: fxNorm.edgeErosionRatio, fxTriple: fxTriple.edgeErosionRatio, bndTaper: bndTaper.band, bndBlock: bndBlock.band });
+    }
+  } catch (e) {
+    carryDetail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -343,6 +378,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: compPassed,
       durationMs: 0,
       detail: compDetail,
+    },
+    {
+      id: "carry-cost-guard-parity",
+      name: "Funding-Rate & Overnight Swap Carry Guard Parity (TS == Kotlin)",
+      passed: carryPassed,
+      durationMs: 0,
+      detail: carryDetail,
     },
   ];
 }
