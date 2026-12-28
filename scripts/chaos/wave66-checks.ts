@@ -3,6 +3,7 @@
  * kept separate from `scripts/chaos/replay-checks.ts` (`878` lines) so every
  * check module stays strictly `<= 900` lines.
  */
+import { evaluateNonWideningStopReprice, validateOcoBracketInvariant } from "../../packages/engines/execution/src/persistent-simulator.js";
 import { evaluateWalkForwardOverfitDecay } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -73,6 +74,48 @@ export async function runWave66ParityChecks(): Promise<ChaosCheckEntry[]> {
     wfDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 54: OCO Bracket Invariant & Non-Widening Stop-Reprice Guard Parity (TS == Kotlin <= 1e-6)
+  let ocoPassed = false;
+  let ocoDetail = "";
+  try {
+    const okLong = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 50_000, quantity: 1, takeProfitPrice: 51_000, stopLossPrice: 49_500 });
+    const missLeg = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 50_000 });
+    const badTp = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 50_000, takeProfitPrice: 49_900, stopLossPrice: 49_000 });
+    const badSl = validateOcoBracketInvariant({ side: "sell", entryPrice: 50_000, markPrice: 50_000, takeProfitPrice: 49_000, stopLossPrice: 49_900 });
+    const closeTp = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 50_000, takeProfitPrice: 50_010, stopLossPrice: 49_500 });
+    const closeSl = validateOcoBracketInvariant({ side: "sell", entryPrice: 50_000, markPrice: 50_000, takeProfitPrice: 49_000, stopLossPrice: 50_010 });
+    const fullTp = validateOcoBracketInvariant({ side: "buy", entryPrice: 50_000, markPrice: 51_000, quantity: 1, takeProfitPrice: 51_000, stopLossPrice: 49_500, triggeredLeg: "tp", triggeredFillQty: 1 });
+    const partialTp = validateOcoBracketInvariant({ side: "sell", entryPrice: 50_000, markPrice: 49_500, quantity: 1, takeProfitPrice: 49_000, stopLossPrice: 50_500, triggeredLeg: "tp", triggeredFillQty: 0.5 });
+
+    const tightenL = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 49_500, proposedStopPrice: 50_040, markPrice: 52_000 });
+    const widenL = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 50_040, proposedStopPrice: 49_800, markPrice: 52_000 });
+    const widenS = evaluateNonWideningStopReprice({ side: "sell", currentStopPrice: 50_000, proposedStopPrice: 50_200, markPrice: 48_000 });
+    const crossL = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 49_500, proposedStopPrice: 52_000, markPrice: 52_000 });
+    const closeL = evaluateNonWideningStopReprice({ side: "buy", currentStopPrice: 49_500, proposedStopPrice: 51_990, markPrice: 52_000 });
+    const noOpS = evaluateNonWideningStopReprice({ side: "sell", currentStopPrice: 50_000, proposedStopPrice: 50_000, markPrice: 48_000 });
+
+    if (
+      okLong.valid && Math.abs((okLong.rewardToRisk ?? 0) - 2.0) <= 1e-6 &&
+      Math.abs((okLong.stopDistanceBps ?? 0) - 100.0) <= 1e-6 &&
+      missLeg.reason === "MISSING_BRACKET_LEG" && badTp.reason === "TP_WRONG_SIDE_OF_ENTRY" &&
+      badSl.reason === "SL_WRONG_SIDE_OF_ENTRY" && closeTp.reason === "TP_TOO_CLOSE_TO_MARK" && closeSl.reason === "SL_TOO_CLOSE_TO_MARK" &&
+      fullTp.shouldCancelSibling && fullTp.siblingLegToCancel === "sl" && fullTp.siblingNextQty === 0 &&
+      !partialTp.shouldCancelSibling && partialTp.siblingLegToCancel === "sl" && Math.abs(partialTp.siblingNextQty - 0.5) <= 1e-6 &&
+      tightenL.allowed && tightenL.changed && Math.abs(tightenL.improvementUsdPerUnit - 540) <= 1e-6 &&
+      !widenL.allowed && widenL.reason === "STOP_WIDENING_FORBIDDEN" && widenL.effectiveStopPrice === 50_040 &&
+      !widenS.allowed && widenS.reason === "STOP_WIDENING_FORBIDDEN" &&
+      crossL.reason === "STOP_WRONG_SIDE_OF_MARK" && closeL.reason === "STOP_TOO_CLOSE_TO_MARK" &&
+      noOpS.allowed && !noOpS.changed && noOpS.reason === null
+    ) {
+      ocoPassed = true;
+      ocoDetail = `okRR=2.0(100bp) geom/minDist=blk fullTp=cancelSL(0) partTp=sl(0.5) tighten=+540 widen=blk(L/S) cross/close=blk noop=ok`;
+    } else {
+      ocoDetail = JSON.stringify({ okLong: okLong.reason, missLeg: missLeg.reason, fullTp: fullTp.siblingNextQty, widenL: widenL.reason, crossL: crossL.reason, closeL: closeL.reason });
+    }
+  } catch (e) {
+    ocoDetail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "walkforward-overfit-decay-guard",
@@ -80,6 +123,13 @@ export async function runWave66ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: wfPassed,
       durationMs: 0,
       detail: wfDetail,
+    },
+    {
+      id: "oco-bracket-non-widening-guard",
+      name: "OCO Bracket Invariant & Non-Widening Stop-Reprice Guard Parity (TS == Kotlin)",
+      passed: ocoPassed,
+      durationMs: 0,
+      detail: ocoDetail,
     },
   ];
 }
