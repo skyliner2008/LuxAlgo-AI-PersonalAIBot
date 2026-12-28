@@ -14,7 +14,6 @@ import {
   tradeStatsForPort,
   type BrokerPort,
   type Engine,
-  type PortCapabilities,
   type PortEquity,
   type PortOrder,
   type PortPosition,
@@ -28,7 +27,6 @@ import {
   buildBlockedDecisionSummary,
   buildBrokerCatalog,
   buildExecutionVenueViews,
-  buildExternalVenuePort,
   buildOrderSubmitPayload,
   buildRelayConfig,
   computeMarkedPositions,
@@ -51,63 +49,30 @@ export {
 import { LocalSecretVault } from "./vault.js";
 import { WatchAccountsService, type WatchAccountView } from "./watch-accounts.js";
 
+import {
+  buildVenuePortFromVault,
+  emitOrderFillEvents,
+  ensureExecutionVaultSchema,
+  seedExecutionVenuesFromEnv,
+  testVenueConnection,
+  upsertConfiguredVenue,
+  type ExecutionEngineOptions,
+  type ExecutionVenueId,
+  type ExecutionVenueView,
+  type GuardrailsUpdate,
+  type SubmitOrderInput,
+} from "./execution-venue-ops.js";
+export type {
+  ExecutionEngineOptions,
+  ExecutionVenueId,
+  ExecutionVenueView,
+  GuardrailsUpdate,
+  SubmitOrderInput,
+} from "./execution-venue-ops.js";
 export { LIVE_TRADING_ACKNOWLEDGEMENT, LiveTradingBlockedError };
 export { createBinanceTestnetPort } from "./binance-port.js";
 export { LocalSecretVault, maskCredentialRecord, maskSecret } from "./vault.js";
 export type { WatchAccountView } from "./watch-accounts.js";
-
-export type ExecutionVenueId = "simulator" | "alpaca" | "binance-testnet" | "tradier-sandbox";
-
-export interface ExecutionEngineOptions {
-  dataDir: string;
-  bus: KernelEventBus;
-  startingEquity?: number;
-  currency?: string;
-}
-
-export interface SubmitOrderInput {
-  action: "buy" | "sell" | "close";
-  symbol: string;
-  quantity?: number;
-  notional?: number;
-  percentEquity?: number;
-  orderType?: "market" | "limit" | "stop" | "stop_limit" | "trailing_stop";
-  limitPrice?: number;
-  stopPrice?: number;
-  trailPercent?: number;
-  takeProfit?: number;
-  stopLoss?: number;
-  price?: number;
-  signalId?: string;
-  source?: string;
-}
-
-export interface GuardrailsUpdate {
-  allowAnySymbol?: boolean;
-  symbolAllowlist?: string[];
-  maxOrdersPerDay?: number;
-  maxDailyLoss?: number;
-  noDailyLossLimit?: boolean;
-  maxPositionNotional?: number;
-  maxPositionQuantity?: number;
-  unlimitedPositionSize?: boolean;
-  dedupeWindowSec?: number;
-  cooldownSec?: number;
-}
-
-export interface ExecutionVenueView {
-  id: ExecutionVenueId;
-  broker: string;
-  label: string;
-  environment: "simulated" | "paper" | "sandbox" | "live";
-  active: boolean;
-  configured: boolean;
-  maskedCredentials: Record<string, string>;
-  capabilities: PortCapabilities;
-  requiresLiveAcknowledgement: boolean;
-  lastCheckedAt?: string;
-  lastError?: string | null;
-}
 
 
 export class ExecutionEngineService {
@@ -138,31 +103,7 @@ export class ExecutionEngineService {
     this.vault = new LocalSecretVault(options.dataDir);
     this.vaultDb = openSqlite(vaultDbPath);
     this.watchAccounts = new WatchAccountsService(this.vaultDb, this.vault, this.bus);
-    this.vaultDb.exec(`
-      CREATE TABLE IF NOT EXISTS execution_venues (
-        venue_id TEXT PRIMARY KEY,
-        credentials_enc TEXT NOT NULL,
-        ack_live TEXT,
-        environment TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        last_checked_at TEXT,
-        last_error TEXT
-      );
-      CREATE TABLE IF NOT EXISTS watch_accounts (
-        id TEXT PRIMARY KEY,
-        broker TEXT NOT NULL,
-        label TEXT NOT NULL,
-        credentials_enc TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        last_sync_at TEXT,
-        last_error TEXT,
-        snapshot_json TEXT
-      );
-      CREATE TABLE IF NOT EXISTS kv (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-    `);
+    ensureExecutionVaultSchema(this.vaultDb);
 
     this.simulator = createPersistentSimulator({
       id: "simulator",
@@ -210,66 +151,12 @@ export class ExecutionEngineService {
   }
 
   private seedVenuesFromEnv(): void {
-    const now = new Date().toISOString();
-    const alpacaKey = process.env.ALPACA_API_KEY?.trim();
-    const alpacaSecret = process.env.ALPACA_API_SECRET?.trim();
-    if (alpacaKey && alpacaSecret) {
-      const exists = this.vaultDb.prepare("SELECT venue_id FROM execution_venues WHERE venue_id = ?").get("alpaca");
-      if (!exists) {
-        const env = alpacaKey.startsWith("PK") ? "paper" : "live";
-        this.vaultDb
-          .prepare(
-            `INSERT INTO execution_venues (venue_id, credentials_enc, ack_live, environment, updated_at)
-             VALUES (?, ?, ?, ?, ?)`,
-          )
-          .run("alpaca", this.vault.encryptJson({ apiKey: alpacaKey, apiSecret: alpacaSecret }), null, env, now);
-      }
-    }
-
-    const binKey = process.env.BINANCE_TESTNET_API_KEY?.trim();
-    const binSecret = process.env.BINANCE_TESTNET_API_SECRET?.trim();
-    if (binKey && binSecret) {
-      const exists = this.vaultDb.prepare("SELECT venue_id FROM execution_venues WHERE venue_id = ?").get("binance-testnet");
-      if (!exists) {
-        this.vaultDb
-          .prepare(
-            `INSERT INTO execution_venues (venue_id, credentials_enc, ack_live, environment, updated_at)
-             VALUES (?, ?, ?, ?, ?)`,
-          )
-          .run("binance-testnet", this.vault.encryptJson({ apiKey: binKey, apiSecret: binSecret }), null, "sandbox", now);
-      }
-    }
-
-    const tradierToken = process.env.TRADIER_ACCESS_TOKEN?.trim();
-    if (tradierToken) {
-      const exists = this.vaultDb.prepare("SELECT venue_id FROM execution_venues WHERE venue_id = ?").get("tradier-sandbox");
-      if (!exists) {
-        this.vaultDb
-          .prepare(
-            `INSERT INTO execution_venues (venue_id, credentials_enc, ack_live, environment, updated_at)
-             VALUES (?, ?, ?, ?, ?)`,
-          )
-          .run("tradier-sandbox", this.vault.encryptJson({ accessToken: tradierToken }), null, "sandbox", now);
-      }
-    }
+    seedExecutionVenuesFromEnv(this.vaultDb, this.vault);
   }
 
   private buildPortForVenue(venueId: ExecutionVenueId): BrokerPort {
     if (venueId === "simulator") return this.simulator;
-
-    const row = this.vaultDb
-      .prepare("SELECT * FROM execution_venues WHERE venue_id = ?")
-      .get<VenueRow>(venueId);
-    if (!row) {
-      throw new Error(`Execution venue "${venueId}" is not configured yet.`);
-    }
-    const creds = this.vault.decryptJson(row.credentials_enc);
-    return buildExternalVenuePort({
-      venueId,
-      credentials: creds,
-      acknowledgeLiveTrading: row.ack_live,
-      priceLookup: (sym) => this.simulator.lastPrice(sym),
-    });
+    return buildVenuePortFromVault(venueId, this.vaultDb, this.vault, (sym) => this.simulator.lastPrice(sym));
   }
 
   private loadOrBuildConfig(startingEquity: number, currency: string): RelayConfig {
@@ -301,35 +188,7 @@ export class ExecutionEngineService {
   }
 
   private handleOrderFill(order: PortOrder, venueId: ExecutionVenueId): void {
-    if (order.status !== "filled" || !order.filledAvgPrice || order.filledQuantity <= 0) return;
-    const symbolUpper = order.symbol.toUpperCase();
-    const fillEvent: ExecutionFillEvent = {
-      id: `${venueId}-${order.id}`,
-      accountId: venueId,
-      orderId: order.id,
-      ...(order.clientOrderId ? { signalId: order.clientOrderId } : {}),
-      symbol: symbolUpper,
-      side: order.side,
-      quantity: order.filledQuantity,
-      price: order.filledAvgPrice,
-      fee: 0,
-      executedAt: order.submittedAt ?? new Date().toISOString(),
-      source: venueId === "simulator" ? "simulator" : "broker",
-      assetClass: symbolUpper.endsWith("USDT") ? "crypto" : "equity",
-    };
-    this.bus.emit("fill", fillEvent);
-    this.bus.emit("executionUpdated", { reason: "fill", symbol: symbolUpper });
-    this.bus.emit("decisionMark", {
-      id: randomUUID(),
-      time: Date.now(),
-      symbol: symbolUpper,
-      price: order.filledAvgPrice,
-      action: order.side,
-      title: `FILLED (${venueId.toUpperCase()}) ${order.side.toUpperCase()} ${order.filledQuantity} ${symbolUpper}`,
-      summary: `${order.type.toUpperCase()} @ $${order.filledAvgPrice.toFixed(2)}`,
-      source: "relay",
-      ...(order.clientOrderId ? { signalId: order.clientOrderId } : {}),
-    });
+    emitOrderFillEvents(this.bus, order, venueId);
   }
 
   // ── Broker Graduation (Execution Venues) ────────────────────────────────────
@@ -344,49 +203,12 @@ export class ExecutionEngineService {
     acknowledgeLiveTrading?: string;
     activate?: boolean;
   }): ExecutionVenueView {
-    const cleanCreds: Record<string, string> = {};
-    for (const [k, v] of Object.entries(input.credentials)) {
-      if (typeof v === "string" && v.trim()) cleanCreds[k] = v.trim();
-    }
-
-    // Validate immediately by constructing the port (enforces MissingCredentialsError
-    // AND LiveTradingBlockedError if an Alpaca LIVE key lacks verbatim acknowledgement!)
-    const port = buildExternalVenuePort({
-      venueId: input.venueId,
-      credentials: cleanCreds,
-      acknowledgeLiveTrading: input.acknowledgeLiveTrading,
-      priceLookup: (sym) => this.simulator.lastPrice(sym),
-    });
-
-    const now = new Date().toISOString();
-    this.vaultDb
-      .prepare(
-        `INSERT INTO execution_venues (venue_id, credentials_enc, ack_live, environment, updated_at, last_error)
-         VALUES (?, ?, ?, ?, ?, NULL)
-         ON CONFLICT(venue_id) DO UPDATE SET
-           credentials_enc = excluded.credentials_enc,
-           ack_live = excluded.ack_live,
-           environment = excluded.environment,
-           updated_at = excluded.updated_at,
-           last_error = NULL`,
-      )
-      .run(
-        input.venueId,
-        this.vault.encryptJson(cleanCreds),
-        input.acknowledgeLiveTrading ?? null,
-        port.environment,
-        now,
-      );
-
+    const port = upsertConfiguredVenue(this.vaultDb, this.vault, input, (sym) => this.simulator.lastPrice(sym));
     if (input.activate) {
       this.activeVenueId = input.venueId;
       this.activePort = port;
-      this.vaultDb
-        .prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-        .run("active_venue_id", input.venueId);
       this.rebuildEngine();
     }
-
     this.bus.emit("executionUpdated", { reason: `venue_configured_${input.venueId}` });
     return this.listExecutionVenues().find((v) => v.id === input.venueId)!;
   }
@@ -421,44 +243,7 @@ export class ExecutionEngineService {
     latencyMs: number;
     error?: string;
   }> {
-    const t0 = Date.now();
-    try {
-      const port = this.buildPortForVenue(venueId);
-      let equity: PortEquity | undefined;
-      let openOrdersCount = 0;
-      if (venueId === "tradier-sandbox") {
-        const orders = await port.listOrders({ status: "open", limit: 20 });
-        openOrdersCount = orders.length;
-      } else {
-        const [eq, orders] = await Promise.all([
-          port.getEquity(),
-          port.listOrders({ status: "open", limit: 20 }).catch(() => []),
-        ]);
-        equity = eq;
-        openOrdersCount = orders.length;
-      }
-      if (venueId !== "simulator") {
-        this.vaultDb
-          .prepare("UPDATE execution_venues SET last_checked_at = ?, last_error = NULL WHERE venue_id = ?")
-          .run(new Date().toISOString(), venueId);
-      }
-      return {
-        ok: true,
-        venueId,
-        environment: port.environment,
-        ...(equity ? { equity } : {}),
-        openOrdersCount,
-        latencyMs: Date.now() - t0,
-      };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (venueId !== "simulator") {
-        this.vaultDb
-          .prepare("UPDATE execution_venues SET last_checked_at = ?, last_error = ? WHERE venue_id = ?")
-          .run(new Date().toISOString(), msg, venueId);
-      }
-      return { ok: false, venueId, latencyMs: Date.now() - t0, error: msg };
-    }
+    return testVenueConnection(venueId, this.vaultDb, (id) => this.buildPortForVenue(id));
   }
 
   listExecutionVenues(): ExecutionVenueView[] {
