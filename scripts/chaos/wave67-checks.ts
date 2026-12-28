@@ -5,6 +5,7 @@
 import { evaluateNonWideningStopReprice, validateOcoBracketInvariant } from "../../packages/engines/execution/src/persistent-simulator.js";
 import { computeCalibratedRiskMultiplier, evaluateEquityCurveMaFilter, evaluateSignalConfidenceCalibration, evaluateWalkForwardOverfitDecay } from "../../packages/llm-router/src/index.js";
 import { runWave70ParityChecks } from "./wave70-checks.js";
+import { runWave73ParityChecks } from "./wave73-checks.js";
 
 export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 55: Signal Confidence Calibration & Multi-Agent Disagreement Dampener Parity (TS == Kotlin <= 1e-6)
@@ -337,5 +338,6 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       detail: compDetail,
     },
     ...(await runWave70ParityChecks()),
+    ...(await runWave73ParityChecks()),
   ];
 }
