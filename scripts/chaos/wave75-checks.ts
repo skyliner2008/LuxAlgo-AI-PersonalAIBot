@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPersistentSimulator } from "../../packages/engines/execution/src/persistent-simulator.js";
+import { evaluateVolTargetScaler } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -129,6 +130,54 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
     }
   }
 
+  // Check 71: Dynamic Volatility-Target Leverage Scaler Parity (TS == Kotlin <= 1e-6)
+  let vol71Passed = false;
+  let vol71Detail = "";
+  try {
+    const calm = evaluateVolTargetScaler({ realizedAnnualVolPct: 10.0, targetAnnualVolPct: 15.0 });
+    const exactBnd = evaluateVolTargetScaler({ realizedAnnualVolPct: 15.0, targetAnnualVolPct: 15.0 });
+    const scaled = evaluateVolTargetScaler({ realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0, baseRiskMultiplier: 0.8 });
+    const floored = evaluateVolTargetScaler({ realizedAnnualVolPct: 120.0, targetAnnualVolPct: 15.0, baseRiskMultiplier: 0.8 });
+    const maxCap = evaluateVolTargetScaler({ realizedAnnualVolPct: 5.0, targetAnnualVolPct: 15.0, maxScale: 2.5 });
+    const fromRet = evaluateVolTargetScaler({
+      realizedDailyReturns: [0.02, -0.02, 0.02, -0.02, 0.0, Number.NaN],
+      targetAnnualVolPct: 16.0,
+      annualizationPeriods: 256.0,
+    });
+    const warmup = evaluateVolTargetScaler({ realizedDailyReturns: [0.01, -0.01, 0.02] });
+    const zeroVol = evaluateVolTargetScaler({ realizedAnnualVolPct: 0.0 });
+    const invNeg = evaluateVolTargetScaler({ realizedAnnualVolPct: -5.0 });
+    const reduceEx = evaluateVolTargetScaler({ realizedAnnualVolPct: -5.0, baseRiskMultiplier: 0, isReduceOnly: true });
+    const stopEx = evaluateVolTargetScaler({ realizedAnnualVolPct: 120.0, isStopExit: true });
+
+    if (
+      calm.allowed && calm.band === "CLEAR_FULL" && !calm.scaledDown && Math.abs(calm.rawScale - 1.5) <= 1e-6 && calm.scaleFactor === 1.0 && calm.riskMultiplier === 1.0 &&
+      exactBnd.allowed && exactBnd.band === "CLEAR_FULL" && exactBnd.scaleFactor === 1.0 &&
+      scaled.allowed && scaled.band === "VOL_SCALED_DOWN" && scaled.scaledDown && !scaled.floorClamped && scaled.reason === "VOL_TARGET_SCALED_DOWN" && Math.abs(scaled.scaleFactor - 0.5) <= 1e-6 && Math.abs(scaled.riskMultiplier - 0.4) <= 1e-6 &&
+      floored.allowed && floored.band === "VOL_FLOOR_CLAMPED" && floored.scaledDown && floored.floorClamped && floored.reason === "VOL_TARGET_FLOOR_CLAMPED" && Math.abs(floored.scaleFactor - 0.25) <= 1e-6 && Math.abs(floored.riskMultiplier - 0.2) <= 1e-6 &&
+      maxCap.allowed && maxCap.band === "CLEAR_FULL" && maxCap.scaleFactor === 1.0 &&
+      fromRet.allowed && fromRet.band === "VOL_SCALED_DOWN" && fromRet.samplesUsed === 5 && Math.abs(fromRet.realizedAnnualVolPct - 32.0) <= 1e-6 && Math.abs(fromRet.scaleFactor - 0.5) <= 1e-6 &&
+      warmup.allowed && warmup.band === "WARMUP_DEFAULT" && warmup.samplesUsed === 3 && warmup.scaleFactor === 1.0 &&
+      zeroVol.allowed && zeroVol.band === "CLEAR_FULL" && zeroVol.scaleFactor === 1.0 &&
+      !invNeg.allowed && invNeg.band === "INVALID_VOL_INPUT" && invNeg.reason === "INVALID_VOLATILITY_INPUT" && invNeg.riskMultiplier === 0.0 &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      vol71Passed = true;
+      vol71Detail = `calm10=1.0x(noUp) 30%=0.5x(0.4x) 120%=0.25x(floor) max2.5->1.0x ret=32%/0.5x warm=ok inv=blk exit=1.0x`;
+    } else {
+      vol71Detail = JSON.stringify({
+        calm: [calm.band, calm.scaleFactor],
+        scaled: [scaled.band, scaled.scaleFactor, scaled.riskMultiplier],
+        floored: [floored.band, floored.scaleFactor],
+        fromRet: [fromRet.samplesUsed, fromRet.realizedAnnualVolPct, fromRet.scaleFactor],
+        invNeg: invNeg.band,
+      });
+    }
+  } catch (e) {
+    vol71Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "trailing-ratchet-execution-oco-sync-replay",
@@ -136,6 +185,13 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: ratchet70Passed,
       durationMs: 0,
       detail: ratchet70Detail,
+    },
+    {
+      id: "vol-target-leverage-scaler-parity",
+      name: "Dynamic Volatility-Target Leverage Scaler Parity (TS == Kotlin)",
+      passed: vol71Passed,
+      durationMs: 0,
+      detail: vol71Detail,
     },
   ];
 }

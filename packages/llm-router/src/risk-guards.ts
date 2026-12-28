@@ -16,6 +16,7 @@ export * from "./depth-impact-guard.js";
 export * from "./rollover-guard.js";
 export * from "./spread-velocity-guard.js";
 export * from "./regime-flip-guard.js";
+export * from "./vol-target-scaler.js";
 export * from "./session-drawdown-guards.js";
 
 export const DEFAULT_MAX_GROSS_EXPOSURE_PCT = 100;
