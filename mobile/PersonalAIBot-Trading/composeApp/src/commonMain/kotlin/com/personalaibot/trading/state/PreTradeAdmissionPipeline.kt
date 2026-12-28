@@ -49,6 +49,7 @@ data class PreTradeAdmissionInput(
     val portfolioVolBudget: PortfolioVolBudgetInput? = null,
     val adaptiveKelly: AdaptiveKellyInput? = null,
     val lossStreak: LossStreakInput? = null,
+    val weekendGap: WeekendGapInput? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -71,6 +72,7 @@ data class PreTradeAdmissionResult(
     val portfolioVolBudgetBand: String? = null,
     val adaptiveKellyBand: String? = null,
     val lossStreakBand: String? = null,
+    val weekendGapBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,
@@ -80,7 +82,7 @@ data class PreTradeAdmissionResult(
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 19 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 20 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation. Exact parity with Web
  * `packages/llm-router/src/order-admission.ts`.
  */
@@ -113,6 +115,9 @@ internal object QuantPreTradeAdmission {
         var lossStreakBand: String? = null
         var lossStreakMult = 1.0
         var lossStreakExempted = false
+        var weekendGapBand: String? = null
+        var weekendGapMult = 1.0
+        var weekendGapExempted = false
         fun reject(
             stage: String,
             reason: String?,
@@ -138,6 +143,7 @@ internal object QuantPreTradeAdmission {
             portfolioVolBudgetBand = portfolioVolBudgetBand,
             adaptiveKellyBand = adaptiveKellyBand,
             lossStreakBand = lossStreakBand,
+            weekendGapBand = weekendGapBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = 0.0,
@@ -297,6 +303,25 @@ internal object QuantPreTradeAdmission {
             if (!lsGuard.allowed) return reject("LOSS_STREAK", lsGuard.reason)
         }
 
+        // 1j. Weekend-Gap & Pre-Close Illiquidity Guard (only when weekendGap is supplied)
+        val wgInput = input.weekendGap
+        if (wgInput != null) {
+            evaluated.add("WEEKEND_GAP")
+            val wgGuard = QuantWeekendGapGuard.evaluateWeekendGapGuard(
+                wgInput.copy(
+                    symbol = input.symbol,
+                    nowMs = input.nowMs,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            weekendGapBand = wgGuard.band
+            weekendGapMult = wgGuard.riskMultiplier
+            weekendGapExempted = wgGuard.exemptedExit
+            if (!wgGuard.allowed) return reject("WEEKEND_GAP", wgGuard.reason)
+        }
+
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
         val dailyLock = QuantSessionBlackoutGuard.evaluateDailyTradeCapAndProfitLock(
@@ -331,7 +356,8 @@ internal object QuantPreTradeAdmission {
                         volTargetExempted ||
                         portfolioVolBudgetExempted ||
                         adaptiveKellyExempted ||
-                        lossStreakExempted,
+                        lossStreakExempted ||
+                        weekendGapExempted,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
                 spreadVelocityBand = spreadVelocityBand,
@@ -340,6 +366,7 @@ internal object QuantPreTradeAdmission {
                 portfolioVolBudgetBand = portfolioVolBudgetBand,
                 adaptiveKellyBand = adaptiveKellyBand,
                 lossStreakBand = lossStreakBand,
+                weekendGapBand = weekendGapBand,
                 carryBand = null,
                 depthImpactBand = null,
                 finalOrderNotionalUsd = input.proposedNotionalUsd,
@@ -442,7 +469,8 @@ internal object QuantPreTradeAdmission {
                 volTargetMult *
                 portfolioVolBudgetMult *
                 adaptiveKellyMult *
-                lossStreakMult
+                lossStreakMult *
+                weekendGapMult
         var effectiveRiskPerTradePct = if (
             input.macroEvents.isNotEmpty() ||
             rollInput != null ||
@@ -451,7 +479,8 @@ internal object QuantPreTradeAdmission {
             vtInput != null ||
             pvbInput != null ||
             akInput != null ||
-            lsInput != null
+            lsInput != null ||
+            wgInput != null
         ) {
             input.baseRiskPerTradePct * effectiveRiskMultiplier
         } else {
@@ -515,6 +544,7 @@ internal object QuantPreTradeAdmission {
             portfolioVolBudgetBand = portfolioVolBudgetBand,
             adaptiveKellyBand = adaptiveKellyBand,
             lossStreakBand = lossStreakBand,
+            weekendGapBand = weekendGapBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = finalOrderNotionalUsd,

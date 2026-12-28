@@ -2,7 +2,10 @@
  * Wave 79 deterministic cross-platform risk-sizing parity checks (Checks 79+)
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
-import { evaluateWeekendGapGuard } from "../../packages/llm-router/src/index.js";
+import {
+  evaluatePreTradeAdmission,
+  evaluateWeekendGapGuard,
+} from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave79ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -66,6 +69,183 @@ export async function runWave79ParityChecks(): Promise<ChaosCheckEntry[]> {
     wk79Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 80: WeekendGapGuard 20-Stage Admission Pipeline Replay Audit (TS == Kotlin <= 1e-6)
+  let pipe80Passed = false;
+  let pipe80Detail = "";
+  try {
+    const min = 60_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z (Wed)
+    const fri2000 = 1_784_318_400_000; // 2026-07-17T20:00:00Z (Fri pre-close taper)
+    const fri2030 = 1_784_320_200_000; // 2026-07-17T20:30:00Z (Fri closed; <20:45 SessionBlackout)
+    const sat1200 = 1_784_376_000_000; // 2026-07-18T12:00:00Z (Sat closed)
+    const ev = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: tRollBuf + offsetMin * min, direction: dir });
+    const evSat = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: sat1200 + offsetMin * min, direction: dir });
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5SatEvents = [evSat(-40, "bull"), evSat(-35, "bear"), evSat(-25, "bull"), evSat(-18, "bear"), evSat(-12, "bull"), evSat(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+    const pvbTaper = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+    };
+    const akCombo = { winRate: 0.55, payoffRatio: 1.8, closedTrades: 20, drawdownPct: 5.0 };
+    const akInvalid = { winRate: 1.2, payoffRatio: 2.0, closedTrades: 15, drawdownPct: 0.0 };
+    const lsTaper3 = { closedTradePnls: [50, -10, 0, -20, -5] };
+    const lsInvalid = { closedTradePnls: [10, Number.NaN] };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult19 = 0.01171875 * expectedSStar * 0.5625 * 0.5;
+
+    const combo20 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      weekendGap: {},
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const combo19NoWg = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const wgTaper = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      entryPrice: 1.1,
+      stopLossPrice: 1.095,
+      takeProfitPrice: 1.12,
+      sessionStartMs: fri2000 - 3_600_000,
+      nowMs: fri2000,
+      quoteTimestampMs: fri2000 - 1_000,
+      weekendGap: {},
+    });
+    const wgFriBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: fri2030 - 3_600_000,
+      nowMs: fri2030,
+      quoteTimestampMs: fri2030 - 1_000,
+      weekendGap: {},
+    });
+    const wgSatBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "NASDAQ:AAPL",
+      sessionStartMs: sat1200 - 3_600_000,
+      nowMs: sat1200,
+      quoteTimestampMs: sat1200 - 1_000,
+      weekendGap: {},
+    });
+    const wgInvBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      nowMs: -1_000,
+      quoteTimestampMs: -1_000,
+      weekendGap: {},
+    });
+    const stopEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      entryPrice: 1.1,
+      stopLossPrice: 1.095,
+      takeProfitPrice: 1.12,
+      sessionStartMs: sat1200 - 3_600_000,
+      nowMs: sat1200,
+      quoteTimestampMs: sat1200 - 1_000,
+      weekendGap: {},
+      isStopExit: true,
+    });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: sat1200 - 3_600_000,
+      nowMs: sat1200,
+      quoteTimestampMs: sat1200 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: sat1200 }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5SatEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: { existingPositions: [], candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 } },
+      adaptiveKelly: akInvalid,
+      lossStreak: lsInvalid,
+      weekendGap: {},
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    const expectedReduceStages =
+      "SESSION_BLACKOUT,MACRO_EVENT_BLACKOUT,ROLLOVER_AUCTION,SPREAD_VELOCITY,REGIME_FLIP,VOL_TARGET,PORTFOLIO_VOL_BUDGET,ADAPTIVE_KELLY,LOSS_STREAK,WEEKEND_GAP,DAILY_ACTIVITY_LOCK";
+
+    if (
+      combo20.allowed && combo20.evaluatedStages.length === 20 &&
+      combo20.weekendGapBand === "CRYPTO_24_7_CLEAR" &&
+      combo20.lossStreakBand === "STREAK_TAPER_HALF" &&
+      Math.abs(combo20.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo20.effectiveRiskMultiplier - expectedMult19) <= 1e-6 &&
+      Math.abs(combo20.effectiveRiskPerTradePct - 2.0 * expectedMult19) <= 1e-6 &&
+      combo19NoWg.allowed && combo19NoWg.evaluatedStages.length === 19 && combo19NoWg.weekendGapBand === null &&
+      wgTaper.allowed && wgTaper.evaluatedStages.length === 10 && wgTaper.weekendGapBand === "PRE_CLOSE_TAPER_HALF" &&
+      Math.abs(wgTaper.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !wgFriBlk.allowed && wgFriBlk.rejectedStage === "WEEKEND_GAP" && wgFriBlk.reason === "WEEKEND_MARKET_CLOSED" &&
+      wgFriBlk.weekendGapBand === "WEEKEND_BLOCKED" && wgFriBlk.evaluatedStages.length === 2 && wgFriBlk.finalOrderNotionalUsd === 0 &&
+      !wgSatBlk.allowed && wgSatBlk.rejectedStage === "WEEKEND_GAP" && wgSatBlk.weekendGapBand === "WEEKEND_BLOCKED" && wgSatBlk.evaluatedStages.length === 2 &&
+      !wgInvBlk.allowed && wgInvBlk.rejectedStage === "WEEKEND_GAP" && wgInvBlk.reason === "INVALID_WEEKEND_TIMESTAMP" &&
+      wgInvBlk.weekendGapBand === "INVALID_WEEKEND_INPUT" && wgInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.weekendGapBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.weekendGapBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.join(",") === expectedReduceStages &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.weekendGapBand === null
+    ) {
+      pipe80Passed = true;
+      pipe80Detail = `combo20=${expectedMult19.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) wgTap=1.0%@10 fri2030/sat=blk@2 invBlk@2 stopEx=1.0x@10 reduceOnly=1.0x@11 compat=9/19`;
+    } else {
+      pipe80Detail = JSON.stringify({
+        combo20: [combo20.allowed, combo20.evaluatedStages.length, combo20.weekendGapBand, combo20.effectiveRiskMultiplier],
+        wgTaper: [wgTaper.allowed, wgTaper.rejectedStage, wgTaper.reason, wgTaper.weekendGapBand, wgTaper.effectiveRiskPerTradePct],
+        wgFriBlk: [wgFriBlk.rejectedStage, wgFriBlk.reason, wgFriBlk.evaluatedStages.length],
+        wgInvBlk: [wgInvBlk.rejectedStage, wgInvBlk.reason, wgInvBlk.evaluatedStages.length],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.weekendGapBand],
+      });
+    }
+  } catch (e) {
+    pipe80Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "weekend-gap-preclose-guard-parity",
@@ -73,6 +253,13 @@ export async function runWave79ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: wk79Passed,
       durationMs: 0,
       detail: wk79Detail,
+    },
+    {
+      id: "weekend-gap-20-stage-admission-replay",
+      name: "WeekendGapGuard 20-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe80Passed,
+      durationMs: 0,
+      detail: pipe80Detail,
     },
   ];
 }

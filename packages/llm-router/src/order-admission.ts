@@ -2,7 +2,7 @@
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 19 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 20 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation,
  * while guaranteeing `reduceOnly` and `isStopExit` exits are never trapped.
  * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
@@ -66,6 +66,11 @@ import {
   type LossStreakInput,
 } from "./loss-streak-guard.js";
 import {
+  evaluateWeekendGapGuard,
+  type WeekendGapBand,
+  type WeekendGapInput,
+} from "./weekend-gap-guard.js";
+import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
@@ -99,6 +104,7 @@ export type AdmissionStage =
   | "PORTFOLIO_VOL_BUDGET"
   | "ADAPTIVE_KELLY"
   | "LOSS_STREAK"
+  | "WEEKEND_GAP"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -159,6 +165,7 @@ export interface PreTradeAdmissionInput {
   portfolioVolBudget?: Omit<PortfolioVolBudgetInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   adaptiveKelly?: Omit<AdaptiveKellyInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   lossStreak?: Omit<LossStreakInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  weekendGap?: Omit<WeekendGapInput, "nowMs" | "symbol" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -181,6 +188,7 @@ export interface PreTradeAdmissionResult {
   portfolioVolBudgetBand: PortfolioVolBudgetBand | null;
   adaptiveKellyBand: AdaptiveKellyBand | null;
   lossStreakBand: LossStreakBand | null;
+  weekendGapBand: WeekendGapBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -220,6 +228,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let lossStreakBand: LossStreakBand | null = null;
   let lossStreakMult = 1;
   let lossStreakExempted = false;
+  let weekendGapBand: WeekendGapBand | null = null;
+  let weekendGapMult = 1;
+  let weekendGapExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -246,6 +257,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     portfolioVolBudgetBand,
     adaptiveKellyBand,
     lossStreakBand,
+    weekendGapBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -392,6 +404,23 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!lsGuard.allowed) return reject("LOSS_STREAK", lsGuard.reason);
   }
 
+  // 1j. Weekend-Gap & Pre-Close Illiquidity Guard (only when weekendGap is supplied)
+  if (input.weekendGap) {
+    evaluated.push("WEEKEND_GAP");
+    const wgGuard = evaluateWeekendGapGuard({
+      ...input.weekendGap,
+      symbol: input.symbol,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    weekendGapBand = wgGuard.band;
+    weekendGapMult = wgGuard.riskMultiplier;
+    weekendGapExempted = wgGuard.exemptedExit;
+    if (!wgGuard.allowed) return reject("WEEKEND_GAP", wgGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -426,7 +455,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
         volTargetExempted ||
         portfolioVolBudgetExempted ||
         adaptiveKellyExempted ||
-        lossStreakExempted,
+        lossStreakExempted ||
+        weekendGapExempted,
       eventBlackoutBand,
       rolloverAuctionBand,
       spreadVelocityBand,
@@ -435,6 +465,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       portfolioVolBudgetBand,
       adaptiveKellyBand,
       lossStreakBand,
+      weekendGapBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -537,7 +568,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     volTargetMult *
     portfolioVolBudgetMult *
     adaptiveKellyMult *
-    lossStreakMult;
+    lossStreakMult *
+    weekendGapMult;
   let effectiveRiskPerTradePct =
     macroEvents.length > 0 ||
     input.rolloverAuction ||
@@ -546,7 +578,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     input.volTarget ||
     input.portfolioVolBudget ||
     input.adaptiveKelly ||
-    input.lossStreak
+    input.lossStreak ||
+    input.weekendGap
       ? input.baseRiskPerTradePct * effectiveRiskMultiplier
       : hwm.effectiveRiskPerTradePct;
 
@@ -603,6 +636,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     portfolioVolBudgetBand,
     adaptiveKellyBand,
     lossStreakBand,
+    weekendGapBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,
