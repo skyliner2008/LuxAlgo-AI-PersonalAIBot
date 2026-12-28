@@ -1,12 +1,4 @@
 import { useMemo, useState } from "react";
-import {
-  PauseCircle,
-  PlayCircle,
-  RotateCcw,
-  Shield,
-  ShieldOff,
-  X,
-} from "lucide-react";
 import { api } from "../api";
 import { evaluateBrokerGraduation } from "../brokerGraduation";
 import { computeFillLatencyAudit } from "../fillLatencyAudit";
@@ -30,6 +22,8 @@ import type {
 } from "../types";
 import { BrokerConnectPanel } from "./BrokerConnectPanel";
 import { GuardrailsFormPanel } from "./execution/GuardrailsFormPanel";
+import { ExecutionSummaryCards } from "./execution/ExecutionSummaryCards";
+import { ExecutionFeeAuditCard } from "./execution/ExecutionFeeAuditCard";
 import { OcoBracketManager } from "./execution/OcoBracketManager";
 import { VenuesGraduationPanel } from "./execution/VenuesGraduationPanel";
 import { FlightRecorderPanel } from "./execution/FlightRecorderPanel";
@@ -416,109 +410,19 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
       <div className="mx-auto max-w-7xl space-y-5">
         {/* Top Summary Row */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          {/* Active Execution Venue Card */}
-          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-100">
-                {activeVenueId === "simulator" ? t("exec.simTitle") : `${t("exec.activeBroker")} ${activeVenueId}`}
-              </h3>
-              <span
-                className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] uppercase ${
-                  state.execution.activeEnvironment === "live"
-                    ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
-                    : "bg-emerald-500/15 text-emerald-300"
-                }`}
-              >
-                {state.execution.activeEnvironment ?? "simulated"} • SQLite WAL
-              </span>
-            </div>
-            {state.execution.brokerError && (
-              <div className="mt-2 rounded border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-300">
-                Broker notice: {state.execution.brokerError}
-              </div>
-            )}
-            <div className="mt-3 grid grid-cols-2 gap-3 font-mono text-xs tabular-nums">
-              <div>
-                <div className="text-[10px] text-slate-400">{t("exec.equityLabel")} ({state.execution.equity.currency})</div>
-                <div className="text-lg font-bold text-slate-100">${state.execution.equity.equity.toLocaleString()}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-400">{t("exec.availableCash")}</div>
-                <div className="text-lg font-bold text-cyan-300">${state.execution.equity.cash.toLocaleString()}</div>
-              </div>
-            </div>
-            {activeVenueId === "simulator" ? (
-              <div className="mt-3 flex items-center gap-2">
-                <input
-                  type="number"
-                  value={resetEquity}
-                  onChange={(e) => setResetEquity(e.target.value)}
-                  className="w-32 rounded border border-slate-700 bg-[#090c13] px-2 py-1 font-mono text-xs text-slate-100"
-                />
-                <button
-                  onClick={async () => {
-                    await api.resetSimulator(Number(resetEquity) || 100000, false);
-                    onToast("warn", `Simulator reset to $${Number(resetEquity || 100000).toLocaleString()}`);
-                    await onRefresh();
-                  }}
-                  className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
-                >
-                  <RotateCcw className="h-3 w-3" /> {t("exec.resetFunds")}
-                </button>
-              </div>
-            ) : (
-              <div className="mt-3 flex items-center gap-2">
-                <button
-                  disabled={venueBusy}
-                  onClick={() => void handleSwitchVenue("simulator")}
-                  className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
-                >
-                  <RotateCcw className="h-3 w-3" /> {t("exec.returnSim")}
-                </button>
-                <button
-                  disabled={venueBusy}
-                  onClick={() => void handleTestVenue(activeVenueId)}
-                  className="flex items-center gap-1 rounded bg-cyan-500/20 px-2.5 py-1 text-xs text-cyan-300 hover:bg-cyan-500/30"
-                >
-                  {t("exec.pingBroker")}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Safety Controls Card */}
-          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <h3 className="text-sm font-semibold text-slate-100">{t("exec.killCardTitle")}</h3>
-            <p className="mt-1 text-xs text-slate-400">{t("exec.killCardDesc")}</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                onClick={async () => {
-                  await api.setKillSwitch(!killOn, killOn ? "Manual resume" : "Manual kill from Execution panel");
-                  onToast(killOn ? "ok" : "err", killOn ? "Kill Switch DISARMED" : "MASTER KILL SWITCH ARMED");
-                  await onRefresh();
-                }}
-                className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold ${
-                  killOn
-                    ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-                    : "bg-rose-600 text-white hover:bg-rose-500"
-                }`}
-              >
-                {killOn ? <Shield className="h-3.5 w-3.5" /> : <ShieldOff className="h-3.5 w-3.5" />}
-                {killOn ? t("exec.disarmKill") : t("exec.armKill")}
-              </button>
-              <button
-                onClick={async () => {
-                  await api.setPaused(!isPaused);
-                  onToast("warn", isPaused ? "Endpoint resumed" : "Endpoint paused");
-                  await onRefresh();
-                }}
-                className="flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-              >
-                {isPaused ? <PlayCircle className="h-3.5 w-3.5 text-emerald-400" /> : <PauseCircle className="h-3.5 w-3.5 text-amber-400" />}
-                {isPaused ? t("exec.resumeEndpoint") : t("exec.pauseEndpoint")}
-              </button>
-            </div>
-          </div>
+          <ExecutionSummaryCards
+            state={state}
+            activeVenueId={activeVenueId}
+            resetEquity={resetEquity}
+            setResetEquity={setResetEquity}
+            venueBusy={venueBusy}
+            killOn={killOn}
+            isPaused={isPaused}
+            handleSwitchVenue={handleSwitchVenue}
+            handleTestVenue={handleTestVenue}
+            onRefresh={onRefresh}
+            onToast={onToast}
+          />
 
           <GuardrailsFormPanel
             guardrailsDirty={guardrailsDirty}
@@ -571,100 +475,7 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
         />
 
         {/* Wave 15: Realized Fee Drag & Fill Efficiency Audit Card */}
-        <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-semibold text-slate-100">{t("exec.audit.title")}</span>
-                <span
-                  className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                    execAudit.tier === "optimal"
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : execAudit.tier === "moderate"
-                        ? "bg-amber-500/20 text-amber-300"
-                        : execAudit.tier === "no_data"
-                          ? "bg-slate-800 text-slate-400"
-                          : "bg-rose-500/20 text-rose-300"
-                  }`}
-                >
-                  {t(`exec.audit.tier.${execAudit.tier}`)}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-400">{t("exec.audit.subtitle")}</p>
-            </div>
-            <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] tabular-nums text-slate-400">
-              {execAudit.closedTradesCount} closed · {execAudit.totalFills} fills · {execAudit.equityReturnPct >= 0 ? "+" : ""}{execAudit.equityReturnPct.toFixed(2)}%
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-3 lg:grid-cols-6">
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.totalFees")}</div>
-              <div className="mt-0.5 font-bold text-amber-300">${execAudit.totalFees.toFixed(2)}</div>
-            </div>
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.feeDrag")}</div>
-              <div
-                className={`mt-0.5 font-bold ${
-                  execAudit.feeDragInfinite || (execAudit.feeDragPct ?? 0) > 35
-                    ? "text-rose-400"
-                    : (execAudit.feeDragPct ?? 0) > 15
-                      ? "text-amber-300"
-                      : "text-emerald-400"
-                }`}
-              >
-                {execAudit.feeDragInfinite ? "∞" : execAudit.feeDragPct !== null ? `${execAudit.feeDragPct.toFixed(1)}%` : "—"}
-              </div>
-            </div>
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.netEff")}</div>
-              <div
-                className={`mt-0.5 font-bold ${
-                  execAudit.netEfficiencyPct === null
-                    ? "text-slate-400"
-                    : execAudit.netEfficiencyPct >= 80
-                      ? "text-emerald-400"
-                      : execAudit.netEfficiencyPct >= 60
-                        ? "text-amber-300"
-                        : "text-rose-400"
-                }`}
-              >
-                {execAudit.netEfficiencyPct !== null ? `${execAudit.netEfficiencyPct.toFixed(1)}%` : "—"}
-              </div>
-            </div>
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.avgFill")}</div>
-              <div className="mt-0.5 font-bold text-slate-100">${Math.round(execAudit.avgFillNotional).toLocaleString()}</div>
-            </div>
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.effBps")}</div>
-              <div className="mt-0.5 font-bold text-cyan-300">
-                {execAudit.effectiveFeeBps.toFixed(2)} / {execAudit.expectedFeeBps.toFixed(1)} bp
-              </div>
-            </div>
-            <div className="rounded border border-slate-800/80 bg-[#090c13] px-2.5 py-2">
-              <div className="text-[10px] text-slate-500">{t("exec.audit.volume")}</div>
-              <div className="mt-0.5 font-bold text-slate-200">${Math.round(execAudit.totalVolumeNotional).toLocaleString()}</div>
-            </div>
-          </div>
-
-          {execAudit.netEfficiencyPct !== null && (
-            <div className="mt-3">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className={`h-full transition-all ${
-                    execAudit.netEfficiencyPct >= 80
-                      ? "bg-emerald-400"
-                      : execAudit.netEfficiencyPct >= 60
-                        ? "bg-amber-400"
-                        : "bg-rose-500"
-                  }`}
-                  style={{ width: `${Math.max(0, Math.min(100, execAudit.netEfficiencyPct))}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+        <ExecutionFeeAuditCard execAudit={execAudit} />
 
         <VenuesGraduationPanel
           state={state}
