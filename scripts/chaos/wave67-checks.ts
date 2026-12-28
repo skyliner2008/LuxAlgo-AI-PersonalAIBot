@@ -541,6 +541,78 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     depth62Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 63: DepthImpact + Carry + Macro-Event Admission Pipeline Replay Parity (TS == Kotlin <= 1e-6)
+  let pipe63Passed = false;
+  let pipe63Detail = "";
+  try {
+    const t0 = 1_766_000_000_000;
+    const min = 60_000;
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: t0 - 3_600_000,
+      nowMs: t0 - 30 * min,
+      quoteTimestampMs: t0 - 30 * min - 1_000,
+    };
+    const comboCap = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: t0 }],
+      carryCost: { assetClass: "crypto", side: "long", expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true },
+    });
+    const depthBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: t0 }],
+      carryCost: { assetClass: "crypto", side: "long", expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000 },
+    });
+    const emptyBlk = evaluatePreTradeAdmission({
+      ...baseInput,
+      depthImpact: { tier: "TIER_1", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+    });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      nowMs: t0,
+      quoteTimestampMs: t0 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: t0 }],
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+
+    if (
+      comboCap.allowed && comboCap.evaluatedStages.length === 12 &&
+      comboCap.eventBlackoutBand === "BUFFER_TAPER" && comboCap.carryBand === "CARRY_EDGE_TAPER" && comboCap.depthImpactBand === "DEPTH_CAPPED" &&
+      Math.abs(comboCap.finalOrderNotionalUsd - 15_000) <= 1e-6 &&
+      Math.abs(comboCap.effectiveRiskMultiplier - 0.1875) <= 1e-6 &&
+      Math.abs(comboCap.effectiveRiskPerTradePct - 0.375) <= 1e-6 &&
+      !depthBlk.allowed && depthBlk.rejectedStage === "DEPTH_IMPACT" && depthBlk.reason === "TOP_OF_BOOK_SHARE_EXCEEDED" &&
+      depthBlk.evaluatedStages.length === 12 && depthBlk.depthImpactBand === "DEPTH_IMPACT_BLOCK" && depthBlk.finalOrderNotionalUsd === 0 &&
+      !emptyBlk.allowed && emptyBlk.rejectedStage === "DEPTH_IMPACT" && emptyBlk.reason === "EMPTY_ORDERBOOK_DEPTH" &&
+      emptyBlk.evaluatedStages.length === 10 && emptyBlk.depthImpactBand === "NO_LIQUIDITY_BLOCK" &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.effectiveRiskMultiplier === 1 &&
+      reduceEx.finalOrderNotionalUsd === 20_000 && reduceEx.evaluatedStages.length === 3 &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.depthImpactBand === null && legacy9.finalOrderNotionalUsd === 20_000
+    ) {
+      pipe63Passed = true;
+      pipe63Detail = `combo=0.1875x($15K/0.375%) blk=share@12 empty=blk@10 reduceOnly=1.0x@3($20K) legacy=9`;
+    } else {
+      pipe63Detail = JSON.stringify({ combo: [comboCap.allowed, comboCap.evaluatedStages.length, comboCap.finalOrderNotionalUsd, comboCap.effectiveRiskMultiplier], blk: [depthBlk.rejectedStage, depthBlk.evaluatedStages.length], empty: [emptyBlk.rejectedStage, emptyBlk.evaluatedStages.length] });
+    }
+  } catch (e) {
+    pipe63Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -597,6 +669,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: depth62Passed,
       durationMs: 0,
       detail: depth62Detail,
+    },
+    {
+      id: "depth-carry-event-admission-pipeline-replay",
+      name: "DepthImpact + Carry + Macro-Event Admission Pipeline Replay (TS == Kotlin)",
+      passed: pipe63Passed,
+      durationMs: 0,
+      detail: pipe63Detail,
     },
   ];
 }

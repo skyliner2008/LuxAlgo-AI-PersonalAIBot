@@ -43,6 +43,7 @@ data class PreTradeAdmissionInput(
     val macroEvents: List<MacroEventWindowInput> = emptyList(),
     val eventBlackoutTaperMultiplier: Double = QuantEventBlackoutGuard.DEFAULT_TAPER_MULTIPLIER,
     val carryCost: CarryCostGuardInput? = null,
+    val depthImpact: DepthImpactGuardInput? = null,
 )
 
 data class PreTradeAdmissionResult(
@@ -57,13 +58,15 @@ data class PreTradeAdmissionResult(
     val exemptedReduceOnly: Boolean,
     val eventBlackoutBand: String? = null,
     val carryBand: String? = null,
+    val depthImpactBand: String? = null,
+    val finalOrderNotionalUsd: Double = 0.0,
 )
 
 /**
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
- * `MACRO_EVENT_BLACKOUT` and `CARRY_COST` stages when supplied) in strict deterministic
- * priority order and short-circuits on the first blocking violation.
+ * `MACRO_EVENT_BLACKOUT`, `CARRY_COST`, and `DEPTH_IMPACT` stages when supplied) in strict
+ * deterministic priority order and short-circuits on the first blocking violation.
  * Exact parity with Web `packages/llm-router/src/order-admission.ts`.
  */
 internal object QuantPreTradeAdmission {
@@ -79,6 +82,7 @@ internal object QuantPreTradeAdmission {
             stopPrice: Double = input.stopLossPrice,
             netRr: Double = 0.0,
             carryBand: String? = null,
+            depthImpactBand: String? = null,
         ): PreTradeAdmissionResult = PreTradeAdmissionResult(
             allowed = false,
             rejectedStage = stage,
@@ -91,6 +95,8 @@ internal object QuantPreTradeAdmission {
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
             carryBand = carryBand,
+            depthImpactBand = depthImpactBand,
+            finalOrderNotionalUsd = 0.0,
         )
 
         // 1. Session Blackout
@@ -150,6 +156,8 @@ internal object QuantPreTradeAdmission {
                 exemptedReduceOnly = blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
                 eventBlackoutBand = eventBlackoutBand,
                 carryBand = null,
+                depthImpactBand = null,
+                finalOrderNotionalUsd = input.proposedNotionalUsd,
             )
         }
 
@@ -262,6 +270,27 @@ internal object QuantPreTradeAdmission {
             effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier
         }
 
+        // 11. Liquidity-Tier Orderbook Depth Impact Guard (only evaluated when depthImpact is supplied)
+        var depthImpactBand: String? = null
+        var finalOrderNotionalUsd = input.proposedNotionalUsd
+        val depthInput = input.depthImpact
+        if (depthInput != null) {
+            evaluated.add("DEPTH_IMPACT")
+            val depth = QuantDepthImpactGuard.evaluateDepthImpactGuard(
+                depthInput.copy(
+                    baseRiskMultiplier = effectiveRiskMultiplier,
+                    isReduceOnly = false,
+                ),
+            )
+            depthImpactBand = depth.band
+            if (!depth.allowed) {
+                return reject("DEPTH_IMPACT", depth.reason, stopRr.effectiveStopPrice, stopRr.netRr, carryBand, depthImpactBand)
+            }
+            finalOrderNotionalUsd = depth.finalNotionalUsd
+            effectiveRiskMultiplier = depth.riskMultiplier
+            effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier
+        }
+
         return PreTradeAdmissionResult(
             allowed = true,
             rejectedStage = null,
@@ -274,6 +303,8 @@ internal object QuantPreTradeAdmission {
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
             carryBand = carryBand,
+            depthImpactBand = depthImpactBand,
+            finalOrderNotionalUsd = finalOrderNotionalUsd,
         )
     }
 

@@ -12,6 +12,11 @@ import {
   type CarryGuardBand,
 } from "./carry-guard.js";
 import {
+  evaluateDepthImpactGuard,
+  type DepthImpactBand,
+  type DepthImpactGuardInput,
+} from "./depth-impact-guard.js";
+import {
   EVENT_BLACKOUT_DEFAULT_TAPER_MULTIPLIER,
   evaluateEventBlackoutGuard,
   type EventBlackoutBand,
@@ -53,7 +58,8 @@ export type AdmissionStage =
   | "MARGIN_LIQUIDATION"
   | "CORRELATION_EXPOSURE"
   | "HWM_THROTTLE"
-  | "CARRY_COST";
+  | "CARRY_COST"
+  | "DEPTH_IMPACT";
 
 export interface PreTradeAdmissionInput {
   symbol: string;
@@ -98,6 +104,7 @@ export interface PreTradeAdmissionInput {
   macroEvents?: readonly MacroEventWindowInput[];
   eventBlackoutTaperMultiplier?: number;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
+  depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
 
 export interface PreTradeAdmissionResult {
@@ -112,6 +119,8 @@ export interface PreTradeAdmissionResult {
   exemptedReduceOnly: boolean;
   eventBlackoutBand: EventBlackoutBand | null;
   carryBand: CarryGuardBand | null;
+  depthImpactBand: DepthImpactBand | null;
+  finalOrderNotionalUsd: number;
 }
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
@@ -133,6 +142,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     stopPrice = input.stopLossPrice,
     netRr = 0,
     carryBand: CarryGuardBand | null = null,
+    depthImpactBand: DepthImpactBand | null = null,
   ): PreTradeAdmissionResult => ({
     allowed: false,
     rejectedStage: stage,
@@ -145,6 +155,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     exemptedReduceOnly: false,
     eventBlackoutBand,
     carryBand,
+    depthImpactBand,
+    finalOrderNotionalUsd: 0,
   });
 
   // 1. Session Blackout (News ±15m, FX rollover 21:55–22:05 UTC & Friday pre-close 20:45–22:00 UTC)
@@ -202,6 +214,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       exemptedReduceOnly: blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
       eventBlackoutBand,
       carryBand: null,
+      depthImpactBand: null,
+      finalOrderNotionalUsd: input.proposedNotionalUsd,
     };
   }
 
@@ -309,6 +323,25 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier;
   }
 
+  // 11. Liquidity-Tier Orderbook Depth Impact Guard (only evaluated when depthImpact is supplied)
+  let depthImpactBand: DepthImpactBand | null = null;
+  let finalOrderNotionalUsd = input.proposedNotionalUsd;
+  if (input.depthImpact) {
+    evaluated.push("DEPTH_IMPACT");
+    const depth = evaluateDepthImpactGuard({
+      ...input.depthImpact,
+      baseRiskMultiplier: effectiveRiskMultiplier,
+      isReduceOnly: false,
+    });
+    depthImpactBand = depth.band;
+    if (!depth.allowed) {
+      return reject("DEPTH_IMPACT", depth.reason, stopRr.effectiveStopPrice, stopRr.netRr, carryBand, depthImpactBand);
+    }
+    finalOrderNotionalUsd = depth.finalNotionalUsd;
+    effectiveRiskMultiplier = depth.riskMultiplier;
+    effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier;
+  }
+
   return {
     allowed: true,
     rejectedStage: null,
@@ -321,5 +354,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     exemptedReduceOnly: false,
     eventBlackoutBand,
     carryBand,
+    depthImpactBand,
+    finalOrderNotionalUsd,
   };
 }

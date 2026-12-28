@@ -689,4 +689,92 @@ class DecisionPipelineReplayAuditTest {
         assertEquals(9, legacy9.evaluatedStages.size)
         assertEquals("HWM_THROTTLE", legacy9.evaluatedStages.last())
     }
+
+    @Test
+    fun depthCarryAndEventAdmissionReplayMatchesWeb() {
+        val t0 = 1_766_000_000_000L
+        val min = 60_000L
+        val base = PreTradeAdmissionInput(
+            symbol = "BINANCE:BTCUSDT",
+            side = "long",
+            timeframe = "15m",
+            entryPrice = 50_000.0,
+            stopLossPrice = 49_500.0,
+            takeProfitPrice = 52_000.0,
+            proposedNotionalUsd = 20_000.0,
+            equity = 100_000.0,
+            dailyStartEquity = 100_000.0,
+            intradayHighWaterMark = 100_000.0,
+            baseRiskPerTradePct = 2.0,
+            sessionStartMs = t0 - 3_600_000L,
+            nowMs = t0 - 30L * min,
+            quoteTimestampMs = t0 - 30L * min - 1_000L,
+        )
+        val perpTaper = CarryCostGuardInput(
+            assetClass = "crypto",
+            side = "long",
+            expectedHoldHours = 24.0,
+            expectedTpBps = 80.0,
+            fundingRateBpsPer8h = 5.0,
+        )
+        val comboCap = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                macroEvents = listOf(MacroEventWindowInput("CPI", t0)),
+                carryCost = perpTaper,
+                depthImpact = DepthImpactGuardInput("TIER_3", 20_000.0, 100_000.0, autoCapToMaxDepth = true),
+            ),
+        )
+        assertTrue(comboCap.allowed)
+        assertEquals(12, comboCap.evaluatedStages.size)
+        assertEquals("BUFFER_TAPER", comboCap.eventBlackoutBand)
+        assertEquals("CARRY_EDGE_TAPER", comboCap.carryBand)
+        assertEquals("DEPTH_CAPPED", comboCap.depthImpactBand)
+        assertTrue(abs(comboCap.finalOrderNotionalUsd - 15_000.0) <= 1e-6)
+        assertTrue(abs(comboCap.effectiveRiskMultiplier - 0.1875) <= 1e-6)
+        assertTrue(abs(comboCap.effectiveRiskPerTradePct - 0.375) <= 1e-6)
+
+        val depthBlk = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                macroEvents = listOf(MacroEventWindowInput("CPI", t0)),
+                carryCost = perpTaper,
+                depthImpact = DepthImpactGuardInput("TIER_3", 20_000.0, 100_000.0),
+            ),
+        )
+        assertFalse(depthBlk.allowed)
+        assertEquals("DEPTH_IMPACT", depthBlk.rejectedStage)
+        assertEquals("TOP_OF_BOOK_SHARE_EXCEEDED", depthBlk.reason)
+        assertEquals(12, depthBlk.evaluatedStages.size)
+        assertEquals("DEPTH_IMPACT_BLOCK", depthBlk.depthImpactBand)
+        assertEquals(0.0, depthBlk.finalOrderNotionalUsd)
+
+        val emptyBlk = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(depthImpact = DepthImpactGuardInput("TIER_1", 20_000.0, 0.0)),
+        )
+        assertFalse(emptyBlk.allowed)
+        assertEquals("DEPTH_IMPACT", emptyBlk.rejectedStage)
+        assertEquals("EMPTY_ORDERBOOK_DEPTH", emptyBlk.reason)
+        assertEquals(10, emptyBlk.evaluatedStages.size)
+        assertEquals("NO_LIQUIDITY_BLOCK", emptyBlk.depthImpactBand)
+
+        val reduceEx = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                nowMs = t0,
+                quoteTimestampMs = t0 - 1_000L,
+                macroEvents = listOf(MacroEventWindowInput("FOMC", t0)),
+                carryCost = CarryCostGuardInput("fx", "long", 24.0, 25.0, overnightSwapBpsPerNight = 4.0, isTripleSwapDay = true),
+                depthImpact = DepthImpactGuardInput("TIER_3", 20_000.0, 0.0),
+                isReduceOnly = true,
+            ),
+        )
+        assertTrue(reduceEx.allowed && reduceEx.exemptedReduceOnly)
+        assertEquals(1.0, reduceEx.effectiveRiskMultiplier)
+        assertEquals(20_000.0, reduceEx.finalOrderNotionalUsd)
+        assertEquals(3, reduceEx.evaluatedStages.size)
+
+        val legacy9 = QuantPreTradeAdmission.evaluatePreTradeAdmission(base)
+        assertTrue(legacy9.allowed)
+        assertEquals(9, legacy9.evaluatedStages.size)
+        assertEquals(null, legacy9.depthImpactBand)
+        assertEquals(20_000.0, legacy9.finalOrderNotionalUsd)
+    }
 }
