@@ -2,7 +2,7 @@
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 18 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 19 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation,
  * while guaranteeing `reduceOnly` and `isStopExit` exits are never trapped.
  * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
@@ -61,6 +61,11 @@ import {
   type AdaptiveKellyInput,
 } from "./adaptive-kelly-guard.js";
 import {
+  evaluateLossStreakRecovery,
+  type LossStreakBand,
+  type LossStreakInput,
+} from "./loss-streak-guard.js";
+import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
@@ -93,6 +98,7 @@ export type AdmissionStage =
   | "VOL_TARGET"
   | "PORTFOLIO_VOL_BUDGET"
   | "ADAPTIVE_KELLY"
+  | "LOSS_STREAK"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -152,6 +158,7 @@ export interface PreTradeAdmissionInput {
   volTarget?: Omit<VolTargetScalerInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   portfolioVolBudget?: Omit<PortfolioVolBudgetInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   adaptiveKelly?: Omit<AdaptiveKellyInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  lossStreak?: Omit<LossStreakInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -173,6 +180,7 @@ export interface PreTradeAdmissionResult {
   volTargetBand: VolTargetBand | null;
   portfolioVolBudgetBand: PortfolioVolBudgetBand | null;
   adaptiveKellyBand: AdaptiveKellyBand | null;
+  lossStreakBand: LossStreakBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -209,6 +217,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let adaptiveKellyBand: AdaptiveKellyBand | null = null;
   let adaptiveKellyMult = 1;
   let adaptiveKellyExempted = false;
+  let lossStreakBand: LossStreakBand | null = null;
+  let lossStreakMult = 1;
+  let lossStreakExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -234,6 +245,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     volTargetBand,
     portfolioVolBudgetBand,
     adaptiveKellyBand,
+    lossStreakBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -364,6 +376,22 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!akGuard.allowed) return reject("ADAPTIVE_KELLY", akGuard.reason);
   }
 
+  // 1i. Consecutive-Loss Cool-Off & Recovery Ramp Guard (only when lossStreak is supplied)
+  if (input.lossStreak) {
+    evaluated.push("LOSS_STREAK");
+    const lsGuard = evaluateLossStreakRecovery({
+      ...input.lossStreak,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    lossStreakBand = lsGuard.band;
+    lossStreakMult = lsGuard.riskMultiplier;
+    lossStreakExempted = lsGuard.exemptedExit;
+    if (!lsGuard.allowed) return reject("LOSS_STREAK", lsGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -397,7 +425,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
         regimeFlipExempted ||
         volTargetExempted ||
         portfolioVolBudgetExempted ||
-        adaptiveKellyExempted,
+        adaptiveKellyExempted ||
+        lossStreakExempted,
       eventBlackoutBand,
       rolloverAuctionBand,
       spreadVelocityBand,
@@ -405,6 +434,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       volTargetBand,
       portfolioVolBudgetBand,
       adaptiveKellyBand,
+      lossStreakBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -506,7 +536,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     regimeFlipMult *
     volTargetMult *
     portfolioVolBudgetMult *
-    adaptiveKellyMult;
+    adaptiveKellyMult *
+    lossStreakMult;
   let effectiveRiskPerTradePct =
     macroEvents.length > 0 ||
     input.rolloverAuction ||
@@ -514,7 +545,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     input.regimeFlip ||
     input.volTarget ||
     input.portfolioVolBudget ||
-    input.adaptiveKelly
+    input.adaptiveKelly ||
+    input.lossStreak
       ? input.baseRiskPerTradePct * effectiveRiskMultiplier
       : hwm.effectiveRiskPerTradePct;
 
@@ -570,6 +602,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     volTargetBand,
     portfolioVolBudgetBand,
     adaptiveKellyBand,
+    lossStreakBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,

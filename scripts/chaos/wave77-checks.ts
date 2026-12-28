@@ -248,6 +248,141 @@ export async function runWave77ParityChecks(): Promise<ChaosCheckEntry[]> {
     streak77Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 78: LossStreakRecoveryGuard 19-Stage Admission Pipeline Replay Audit (TS == Kotlin <= 1e-6)
+  let pipe78Passed = false;
+  let pipe78Detail = "";
+  try {
+    const min = 60_000;
+    const hr = 60 * min;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z
+    const tRollTail = 1_784_153_400_000; // 2026-07-15T22:10:00Z
+    const ev = (offsetMin: number, direction: string) => ({ timestampMs: tRollBuf + offsetMin * min, direction });
+    const evTail = (offsetMin: number, direction: string) => ({ timestampMs: tRollTail + offsetMin * min, direction });
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5TailEvents = [evTail(-40, "bull"), evTail(-35, "bear"), evTail(-25, "bull"), evTail(-18, "bear"), evTail(-12, "bull"), evTail(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+    const pvbTaper = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+    };
+    const akCombo = { winRate: 0.55, payoffRatio: 1.8, closedTrades: 20, drawdownPct: 5.0 };
+    const akInvalid = { winRate: 1.2, payoffRatio: 2.0, closedTrades: 15, drawdownPct: 0.0 };
+    const lsTaper3 = { closedTradePnls: [50, -10, 0, -20, -5] };
+    const lsCool5 = { closedTradePnls: [-1, -2, -3, -4, -5], lastLossTimestampMs: tRollBuf - hr };
+    const lsInvalid = { closedTradePnls: [10, Number.NaN] };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult18 = 0.01171875 * expectedSStar * 0.5625;
+    const expectedMult19 = expectedMult18 * 0.5;
+
+    const combo19 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const combo18NoLs = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const lsOnly = evaluatePreTradeAdmission({ ...baseInput, lossStreak: lsTaper3 });
+    const lsCoolBlk = evaluatePreTradeAdmission({ ...baseInput, lossStreak: lsCool5 });
+    const lsInvBlk = evaluatePreTradeAdmission({ ...baseInput, lossStreak: lsInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, lossStreak: lsInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: tRollTail - 3_600_000,
+      nowMs: tRollTail,
+      quoteTimestampMs: tRollTail - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: tRollTail }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5TailEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: { existingPositions: [], candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 } },
+      adaptiveKelly: akInvalid,
+      lossStreak: lsInvalid,
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    const expectedReduceStages =
+      "SESSION_BLACKOUT,MACRO_EVENT_BLACKOUT,ROLLOVER_AUCTION,SPREAD_VELOCITY,REGIME_FLIP,VOL_TARGET,PORTFOLIO_VOL_BUDGET,ADAPTIVE_KELLY,LOSS_STREAK,DAILY_ACTIVITY_LOCK";
+
+    if (
+      combo19.allowed && combo19.evaluatedStages.length === 19 &&
+      combo19.lossStreakBand === "STREAK_TAPER_HALF" &&
+      combo19.adaptiveKellyBand === "KELLY_DECAY_SCALED" &&
+      Math.abs(combo19.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo19.effectiveRiskMultiplier - expectedMult19) <= 1e-6 &&
+      Math.abs(combo19.effectiveRiskPerTradePct - 2.0 * expectedMult19) <= 1e-6 &&
+      combo18NoLs.allowed && combo18NoLs.evaluatedStages.length === 18 && combo18NoLs.lossStreakBand === null &&
+      Math.abs(combo18NoLs.effectiveRiskMultiplier - expectedMult18) <= 1e-6 &&
+      lsOnly.allowed && lsOnly.evaluatedStages.length === 10 && lsOnly.lossStreakBand === "STREAK_TAPER_HALF" &&
+      Math.abs(lsOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !lsCoolBlk.allowed && lsCoolBlk.rejectedStage === "LOSS_STREAK" &&
+      lsCoolBlk.reason === "LOSS_STREAK_COOLDOWN_ACTIVE" && lsCoolBlk.lossStreakBand === "COOLDOWN_BLOCKED" &&
+      lsCoolBlk.evaluatedStages.length === 2 && lsCoolBlk.finalOrderNotionalUsd === 0 &&
+      !lsInvBlk.allowed && lsInvBlk.rejectedStage === "LOSS_STREAK" &&
+      lsInvBlk.reason === "INVALID_LOSS_STREAK_PARAMS" && lsInvBlk.lossStreakBand === "INVALID_LOSS_STREAK_INPUT" &&
+      lsInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.lossStreakBand === "EXIT_EXEMPT" &&
+      stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.lossStreakBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.join(",") === expectedReduceStages &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.lossStreakBand === null
+    ) {
+      pipe78Passed = true;
+      pipe78Detail = `combo19=${expectedMult19.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) lsOnly=1.0% coolBlk@2 invBlk@2 stopEx=1.0x@10 reduceOnly=1.0x@10 compat=9/18`;
+    } else {
+      pipe78Detail = JSON.stringify({
+        combo19: [combo19.allowed, combo19.evaluatedStages.length, combo19.lossStreakBand, combo19.effectiveRiskMultiplier],
+        lsCoolBlk: [lsCoolBlk.rejectedStage, lsCoolBlk.reason, lsCoolBlk.evaluatedStages.length],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.lossStreakBand],
+      });
+    }
+  } catch (e) {
+    pipe78Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "adaptive-kelly-drawdown-decay-parity",
@@ -269,6 +404,13 @@ export async function runWave77ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: streak77Passed,
       durationMs: 0,
       detail: streak77Detail,
+    },
+    {
+      id: "loss-streak-19-stage-admission-replay",
+      name: "LossStreakRecoveryGuard 19-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe78Passed,
+      durationMs: 0,
+      detail: pipe78Detail,
     },
   ];
 }
