@@ -769,6 +769,31 @@ export async function runReplayAndGuardParityChecks(): Promise<ChaosCheckEntry[]
       pipSizingDetail = e instanceof Error ? e.message : String(e);
     }
 
+    // Check 52: Cross-Platform Trailing-DD, Pyramiding & Multi-Currency Replay Audit (TS == Kotlin <= 1e-6)
+    let wave65ReplayPassed = false;
+    let wave65ReplayDetail = "";
+    try {
+      const btcBase = computeMultiCurrencyPipSizing({ symbol: "BINANCE:BTCUSDT", equityUsd: 100_000, riskPct: 0.5, entryPrice: 50_000, stopLossPrice: 49_000 });
+      const jpyBase = computeMultiCurrencyPipSizing({ symbol: "USDJPY", equityUsd: 100_000, riskPct: 0.5, entryPrice: 150, stopLossPrice: 149.25 });
+      const xauBase = computeMultiCurrencyPipSizing({ symbol: "OANDA:XAUUSD", equityUsd: 100_000, riskPct: 0.5, entryPrice: 2_600, stopLossPrice: 2_580 });
+      const ddLock = evaluateTrailingDrawdownFloor({ mode: "trailing-locks-at-initial", initialBalance: 100_000, maxLossAmount: 10_000, dailyLossLimitUsd: 5_000, equity: 112_000, dailyStartEquity: 100_000 });
+      const pyrLose = evaluatePyramidingScaleInGuard({ orderSide: "long", positionSide: "long", entryPrice: 50_000, currentPrice: 49_600, initialStopPrice: 49_000, currentStopPrice: 49_000, baseNotionalUsd: btcBase.positionNotionalUsd, proposedAddNotionalUsd: 5_000 });
+      const pyrOk = evaluatePyramidingScaleInGuard({ orderSide: "long", positionSide: "long", entryPrice: 50_000, currentPrice: 51_500, initialStopPrice: 49_000, currentStopPrice: 50_000, baseNotionalUsd: btcBase.positionNotionalUsd, proposedAddNotionalUsd: 12_500, existingScaleInLegs: 0 });
+      const pyrCap = evaluatePyramidingScaleInGuard({ orderSide: "long", positionSide: "long", entryPrice: 50_000, currentPrice: 51_500, initialStopPrice: 49_000, currentStopPrice: 50_000, baseNotionalUsd: btcBase.positionNotionalUsd, proposedAddNotionalUsd: 15_000, existingScaleInLegs: 0 });
+      const ddHit = evaluateTrailingDrawdownFloor({ mode: "trailing-locks-at-initial", initialBalance: 100_000, maxLossAmount: 10_000, dailyLossLimitUsd: 5_000, equity: 100_000, priorPeakEquity: ddLock.peakEquity, priorMaxFloor: ddLock.maxFloor, dailyStartEquity: 104_000 });
+      if (
+        !btcBase.valid || Math.abs(btcBase.positionNotionalUsd - 25_000) > 1e-6 || !jpyBase.valid || Math.abs(jpyBase.recommendedLots - 1) > 1e-6 ||
+        !xauBase.valid || Math.abs(xauBase.recommendedLots - 0.25) > 1e-6 || Math.abs(xauBase.verifiedRiskUsd - 500) > 1e-6 ||
+        !ddLock.floorLocked || Math.abs(ddLock.maxFloor - 100_000) > 1e-6 || Math.abs(ddLock.headroomUsd - 12_000) > 1e-6 ||
+        pyrLose.allowed || pyrLose.reason !== "ANTI_MARTINGALE_LOSING_POSITION" ||
+        !pyrOk.allowed || pyrOk.nextScaleInLeg !== 1 || Math.abs(pyrOk.unrealizedR - 1.5) > 1e-6 ||
+        pyrCap.allowed || pyrCap.reason !== "PYRAMID_SIZE_CAP_EXCEEDED" || Math.abs(pyrCap.recommendedAddNotionalUsd - 12_500) > 1e-6 ||
+        !ddHit.breached || !ddHit.maxBreached || ddHit.breachReason !== "max-loss" || ddHit.allowNewEntries || !ddHit.allowReduceOnly
+      ) throw new Error(`Wave 65 replay mismatch: ${JSON.stringify({ btcBase, jpyBase, xauBase, ddLock, pyrLose, pyrOk, pyrCap, ddHit })}`);
+      wave65ReplayPassed = true;
+      wave65ReplayDetail = `BTC=$25K JPY=1lot XAU=0.25lot ddLock=$100K pyr=-0.4R(blk)/+1.5R($12.5K ok,$15K->cap) ddHit=max-loss.`;
+    } catch (e) { wave65ReplayDetail = e instanceof Error ? e.message : String(e); }
+
   return [
       {
         id: "decision-pipeline-2day-replay",
@@ -847,12 +872,7 @@ export async function runReplayAndGuardParityChecks(): Promise<ChaosCheckEntry[]
         durationMs: 0,
         detail: pyramidDetail,
       },
-      {
-        id: "multi-currency-pip-sizing",
-        name: "Multi-Currency Pip-Value & FX/Metal Risk-Sizing Normalization Parity (TS == Kotlin)",
-        passed: pipSizingPassed,
-        durationMs: 0,
-        detail: pipSizingDetail,
-      },
+      { id: "multi-currency-pip-sizing", name: "Multi-Currency Pip-Value & FX/Metal Risk-Sizing Normalization Parity (TS == Kotlin)", passed: pipSizingPassed, durationMs: 0, detail: pipSizingDetail },
+      { id: "trailing-pyramid-pip-replay", name: "Trailing-DD, Pyramiding & Multi-Currency Replay Audit (TS == Kotlin)", passed: wave65ReplayPassed, durationMs: 0, detail: wave65ReplayDetail },
   ];
 }

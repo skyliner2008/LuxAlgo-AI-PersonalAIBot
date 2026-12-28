@@ -362,4 +362,38 @@ class DecisionPipelineReplayAuditTest {
         assertEquals("FX_USD", fxDeRisk.deltaCluster)
         assertTrue(abs(fxDeRisk.projectedNetDeltaUsd - 15_000.0) <= 1e-6)
     }
+
+    @Test
+    fun trailingDdPyramidingAndPipSizingReplayMatchesWeb() {
+        val btcBase = QuantPaperEngine.computeMultiCurrencyPipSizing("BINANCE:BTCUSDT", 100_000.0, 0.5, 50_000.0, 49_000.0)
+        val jpyBase = QuantPaperEngine.computeMultiCurrencyPipSizing("USDJPY", 100_000.0, 0.5, 150.0, 149.25)
+        val xauBase = QuantPaperEngine.computeMultiCurrencyPipSizing("OANDA:XAUUSD", 100_000.0, 0.5, 2_600.0, 2_580.0)
+        assertTrue(btcBase.valid && abs(btcBase.positionNotionalUsd - 25_000.0) <= 1e-6)
+        assertTrue(jpyBase.valid && abs(jpyBase.recommendedLots - 1.0) <= 1e-6)
+        assertTrue(xauBase.valid && abs(xauBase.recommendedLots - 0.25) <= 1e-6 && abs(xauBase.verifiedRiskUsd - 500.0) <= 1e-6)
+
+        val ddLock = QuantPaperEngine.evaluateTrailingDrawdownFloor(
+            mode = "trailing-locks-at-initial", initialBalance = 100_000.0, maxLossAmount = 10_000.0,
+            dailyLossLimitUsd = 5_000.0, equity = 112_000.0, dailyStartEquity = 100_000.0,
+        )
+        assertTrue(ddLock.floorLocked && abs(ddLock.maxFloor - 100_000.0) <= 1e-6 && abs(ddLock.headroomUsd - 12_000.0) <= 1e-6)
+
+        val pyrLose = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 50_000.0, 49_600.0, 49_000.0, 49_000.0, btcBase.positionNotionalUsd, 5_000.0)
+        val pyrOk = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 50_000.0, 51_500.0, 49_000.0, 50_000.0, btcBase.positionNotionalUsd, 12_500.0, existingScaleInLegs = 0)
+        val pyrCap = QuantPaperEngine.evaluatePyramidingScaleInGuard("long", "long", 50_000.0, 51_500.0, 49_000.0, 50_000.0, btcBase.positionNotionalUsd, 15_000.0, existingScaleInLegs = 0)
+        assertFalse(pyrLose.allowed)
+        assertEquals("ANTI_MARTINGALE_LOSING_POSITION", pyrLose.reason)
+        assertTrue(pyrOk.allowed && pyrOk.nextScaleInLeg == 1 && abs(pyrOk.unrealizedR - 1.5) <= 1e-6)
+        assertFalse(pyrCap.allowed)
+        assertEquals("PYRAMID_SIZE_CAP_EXCEEDED", pyrCap.reason)
+        assertTrue(abs(pyrCap.recommendedAddNotionalUsd - 12_500.0) <= 1e-6)
+
+        val ddHit = QuantPaperEngine.evaluateTrailingDrawdownFloor(
+            mode = "trailing-locks-at-initial", initialBalance = 100_000.0, maxLossAmount = 10_000.0,
+            dailyLossLimitUsd = 5_000.0, equity = 100_000.0, priorPeakEquity = ddLock.peakEquity,
+            priorMaxFloor = ddLock.maxFloor, dailyStartEquity = 104_000.0,
+        )
+        assertTrue(ddHit.breached && ddHit.maxBreached && !ddHit.allowNewEntries && ddHit.allowReduceOnly)
+        assertEquals("max-loss", ddHit.breachReason)
+    }
 }
