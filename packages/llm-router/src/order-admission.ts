@@ -1,8 +1,10 @@
 /**
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
- * Executes all 9 risk, session, execution-quality, and portfolio guards in strict
+ * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
+ * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
+ * `CARRY_COST`, and `DEPTH_IMPACT` stages — 16 stages full — when supplied) in strict
  * deterministic priority order and short-circuits on the first blocking violation,
- * while guaranteeing `reduceOnly` closes are never trapped.
+ * while guaranteeing `reduceOnly` and `isStopExit` exits are never trapped.
  * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
  */
 
@@ -44,6 +46,11 @@ import {
   type SpreadVelocityGuardInput,
 } from "./spread-velocity-guard.js";
 import {
+  evaluateVolTargetScaler,
+  type VolTargetBand,
+  type VolTargetScalerInput,
+} from "./vol-target-scaler.js";
+import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
@@ -73,6 +80,7 @@ export type AdmissionStage =
   | "ROLLOVER_AUCTION"
   | "SPREAD_VELOCITY"
   | "REGIME_FLIP"
+  | "VOL_TARGET"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -129,6 +137,7 @@ export interface PreTradeAdmissionInput {
   rolloverAuction?: Omit<RolloverAuctionGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   spreadVelocity?: Omit<SpreadVelocityGuardInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   regimeFlip?: Omit<RegimeFlipGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  volTarget?: Omit<VolTargetScalerInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -147,6 +156,7 @@ export interface PreTradeAdmissionResult {
   rolloverAuctionBand: RolloverAuctionBand | null;
   spreadVelocityBand: SpreadVelocityBand | null;
   regimeFlipBand: RegimeFlipBand | null;
+  volTargetBand: VolTargetBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -173,6 +183,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let regimeFlipBand: RegimeFlipBand | null = null;
   let regimeFlipMult = 1;
   let regimeFlipExempted = false;
+  let volTargetBand: VolTargetBand | null = null;
+  let volTargetMult = 1;
+  let volTargetExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -195,6 +208,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     rolloverAuctionBand,
     spreadVelocityBand,
     regimeFlipBand,
+    volTargetBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -278,6 +292,21 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!rfGuard.allowed) return reject("REGIME_FLIP", rfGuard.reason);
   }
 
+  // 1f. Dynamic Volatility-Target Leverage Scaler (only when volTarget is supplied)
+  if (input.volTarget) {
+    evaluated.push("VOL_TARGET");
+    const vtGuard = evaluateVolTargetScaler({
+      ...input.volTarget,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    volTargetBand = vtGuard.band;
+    volTargetMult = vtGuard.riskMultiplier;
+    volTargetExempted = vtGuard.exemptedExit;
+    if (!vtGuard.allowed) return reject("VOL_TARGET", vtGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -308,11 +337,13 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
         eventBlackoutExempted ||
         rolloverExempted ||
         spreadVelocityExempted ||
-        regimeFlipExempted,
+        regimeFlipExempted ||
+        volTargetExempted,
       eventBlackoutBand,
       rolloverAuctionBand,
       spreadVelocityBand,
       regimeFlipBand,
+      volTargetBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -407,9 +438,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
   let carryBand: CarryGuardBand | null = null;
   let effectiveRiskMultiplier =
-    hwm.riskMultiplier * eventBlackoutMult * rolloverMult * spreadVelocityMult * regimeFlipMult;
+    hwm.riskMultiplier * eventBlackoutMult * rolloverMult * spreadVelocityMult * regimeFlipMult * volTargetMult;
   let effectiveRiskPerTradePct =
-    macroEvents.length > 0 || input.rolloverAuction || input.spreadVelocity || input.regimeFlip
+    macroEvents.length > 0 || input.rolloverAuction || input.spreadVelocity || input.regimeFlip || input.volTarget
       ? input.baseRiskPerTradePct * effectiveRiskMultiplier
       : hwm.effectiveRiskPerTradePct;
 
@@ -459,6 +490,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     rolloverAuctionBand,
     spreadVelocityBand,
     regimeFlipBand,
+    volTargetBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,

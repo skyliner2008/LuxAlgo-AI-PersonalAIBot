@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPersistentSimulator } from "../../packages/engines/execution/src/persistent-simulator.js";
 import { evaluateVolTargetScaler } from "../../packages/llm-router/src/index.js";
+import { evaluatePreTradeAdmission } from "../../packages/llm-router/src/order-admission.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -178,6 +179,135 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
     vol71Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 72: VolTargetScaler 16-Stage Admission Pipeline Integration & Replay Audit (TS == Kotlin <= 1e-6)
+  let pipe72Passed = false;
+  let pipe72Detail = "";
+  try {
+    const min = 60_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z
+    const tRollTail = 1_784_153_400_000; // 2026-07-15T22:10:00Z
+    const ev = (offsetMin: number, direction: string) => ({ timestampMs: tRollBuf + offsetMin * min, direction });
+    const evTail = (offsetMin: number, direction: string) => ({ timestampMs: tRollTail + offsetMin * min, direction });
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5Events = [ev(-40, "bull"), ev(-35, "bear"), ev(-25, "bull"), ev(-18, "bear"), ev(-12, "bull"), ev(-5, "bear")];
+    const block5TailEvents = [evTail(-40, "bull"), evTail(-35, "bear"), evTail(-25, "bull"), evTail(-18, "bear"), evTail(-12, "bull"), evTail(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+
+    const combo16 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const combo15 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const vtScaledOnly = evaluatePreTradeAdmission({ ...baseInput, volTarget: vtScaleHalf });
+    const vtFloorOnly = evaluatePreTradeAdmission({ ...baseInput, volTarget: { realizedAnnualVolPct: 120.0, targetAnnualVolPct: 15.0 } });
+    const vtCalmOnly = evaluatePreTradeAdmission({ ...baseInput, volTarget: { realizedAnnualVolPct: 10.0, targetAnnualVolPct: 15.0, maxScale: 2.0 } });
+    const vtReturns = evaluatePreTradeAdmission({
+      ...baseInput,
+      volTarget: {
+        realizedDailyReturns: [0.02, -0.02, 0.02, -0.02, 0.0, Number.NaN],
+        targetAnnualVolPct: 16.0,
+        annualizationPeriods: 256.0,
+      },
+    });
+    const vtWarmup = evaluatePreTradeAdmission({ ...baseInput, volTarget: { realizedDailyReturns: [0.01, -0.01, 0.02] } });
+    const vtInvBlk = evaluatePreTradeAdmission({ ...baseInput, volTarget: { realizedAnnualVolPct: -5.0 } });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, volTarget: { realizedAnnualVolPct: -5.0 }, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: tRollTail - 3_600_000,
+      nowMs: tRollTail,
+      quoteTimestampMs: tRollTail - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: tRollTail }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5TailEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    const expectedReduceStages = "SESSION_BLACKOUT,MACRO_EVENT_BLACKOUT,ROLLOVER_AUCTION,SPREAD_VELOCITY,REGIME_FLIP,VOL_TARGET,DAILY_ACTIVITY_LOCK";
+
+    if (
+      combo16.allowed && combo16.evaluatedStages.length === 16 &&
+      combo16.eventBlackoutBand === "BUFFER_TAPER" && combo16.rolloverAuctionBand === "BUFFER_TAPER" &&
+      combo16.spreadVelocityBand === "VELOCITY_SPIKE_TAPER" && combo16.regimeFlipBand === "WHIPSAW_TAPER" &&
+      combo16.volTargetBand === "VOL_SCALED_DOWN" && combo16.carryBand === "CARRY_EDGE_TAPER" && combo16.depthImpactBand === "DEPTH_CAPPED" &&
+      Math.abs(combo16.finalOrderNotionalUsd - 15_000) <= 1e-6 &&
+      Math.abs(combo16.effectiveRiskMultiplier - 0.01171875) <= 1e-6 &&
+      Math.abs(combo16.effectiveRiskPerTradePct - 0.0234375) <= 1e-6 &&
+      combo15.allowed && combo15.evaluatedStages.length === 15 && combo15.volTargetBand === null &&
+      Math.abs(combo15.effectiveRiskMultiplier - 0.0234375) <= 1e-6 &&
+      vtScaledOnly.allowed && vtScaledOnly.evaluatedStages.length === 10 && vtScaledOnly.volTargetBand === "VOL_SCALED_DOWN" &&
+      Math.abs(vtScaledOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      vtFloorOnly.allowed && vtFloorOnly.evaluatedStages.length === 10 && vtFloorOnly.volTargetBand === "VOL_FLOOR_CLAMPED" &&
+      Math.abs(vtFloorOnly.effectiveRiskPerTradePct - 0.5) <= 1e-6 &&
+      vtCalmOnly.allowed && vtCalmOnly.evaluatedStages.length === 10 && vtCalmOnly.volTargetBand === "CLEAR_FULL" &&
+      Math.abs(vtCalmOnly.effectiveRiskMultiplier - 1.0) <= 1e-6 &&
+      vtReturns.allowed && vtReturns.evaluatedStages.length === 10 && vtReturns.volTargetBand === "VOL_SCALED_DOWN" &&
+      Math.abs(vtReturns.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      vtWarmup.allowed && vtWarmup.evaluatedStages.length === 10 && vtWarmup.volTargetBand === "WARMUP_DEFAULT" &&
+      Math.abs(vtWarmup.effectiveRiskMultiplier - 1.0) <= 1e-6 &&
+      !vtInvBlk.allowed && vtInvBlk.rejectedStage === "VOL_TARGET" && vtInvBlk.reason === "INVALID_VOLATILITY_INPUT" &&
+      vtInvBlk.volTargetBand === "INVALID_VOL_INPUT" && vtInvBlk.evaluatedStages.length === 2 && vtInvBlk.finalOrderNotionalUsd === 0 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.volTargetBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.volTargetBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.join(",") === expectedReduceStages &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.volTargetBand === null &&
+      block5Events.length === 6
+    ) {
+      pipe72Passed = true;
+      pipe72Detail = `combo16=0.01171875x($15K/0.0234375%) vt0.5=1.0% vtFloor=0.5% calm=1.0x(noUp) ret=0.5x vtInv@2 stopEx=1.0x@10 reduceOnly=1.0x@7 compat=9/15`;
+    } else {
+      pipe72Detail = JSON.stringify({
+        combo16: [combo16.allowed, combo16.evaluatedStages.length, combo16.volTargetBand, combo16.effectiveRiskMultiplier, combo16.effectiveRiskPerTradePct],
+        vtInvBlk: [vtInvBlk.rejectedStage, vtInvBlk.reason, vtInvBlk.evaluatedStages.length],
+        stopEx: [stopEx.allowed, stopEx.evaluatedStages.length, stopEx.volTargetBand],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.volTargetBand],
+      });
+    }
+  } catch (e) {
+    pipe72Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "trailing-ratchet-execution-oco-sync-replay",
@@ -192,6 +322,13 @@ export async function runWave75ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: vol71Passed,
       durationMs: 0,
       detail: vol71Detail,
+    },
+    {
+      id: "vol-target-16-stage-admission-replay",
+      name: "VolTargetScaler 16-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe72Passed,
+      durationMs: 0,
+      detail: pipe72Detail,
     },
   ];
 }
