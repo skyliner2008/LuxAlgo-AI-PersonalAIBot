@@ -11,6 +11,7 @@ import {
   evaluateCarryCostGuard,
   evaluateEquityCurveMaFilter,
   evaluateEventBlackoutGuard,
+  evaluatePreTradeAdmission,
   evaluateSignalConfidenceCalibration,
   evaluateWalkForwardOverfitDecay,
 } from "../../packages/llm-router/src/index.js";
@@ -389,6 +390,124 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     evtDetail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 61: Carry + Macro-Event Pre-Trade Admission Pipeline Integration & Replay Parity (TS == Kotlin <= 1e-6)
+  let pipe61Passed = false;
+  let pipe61Detail = "";
+  try {
+    const t0 = 1_766_000_000_000;
+    const min = 60_000;
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 10_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: t0 - 3_600_000,
+      nowMs: t0 - 30 * min,
+      quoteTimestampMs: t0 - 30 * min - 1_000,
+    };
+    const combinedTaper = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: t0 }],
+      carryCost: {
+        assetClass: "crypto",
+        side: "long",
+        expectedHoldHours: 24,
+        expectedTpBps: 80,
+        fundingRateBpsPer8h: 5,
+      },
+    });
+    const freezeBlock = evaluatePreTradeAdmission({
+      ...baseInput,
+      nowMs: t0,
+      quoteTimestampMs: t0 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: t0 }],
+      carryCost: {
+        assetClass: "crypto",
+        side: "long",
+        expectedHoldHours: 24,
+        expectedTpBps: 80,
+        fundingRateBpsPer8h: 5,
+      },
+    });
+    const carryBlock = evaluatePreTradeAdmission({
+      ...baseInput,
+      nowMs: t0 + 90 * min,
+      quoteTimestampMs: t0 + 90 * min - 1_000,
+      macroEvents: [{ kind: "CPI", timestampMs: t0 }],
+      carryCost: {
+        assetClass: "fx",
+        side: "long",
+        expectedHoldHours: 24,
+        expectedTpBps: 25,
+        overnightSwapBpsPerNight: 4,
+        isTripleSwapDay: true,
+      },
+    });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      nowMs: t0,
+      quoteTimestampMs: t0 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: t0 }],
+      carryCost: {
+        assetClass: "fx",
+        side: "long",
+        expectedHoldHours: 24,
+        expectedTpBps: 25,
+        overnightSwapBpsPerNight: 4,
+        isTripleSwapDay: true,
+      },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+
+    if (
+      combinedTaper.allowed &&
+      combinedTaper.evaluatedStages.length === 11 &&
+      combinedTaper.eventBlackoutBand === "BUFFER_TAPER" &&
+      combinedTaper.carryBand === "CARRY_EDGE_TAPER" &&
+      Math.abs(combinedTaper.effectiveRiskMultiplier - 0.25) <= 1e-6 &&
+      Math.abs(combinedTaper.effectiveRiskPerTradePct - 0.5) <= 1e-6 &&
+      !freezeBlock.allowed &&
+      freezeBlock.rejectedStage === "MACRO_EVENT_BLACKOUT" &&
+      freezeBlock.reason === "MACRO_EVENT_HARD_BLOCK" &&
+      freezeBlock.evaluatedStages.length === 2 &&
+      freezeBlock.eventBlackoutBand === "HARD_BLOCK" &&
+      !carryBlock.allowed &&
+      carryBlock.rejectedStage === "CARRY_COST" &&
+      carryBlock.reason === "CARRY_EROSION_BLOCK" &&
+      carryBlock.evaluatedStages.length === 11 &&
+      carryBlock.eventBlackoutBand === "CLEAR" &&
+      carryBlock.carryBand === "CARRY_EDGE_BLOCK" &&
+      reduceEx.allowed &&
+      reduceEx.exemptedReduceOnly &&
+      reduceEx.effectiveRiskMultiplier === 1 &&
+      reduceEx.evaluatedStages.length === 3 &&
+      legacy9.allowed &&
+      legacy9.evaluatedStages.length === 9 &&
+      legacy9.evaluatedStages[8] === "HWM_THROTTLE"
+    ) {
+      pipe61Passed = true;
+      pipe61Detail = `combo=0.25x(0.5%) freeze=blk@2 carry3x=blk@11 reduceOnly=1.0x@3 legacy=9`;
+    } else {
+      pipe61Detail = JSON.stringify({
+        combo: [combinedTaper.allowed, combinedTaper.evaluatedStages.length, combinedTaper.effectiveRiskMultiplier, combinedTaper.eventBlackoutBand, combinedTaper.carryBand],
+        freeze: [freezeBlock.rejectedStage, freezeBlock.evaluatedStages.length],
+        carry: [carryBlock.rejectedStage, carryBlock.evaluatedStages.length, carryBlock.carryBand],
+        reduce: [reduceEx.allowed, reduceEx.exemptedReduceOnly, reduceEx.evaluatedStages.length],
+        legacy: legacy9.evaluatedStages.length,
+      });
+    }
+  } catch (e) {
+    pipe61Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -431,6 +550,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: evtPassed,
       durationMs: 0,
       detail: evtDetail,
+    },
+    {
+      id: "carry-event-admission-pipeline-replay",
+      name: "Carry + Macro-Event Pre-Trade Admission Pipeline Replay (TS == Kotlin)",
+      passed: pipe61Passed,
+      durationMs: 0,
+      detail: pipe61Detail,
     },
   ];
 }

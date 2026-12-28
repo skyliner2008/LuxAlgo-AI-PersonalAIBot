@@ -39,6 +39,10 @@ data class PreTradeAdmissionInput(
     val autoClampStop: Boolean = false,
     val requestedLeverage: Double? = null,
     val isReduceOnly: Boolean = false,
+    val isStopExit: Boolean = false,
+    val macroEvents: List<MacroEventWindowInput> = emptyList(),
+    val eventBlackoutTaperMultiplier: Double = QuantEventBlackoutGuard.DEFAULT_TAPER_MULTIPLIER,
+    val carryCost: CarryCostGuardInput? = null,
 )
 
 data class PreTradeAdmissionResult(
@@ -51,23 +55,30 @@ data class PreTradeAdmissionResult(
     val effectiveStopPrice: Double,
     val netRr: Double,
     val exemptedReduceOnly: Boolean,
+    val eventBlackoutBand: String? = null,
+    val carryBand: String? = null,
 )
 
 /**
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
- * Executes all 9 risk, session, execution-quality, and portfolio guards in strict
- * deterministic priority order and short-circuits on the first blocking violation.
+ * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
+ * `MACRO_EVENT_BLACKOUT` and `CARRY_COST` stages when supplied) in strict deterministic
+ * priority order and short-circuits on the first blocking violation.
  * Exact parity with Web `packages/llm-router/src/order-admission.ts`.
  */
 internal object QuantPreTradeAdmission {
 
     fun evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
         val evaluated = mutableListOf<String>()
+        var eventBlackoutBand: String? = null
+        var eventBlackoutMult = 1.0
+        var eventBlackoutExempted = false
         fun reject(
             stage: String,
             reason: String?,
             stopPrice: Double = input.stopLossPrice,
             netRr: Double = 0.0,
+            carryBand: String? = null,
         ): PreTradeAdmissionResult = PreTradeAdmissionResult(
             allowed = false,
             rejectedStage = stage,
@@ -78,6 +89,8 @@ internal object QuantPreTradeAdmission {
             effectiveStopPrice = stopPrice,
             netRr = netRr,
             exemptedReduceOnly = false,
+            eventBlackoutBand = eventBlackoutBand,
+            carryBand = carryBand,
         )
 
         // 1. Session Blackout
@@ -90,6 +103,25 @@ internal object QuantPreTradeAdmission {
             isReduceOnly = input.isReduceOnly,
         )
         if (!blackout.allowed) return reject("SESSION_BLACKOUT", blackout.reason)
+
+        // 1b. Macro-Event Blackout Window (only evaluated when macroEvents are supplied — preserves 9-stage callers)
+        if (input.macroEvents.isNotEmpty()) {
+            evaluated.add("MACRO_EVENT_BLACKOUT")
+            val evtGuard = QuantEventBlackoutGuard.evaluateEventBlackoutGuard(
+                EventBlackoutGuardInput(
+                    nowMs = input.nowMs,
+                    events = input.macroEvents,
+                    baseRiskMultiplier = 1.0,
+                    taperMultiplier = input.eventBlackoutTaperMultiplier,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            eventBlackoutBand = evtGuard.band
+            eventBlackoutMult = evtGuard.riskMultiplier
+            eventBlackoutExempted = evtGuard.exemptedExit
+            if (!evtGuard.allowed) return reject("MACRO_EVENT_BLACKOUT", evtGuard.reason)
+        }
 
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
@@ -115,7 +147,9 @@ internal object QuantPreTradeAdmission {
                 effectiveRiskPerTradePct = 0.0,
                 effectiveStopPrice = input.stopLossPrice,
                 netRr = 0.0,
-                exemptedReduceOnly = blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly,
+                exemptedReduceOnly = blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
+                eventBlackoutBand = eventBlackoutBand,
+                carryBand = null,
             )
         }
 
@@ -204,16 +238,42 @@ internal object QuantPreTradeAdmission {
             nowMs = input.nowMs,
         )
 
+        // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
+        var carryBand: String? = null
+        var effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult
+        var effectiveRiskPerTradePct = if (input.macroEvents.isNotEmpty()) {
+            input.baseRiskPerTradePct * effectiveRiskMultiplier
+        } else {
+            hwm.effectiveRiskPerTradePct
+        }
+
+        val carryInput = input.carryCost
+        if (carryInput != null) {
+            evaluated.add("CARRY_COST")
+            val carry = QuantCarryCostGuard.evaluateCarryCostGuard(
+                carryInput.copy(
+                    baseRiskMultiplier = effectiveRiskMultiplier,
+                    isReduceOnly = false,
+                ),
+            )
+            carryBand = carry.band
+            if (!carry.allowed) return reject("CARRY_COST", carry.reason, stopRr.effectiveStopPrice, stopRr.netRr, carryBand)
+            effectiveRiskMultiplier = carry.riskMultiplier
+            effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier
+        }
+
         return PreTradeAdmissionResult(
             allowed = true,
             rejectedStage = null,
             reason = null,
             evaluatedStages = evaluated,
-            effectiveRiskMultiplier = hwm.riskMultiplier,
-            effectiveRiskPerTradePct = hwm.effectiveRiskPerTradePct,
+            effectiveRiskMultiplier = effectiveRiskMultiplier,
+            effectiveRiskPerTradePct = effectiveRiskPerTradePct,
             effectiveStopPrice = stopRr.effectiveStopPrice,
             netRr = stopRr.netRr,
             exemptedReduceOnly = false,
+            eventBlackoutBand = eventBlackoutBand,
+            carryBand = carryBand,
         )
     }
 

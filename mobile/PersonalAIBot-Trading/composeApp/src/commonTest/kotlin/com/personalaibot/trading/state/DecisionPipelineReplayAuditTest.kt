@@ -592,4 +592,101 @@ class DecisionPipelineReplayAuditTest {
         assertTrue(abs(reduceExempt.effectiveRiskMultiplier - 1.0) <= 1e-6)
         assertTrue(reduceExempt.activeReasons.isEmpty())
     }
+
+    @Test
+    fun carryAndMacroEventAdmissionReplayMatchesWeb() {
+        val t0 = 1_766_000_000_000L
+        val min = 60_000L
+        val base = PreTradeAdmissionInput(
+            symbol = "BINANCE:BTCUSDT",
+            side = "long",
+            timeframe = "15m",
+            entryPrice = 50_000.0,
+            stopLossPrice = 49_500.0,
+            takeProfitPrice = 52_000.0,
+            proposedNotionalUsd = 10_000.0,
+            equity = 100_000.0,
+            dailyStartEquity = 100_000.0,
+            intradayHighWaterMark = 100_000.0,
+            baseRiskPerTradePct = 2.0,
+            sessionStartMs = t0 - 3_600_000L,
+            nowMs = t0 - 30L * min,
+            quoteTimestampMs = t0 - 30L * min - 1_000L,
+        )
+        val perpTaper = CarryCostGuardInput(
+            assetClass = "crypto",
+            side = "long",
+            expectedHoldHours = 24.0,
+            expectedTpBps = 80.0,
+            fundingRateBpsPer8h = 5.0,
+        )
+        val fxTripleBlock = CarryCostGuardInput(
+            assetClass = "fx",
+            side = "long",
+            expectedHoldHours = 24.0,
+            expectedTpBps = 25.0,
+            overnightSwapBpsPerNight = 4.0,
+            isTripleSwapDay = true,
+        )
+
+        val combinedTaper = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                macroEvents = listOf(MacroEventWindowInput("CPI", t0)),
+                carryCost = perpTaper,
+            ),
+        )
+        assertTrue(combinedTaper.allowed)
+        assertEquals(11, combinedTaper.evaluatedStages.size)
+        assertEquals("BUFFER_TAPER", combinedTaper.eventBlackoutBand)
+        assertEquals("CARRY_EDGE_TAPER", combinedTaper.carryBand)
+        assertTrue(abs(combinedTaper.effectiveRiskMultiplier - 0.25) <= 1e-6)
+        assertTrue(abs(combinedTaper.effectiveRiskPerTradePct - 0.5) <= 1e-6)
+
+        val freezeBlock = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                nowMs = t0,
+                quoteTimestampMs = t0 - 1_000L,
+                macroEvents = listOf(MacroEventWindowInput("FOMC", t0)),
+                carryCost = perpTaper,
+            ),
+        )
+        assertFalse(freezeBlock.allowed)
+        assertEquals("MACRO_EVENT_BLACKOUT", freezeBlock.rejectedStage)
+        assertEquals("MACRO_EVENT_HARD_BLOCK", freezeBlock.reason)
+        assertEquals(listOf("SESSION_BLACKOUT", "MACRO_EVENT_BLACKOUT"), freezeBlock.evaluatedStages)
+        assertEquals("HARD_BLOCK", freezeBlock.eventBlackoutBand)
+
+        val carryBlock = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                nowMs = t0 + 90L * min,
+                quoteTimestampMs = t0 + 90L * min - 1_000L,
+                macroEvents = listOf(MacroEventWindowInput("CPI", t0)),
+                carryCost = fxTripleBlock,
+            ),
+        )
+        assertFalse(carryBlock.allowed)
+        assertEquals("CARRY_COST", carryBlock.rejectedStage)
+        assertEquals("CARRY_EROSION_BLOCK", carryBlock.reason)
+        assertEquals(11, carryBlock.evaluatedStages.size)
+        assertEquals("CLEAR", carryBlock.eventBlackoutBand)
+        assertEquals("CARRY_EDGE_BLOCK", carryBlock.carryBand)
+
+        val reduceEx = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            base.copy(
+                nowMs = t0,
+                quoteTimestampMs = t0 - 1_000L,
+                macroEvents = listOf(MacroEventWindowInput("FOMC", t0)),
+                carryCost = fxTripleBlock,
+                isReduceOnly = true,
+            ),
+        )
+        assertTrue(reduceEx.allowed && reduceEx.exemptedReduceOnly)
+        assertEquals(1.0, reduceEx.effectiveRiskMultiplier)
+        assertEquals(listOf("SESSION_BLACKOUT", "MACRO_EVENT_BLACKOUT", "DAILY_ACTIVITY_LOCK"), reduceEx.evaluatedStages)
+
+        val legacy9 = QuantPreTradeAdmission.evaluatePreTradeAdmission(base)
+        assertTrue(legacy9.allowed)
+        assertEquals(9, legacy9.evaluatedStages.size)
+        assertEquals("HWM_THROTTLE", legacy9.evaluatedStages.last())
+    }
 }

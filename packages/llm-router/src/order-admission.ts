@@ -6,6 +6,17 @@
  * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
  */
 
+import {
+  evaluateCarryCostGuard,
+  type CarryCostGuardInput,
+  type CarryGuardBand,
+} from "./carry-guard.js";
+import {
+  EVENT_BLACKOUT_DEFAULT_TAPER_MULTIPLIER,
+  evaluateEventBlackoutGuard,
+  type EventBlackoutBand,
+  type MacroEventWindowInput,
+} from "./event-blackout-guard.js";
 import { evaluateMarginLiquidationGuard } from "./margin-guard.js";
 import {
   evaluateIntradayHwmThrottle,
@@ -33,6 +44,7 @@ import {
 
 export type AdmissionStage =
   | "SESSION_BLACKOUT"
+  | "MACRO_EVENT_BLACKOUT"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -40,7 +52,8 @@ export type AdmissionStage =
   | "ATR_STOP_RR"
   | "MARGIN_LIQUIDATION"
   | "CORRELATION_EXPOSURE"
-  | "HWM_THROTTLE";
+  | "HWM_THROTTLE"
+  | "CARRY_COST";
 
 export interface PreTradeAdmissionInput {
   symbol: string;
@@ -81,6 +94,10 @@ export interface PreTradeAdmissionInput {
   autoClampStop?: boolean;
   requestedLeverage?: number | null;
   isReduceOnly?: boolean;
+  isStopExit?: boolean;
+  macroEvents?: readonly MacroEventWindowInput[];
+  eventBlackoutTaperMultiplier?: number;
+  carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
 
 export interface PreTradeAdmissionResult {
@@ -93,17 +110,30 @@ export interface PreTradeAdmissionResult {
   effectiveStopPrice: number;
   netRr: number;
   exemptedReduceOnly: boolean;
+  eventBlackoutBand: EventBlackoutBand | null;
+  carryBand: CarryGuardBand | null;
 }
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
   const evaluated: AdmissionStage[] = [];
   const reduceOnly = input.isReduceOnly === true;
+  const isStopExit = input.isStopExit === true;
   const positions = input.positions ?? [];
   const recentIntents = input.recentIntents ?? [];
   const dailyTrades = input.dailyTradeTimestampsMs ?? [];
   const newsEvents = input.newsEventTimestampsMs ?? [];
+  const macroEvents = input.macroEvents ?? [];
+  let eventBlackoutBand: EventBlackoutBand | null = null;
+  let eventBlackoutMult = 1;
+  let eventBlackoutExempted = false;
 
-  const reject = (stage: AdmissionStage, reason: string | null, stopPrice = input.stopLossPrice, netRr = 0): PreTradeAdmissionResult => ({
+  const reject = (
+    stage: AdmissionStage,
+    reason: string | null,
+    stopPrice = input.stopLossPrice,
+    netRr = 0,
+    carryBand: CarryGuardBand | null = null,
+  ): PreTradeAdmissionResult => ({
     allowed: false,
     rejectedStage: stage,
     reason,
@@ -113,6 +143,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     effectiveStopPrice: stopPrice,
     netRr,
     exemptedReduceOnly: false,
+    eventBlackoutBand,
+    carryBand,
   });
 
   // 1. Session Blackout (News ±15m, FX rollover 21:55–22:05 UTC & Friday pre-close 20:45–22:00 UTC)
@@ -125,6 +157,23 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     isReduceOnly: reduceOnly,
   });
   if (!blackout.allowed) return reject("SESSION_BLACKOUT", blackout.reason);
+
+  // 1b. Macro-Event Blackout Window (only evaluated when macroEvents are supplied — preserves 9-stage callers)
+  if (macroEvents.length > 0) {
+    evaluated.push("MACRO_EVENT_BLACKOUT");
+    const evtGuard = evaluateEventBlackoutGuard({
+      nowMs: input.nowMs,
+      events: macroEvents,
+      baseRiskMultiplier: 1,
+      taperMultiplier: input.eventBlackoutTaperMultiplier ?? EVENT_BLACKOUT_DEFAULT_TAPER_MULTIPLIER,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    eventBlackoutBand = evtGuard.band;
+    eventBlackoutMult = evtGuard.riskMultiplier;
+    eventBlackoutExempted = evtGuard.exemptedExit;
+    if (!evtGuard.allowed) return reject("MACRO_EVENT_BLACKOUT", evtGuard.reason);
+  }
 
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
@@ -150,7 +199,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       effectiveRiskPerTradePct: 0,
       effectiveStopPrice: input.stopLossPrice,
       netRr: 0,
-      exemptedReduceOnly: blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly,
+      exemptedReduceOnly: blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted,
+      eventBlackoutBand,
+      carryBand: null,
     };
   }
 
@@ -239,15 +290,36 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     nowMs: input.nowMs,
   });
 
+  // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
+  let carryBand: CarryGuardBand | null = null;
+  let effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult;
+  let effectiveRiskPerTradePct =
+    macroEvents.length > 0 ? input.baseRiskPerTradePct * effectiveRiskMultiplier : hwm.effectiveRiskPerTradePct;
+
+  if (input.carryCost) {
+    evaluated.push("CARRY_COST");
+    const carry = evaluateCarryCostGuard({
+      ...input.carryCost,
+      baseRiskMultiplier: effectiveRiskMultiplier,
+      isReduceOnly: false,
+    });
+    carryBand = carry.band;
+    if (!carry.allowed) return reject("CARRY_COST", carry.reason, stopRr.effectiveStopPrice, stopRr.netRr, carryBand);
+    effectiveRiskMultiplier = carry.riskMultiplier;
+    effectiveRiskPerTradePct = input.baseRiskPerTradePct * effectiveRiskMultiplier;
+  }
+
   return {
     allowed: true,
     rejectedStage: null,
     reason: null,
     evaluatedStages: evaluated,
-    effectiveRiskMultiplier: hwm.riskMultiplier,
-    effectiveRiskPerTradePct: hwm.effectiveRiskPerTradePct,
+    effectiveRiskMultiplier,
+    effectiveRiskPerTradePct,
     effectiveStopPrice: stopRr.effectiveStopPrice,
     netRr: stopRr.netRr,
     exemptedReduceOnly: false,
+    eventBlackoutBand,
+    carryBand,
   };
 }
