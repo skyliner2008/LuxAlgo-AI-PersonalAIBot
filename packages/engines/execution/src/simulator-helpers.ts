@@ -42,6 +42,9 @@ export type SimOrder = PortOrder & {
   runnerStopOrderId?: string;
   runnerQty?: number;
   runnerBeStopPrice?: number;
+  initialStopPrice?: number;
+  ratchetEntryPrice?: number;
+  ratchetHighWater?: number;
   parentId?: string;
   bracketSpec?: BracketSpec | undefined;
 };
@@ -76,6 +79,9 @@ export function publicSimOrder(order: SimOrder): PortOrder {
     trailAmount: _ta,
     trailPercent: _tp,
     ocoSiblingId: _o,
+    initialStopPrice: _isp,
+    ratchetEntryPrice: _rep,
+    ratchetHighWater: _rhw,
     parentId: _p,
     bracketSpec: _b,
     ...pub
@@ -340,6 +346,9 @@ export function spawnSimBracketLegs(params: {
       tp2Leg.ocoSiblingId = slLeg.id;
       slLeg.ocoSiblingId = tp2Leg.id;
       slLeg.ocoCancelIds = [tp1Leg.id, tp2Leg.id];
+      slLeg.initialStopPrice = spec.stopLossPrice;
+      slLeg.ratchetEntryPrice = entryRef;
+      slLeg.ratchetHighWater = entryRef;
       legs.push(tp1Leg, tp2Leg, slLeg);
       parent.legs = legs.map(publicSimOrder);
       return;
@@ -363,21 +372,23 @@ export function spawnSimBracketLegs(params: {
     );
   }
   if (spec.stopLossPrice !== undefined) {
-    legs.push(
-      makeOrder(
-        {
-          symbol: parent.symbol,
-          side: exitSide,
-          type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
-          quantity,
-          stopPrice: spec.stopLossPrice,
-          ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
-          timeInForce: "gtc",
-          clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
-        },
-        parent.id,
-      ),
+    const slLeg = makeOrder(
+      {
+        symbol: parent.symbol,
+        side: exitSide,
+        type: spec.stopLossLimitPrice !== undefined ? "stop_limit" : "stop",
+        quantity,
+        stopPrice: spec.stopLossPrice,
+        ...(spec.stopLossLimitPrice !== undefined ? { limitPrice: spec.stopLossLimitPrice } : {}),
+        timeInForce: "gtc",
+        clientOrderId: `${parent.clientOrderId ?? parent.id}:sl`,
+      },
+      parent.id,
     );
+    slLeg.initialStopPrice = spec.stopLossPrice;
+    slLeg.ratchetEntryPrice = entryRef;
+    slLeg.ratchetHighWater = entryRef;
+    legs.push(slLeg);
   }
   if (legs.length === 2) {
     legs[0]!.ocoSiblingId = legs[1]!.id;

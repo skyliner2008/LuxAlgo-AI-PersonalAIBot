@@ -181,6 +181,25 @@ export interface ModifyOrderPatch {
   quantity?: number;
 }
 
+export interface TrailingRatchetSyncOptions {
+  breakevenTriggerR?: number;
+  feeBufferBps?: number;
+  trailAtrMultiplier?: number;
+  stepAtrFraction?: number;
+  tickSize?: number | null;
+}
+
+export interface TrailingRatchetSyncResult {
+  orderId: string;
+  symbol: string;
+  action: TrailingRatchetAction;
+  updated: boolean;
+  breakevenLocked: boolean;
+  nextStopPrice: number;
+  nextHighWaterPrice: number;
+  rMultiple: number;
+}
+
 export type PersistentSimulatorPort = SimulatorPort & {
   reset: (newStartingEquity?: number) => void;
   getStartingEquity: () => number;
@@ -188,6 +207,11 @@ export type PersistentSimulatorPort = SimulatorPort & {
   getRawOrderMeta: (orderId: string) => { parentId?: string; ocoSiblingId?: string } | undefined;
   applyCarryCosts: (nowMs: number, seedFromMs?: number) => number;
   getCarryAccruedUsd: () => number;
+  applyTrailingRatchet: (
+    symbol: string,
+    atrValue: number,
+    ratchetOptions?: TrailingRatchetSyncOptions,
+  ) => TrailingRatchetSyncResult[];
   closeDb: () => void;
 };
 
@@ -573,6 +597,82 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     },
 
     getCarryAccruedUsd: () => accruedCarryUsd,
+
+    applyTrailingRatchet: (
+      symbol: string,
+      atrValue: number,
+      ratchetOptions?: TrailingRatchetSyncOptions,
+    ): TrailingRatchetSyncResult[] => {
+      const results: TrailingRatchetSyncResult[] = [];
+      const currentPrice = prices.get(symbol);
+      if (currentPrice === undefined || !Number.isFinite(currentPrice) || currentPrice <= 0) {
+        return results;
+      }
+      const pos = positions.get(symbol);
+      let dirty = false;
+      for (const order of orders.values()) {
+        if (order.symbol !== symbol) continue;
+        if (order.status !== "open" && order.status !== "pending") continue;
+        if (order.type !== "stop" && order.type !== "stop_limit") continue;
+        const currentStop = order.stopPrice;
+        if (currentStop === undefined || !Number.isFinite(currentStop) || currentStop <= 0) continue;
+        const entryPrice = order.ratchetEntryPrice ?? pos?.avgEntryPrice;
+        if (entryPrice === undefined || !Number.isFinite(entryPrice) || entryPrice <= 0) continue;
+        const isLongPos = order.side === "sell";
+        const initialStop = order.initialStopPrice ?? currentStop;
+        const highWater = order.ratchetHighWater ?? entryPrice;
+        if (order.initialStopPrice === undefined) {
+          order.initialStopPrice = initialStop;
+          dirty = true;
+        }
+        if (order.ratchetEntryPrice === undefined) {
+          order.ratchetEntryPrice = entryPrice;
+          dirty = true;
+        }
+        const res = evaluateTrailingStopRatchet({
+          side: isLongPos ? "long" : "short",
+          entryPrice,
+          initialStopPrice: initialStop,
+          currentStopPrice: currentStop,
+          highWaterPrice: highWater,
+          currentPrice,
+          atrValue,
+          ...(ratchetOptions?.breakevenTriggerR !== undefined ? { breakevenTriggerR: ratchetOptions.breakevenTriggerR } : {}),
+          ...(ratchetOptions?.feeBufferBps !== undefined ? { feeBufferBps: ratchetOptions.feeBufferBps } : {}),
+          ...(ratchetOptions?.trailAtrMultiplier !== undefined ? { trailAtrMultiplier: ratchetOptions.trailAtrMultiplier } : {}),
+          ...(ratchetOptions?.stepAtrFraction !== undefined ? { stepAtrFraction: ratchetOptions.stepAtrFraction } : {}),
+          ...(ratchetOptions?.tickSize !== undefined ? { tickSize: ratchetOptions.tickSize } : {}),
+        });
+        if (Math.abs(res.nextHighWaterPrice - highWater) > 1e-12) {
+          order.ratchetHighWater = res.nextHighWaterPrice;
+          dirty = true;
+        } else if (order.ratchetHighWater === undefined) {
+          order.ratchetHighWater = res.nextHighWaterPrice;
+          dirty = true;
+        }
+        if (res.updated) {
+          // Strict monotonic non-widening guard before mutating OCO SL & syncing parent bracket legs.
+          const monotonicStop = isLongPos
+            ? Math.max(currentStop, res.nextStopPrice)
+            : Math.min(currentStop, res.nextStopPrice);
+          order.stopPrice = monotonicStop;
+          syncParentLegs(order);
+          dirty = true;
+        }
+        results.push({
+          orderId: order.id,
+          symbol: order.symbol,
+          action: res.action,
+          updated: res.updated,
+          breakevenLocked: res.breakevenLocked,
+          nextStopPrice: order.stopPrice ?? currentStop,
+          nextHighWaterPrice: res.nextHighWaterPrice,
+          rMultiple: res.rMultiple,
+        });
+      }
+      if (dirty) persist();
+      return results;
+    },
 
     getRawOrderMeta: (orderId: string) => {
       const o = orders.get(orderId);

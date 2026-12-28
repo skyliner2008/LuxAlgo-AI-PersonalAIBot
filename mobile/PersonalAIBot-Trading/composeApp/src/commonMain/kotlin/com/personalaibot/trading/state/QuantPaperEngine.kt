@@ -327,6 +327,10 @@ object QuantPaperEngine {
         maxHoldMs: Long? = null,
         nowMs: Long? = null,
         timeStopMinProgressR: Double? = null,
+        enableTrailingRatchet: Boolean = false,
+        ratchetInitialStopById: Map<String, Double> = emptyMap(),
+        ratchetHighWaterById: Map<String, Double> = emptyMap(),
+        ratchetTickSizeBySymbolUpper: Map<String, Double> = emptyMap(),
     ): MarkToMarketOutcome = QuantPortfolioAccounting.markToMarket(
         portfolio,
         priceBySymbolUpper,
@@ -337,6 +341,10 @@ object QuantPaperEngine {
         maxHoldMs,
         nowMs,
         timeStopMinProgressR,
+        enableTrailingRatchet,
+        ratchetInitialStopById,
+        ratchetHighWaterById,
+        ratchetTickSizeBySymbolUpper,
     )
 
     fun closePaperPosition(

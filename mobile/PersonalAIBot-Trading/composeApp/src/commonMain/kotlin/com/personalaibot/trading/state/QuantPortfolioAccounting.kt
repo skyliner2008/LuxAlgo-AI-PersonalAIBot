@@ -69,6 +69,8 @@ data class MarkToMarketOutcome(
     val state: PaperPortfolioState,
     val triggeredCloses: List<Pair<String, String>>,
     val scaledOutIds: List<String> = emptyList(),
+    val updatedRatchetHighWaterById: Map<String, Double> = emptyMap(),
+    val ratchetActionsById: Map<String, String> = emptyMap(),
 )
 
 data class ClosePositionOutcome(
@@ -341,6 +343,10 @@ internal object QuantPortfolioAccounting {
         maxHoldMs: Long? = null,
         nowMs: Long? = null,
         timeStopMinProgressR: Double? = null,
+        enableTrailingRatchet: Boolean = false,
+        ratchetInitialStopById: Map<String, Double> = emptyMap(),
+        ratchetHighWaterById: Map<String, Double> = emptyMap(),
+        ratchetTickSizeBySymbolUpper: Map<String, Double> = emptyMap(),
     ): MarkToMarketOutcome {
         if (portfolio.positions.isEmpty()) {
             return MarkToMarketOutcome(portfolio, emptyList())
@@ -353,12 +359,38 @@ internal object QuantPortfolioAccounting {
         var nextClosedCount = portfolio.journal.closedTrades
         var nextNetPnl = portfolio.journal.netPnl
         val scaledOutIds = mutableListOf<String>()
+        val updatedRatchetHwm = mutableMapOf<String, Double>()
+        val ratchetActions = mutableMapOf<String, String>()
         val triggered = mutableListOf<Pair<String, String>>()
         val updated = portfolio.positions.map { p ->
             val symUpper = p.symbol.uppercase()
             val px = priceBySymbolUpper[symUpper] ?: p.currentPrice
             val atrForSym = trailingAtrBySymbolUpper[symUpper]
-            var effectiveStop = if (atrForSym != null && atrForSym > 0.0) {
+            var ratchetBreakevenLocked = false
+            var effectiveStop = if (enableTrailingRatchet && atrForSym != null && atrForSym > 0.0 && p.stopLoss != null) {
+                val initStop = ratchetInitialStopById[p.id] ?: p.stopLoss
+                val hwm = ratchetHighWaterById[p.id] ?: p.averageEntryPrice
+                val ratchet = QuantTrailingStopRatchet.evaluateTrailingStopRatchet(
+                    TrailingStopRatchetInput(
+                        side = p.side,
+                        entryPrice = p.averageEntryPrice,
+                        initialStopPrice = initStop,
+                        currentStopPrice = p.stopLoss,
+                        highWaterPrice = hwm,
+                        currentPrice = px,
+                        atrValue = atrForSym,
+                        tickSize = ratchetTickSizeBySymbolUpper[symUpper],
+                    ),
+                )
+                updatedRatchetHwm[p.id] = ratchet.nextHighWaterPrice
+                ratchetActions[p.id] = ratchet.action
+                ratchetBreakevenLocked = ratchet.breakevenLocked
+                if (ratchet.updated) {
+                    if (p.side == "long") maxOf(p.stopLoss, ratchet.nextStopPrice) else minOf(p.stopLoss, ratchet.nextStopPrice)
+                } else {
+                    p.stopLoss
+                }
+            } else if (atrForSym != null && atrForSym > 0.0) {
                 QuantPaperEngine.computeDynamicStopUpdate(
                     side = p.side,
                     entryPrice = p.averageEntryPrice,
@@ -414,7 +446,9 @@ internal object QuantPortfolioAccounting {
             if (hitTp2) {
                 triggered.add(p.id to "TP HIT")
             } else if (hitSl) {
-                triggered.add(p.id to if (p.id in scaledOutIds || p.id in partialScaledIds) "BE STOP HIT" else "SL HIT")
+                triggered.add(
+                    p.id to if (p.id in scaledOutIds || p.id in partialScaledIds || ratchetBreakevenLocked) "BE STOP HIT" else "SL HIT",
+                )
             } else if (maxHoldMs != null && nowMs != null) {
                 val riskPerUnit = effectiveStop?.let { abs(p.averageEntryPrice - it) }?.takeIf { it.isFinite() && it > 1e-9 }
                 val unrealizedR = riskPerUnit?.let { diff / it }
@@ -467,7 +501,7 @@ internal object QuantPortfolioAccounting {
             ),
             riskHud = QuantPaperEngine.computeRiskHud(eq, hwm, portfolio.dailyStartEquity, portfolio.riskHud.ruleName, dailyLossLimitUsd),
         )
-        return MarkToMarketOutcome(nextState, triggered, scaledOutIds)
+        return MarkToMarketOutcome(nextState, triggered, scaledOutIds, updatedRatchetHwm, ratchetActions)
     }
 
     /**
