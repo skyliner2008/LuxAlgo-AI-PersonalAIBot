@@ -7,6 +7,7 @@ import {
   validateOcoBracketInvariant,
 } from "../../packages/engines/execution/src/persistent-simulator.js";
 import {
+  computeCalibratedRiskMultiplier,
   evaluateEquityCurveMaFilter,
   evaluateSignalConfidenceCalibration,
   evaluateWalkForwardOverfitDecay,
@@ -200,6 +201,120 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     replay67Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 58: Composite Admission Calibration Helper Parity (TS == Kotlin <= 1e-6)
+  let compPassed = false;
+  let compDetail = "";
+  try {
+    const pairs = (w: number, l: number, n: number) => Array.from({ length: n * 2 }, (_, i) => (i % 2 === 0 ? w : l));
+    const votes = (...stances: Array<"long" | "short" | "neutral">) =>
+      stances.map((stance, idx) => ({ agent: `agent_${idx}`, stance }));
+    const eqDown = [104_000, 103_000, 102_000, 101_000, 99_000];
+    const eqWarm = [100_000, 101_000, 102_000];
+    const isStrong = pairs(2.0, -1.0, 10);
+    const oosDecay = pairs(1.4, -1.0, 5);
+    const oosNeg = pairs(0.5, -1.0, 5);
+
+    const tripleTaper = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: 0.65,
+      votes: votes("long", "long", "long", "neutral"),
+      inSampleRMultiples: isStrong,
+      outOfSampleRMultiples: oosDecay,
+      equityCurve: eqDown,
+      ecmaWindowTrades: 5,
+      regimeAlignment: "aligned",
+      mtfAlignment: "aligned",
+    });
+    const warmScaled = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: 0.80,
+      votes: votes("long", "long", "long", "long"),
+      inSampleRMultiples: pairs(2.0, -1.0, 5),
+      outOfSampleRMultiples: [],
+      equityCurve: eqWarm,
+      ecmaWindowTrades: 5,
+      baseRiskMultiplier: 0.8,
+      regimeAlignment: "aligned",
+      mtfAlignment: "aligned",
+    });
+    const wfWins = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: 0.50,
+      votes: votes("long", "short"),
+      inSampleRMultiples: isStrong,
+      outOfSampleRMultiples: oosNeg,
+      equityCurve: eqDown,
+      ecmaWindowTrades: 5,
+    });
+    const confWins = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: 0.72,
+      votes: votes("long", "long", "short", "short"),
+      inSampleRMultiples: isStrong,
+      outOfSampleRMultiples: oosDecay,
+      equityCurve: eqDown,
+      ecmaWindowTrades: 5,
+      regimeAlignment: "aligned",
+      mtfAlignment: "aligned",
+    });
+    const zeroBase = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: 0.80,
+      votes: votes("long", "long"),
+      inSampleRMultiples: pairs(2.0, -1.0, 5),
+      outOfSampleRMultiples: [],
+      equityCurve: eqWarm,
+      ecmaWindowTrades: 5,
+      baseRiskMultiplier: 0,
+    });
+    const reduceExempt = computeCalibratedRiskMultiplier({
+      proposedSide: "long",
+      rawConfidence: Number.NaN,
+      votes: votes("short", "short"),
+      inSampleRMultiples: isStrong,
+      outOfSampleRMultiples: oosNeg,
+      equityCurve: eqDown,
+      ecmaWindowTrades: 5,
+      baseRiskMultiplier: 0,
+      regimeAlignment: "opposed",
+      mtfAlignment: "opposed",
+      isReduceOnly: true,
+    });
+
+    const tripleOk =
+      tripleTaper.allowed && tripleTaper.taperApplied && !tripleTaper.exemptedReduceOnly &&
+      tripleTaper.blockingStage === null && tripleTaper.blockingReason === null &&
+      Math.abs(tripleTaper.effectiveRiskMultiplier - 0.15) <= 1e-6 &&
+      tripleTaper.activeReasons.join(",") === "OVERFIT_DECAY_TAPER,ECMA_BELOW_MA_TAPER,CONFIDENCE_TAPER_APPLIED";
+    const warmOk =
+      warmScaled.allowed && !warmScaled.taperApplied && warmScaled.blockingStage === null &&
+      Math.abs(warmScaled.effectiveRiskMultiplier - 0.8) <= 1e-6 &&
+      warmScaled.activeReasons.join(",") === "INSUFFICIENT_SAMPLE";
+    const wfOk =
+      !wfWins.allowed && wfWins.effectiveRiskMultiplier === 0 && !wfWins.taperApplied &&
+      wfWins.blockingStage === "WALK_FORWARD" && wfWins.blockingReason === "OOS_NEGATIVE_EDGE";
+    const confOk =
+      !confWins.allowed && confWins.effectiveRiskMultiplier === 0 && !confWins.taperApplied &&
+      confWins.blockingStage === "CONFIDENCE_CALIBRATION" && confWins.blockingReason === "LOW_CALIBRATED_CONFIDENCE";
+    const baseOk =
+      !zeroBase.allowed && zeroBase.effectiveRiskMultiplier === 0 && !zeroBase.taperApplied &&
+      zeroBase.blockingStage === "BASE_RISK" && zeroBase.blockingReason === "ZERO_BASE_RISK_MULTIPLIER" &&
+      zeroBase.activeReasons.join(",") === "INSUFFICIENT_SAMPLE,ZERO_BASE_RISK_MULTIPLIER";
+    const exemptOk =
+      reduceExempt.allowed && reduceExempt.exemptedReduceOnly && !reduceExempt.taperApplied &&
+      reduceExempt.blockingStage === null && reduceExempt.blockingReason === null &&
+      Math.abs(reduceExempt.effectiveRiskMultiplier - 1.0) <= 1e-6 && reduceExempt.activeReasons.length === 0;
+
+    if (tripleOk && warmOk && wfOk && confOk && baseOk && exemptOk) {
+      compPassed = true;
+      compDetail = `triple=0.15x warm=0.8x prec=WF>CONF>BASE(0x) reduceOnly=1.0x`;
+    } else {
+      compDetail = JSON.stringify({ tripleOk, warmOk, wfOk, confOk, baseOk, exemptOk, eff: tripleTaper.effectiveRiskMultiplier, wfStage: wfWins.blockingStage, confStage: confWins.blockingStage, baseStage: zeroBase.blockingStage });
+    }
+  } catch (e) {
+    compDetail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "signal-confidence-calibration",
@@ -221,6 +336,13 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: replay67Passed,
       durationMs: 0,
       detail: replay67Detail,
+    },
+    {
+      id: "composite-calibrated-risk-multiplier",
+      name: "Composite Admission Calibration Helper Parity (TS == Kotlin)",
+      passed: compPassed,
+      durationMs: 0,
+      detail: compDetail,
     },
   ];
 }

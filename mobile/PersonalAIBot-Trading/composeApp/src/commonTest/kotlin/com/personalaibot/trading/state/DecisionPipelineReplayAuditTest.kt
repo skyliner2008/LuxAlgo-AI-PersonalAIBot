@@ -466,4 +466,130 @@ class DecisionPipelineReplayAuditTest {
         assertEquals("RECLAIMED_NORMAL", ecmaRec.regime)
         assertTrue(ecmaRec.reclaimed && abs(ecmaRec.riskMultiplier - 1.0) <= 1e-6)
     }
+
+    @Test
+    fun compositeCalibratedRiskMultiplierMatchesWeb() {
+        fun pairs(w: Double, l: Double, n: Int): List<Double> = buildList { repeat(n) { add(w); add(l) } }
+        fun votes(vararg stances: String): List<AgentVoteInput> =
+            stances.mapIndexed { idx, stance -> AgentVoteInput("agent_$idx", stance) }
+
+        val eqDown = listOf(104_000.0, 103_000.0, 102_000.0, 101_000.0, 99_000.0)
+        val eqWarm = listOf(100_000.0, 101_000.0, 102_000.0)
+        val isStrong = pairs(2.0, -1.0, 10)
+        val oosDecay = pairs(1.4, -1.0, 5)
+        val oosNeg = pairs(0.5, -1.0, 5)
+
+        val tripleTaper = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = 0.65,
+                votes = votes("long", "long", "long", "neutral"),
+                inSampleRMultiples = isStrong,
+                outOfSampleRMultiples = oosDecay,
+                equityCurve = eqDown,
+                ecmaWindowTrades = 5,
+                regimeAlignment = "aligned",
+                mtfAlignment = "aligned",
+            ),
+        )
+        assertTrue(tripleTaper.allowed && tripleTaper.taperApplied && !tripleTaper.exemptedReduceOnly)
+        assertEquals(null, tripleTaper.blockingStage)
+        assertEquals(null, tripleTaper.blockingReason)
+        assertTrue(abs(tripleTaper.effectiveRiskMultiplier - 0.15) <= 1e-6)
+        assertEquals(
+            listOf("OVERFIT_DECAY_TAPER", "ECMA_BELOW_MA_TAPER", "CONFIDENCE_TAPER_APPLIED"),
+            tripleTaper.activeReasons,
+        )
+
+        val warmScaled = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = 0.80,
+                votes = votes("long", "long", "long", "long"),
+                inSampleRMultiples = pairs(2.0, -1.0, 5),
+                outOfSampleRMultiples = emptyList(),
+                equityCurve = eqWarm,
+                ecmaWindowTrades = 5,
+                baseRiskMultiplier = 0.8,
+                regimeAlignment = "aligned",
+                mtfAlignment = "aligned",
+            ),
+        )
+        assertTrue(warmScaled.allowed && !warmScaled.taperApplied && warmScaled.blockingStage == null)
+        assertTrue(abs(warmScaled.effectiveRiskMultiplier - 0.8) <= 1e-6)
+        assertEquals(listOf("INSUFFICIENT_SAMPLE"), warmScaled.activeReasons)
+
+        val wfWins = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = 0.50,
+                votes = votes("long", "short"),
+                inSampleRMultiples = isStrong,
+                outOfSampleRMultiples = oosNeg,
+                equityCurve = eqDown,
+                ecmaWindowTrades = 5,
+            ),
+        )
+        assertFalse(wfWins.allowed || wfWins.taperApplied)
+        assertEquals(0.0, wfWins.effectiveRiskMultiplier)
+        assertEquals("WALK_FORWARD", wfWins.blockingStage)
+        assertEquals("OOS_NEGATIVE_EDGE", wfWins.blockingReason)
+
+        val confWins = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = 0.72,
+                votes = votes("long", "long", "short", "short"),
+                inSampleRMultiples = isStrong,
+                outOfSampleRMultiples = oosDecay,
+                equityCurve = eqDown,
+                ecmaWindowTrades = 5,
+                regimeAlignment = "aligned",
+                mtfAlignment = "aligned",
+            ),
+        )
+        assertFalse(confWins.allowed || confWins.taperApplied)
+        assertEquals(0.0, confWins.effectiveRiskMultiplier)
+        assertEquals("CONFIDENCE_CALIBRATION", confWins.blockingStage)
+        assertEquals("LOW_CALIBRATED_CONFIDENCE", confWins.blockingReason)
+
+        val zeroBase = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = 0.80,
+                votes = votes("long", "long"),
+                inSampleRMultiples = pairs(2.0, -1.0, 5),
+                outOfSampleRMultiples = emptyList(),
+                equityCurve = eqWarm,
+                ecmaWindowTrades = 5,
+                baseRiskMultiplier = 0.0,
+            ),
+        )
+        assertFalse(zeroBase.allowed || zeroBase.taperApplied)
+        assertEquals(0.0, zeroBase.effectiveRiskMultiplier)
+        assertEquals("BASE_RISK", zeroBase.blockingStage)
+        assertEquals("ZERO_BASE_RISK_MULTIPLIER", zeroBase.blockingReason)
+        assertEquals(listOf("INSUFFICIENT_SAMPLE", "ZERO_BASE_RISK_MULTIPLIER"), zeroBase.activeReasons)
+
+        val reduceExempt = QuantPreTradeAdmission.computeCalibratedRiskMultiplier(
+            CalibratedRiskInput(
+                proposedSide = "long",
+                rawConfidence = Double.NaN,
+                votes = votes("short", "short"),
+                inSampleRMultiples = isStrong,
+                outOfSampleRMultiples = oosNeg,
+                equityCurve = eqDown,
+                ecmaWindowTrades = 5,
+                baseRiskMultiplier = 0.0,
+                regimeAlignment = "opposed",
+                mtfAlignment = "opposed",
+                isReduceOnly = true,
+            ),
+        )
+        assertTrue(reduceExempt.allowed && reduceExempt.exemptedReduceOnly && !reduceExempt.taperApplied)
+        assertEquals(null, reduceExempt.blockingStage)
+        assertEquals(null, reduceExempt.blockingReason)
+        assertTrue(abs(reduceExempt.effectiveRiskMultiplier - 1.0) <= 1e-6)
+        assertTrue(reduceExempt.activeReasons.isEmpty())
+    }
 }
