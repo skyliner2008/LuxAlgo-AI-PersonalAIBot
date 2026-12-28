@@ -13,6 +13,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlin.math.ceil
@@ -183,6 +184,35 @@ class StandaloneMarketClient {
 
     private fun isLiveWsModel(model: String): Boolean = model == "gemini-4-live" || model == "gemini-live-1"
 
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
+    internal fun resolveBarProviderOrder(
+        symbol: String,
+        breaker: MarketProviderCircuitBreaker = providerCircuitBreaker,
+        nowMs: Long = currentTimeMillis(),
+    ): List<String> {
+        val upper = symbol.uppercase().trim()
+        val bare = upper.substringAfter(":")
+        val isCrypto = upper.startsWith("BINANCE:") ||
+            bare.endsWith("USDT") ||
+            bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
+        val out = mutableListOf<String>()
+        if (isCrypto && !breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE, nowMs)) {
+            out += MarketProviderCircuitBreaker.PROVIDER_BINANCE
+        }
+        if (!breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_YAHOO, nowMs)) {
+            out += MarketProviderCircuitBreaker.PROVIDER_YAHOO
+        }
+        return out
+    }
+
     /** Fetch live OHLCV candles directly from Binance (crypto) or Yahoo Finance (Forex, Gold, US, SET). */
     suspend fun fetchLiveBars(symbol: String, timeframe: String, limit: Int = 800): Pair<List<MarketBar>, String>? {
         val t0 = currentTimeMillis()
@@ -198,7 +228,7 @@ class StandaloneMarketClient {
             val binanceSym = bare.replace("-", "").let {
                 if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
             }
-            val bars = runCatching { binanceProvider.fetchKlines(binanceSym, timeframe, limit) }
+            val bars = runCatchingCancellable { binanceProvider.fetchKlines(binanceSym, timeframe, limit) }
                 .onFailure {
                     val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
                     AppLog.w(
@@ -217,7 +247,7 @@ class StandaloneMarketClient {
         // 2. Forex / Gold / US Stocks / Thai SET Stocks (or Binance failover) via Yahoo Finance
         if (!providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_YAHOO)) {
             val yahooTicker = YahooMarketProvider.mapToYahooTicker(upper)
-            val yBars = runCatching { yahooProvider.fetchBars(yahooTicker, timeframe) }
+            val yBars = runCatchingCancellable { yahooProvider.fetchBars(yahooTicker, timeframe) }
                 .onFailure {
                     val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
                     AppLog.w(
@@ -259,7 +289,7 @@ class StandaloneMarketClient {
             val binanceSym = bare.replace("-", "").let {
                 if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
             }
-            val older = runCatching {
+            val older = runCatchingCancellable {
                 binanceProvider.fetchKlines(binanceSym, timeframe, limit, endTimeMs = beforeTimeMs - 1L)
             }.onFailure {
                 val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
@@ -283,7 +313,7 @@ class StandaloneMarketClient {
             beforeTimeMs = beforeTimeMs,
             nowMs = currentTimeMillis(),
         ) ?: return emptyList()
-        val older = runCatching {
+        val older = runCatchingCancellable {
             yahooProvider.fetchBarsPeriod(yahooTicker, timeframe, window.first, window.second)
         }.onFailure {
             val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
@@ -309,7 +339,7 @@ class StandaloneMarketClient {
 
     suspend fun fetchBinanceTickers(symbols: List<String>): Map<String, LiveQuoteUpdate> {
         if (symbols.isEmpty() || providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) return emptyMap()
-        return runCatching { binanceProvider.fetchTickers(symbols) }
+        return runCatchingCancellable { binanceProvider.fetchTickers(symbols) }
             .onSuccess { providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE) }
             .onFailure {
                 val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
@@ -468,7 +498,7 @@ class StandaloneMarketClient {
                 }
                 if (candidate == "gemini-live-1") {
                     AppLog.d(LogTags.GEMINI, "[Auto LiveWS] Trying $candidate (last-resort fallback=$isFallback)")
-                    val res = runCatching {
+                    val res = runCatchingCancellable {
                         geminiTransport.callLiveInteractionsWs(cleanKey, candidate, systemInstruction, prompt, langCode, voiceName, estTokens)
                     }.onFailure {
                         AppLog.w(LogTags.GEMINI, "[Auto LiveWS] FAILED ($candidate): ${it.message}")
@@ -486,7 +516,7 @@ class StandaloneMarketClient {
                 }
 
                 AppLog.d(LogTags.GEMINI, "[Auto BidiWS] Trying $candidate (fallback=$isFallback)")
-                val bidiRes = runCatching {
+                val bidiRes = runCatchingCancellable {
                     geminiTransport.callBidiGenerateContentWs(cleanKey, candidate, systemInstruction, prompt, estTokens, voiceName = voiceName, useTextModality = false)
                 }.onFailure {
                     AppLog.w(LogTags.GEMINI, "[Auto BidiWS] FAILED ($candidate): ${it.message}")
@@ -502,7 +532,7 @@ class StandaloneMarketClient {
                 if (errors.lastOrNull()?.let { isFatalAuthError(it) } == true) break
             } else {
                 AppLog.d(LogTags.GEMINI, "[Auto REST] Trying $candidate (fallback=$isFallback)")
-                val restRes = runCatching {
+                val restRes = runCatchingCancellable {
                     geminiTransport.callInteractionsRest(cleanKey, candidate, systemInstruction, prompt, estTokens)
                 }.onFailure {
                     AppLog.w(LogTags.GEMINI, "[Auto REST] FAILED ($candidate): ${it.message}")
