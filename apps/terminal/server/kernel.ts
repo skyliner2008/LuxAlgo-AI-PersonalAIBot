@@ -58,6 +58,7 @@ export class LuxAlgoKernel {
   private toolsCache: ToolSpec[] | null = null;
   private lastClosedTradeCount = 0;
   private walCheckpointTimer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
 
   constructor(config: KernelConfig) {
     if (!existsSync(config.dataDir)) {
@@ -631,20 +632,35 @@ export class LuxAlgoKernel {
     };
   }
 
+  hasActiveWalTimer(): boolean {
+    return this.walCheckpointTimer !== null;
+  }
+
   async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
     if (this.walCheckpointTimer) {
       clearInterval(this.walCheckpointTimer);
       this.walCheckpointTimer = null;
     }
-    this.market.stop();
-    this.whale.stop();
-    await this.edgeStats.close();
-    await this.trackers.close();
-    this.execution.close();
-    this.journal.close();
-    this.agents.close();
-    checkpointSqliteWal(this.metaDb, "TRUNCATE");
-    this.metaDb.close();
+    let firstErr: unknown = null;
+    const runSafe = async (fn: () => unknown | Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        if (firstErr === null) firstErr = err;
+      }
+    };
+    await runSafe(() => this.market.stop());
+    await runSafe(() => this.whale.stop());
+    await runSafe(() => this.edgeStats.close());
+    await runSafe(() => this.trackers.close());
+    await runSafe(() => this.execution.close());
+    await runSafe(() => this.journal.close());
+    await runSafe(() => this.agents.close());
+    await runSafe(() => checkpointSqliteWal(this.metaDb, "TRUNCATE"));
+    await runSafe(() => this.metaDb.close());
+    if (firstErr !== null) throw firstErr;
   }
 }
 

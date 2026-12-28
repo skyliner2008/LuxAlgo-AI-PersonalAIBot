@@ -63,6 +63,7 @@ export class MultiAgentOrchestrator {
   private pulseCount = 0;
   private lastPulseAt: string | null = null;
   private lastPulseSymbol: string | null = null;
+  private closed = false;
 
   constructor(options: { dbPath: string; ctx: OrchestratorContext; env?: NodeJS.ProcessEnv }) {
     this.ctx = options.ctx;
@@ -763,6 +764,17 @@ export class MultiAgentOrchestrator {
   }
 
   async runReflection(symbol?: string): Promise<AgentMemoryNote> {
+    const cleanSymbol = symbol ? symbol.toUpperCase() : undefined;
+    if (this.closed) {
+      return {
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+        category: "reflection",
+        ...(cleanSymbol ? { symbol: cleanSymbol } : {}),
+        content: "Skipped reflection during shutdown.",
+        source: "coach",
+      };
+    }
     const jRes = await this.invokeTool("journal_get_overview", {});
     const j = jRes.data as {
       metrics?: { closedTrades?: number; netPnl?: number; winRate?: number | null };
@@ -771,7 +783,7 @@ export class MultiAgentOrchestrator {
     } | null;
 
     let reflectionText = `Journal snapshot: ${j?.metrics?.closedTrades ?? 0} closed trades, Net P&L $${(j?.metrics?.netPnl ?? 0).toFixed(2)}, Win Rate ${j?.metrics?.winRate != null ? `${(j.metrics.winRate * 100).toFixed(1)}%` : "n/a"}, Edge Score v2=${j?.edgeScore?.score ?? "pending"}. Keep risking <=1% per setup and adhere to OCO TP/SL brackets.`;
-    if (this.settings.provider !== "local-quant") {
+    if (!this.closed && this.settings.provider !== "local-quant") {
       const turn = await runLlmWithTools({
         settings: this.settings,
         systemInstruction: "You are a strict quantitative trading coach. Give one 2-sentence actionable playbook rule based on the trader's journal metrics.",
@@ -782,7 +794,17 @@ export class MultiAgentOrchestrator {
       });
       if (turn.text.trim()) reflectionText = turn.text.trim().slice(0, 420);
     }
-    return this.addMemory({ category: "reflection", ...(symbol ? { symbol: symbol.toUpperCase() } : {}), content: reflectionText, source: "coach" });
+    if (this.closed) {
+      return {
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+        category: "reflection",
+        ...(cleanSymbol ? { symbol: cleanSymbol } : {}),
+        content: reflectionText,
+        source: "coach",
+      };
+    }
+    return this.addMemory({ category: "reflection", ...(cleanSymbol ? { symbol: cleanSymbol } : {}), content: reflectionText, source: "coach" });
   }
 
   async chat(userMessage: string, lang?: "en" | "th", multimodal?: MultimodalTurnInput): Promise<ChatMessageRecord> {
@@ -846,6 +868,8 @@ export class MultiAgentOrchestrator {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     if (this.pulseTimer) {
       clearTimeout(this.pulseTimer);
       this.pulseTimer = null;

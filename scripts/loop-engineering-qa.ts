@@ -23,6 +23,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
+import { runKernelRestartIntegrityAudit } from "./qa/kernel-restart-audit.js";
 import { runMcpProtocolAudit } from "./qa/mcp-audit.js";
 import { runPineIsolationFuzzAudit } from "./qa/pine-audit.js";
 import {
@@ -7600,6 +7601,8 @@ async function main() {
   await check("PineIsolationFuzz", "Multi-Strategy Concurrent Isolation & Custom .pine Import Fuzz Audit", runPineIsolationFuzzAudit);
 
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
+
+  await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);
 
   await check("WebSocket", "Live WS Connect & Initial Broadcast", async () => {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws";
