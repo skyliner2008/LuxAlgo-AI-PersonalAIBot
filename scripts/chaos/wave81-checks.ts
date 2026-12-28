@@ -1,8 +1,8 @@
 /**
- * Wave 81 deterministic cross-platform risk-sizing parity checks (Checks 83+)
+ * Wave 81–82 deterministic cross-platform risk-sizing parity checks (Checks 83–84)
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
-import { evaluateMarginBufferGuard } from "../../packages/llm-router/src/index.js";
+import { evaluateMarginBufferGuard, evaluatePreTradeAdmission } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -99,6 +99,154 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
     mb83Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 84: MarginBufferGuard 22-Stage Admission Pipeline Replay Audit (TS == Kotlin)
+  let pipe84Passed = false;
+  let pipe84Detail = "";
+  try {
+    const min = 60_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z (Wed)
+    const sat1200 = 1_784_376_000_000; // 2026-07-18T12:00:00Z (Sat closed)
+    const ev = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: tRollBuf + offsetMin * min, direction: dir });
+    const evSat = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: sat1200 + offsetMin * min, direction: dir });
+
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 100_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5SatEvents = [evSat(-40, "bull"), evSat(-35, "bear"), evSat(-25, "bull"), evSat(-18, "bear"), evSat(-12, "bull"), evSat(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+    const pvbTaper = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+    };
+    const akCombo = { winRate: 0.55, payoffRatio: 1.8, closedTrades: 20, drawdownPct: 5.0 };
+    const akInvalid = { winRate: 1.2, payoffRatio: 2.0, closedTrades: 15, drawdownPct: 0.0 };
+    const lsTaper3 = { closedTradePnls: [50, -10, 0, -20, -5] };
+    const lsInvalid = { closedTradePnls: [10, Number.NaN] };
+    const sbTaper = { entrySlippageBps: 15, exitSlippageBps: 15, expectedTpEdgeBps: 100, roundTripFeeBps: 4 };
+    const sbInvalid = { entrySlippageBps: Number.NaN, exitSlippageBps: 5, expectedTpEdgeBps: 100 };
+    const mbTaper = { postOrderMarginUsedUsd: 65_000, liquidationPrice: 48_000 };
+    const mbBlkUtil = { postOrderMarginUsedUsd: 85_000, liquidationPrice: 48_000 };
+    const mbBlkLiq = { postOrderMarginUsedUsd: 40_000, liquidationPrice: 49_400 };
+    const mbInvalid = { postOrderMarginUsedUsd: Number.NaN, liquidationPrice: 48_000 };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult21 = 0.01171875 * expectedSStar * 0.5625 * 0.5 * 0.5;
+    const expectedMult22 = expectedMult21 * 0.5;
+
+    const combo22 = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      weekendGap: {},
+      slippageBudget: sbTaper,
+      marginBuffer: mbTaper,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const combo21NoMb = evaluatePreTradeAdmission({
+      ...baseInput,
+      macroEvents: [{ kind: "CPI", timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      weekendGap: {},
+      slippageBudget: sbTaper,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    });
+    const mbOnly = evaluatePreTradeAdmission({ ...baseInput, marginBuffer: mbTaper });
+    const mbUtilBlk = evaluatePreTradeAdmission({ ...baseInput, marginBuffer: mbBlkUtil });
+    const mbLiqBlk = evaluatePreTradeAdmission({ ...baseInput, marginBuffer: mbBlkLiq });
+    const mbInvBlk = evaluatePreTradeAdmission({ ...baseInput, marginBuffer: mbInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, marginBuffer: mbInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: sat1200 - 3_600_000,
+      nowMs: sat1200,
+      quoteTimestampMs: sat1200 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: sat1200 }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5SatEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: { existingPositions: [], candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 } },
+      adaptiveKelly: akInvalid,
+      lossStreak: lsInvalid,
+      weekendGap: {},
+      slippageBudget: sbInvalid,
+      marginBuffer: mbInvalid,
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    const expectedReduceStages =
+      "SESSION_BLACKOUT,MACRO_EVENT_BLACKOUT,ROLLOVER_AUCTION,SPREAD_VELOCITY,REGIME_FLIP,VOL_TARGET,PORTFOLIO_VOL_BUDGET,ADAPTIVE_KELLY,LOSS_STREAK,WEEKEND_GAP,SLIPPAGE_BUDGET,MARGIN_BUFFER,DAILY_ACTIVITY_LOCK";
+
+    if (
+      combo22.allowed && combo22.evaluatedStages.length === 22 &&
+      combo22.marginBufferBand === "MARGIN_BUFFER_TAPER_HALF" &&
+      Math.abs(combo22.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo22.effectiveRiskMultiplier - expectedMult22) <= 1e-6 &&
+      Math.abs(combo22.effectiveRiskPerTradePct - 2.0 * expectedMult22) <= 1e-6 &&
+      combo21NoMb.allowed && combo21NoMb.evaluatedStages.length === 21 && combo21NoMb.marginBufferBand === null &&
+      Math.abs(combo21NoMb.effectiveRiskMultiplier - expectedMult21) <= 1e-6 &&
+      mbOnly.allowed && mbOnly.evaluatedStages.length === 10 && mbOnly.marginBufferBand === "MARGIN_BUFFER_TAPER_HALF" &&
+      Math.abs(mbOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !mbUtilBlk.allowed && mbUtilBlk.rejectedStage === "MARGIN_BUFFER" && mbUtilBlk.reason === "MARGIN_UTILIZATION_EXCEEDED" &&
+      mbUtilBlk.marginBufferBand === "MARGIN_BUFFER_BLOCKED" && mbUtilBlk.evaluatedStages.length === 2 && mbUtilBlk.finalOrderNotionalUsd === 0 &&
+      !mbLiqBlk.allowed && mbLiqBlk.rejectedStage === "MARGIN_BUFFER" && mbLiqBlk.reason === "LIQUIDATION_BUFFER_TOO_TIGHT" &&
+      mbLiqBlk.evaluatedStages.length === 2 &&
+      !mbInvBlk.allowed && mbInvBlk.rejectedStage === "MARGIN_BUFFER" && mbInvBlk.reason === "INVALID_MARGIN_PARAMS" &&
+      mbInvBlk.marginBufferBand === "INVALID_MARGIN_INPUT" && mbInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.marginBufferBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.marginBufferBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.join(",") === expectedReduceStages &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.marginBufferBand === null
+    ) {
+      pipe84Passed = true;
+      pipe84Detail = `combo22=${expectedMult22.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) mbOnly=1.0%@10 util/liq/inv=blk@2 stopEx=1.0x@10 reduceOnly=1.0x@13 compat=9/21`;
+    } else {
+      pipe84Detail = JSON.stringify({
+        combo22: [combo22.allowed, combo22.evaluatedStages.length, combo22.marginBufferBand, combo22.effectiveRiskMultiplier],
+        mbUtilBlk: [mbUtilBlk.rejectedStage, mbUtilBlk.reason, mbUtilBlk.evaluatedStages.length],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.marginBufferBand],
+      });
+    }
+  } catch (e) {
+    pipe84Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "margin-buffer-liquidation-guard-parity",
@@ -106,6 +254,13 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: mb83Passed,
       durationMs: 0,
       detail: mb83Detail,
+    },
+    {
+      id: "margin-buffer-22-stage-admission-replay",
+      name: "MarginBufferGuard 22-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe84Passed,
+      durationMs: 0,
+      detail: pipe84Detail,
     },
   ];
 }

@@ -2,7 +2,7 @@
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `SLIPPAGE_BUDGET`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 21 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `SLIPPAGE_BUDGET`, `MARGIN_BUFFER`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 22 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation,
  * while guaranteeing `reduceOnly` and `isStopExit` exits are never trapped.
  * Exact parity with Mobile `PreTradeAdmissionPipeline.kt`.
@@ -76,6 +76,11 @@ import {
   type SlippageBudgetInput,
 } from "./slippage-budget-guard.js";
 import {
+  evaluateMarginBufferGuard,
+  type MarginBufferBand,
+  type MarginBufferInput,
+} from "./margin-buffer-guard.js";
+import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
   evaluatePortfolioCorrelationGuard,
@@ -111,6 +116,7 @@ export type AdmissionStage =
   | "LOSS_STREAK"
   | "WEEKEND_GAP"
   | "SLIPPAGE_BUDGET"
+  | "MARGIN_BUFFER"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -173,6 +179,7 @@ export interface PreTradeAdmissionInput {
   lossStreak?: Omit<LossStreakInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   weekendGap?: Omit<WeekendGapInput, "nowMs" | "symbol" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   slippageBudget?: Omit<SlippageBudgetInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  marginBuffer?: Omit<MarginBufferInput, "equityUsd" | "entryPrice" | "stopLossPrice" | "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -197,6 +204,7 @@ export interface PreTradeAdmissionResult {
   lossStreakBand: LossStreakBand | null;
   weekendGapBand: WeekendGapBand | null;
   slippageBudgetBand: SlippageBudgetBand | null;
+  marginBufferBand: MarginBufferBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -242,6 +250,9 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let slippageBudgetBand: SlippageBudgetBand | null = null;
   let slippageBudgetMult = 1;
   let slippageBudgetExempted = false;
+  let marginBufferBand: MarginBufferBand | null = null;
+  let marginBufferMult = 1;
+  let marginBufferExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -270,6 +281,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     lossStreakBand,
     weekendGapBand,
     slippageBudgetBand,
+    marginBufferBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -448,6 +460,25 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!sbGuard.allowed) return reject("SLIPPAGE_BUDGET", sbGuard.reason);
   }
 
+  // 1l. Margin-Utilization & Liquidation-Buffer Guard (only when marginBuffer is supplied)
+  if (input.marginBuffer) {
+    evaluated.push("MARGIN_BUFFER");
+    const mbGuard = evaluateMarginBufferGuard({
+      ...input.marginBuffer,
+      equityUsd: input.equity,
+      entryPrice: input.entryPrice,
+      stopLossPrice: input.stopLossPrice,
+      side: input.side,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    marginBufferBand = mbGuard.band;
+    marginBufferMult = mbGuard.riskMultiplier;
+    marginBufferExempted = mbGuard.exemptedExit;
+    if (!mbGuard.allowed) return reject("MARGIN_BUFFER", mbGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -484,7 +515,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
         adaptiveKellyExempted ||
         lossStreakExempted ||
         weekendGapExempted ||
-        slippageBudgetExempted,
+        slippageBudgetExempted ||
+        marginBufferExempted,
       eventBlackoutBand,
       rolloverAuctionBand,
       spreadVelocityBand,
@@ -495,6 +527,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       lossStreakBand,
       weekendGapBand,
       slippageBudgetBand,
+      marginBufferBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -599,7 +632,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     adaptiveKellyMult *
     lossStreakMult *
     weekendGapMult *
-    slippageBudgetMult;
+    slippageBudgetMult *
+    marginBufferMult;
   let effectiveRiskPerTradePct =
     macroEvents.length > 0 ||
     input.rolloverAuction ||
@@ -610,7 +644,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     input.adaptiveKelly ||
     input.lossStreak ||
     input.weekendGap ||
-    input.slippageBudget
+    input.slippageBudget ||
+    input.marginBuffer
       ? input.baseRiskPerTradePct * effectiveRiskMultiplier
       : hwm.effectiveRiskPerTradePct;
 
@@ -669,6 +704,7 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     lossStreakBand,
     weekendGapBand,
     slippageBudgetBand,
+    marginBufferBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,
