@@ -43,6 +43,8 @@ data class PreTradeAdmissionInput(
     val macroEvents: List<MacroEventWindowInput> = emptyList(),
     val eventBlackoutTaperMultiplier: Double = QuantEventBlackoutGuard.DEFAULT_TAPER_MULTIPLIER,
     val rolloverAuction: RolloverAuctionGuardInput? = null,
+    val spreadVelocity: SpreadVelocityGuardInput? = null,
+    val regimeFlip: RegimeFlipGuardInput? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -59,6 +61,8 @@ data class PreTradeAdmissionResult(
     val exemptedReduceOnly: Boolean,
     val eventBlackoutBand: String? = null,
     val rolloverAuctionBand: String? = null,
+    val spreadVelocityBand: String? = null,
+    val regimeFlipBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,
@@ -67,9 +71,10 @@ data class PreTradeAdmissionResult(
 /**
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
- * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `CARRY_COST`, and `DEPTH_IMPACT` stages when
- * supplied) in strict deterministic priority order and short-circuits on the first blocking
- * violation. Exact parity with Web `packages/llm-router/src/order-admission.ts`.
+ * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `CARRY_COST`,
+ * and `DEPTH_IMPACT` stages — 15 stages full — when supplied) in strict deterministic priority
+ * order and short-circuits on the first blocking violation. Exact parity with Web
+ * `packages/llm-router/src/order-admission.ts`.
  */
 internal object QuantPreTradeAdmission {
 
@@ -81,6 +86,12 @@ internal object QuantPreTradeAdmission {
         var rolloverAuctionBand: String? = null
         var rolloverMult = 1.0
         var rolloverExempted = false
+        var spreadVelocityBand: String? = null
+        var spreadVelocityMult = 1.0
+        var spreadVelocityExempted = false
+        var regimeFlipBand: String? = null
+        var regimeFlipMult = 1.0
+        var regimeFlipExempted = false
         fun reject(
             stage: String,
             reason: String?,
@@ -100,6 +111,8 @@ internal object QuantPreTradeAdmission {
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
             rolloverAuctionBand = rolloverAuctionBand,
+            spreadVelocityBand = spreadVelocityBand,
+            regimeFlipBand = regimeFlipBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = 0.0,
@@ -153,6 +166,41 @@ internal object QuantPreTradeAdmission {
             if (!rollGuard.allowed) return reject("ROLLOVER_AUCTION", rollGuard.reason)
         }
 
+        // 1d. Spread-Expansion Velocity Spike Guard (only when spreadVelocity is supplied)
+        val svInput = input.spreadVelocity
+        if (svInput != null) {
+            evaluated.add("SPREAD_VELOCITY")
+            val svGuard = QuantSpreadVelocityGuard.evaluateSpreadVelocityGuard(
+                svInput.copy(
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            spreadVelocityBand = svGuard.band
+            spreadVelocityMult = svGuard.riskMultiplier
+            spreadVelocityExempted = svGuard.exemptedExit
+            if (!svGuard.allowed) return reject("SPREAD_VELOCITY", svGuard.reason)
+        }
+
+        // 1e. Intraday Regime-Flip Whipsaw Cooldown Guard (only when regimeFlip is supplied)
+        val rfInput = input.regimeFlip
+        if (rfInput != null) {
+            evaluated.add("REGIME_FLIP")
+            val rfGuard = QuantRegimeFlipGuard.evaluateRegimeFlipGuard(
+                rfInput.copy(
+                    nowMs = input.nowMs,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            regimeFlipBand = rfGuard.band
+            regimeFlipMult = rfGuard.riskMultiplier
+            regimeFlipExempted = rfGuard.exemptedExit
+            if (!rfGuard.allowed) return reject("REGIME_FLIP", rfGuard.reason)
+        }
+
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
         val dailyLock = QuantSessionBlackoutGuard.evaluateDailyTradeCapAndProfitLock(
@@ -178,9 +226,16 @@ internal object QuantPreTradeAdmission {
                 effectiveStopPrice = input.stopLossPrice,
                 netRr = 0.0,
                 exemptedReduceOnly =
-                    blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted || rolloverExempted,
+                    blackout.exemptedReduceOnly ||
+                        dailyLock.exemptedReduceOnly ||
+                        eventBlackoutExempted ||
+                        rolloverExempted ||
+                        spreadVelocityExempted ||
+                        regimeFlipExempted,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
+                spreadVelocityBand = spreadVelocityBand,
+                regimeFlipBand = regimeFlipBand,
                 carryBand = null,
                 depthImpactBand = null,
                 finalOrderNotionalUsd = input.proposedNotionalUsd,
@@ -274,8 +329,8 @@ internal object QuantPreTradeAdmission {
 
         // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
         var carryBand: String? = null
-        var effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult * rolloverMult
-        var effectiveRiskPerTradePct = if (input.macroEvents.isNotEmpty() || rollInput != null) {
+        var effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult * rolloverMult * spreadVelocityMult * regimeFlipMult
+        var effectiveRiskPerTradePct = if (input.macroEvents.isNotEmpty() || rollInput != null || svInput != null || rfInput != null) {
             input.baseRiskPerTradePct * effectiveRiskMultiplier
         } else {
             hwm.effectiveRiskPerTradePct
@@ -329,6 +384,8 @@ internal object QuantPreTradeAdmission {
             exemptedReduceOnly = false,
             eventBlackoutBand = eventBlackoutBand,
             rolloverAuctionBand = rolloverAuctionBand,
+            spreadVelocityBand = spreadVelocityBand,
+            regimeFlipBand = regimeFlipBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = finalOrderNotionalUsd,

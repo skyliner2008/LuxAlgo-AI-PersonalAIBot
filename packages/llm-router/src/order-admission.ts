@@ -26,11 +26,23 @@ import {
   evaluateMarginLiquidationGuard,
 } from "./margin-guard.js";
 import {
+  REGIME_FLIP_DEFAULT_TAPER_MULTIPLIER,
+  evaluateRegimeFlipGuard,
+  type RegimeFlipBand,
+  type RegimeFlipGuardInput,
+} from "./regime-flip-guard.js";
+import {
   ROLLOVER_GUARD_DEFAULT_TAPER_MULTIPLIER,
   evaluateRolloverAuctionGuard,
   type RolloverAuctionBand,
   type RolloverAuctionGuardInput,
 } from "./rollover-guard.js";
+import {
+  SPREAD_VELOCITY_DEFAULT_TAPER_MULTIPLIER,
+  evaluateSpreadVelocityGuard,
+  type SpreadVelocityBand,
+  type SpreadVelocityGuardInput,
+} from "./spread-velocity-guard.js";
 import {
   evaluateIntradayHwmThrottle,
   evaluateOrderRateLimitAndIdempotency,
@@ -59,6 +71,8 @@ export type AdmissionStage =
   | "SESSION_BLACKOUT"
   | "MACRO_EVENT_BLACKOUT"
   | "ROLLOVER_AUCTION"
+  | "SPREAD_VELOCITY"
+  | "REGIME_FLIP"
   | "DAILY_ACTIVITY_LOCK"
   | "QUOTE_FRESHNESS"
   | "SPREAD_GAP"
@@ -113,6 +127,8 @@ export interface PreTradeAdmissionInput {
   macroEvents?: readonly MacroEventWindowInput[];
   eventBlackoutTaperMultiplier?: number;
   rolloverAuction?: Omit<RolloverAuctionGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  spreadVelocity?: Omit<SpreadVelocityGuardInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  regimeFlip?: Omit<RegimeFlipGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   carryCost?: Omit<CarryCostGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
   depthImpact?: Omit<DepthImpactGuardInput, "isReduceOnly" | "baseRiskMultiplier"> | null;
 }
@@ -129,6 +145,8 @@ export interface PreTradeAdmissionResult {
   exemptedReduceOnly: boolean;
   eventBlackoutBand: EventBlackoutBand | null;
   rolloverAuctionBand: RolloverAuctionBand | null;
+  spreadVelocityBand: SpreadVelocityBand | null;
+  regimeFlipBand: RegimeFlipBand | null;
   carryBand: CarryGuardBand | null;
   depthImpactBand: DepthImpactBand | null;
   finalOrderNotionalUsd: number;
@@ -149,6 +167,12 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
   let rolloverAuctionBand: RolloverAuctionBand | null = null;
   let rolloverMult = 1;
   let rolloverExempted = false;
+  let spreadVelocityBand: SpreadVelocityBand | null = null;
+  let spreadVelocityMult = 1;
+  let spreadVelocityExempted = false;
+  let regimeFlipBand: RegimeFlipBand | null = null;
+  let regimeFlipMult = 1;
+  let regimeFlipExempted = false;
 
   const reject = (
     stage: AdmissionStage,
@@ -169,6 +193,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     exemptedReduceOnly: false,
     eventBlackoutBand,
     rolloverAuctionBand,
+    spreadVelocityBand,
+    regimeFlipBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd: 0,
@@ -219,6 +245,39 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     if (!rollGuard.allowed) return reject("ROLLOVER_AUCTION", rollGuard.reason);
   }
 
+  // 1d. Spread-Expansion Velocity Spike Guard (only when spreadVelocity is supplied)
+  if (input.spreadVelocity) {
+    evaluated.push("SPREAD_VELOCITY");
+    const svGuard = evaluateSpreadVelocityGuard({
+      ...input.spreadVelocity,
+      baseRiskMultiplier: 1,
+      taperMultiplier: input.spreadVelocity.taperMultiplier ?? SPREAD_VELOCITY_DEFAULT_TAPER_MULTIPLIER,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    spreadVelocityBand = svGuard.band;
+    spreadVelocityMult = svGuard.riskMultiplier;
+    spreadVelocityExempted = svGuard.exemptedExit;
+    if (!svGuard.allowed) return reject("SPREAD_VELOCITY", svGuard.reason);
+  }
+
+  // 1e. Intraday Regime-Flip Whipsaw Cooldown Guard (only when regimeFlip is supplied)
+  if (input.regimeFlip) {
+    evaluated.push("REGIME_FLIP");
+    const rfGuard = evaluateRegimeFlipGuard({
+      ...input.regimeFlip,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      taperMultiplier: input.regimeFlip.taperMultiplier ?? REGIME_FLIP_DEFAULT_TAPER_MULTIPLIER,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    regimeFlipBand = rfGuard.band;
+    regimeFlipMult = rfGuard.riskMultiplier;
+    regimeFlipExempted = rfGuard.exemptedExit;
+    if (!rfGuard.allowed) return reject("REGIME_FLIP", rfGuard.reason);
+  }
+
   // 2. Daily Trade Cap (12/UTC) & Profit-Target Lockout (+3%)
   evaluated.push("DAILY_ACTIVITY_LOCK");
   const dailyLock = evaluateDailyTradeCapAndProfitLock({
@@ -244,9 +303,16 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
       effectiveStopPrice: input.stopLossPrice,
       netRr: 0,
       exemptedReduceOnly:
-        blackout.exemptedReduceOnly || dailyLock.exemptedReduceOnly || eventBlackoutExempted || rolloverExempted,
+        blackout.exemptedReduceOnly ||
+        dailyLock.exemptedReduceOnly ||
+        eventBlackoutExempted ||
+        rolloverExempted ||
+        spreadVelocityExempted ||
+        regimeFlipExempted,
       eventBlackoutBand,
       rolloverAuctionBand,
+      spreadVelocityBand,
+      regimeFlipBand,
       carryBand: null,
       depthImpactBand: null,
       finalOrderNotionalUsd: input.proposedNotionalUsd,
@@ -340,9 +406,10 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
 
   // 10. Funding-Rate & Overnight Swap Carry Guard (only evaluated when carryCost is supplied)
   let carryBand: CarryGuardBand | null = null;
-  let effectiveRiskMultiplier = hwm.riskMultiplier * eventBlackoutMult * rolloverMult;
+  let effectiveRiskMultiplier =
+    hwm.riskMultiplier * eventBlackoutMult * rolloverMult * spreadVelocityMult * regimeFlipMult;
   let effectiveRiskPerTradePct =
-    macroEvents.length > 0 || input.rolloverAuction
+    macroEvents.length > 0 || input.rolloverAuction || input.spreadVelocity || input.regimeFlip
       ? input.baseRiskPerTradePct * effectiveRiskMultiplier
       : hwm.effectiveRiskPerTradePct;
 
@@ -390,6 +457,8 @@ export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTra
     exemptedReduceOnly: false,
     eventBlackoutBand,
     rolloverAuctionBand,
+    spreadVelocityBand,
+    regimeFlipBand,
     carryBand,
     depthImpactBand,
     finalOrderNotionalUsd,
