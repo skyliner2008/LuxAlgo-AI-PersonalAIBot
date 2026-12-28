@@ -1,0 +1,700 @@
+/**
+ * Core AI, Gemini Live & multi-asset replay parity checks (Checks 9-20)
+ * extracted from `scripts/run-chaos-tests.ts` (Wave 74, Cycle 432).
+ */
+import { join } from "node:path";
+import {
+  DAILY_RPD_COOLDOWN_MS,
+  LIVE_TOOL_CALL_TIMEOUT_MS,
+  MARKET_VIEW_HALF_LIFE_DAYS,
+  RATE_LIMIT_COOLDOWN_MS,
+  TIMEOUT_COOLDOWN_MS,
+  TRANSIENT_SERVER_COOLDOWN_MS,
+  applySlippageToFillPrice,
+  classifyGeminiErrorCooldownMs,
+  classifyWebTaskCascade,
+  computeDynamicStopUpdate,
+  computeHtfBiasFromEmas,
+  computeRecencyWeight,
+  computeVolatilityScaleFactor,
+  countConsecutiveLosses,
+  earliestGeminiRetrySec,
+  evaluateCircuitBreaker,
+  evaluatePortfolioCorrelationGuard,
+  evaluateQuantRegimeSignal,
+  executeToolWithTimeout,
+  extractBiasSignature,
+  findSupersededMemoryIds,
+  flushAudioBufferOnBargeIn,
+  isFatalGeminiAuthError,
+  normalizeLiveThinkingLevel,
+  pcm24kChunksToWavBase64,
+  rankAgentMemories,
+  resolveAssetSlippageBps,
+  resolveBaselineAtrPct,
+  resolveCorrelationCluster,
+  resolveEffectiveLiveTransport,
+  runMultiRegimeReplayBenchmark,
+  runWalkForwardValidation,
+  sanitizeGeminiLiveModel,
+  TpmBudgetGovernor,
+} from "../../packages/llm-router/src/index.js";
+import {
+  BREAKEVEN_RUNNER_BUFFER_BPS,
+  PARTIAL_TP_FRACTION,
+  computeBreakevenRunnerStop,
+  computePartialTp1Level,
+  createPersistentSimulator,
+  splitQuantityForPartialTp,
+} from "../../packages/engines/execution/src/persistent-simulator.js";
+import type { LuxAlgoKernel } from "../../apps/terminal/server/kernel.js";
+import type { ChaosCheckEntry } from "./replay-checks.js";
+
+export async function runCoreAiAndLiveChecks(tempRoot: string, kernel: LuxAlgoKernel): Promise<ChaosCheckEntry[]> {
+  // Extra Check 9: Gemini Live Model Sanitizer, Transport Guardrails & 24kHz PCM->WAV
+  let liveCompliancePassed = false;
+  let liveComplianceDetail = "";
+  try {
+    const m38 = sanitizeGeminiLiveModel("gemini-3.8-live");
+    const m4 = sanitizeGeminiLiveModel("gemini-4-live");
+    const mDup = sanitizeGeminiLiveModel("gemini-live-duplex-1");
+    if (m38.model !== "gemini-live-1" || !m38.substituted) throw new Error("gemini-3.8-live did not upgrade to gemini-live-1");
+    if (m4.model !== "gemini-4-live" || resolveEffectiveLiveTransport("gemini-4-live", "live-interactions") !== "bidi-ws") {
+      throw new Error("gemini-4-live must lock transport to bidi-ws");
+    }
+    if (
+      mDup.model !== "gemini-live-duplex-1" ||
+      resolveEffectiveLiveTransport("gemini-live-duplex-1", "bidi-ws") !== "live-interactions" ||
+      normalizeLiveThinkingLevel("gemini-live-duplex-1", "minimal") !== "low"
+    ) {
+      throw new Error("gemini-live-duplex-1 transport/thinking guardrail failed");
+    }
+    const zeroLeading = Buffer.from([0, 0, 0, 0]).toString("base64");
+    const audioSample = Buffer.from([12, 34, 56, 78, 90, 12]).toString("base64");
+    const wavB64 = pcm24kChunksToWavBase64([zeroLeading, audioSample]);
+    const wavBuf = wavB64 ? Buffer.from(wavB64, "base64") : null;
+    if (!wavBuf || wavBuf.toString("ascii", 0, 4) !== "RIFF" || wavBuf.toString("ascii", 8, 12) !== "WAVE" || wavBuf.length !== 50) {
+      throw new Error("PCM 24kHz -> WAV wrapper or leading-zero filter failed");
+    }
+    liveCompliancePassed = true;
+    liveComplianceDetail = `gemini-3.8-live -> ${m38.model}, gemini-4-live -> bidi-ws, duplex minimal -> low, WAV header valid (${wavBuf.length}B).`;
+  } catch (e) {
+    liveComplianceDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 10: Free-Tier 65,000 TPM Sliding-Window Governor + Real-Time Pulse & 26 Tools
+  let tpmGovPassed = false;
+  let tpmGovDetail = "";
+  try {
+    const gov = new TpmBudgetGovernor(65_000);
+    const t0 = 1_000_000;
+    const c1 = gov.canSpend(20_000, t0);
+    if (!c1.allowed || c1.compactMode) throw new Error("20K spend should be allowed in normal mode");
+    gov.record(49_000, "request", t0); // > 75% soft limit (48,750)
+    const sCompact = gov.getStatus(15, t0 + 1000);
+    if (!sCompact.compactMode || sCompact.throttled || sCompact.recommendedPulseIntervalSec < 25) {
+      throw new Error(`Expected compactMode + adaptive slowdown, got ${JSON.stringify(sCompact)}`);
+    }
+    const cBlock = gov.canSpend(12_000, t0 + 2000); // 49K + 12K = 61K > 58.5K hard limit
+    if (cBlock.allowed || cBlock.waitMs <= 0) throw new Error("Hard 90% TPM ceiling did not block overflow");
+    const sAfterWindow = gov.getStatus(15, t0 + 61_000);
+    if (sAfterWindow.usedTpm !== 0 || sAfterWindow.throttled) throw new Error("Sliding window failed to expire after 60s");
+
+    const pulse = await kernel.agents.runRealtimePulse({ symbol: "NVDA", trigger: "manual-pulse-readonly", lang: "th" });
+    const toolCount = kernel.getTools().length;
+    if (!pulse.id || toolCount < 26) throw new Error(`Expected >= 26 unified tools and valid pulse, got tools=${toolCount}`);
+    tpmGovPassed = true;
+    tpmGovDetail = `65K TPM compact@75% (${sCompact.recommendedPulseIntervalSec}s), hard-gate@90%, 60s expiry ok; pulse=${pulse.bias}(${pulse.confidence}%), tools=${toolCount}.`;
+  } catch (e) {
+    tpmGovDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 11: Multi-Regime 4-Agent Replay Benchmark (Chop/Spike Filter Verification)
+  let regimeBenchPassed = false;
+  let regimeBenchDetail = "";
+  try {
+    const bm = runMultiRegimeReplayBenchmark();
+    if (!bm.trendKept) throw new Error(`Regime filter hurt trend capture: ${JSON.stringify(bm)}`);
+    if (bm.filteredChopTrades >= bm.baselineChopTrades) {
+      throw new Error(`Expected fewer chop/spike whipsaws, got ${bm.filteredChopTrades} vs ${bm.baselineChopTrades}`);
+    }
+    if (bm.filteredTotalPnl <= bm.baselineTotalPnl) {
+      throw new Error(`Expected higher risk-adjusted net PnL, got ${bm.filteredTotalPnl} vs ${bm.baselineTotalPnl}`);
+    }
+    regimeBenchPassed = true;
+    regimeBenchDetail = `chop/spike trades ${bm.baselineChopTrades}->${bm.filteredChopTrades}, chopPnL $${bm.baselineChopPnl}->$${bm.filteredChopPnl}, totalPnL $${bm.baselineTotalPnl}->$${bm.filteredTotalPnl}, maxDD $${bm.baselineMaxDd}->$${bm.filteredMaxDd}.`;
+  } catch (e) {
+    regimeBenchDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 12: Dynamic ATR Breakeven/Trailing-Stop & HTF Alignment Cross-Platform Parity
+  let dynStopHtfPassed = false;
+  let dynStopHtfDetail = "";
+  try {
+    const near = (a: number | null, b: number, label: string) => {
+      if (a === null || Math.abs(a - b) > 1e-6) {
+        throw new Error(`${label}: expected=${b} got=${a}`);
+      }
+    };
+    const noMove = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 101, currentStopLoss: 97, atrValue: 2 });
+    const beLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 102, currentStopLoss: 97, atrValue: 2 });
+    const trLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 104, currentStopLoss: beLong.nextStopLoss, atrValue: 2 });
+    const pbLong = computeDynamicStopUpdate({ side: "long", entryPrice: 100, currentPrice: 103, currentStopLoss: trLong.nextStopLoss, atrValue: 2 });
+    const beShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 98, currentStopLoss: 103, atrValue: 2 });
+    const trShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 96, currentStopLoss: beShort.nextStopLoss, atrValue: 2 });
+    const pbShort = computeDynamicStopUpdate({ side: "short", entryPrice: 100, currentPrice: 97.5, currentStopLoss: trShort.nextStopLoss, atrValue: 2 });
+    if (noMove.mode !== "unchanged" || beLong.mode !== "breakeven" || trLong.mode !== "trailing" || pbLong.mode !== "unchanged") {
+      throw new Error("Long dynamic stop state transition mismatch");
+    }
+    if (beShort.mode !== "breakeven" || trShort.mode !== "trailing" || pbShort.mode !== "unchanged") {
+      throw new Error("Short dynamic stop state transition mismatch");
+    }
+    near(noMove.nextStopLoss, 97, "long unchanged");
+    near(beLong.nextStopLoss, 100.08, "long breakeven");
+    near(trLong.nextStopLoss, 101.6, "long trailing");
+    near(pbLong.nextStopLoss, 101.6, "long pullback ratchet");
+    near(beShort.nextStopLoss, 99.92, "short breakeven");
+    near(trShort.nextStopLoss, 98.4, "short trailing");
+    near(pbShort.nextStopLoss, 98.4, "short pullback ratchet");
+
+    if (computeHtfBiasFromEmas(110, 105, 100) !== "long") throw new Error("HTF long mismatch");
+    if (computeHtfBiasFromEmas(90, 95, 100) !== "short") throw new Error("HTF short mismatch");
+    if (computeHtfBiasFromEmas(102, 105, 100) !== "neutral") throw new Error("HTF neutral mismatch");
+    if (computeHtfBiasFromEmas(100, null, 100) !== null) throw new Error("HTF null guard mismatch");
+
+    const base = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 });
+    const aligned = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, htfBias: "long" });
+    const opposed = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvAdx: 28, whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, htfBias: "short" });
+    if (aligned.htfAlignment !== "aligned" || aligned.confidence !== base.confidence + 8) {
+      throw new Error(`Expected aligned +8: base=${base.confidence} aligned=${aligned.confidence}`);
+    }
+    if (opposed.htfAlignment !== "opposed" || opposed.confidence !== base.confidence - 18 || opposed.confidence >= 60) {
+      throw new Error(`Expected opposed -18 (<60): base=${base.confidence} opposed=${opposed.confidence}`);
+    }
+
+    dynStopHtfPassed = true;
+    dynStopHtfDetail = `L:97->100.08->101.6(hold), S:103->99.92->98.4(hold), HTF conf ${base.confidence}%->${aligned.confidence}%(aligned)/${opposed.confidence}%(opposed,blocked<60%).`;
+  } catch (e) {
+    dynStopHtfDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 13: Walk-Forward OOS Validation & Drawdown/Consecutive-Loss Circuit-Breaker Parity
+  let walkForwardPassed = false;
+  let walkForwardDetail = "";
+  try {
+    if (countConsecutiveLosses([-10, -25, -5, 100, -50]) !== 3) throw new Error("countConsecutiveLosses mismatch");
+    if (countConsecutiveLosses([-10, 0, -5]) !== 1) throw new Error("breakeven must break loss streak");
+    const t0 = 1_704_067_200_000;
+    const cbDaily = evaluateCircuitBreaker({ equity: 94_900, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 4, lastLossAtMs: t0, nowMs: t0 + 60_000 });
+    if (!cbDaily.blocked || cbDaily.reason !== "DAILY_LOSS_LIMIT") throw new Error("Daily loss must take priority");
+    const cbHold = evaluateCircuitBreaker({ equity: 99_000, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 3, lastLossAtMs: t0, nowMs: t0 + 10 * 60_000 });
+    if (!cbHold.blocked || cbHold.reason !== "CONSECUTIVE_LOSS_COOLDOWN" || cbHold.cooldownRemainingMs !== 20 * 60_000) {
+      throw new Error(`Cooldown mismatch: ${JSON.stringify(cbHold)}`);
+    }
+    const cbResumed = evaluateCircuitBreaker({ equity: 99_000, dailyStartEquity: 100_000, dailyLossLimitUsd: 5_000, consecutiveLosses: 3, lastLossAtMs: t0, nowMs: t0 + 30 * 60_000 });
+    if (cbResumed.blocked) throw new Error("Cooldown must expire at 30m");
+
+    const wf = runWalkForwardValidation();
+    if (wf.folds.length !== 3) throw new Error(`Expected 3 folds, got ${wf.folds.length}`);
+    if (wf.oosFilteredPnl < wf.oosBaselinePnl) {
+      throw new Error(`OOS filtered PnL regressed: ${wf.oosFilteredPnl} < ${wf.oosBaselinePnl}`);
+    }
+    if (wf.oosFilteredMaxDd > wf.oosBaselineMaxDd + 1e-6) {
+      throw new Error(`OOS maxDD regressed: ${wf.oosFilteredMaxDd} > ${wf.oosBaselineMaxDd}`);
+    }
+    if (wf.thresholdSpread > 10) {
+      throw new Error(`Parameter instability: thresholds=${JSON.stringify(wf.selectedThresholds)}`);
+    }
+    walkForwardPassed = true;
+    walkForwardDetail = `3-fold OOS PnL $${wf.oosBaselinePnl}->$${wf.oosFilteredPnl}, maxDD $${wf.oosBaselineMaxDd}->$${wf.oosFilteredMaxDd}, thr=${wf.selectedThresholds.join("/")}, cbTrips=${wf.totalBreakerTrips}.`;
+  } catch (e) {
+    walkForwardDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 14: Web Free-Tier Gemini Quota/RPD/429/503 Cooldown & Cascade Parity (TS == Kotlin)
+  let geminiCascadePassed = false;
+  let geminiCascadeDetail = "";
+  try {
+    if (classifyGeminiErrorCooldownMs("429 Rate limit exceeded (20 requests per day on Free Tier)") !== DAILY_RPD_COOLDOWN_MS) {
+      throw new Error("Daily RPD cooldown mismatch");
+    }
+    if (classifyGeminiErrorCooldownMs("HTTP 429 RESOURCE_EXHAUSTED quota exceeded") !== RATE_LIMIT_COOLDOWN_MS) {
+      throw new Error("429 cooldown mismatch");
+    }
+    if (classifyGeminiErrorCooldownMs("Request timed out after 14s") !== TIMEOUT_COOLDOWN_MS) {
+      throw new Error("Timeout cooldown mismatch");
+    }
+    if (classifyGeminiErrorCooldownMs("HTTP 502 Bad Gateway") !== TRANSIENT_SERVER_COOLDOWN_MS) {
+      throw new Error("502 cooldown mismatch");
+    }
+    if (classifyGeminiErrorCooldownMs("HTTP 401 API_KEY_INVALID") !== 0 || !isFatalGeminiAuthError("HTTP 403 permission_denied")) {
+      throw new Error("Fatal auth guard mismatch");
+    }
+    const deepCascade = classifyWebTaskCascade("Analyze SMC order block and liquidity sweep 4-agent strategy");
+    if (deepCascade[0] !== "gemini-3.5-flash-lite") {
+      throw new Error(`Expected 500-RPD flash-lite first in deep cascade, got ${deepCascade[0]}`);
+    }
+    const now = 1_000_000;
+    const cm = new Map<string, number>([
+      ["gemini-3.5-flash-lite", now + 12_500],
+      ["gemini-helium", now + 900_000],
+    ]);
+    const retrySec = earliestGeminiRetrySec(deepCascade, cm, now);
+    if (retrySec !== 13) throw new Error(`Expected earliest retry 13s, got ${retrySec}`);
+    geminiCascadePassed = true;
+    geminiCascadeDetail = `RPD=15m 429=60s TO=45s 50x=30s deepFirst=${deepCascade[0]} retryHint=${retrySec}s.`;
+  } catch (e) {
+    geminiCascadeDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 15: Portfolio Correlation & Multi-Symbol Exposure Cap Parity (TS == Kotlin)
+  let correlationGuardPassed = false;
+  let correlationGuardDetail = "";
+  try {
+    const cBtc = resolveCorrelationCluster("BINANCE:BTCUSDT");
+    const cEth = resolveCorrelationCluster("ETH-USD");
+    const cXau = resolveCorrelationCluster("OANDA:XAUUSD");
+    const cXag = resolveCorrelationCluster("XAGUSD");
+    const cPtt = resolveCorrelationCluster("PTT.BK");
+    const cSqqq = resolveCorrelationCluster("SQQQ");
+    const cNvda = resolveCorrelationCluster("NASDAQ:NVDA");
+    if (cBtc !== "CRYPTO_MAJOR" || cEth !== "CRYPTO_MAJOR") throw new Error(`Crypto cluster mismatch: ${cBtc}/${cEth}`);
+    if (cXau !== "METALS" || cXag !== "METALS") throw new Error(`Metals cluster mismatch: ${cXau}/${cXag}`);
+    if (cPtt !== "THAI_SET") throw new Error(`Thai SET cluster mismatch: ${cPtt}`);
+    if (cSqqq === cNvda) throw new Error("Inverse ETF SQQQ must not cluster with NVDA");
+
+    const cryptoStack = evaluatePortfolioCorrelationGuard({
+      equity: 100_000,
+      symbol: "ETHUSDT",
+      side: "long",
+      proposedNotionalUsd: 20_000,
+      positions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 20_000 }],
+    });
+    if (cryptoStack.allowed || cryptoStack.reason !== "CORRELATED_EXPOSURE_CAP") {
+      throw new Error(`Expected CORRELATED_EXPOSURE_CAP for BTC+ETH $40K: ${JSON.stringify(cryptoStack)}`);
+    }
+    const metalConflict = evaluatePortfolioCorrelationGuard({
+      equity: 100_000,
+      symbol: "XAGUSD",
+      side: "long",
+      proposedNotionalUsd: 10_000,
+      positions: [{ symbol: "XAUUSD", side: "long", notionalUsd: 10_000 }],
+    });
+    if (metalConflict.allowed || metalConflict.reason !== "CORRELATED_CLUSTER_CONFLICT") {
+      throw new Error(`Expected CORRELATED_CLUSTER_CONFLICT for XAU+XAG: ${JSON.stringify(metalConflict)}`);
+    }
+    const cryptoHedge = evaluatePortfolioCorrelationGuard({
+      equity: 100_000,
+      symbol: "ETHUSDT",
+      side: "short",
+      proposedNotionalUsd: 15_000,
+      positions: [{ symbol: "BTCUSDT", side: "long", notionalUsd: 15_000 }],
+    });
+    if (!cryptoHedge.allowed || Math.abs(cryptoHedge.projectedGrossExposureUsd - 30_000) > 1e-6) {
+      throw new Error(`Opposite-side hedge should be allowed: ${JSON.stringify(cryptoHedge)}`);
+    }
+    const grossCap = evaluatePortfolioCorrelationGuard({
+      equity: 100_000,
+      symbol: "KO",
+      side: "long",
+      proposedNotionalUsd: 20_000,
+      positions: [
+        { symbol: "BTCUSDT", side: "long", notionalUsd: 30_000 },
+        { symbol: "XAUUSD", side: "long", notionalUsd: 30_000 },
+        { symbol: "JNJ", side: "long", notionalUsd: 25_000 },
+      ],
+    });
+    if (grossCap.allowed || grossCap.reason !== "PORTFOLIO_GROSS_EXPOSURE_CAP") {
+      throw new Error(`Expected PORTFOLIO_GROSS_EXPOSURE_CAP ($105K>$100K): ${JSON.stringify(grossCap)}`);
+    }
+    const uncorrelatedOk = evaluatePortfolioCorrelationGuard({
+      equity: 100_000,
+      symbol: "SQQQ",
+      side: "long",
+      proposedNotionalUsd: 15_000,
+      positions: [{ symbol: "NVDA", side: "long", notionalUsd: 20_000 }],
+    });
+    if (!uncorrelatedOk.allowed || Math.abs(uncorrelatedOk.projectedGrossExposureUsd - 35_000) > 1e-6) {
+      throw new Error(`Uncorrelated/inverse SQQQ should be allowed: ${JSON.stringify(uncorrelatedOk)}`);
+    }
+    correlationGuardPassed = true;
+    correlationGuardDetail = `crypto=$40K->${cryptoStack.reason} metals=$20K->${metalConflict.reason} hedge=$30K->ok gross=$105K->${grossCap.reason} sqqq=ok.`;
+  } catch (e) {
+    correlationGuardDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 16: Volatility-Scaled Sizing & Asset-Class Liquidity Slippage Parity (TS == Kotlin)
+  let volSlippagePassed = false;
+  let volSlippageDetail = "";
+  try {
+    if (resolveAssetSlippageBps("BINANCE:BTCUSDT") !== 3.0) throw new Error("BTC slippage != 3bp");
+    if (resolveAssetSlippageBps("OANDA:XAUUSD") !== 2.5) throw new Error("XAU slippage != 2.5bp");
+    if (resolveAssetSlippageBps("EUR/USD") !== 1.0) throw new Error("EURUSD slippage != 1bp");
+    if (resolveAssetSlippageBps("NVDA") !== 2.0) throw new Error("NVDA slippage != 2bp");
+    const buyBtc = applySlippageToFillPrice(50_000, "buy", 3.0);
+    const sellBtc = applySlippageToFillPrice(50_000, "sell", 3.0);
+    const buyXau = applySlippageToFillPrice(2_000, "buy", 2.5);
+    const sellEur = applySlippageToFillPrice(1.1, "sell", 1.0);
+    const buyNvda = applySlippageToFillPrice(100, "buy", 2.0);
+    if (Math.abs(buyBtc - 50_015) > 1e-6 || Math.abs(sellBtc - 49_985) > 1e-6) throw new Error("BTC slip price mismatch");
+    if (Math.abs(buyXau - 2_000.5) > 1e-6 || Math.abs(sellEur - 1.09989) > 1e-6 || Math.abs(buyNvda - 100.02) > 1e-6) {
+      throw new Error(`Slippage golden mismatch: xau=${buyXau} eur=${sellEur} nvda=${buyNvda}`);
+    }
+    const sNormal = computeVolatilityScaleFactor({ atrPct: 2.4, baselineAtrPct: resolveBaselineAtrPct("NVDA") });
+    const sHigh = computeVolatilityScaleFactor({ atrPct: 9.0, baselineAtrPct: resolveBaselineAtrPct("BTCUSDT") });
+    const sExtreme = computeVolatilityScaleFactor({ atrPct: 25.0, baselineAtrPct: resolveBaselineAtrPct("NVDA") });
+    if (Math.abs(sNormal - 1.0) > 1e-6 || Math.abs(sHigh - 0.5) > 1e-6 || Math.abs(sExtreme - 0.25) > 1e-6) {
+      throw new Error(`Vol scale mismatch: normal=${sNormal} high=${sHigh} extreme=${sExtreme}`);
+    }
+    volSlippagePassed = true;
+    volSlippageDetail = `bps=3/2.5/1/2 buyBTC=${buyBtc} sellEUR=${sellEur.toFixed(5)} scale=1.0->0.5->0.25(floor).`;
+  } catch (e) {
+    volSlippageDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 17: 5-Layer Memory Recency Weighting & Contradiction-Supersede Parity (TS == Kotlin)
+  let memoryPolicyPassed = false;
+  let memoryPolicyDetail = "";
+  try {
+    const nowMs = 1_700_000_000_000;
+    const dayMs = 86_400_000;
+    const w0 = computeRecencyWeight(nowMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+    const w7 = computeRecencyWeight(nowMs - 7 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+    const w14 = computeRecencyWeight(nowMs - 14 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, false);
+    const wCore = computeRecencyWeight(nowMs - 60 * dayMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, true);
+    if (
+      Math.abs(w0 - 1.0) > 1e-6 ||
+      Math.abs(w7 - 0.5) > 1e-6 ||
+      Math.abs(w14 - 0.25) > 1e-6 ||
+      Math.abs(wCore - 1.0) > 1e-6
+    ) {
+      throw new Error(`Recency decay mismatch: w0=${w0} w7=${w7} w14=${w14} wCore=${wCore}`);
+    }
+    const sigLong = extractBiasSignature("BTCUSDT 15m LONG breakout bias");
+    const sigThShort = extractBiasSignature("ทอง 15m ขาลงหลุดแนวรับ");
+    const sigMixed = extractBiasSignature("Wait for long above 100 or short below 90 on BTCUSDT 15m");
+    const sigNegated = extractBiasSignature("Avoid shorting BTCUSDT 15m into strong momentum");
+    if (
+      sigLong?.key !== "BTCUSDT|15m" ||
+      sigLong.bias !== "LONG" ||
+      sigThShort?.key !== "XAUUSD|15m" ||
+      sigThShort.bias !== "SHORT" ||
+      sigMixed !== null ||
+      sigNegated !== null
+    ) {
+      throw new Error(`Bias signature mismatch: ${JSON.stringify({ sigLong, sigThShort, sigMixed, sigNegated })}`);
+    }
+    const existing = [
+      { id: "m-playbook", createdAt: new Date(nowMs - 30 * dayMs).toISOString(), category: "playbook" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT rule in playbook stays protected", source: "coach" as const },
+      { id: "m-old-short", createdAt: new Date(nowMs - 14 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m SHORT bias under EMA200", source: "coach" as const },
+      { id: "m-other-tf", createdAt: new Date(nowMs - 2 * dayMs).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 4h SHORT macro bias", source: "coach" as const },
+      { id: "m-other-sym", createdAt: new Date(nowMs - 1 * dayMs).toISOString(), category: "reflection" as const, symbol: "XAUUSD", content: "XAUUSD 15m SHORT rejection", source: "coach" as const },
+    ];
+    const superseded = findSupersededMemoryIds(
+      { category: "regime", symbol: "BTCUSDT", content: "BINANCE:BTCUSDT 15m LONG momentum flipped" },
+      existing,
+    );
+    if (superseded.length !== 1 || superseded[0] !== "m-old-short") {
+      throw new Error(`Expected only m-old-short superseded, got: ${JSON.stringify(superseded)}`);
+    }
+    const ranked = rankAgentMemories(
+      [
+        existing[0]!,
+        existing[1]!,
+        { id: "m-fresh", createdAt: new Date(nowMs - 3_600_000).toISOString(), category: "regime" as const, symbol: "BTCUSDT", content: "BTCUSDT 15m LONG fresh shift", source: "coach" as const },
+      ],
+      { symbol: "BTCUSDT", nowMs, limit: 3 },
+    );
+    if (ranked[0]?.note.id !== "m-playbook" || ranked[1]?.note.id !== "m-fresh" || ranked[2]?.note.id !== "m-old-short") {
+      throw new Error(`Unexpected ranking order: ${JSON.stringify(ranked.map((r) => ({ id: r.note.id, s: r.score })))}`);
+    }
+    memoryPolicyPassed = true;
+    memoryPolicyDetail = `decay=1.0/0.5/0.25 core=1.0 supersede=[${superseded.join(",")}] rank=${ranked.map((r) => r.note.id).join(">")}.`;
+  } catch (e) {
+    memoryPolicyDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 18: End-to-End 4-Asset Strategy Replay Parity Suite (BTC / XAU / EURUSD / AAPL)
+  let multiAssetReplayPassed = false;
+  let multiAssetReplayDetail = "";
+  try {
+    const assets = [
+      { raw: "BINANCE:BTCUSDT", side: "buy" as const, entry: 50_000, expBps: 3.0, expFill: 50_015.0, atrPct: 9.0, expScale: 0.5, ema: [50_000, 49_500, 48_000] as const, expHtf: "long" },
+      { raw: "OANDA:XAUUSD", side: "sell" as const, entry: 2_600, expBps: 2.5, expFill: 2_599.35, atrPct: 1.5, expScale: 1.0, ema: [2_600, 2_620, 2_650] as const, expHtf: "short" },
+      { raw: "EUR/USD", side: "buy" as const, entry: 1.08, expBps: 1.0, expFill: 1.080108, atrPct: 0.6, expScale: 1.0, ema: [1.08, 1.082, 1.085] as const, expHtf: "short" },
+      { raw: "AAPL", side: "buy" as const, entry: 220, expBps: 2.0, expFill: 220.044, atrPct: 12.0, expScale: 0.25, ema: [220, 218, 221] as const, expHtf: "neutral" },
+    ];
+    for (const a of assets) {
+      const bps = resolveAssetSlippageBps(a.raw);
+      const fill = applySlippageToFillPrice(a.entry, a.side, bps);
+      const scale = computeVolatilityScaleFactor({ atrPct: a.atrPct, baselineAtrPct: resolveBaselineAtrPct(a.raw) });
+      const htf = computeHtfBiasFromEmas(a.ema[0], a.ema[1], a.ema[2]);
+      if (Math.abs(bps - a.expBps) > 1e-6 || Math.abs(fill - a.expFill) > 1e-6 || Math.abs(scale - a.expScale) > 1e-6 || htf !== a.expHtf) {
+        throw new Error(`Asset ${a.raw} parity mismatch: bps=${bps} fill=${fill} scale=${scale} htf=${htf}`);
+      }
+    }
+    // Regime + HTF alignment + chop dampening
+    const btcAligned = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "BUY", tvRsi: 55, tvAdx: 28, htfBias: "long", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 }, true);
+    const eurOpposed = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "NEUTRAL", tvRsi: 55, tvAdx: 24, htfBias: "short", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0 }, true);
+    const chopBars = Array.from({ length: 30 }, (_, i) => ({ time: 1_700_000_000 + i * 60, open: 220, high: 221, low: 219, close: i % 2 === 0 ? 220.4 : 219.6, volume: 100 }));
+    const aaplChop = evaluateQuantRegimeSignal({ pineAction: "buy", tvRating: "NEUTRAL", tvRsi: 50, tvAdx: 12, htfBias: "neutral", whaleMatchesSymbol: false, bullWhales: 0, bearWhales: 0, bars: chopBars }, true);
+    if (btcAligned.htfAlignment !== "aligned" || btcAligned.confidence < 75 || eurOpposed.htfAlignment !== "opposed" || eurOpposed.confidence >= 60 || !aaplChop.chopDampened) {
+      throw new Error(`Regime parity failed: btc=${btcAligned.confidence} eur=${eurOpposed.confidence} aaplChop=${aaplChop.chopDampened}`);
+    }
+    // Dynamic ATR breakeven / trailing / monotonic hold across BTC, XAU, EURUSD
+    const btcBe = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 51_115, currentStopLoss: 48_500, atrValue: 1_000 });
+    const btcTrail = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 52_515, currentStopLoss: btcBe.nextStopLoss, atrValue: 1_000 });
+    const btcHold = computeDynamicStopUpdate({ side: "long", entryPrice: 50_015, currentPrice: 51_800, currentStopLoss: btcTrail.nextStopLoss, atrValue: 1_000 });
+    const xauBe = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_577.35, currentStopLoss: 2_640, atrValue: 20 });
+    const xauTrail = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_549.35, currentStopLoss: xauBe.nextStopLoss, atrValue: 20 });
+    const xauHold = computeDynamicStopUpdate({ side: "short", entryPrice: 2_599.35, currentPrice: 2_560, currentStopLoss: xauTrail.nextStopLoss, atrValue: 20 });
+    const eurTrail = computeDynamicStopUpdate({ side: "long", entryPrice: 1.080108, currentPrice: 1.090108, currentStopLoss: 1.074, atrValue: 0.005 });
+    if (
+      btcBe.mode !== "breakeven" || Math.abs((btcBe.nextStopLoss ?? 0) - 50_055.012) > 1e-6 ||
+      btcTrail.mode !== "trailing" || Math.abs((btcTrail.nextStopLoss ?? 0) - 51_315.0) > 1e-6 ||
+      btcHold.mode !== "unchanged" || Math.abs((btcHold.nextStopLoss ?? 0) - 51_315.0) > 1e-6 ||
+      xauBe.mode !== "breakeven" || Math.abs((xauBe.nextStopLoss ?? 0) - 2_597.27052) > 1e-6 ||
+      xauTrail.mode !== "trailing" || Math.abs((xauTrail.nextStopLoss ?? 0) - 2_573.35) > 1e-6 ||
+      xauHold.mode !== "unchanged" || Math.abs((xauHold.nextStopLoss ?? 0) - 2_573.35) > 1e-6 ||
+      eurTrail.mode !== "trailing" || Math.abs((eurTrail.nextStopLoss ?? 0) - 1.084108) > 1e-6
+    ) {
+      throw new Error(`Dynamic stop parity mismatch`);
+    }
+    // Portfolio correlation cap & gross exposure guard
+    const openBook = [
+      { symbol: "BTCUSDT", side: "long" as const, notionalUsd: 25_000 },
+      { symbol: "XAUUSD", side: "short" as const, notionalUsd: 20_000 },
+      { symbol: "EURUSD", side: "long" as const, notionalUsd: 15_000 },
+      { symbol: "AAPL", side: "long" as const, notionalUsd: 25_000 },
+    ];
+    const ethBlk = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "ETHUSDT", side: "long", proposedNotionalUsd: 10_000, positions: openBook });
+    const msftBlk = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "MSFT", side: "long", proposedNotionalUsd: 20_000, positions: openBook });
+    const xauHedge = evaluatePortfolioCorrelationGuard({ equity: 100_000, symbol: "XAUUSD", side: "long", proposedNotionalUsd: 10_000, positions: openBook });
+    if (ethBlk.reason !== "CORRELATED_CLUSTER_CONFLICT" || msftBlk.reason !== "PORTFOLIO_GROSS_EXPOSURE_CAP" || !xauHedge.allowed) {
+      throw new Error(`Correlation cap mismatch: eth=${ethBlk.reason} msft=${msftBlk.reason} xau=${xauHedge.allowed}`);
+    }
+    // Circuit breaker & consecutive-loss cooldown
+    const streak = countConsecutiveLosses([-400, -350, -500, 900]);
+    const cbCool = evaluateCircuitBreaker({ equity: 98_750, dailyStartEquity: 100_000, consecutiveLosses: streak, lastLossAtMs: 1_000_000, nowMs: 1_600_000 });
+    const cbClear = evaluateCircuitBreaker({ equity: 98_750, dailyStartEquity: 100_000, consecutiveLosses: streak, lastLossAtMs: 1_000_000, nowMs: 3_100_000 });
+    const cbDaily = evaluateCircuitBreaker({ equity: 94_900, dailyStartEquity: 100_000, consecutiveLosses: 0 });
+    if (streak !== 3 || !cbCool.blocked || cbCool.cooldownRemainingMs !== 1_200_000 || cbClear.blocked || cbDaily.reason !== "DAILY_LOSS_LIMIT") {
+      throw new Error(`Circuit breaker mismatch: streak=${streak} cool=${cbCool.cooldownRemainingMs} clear=${cbClear.blocked} daily=${cbDaily.reason}`);
+    }
+    // Real SQLite PersistentSimulator 4-asset OCO lifecycle: zero NaN, zero dust, zero orphaned legs
+    const replaySim = createPersistentSimulator({
+      id: "replay-sim",
+      dbPath: join(tempRoot, "replay-sim.db"),
+      startingEquity: 100_000,
+      defaultFillPrice: 100,
+      currency: "USD",
+      enableLiquiditySlippage: true,
+    });
+    try {
+      await replaySim.placeOrder({ clientOrderId: "r-btc", symbol: "BTCUSDT", side: "buy", type: "market", quantity: 0.2, referencePrice: 50_000, bracket: { takeProfitPrice: 52_000, stopLossPrice: 48_500 } });
+      await replaySim.placeOrder({ clientOrderId: "r-xau", symbol: "XAUUSD", side: "sell", type: "market", quantity: 5, referencePrice: 2_600, bracket: { takeProfitPrice: 2_540, stopLossPrice: 2_630 } });
+      await replaySim.placeOrder({ clientOrderId: "r-eur", symbol: "EURUSD", side: "buy", type: "market", quantity: 10_000, referencePrice: 1.08, bracket: { takeProfitPrice: 1.09, stopLossPrice: 1.074 } });
+      await replaySim.placeOrder({ clientOrderId: "r-aapl", symbol: "AAPL", side: "buy", type: "market", quantity: 40, referencePrice: 220, bracket: { takeProfitPrice: 228, stopLossPrice: 214 } });
+      replaySim.updatePrice("BTCUSDT", 52_100);
+      replaySim.updatePrice("XAUUSD", 2_635);
+      replaySim.updatePrice("EURUSD", 1.091);
+      replaySim.updatePrice("AAPL", 229);
+      const remPos = await replaySim.getPositions();
+      const remOpen = await replaySim.listOrders({ status: "open" });
+      const eq = await replaySim.getEquity();
+      if (remPos.length !== 0 || remOpen.length !== 0 || !Number.isFinite(eq.equity) || !Number.isFinite(eq.cash)) {
+        throw new Error(`Replay OCO cleanup failed: pos=${remPos.length} openOrders=${remOpen.length} eq=${eq.equity}`);
+      }
+      multiAssetReplayPassed = true;
+      multiAssetReplayDetail = `4/4 assets (BTC/XAU/EURUSD/AAPL) <=1e-6 parity, pos=0 openLegs=0 dust=0 eq=$${eq.equity.toFixed(2)}.`;
+    } finally {
+      replaySim.closeDb();
+    }
+  } catch (e) {
+    multiAssetReplayDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 19: Partial Take-Profit (TP1 50%) & Breakeven (+8bp) Runner Parity (TS == Kotlin)
+  let partialTpPassed = false;
+  let partialTpDetail = "";
+  try {
+    const btcTp1 = computePartialTp1Level("buy", 50_000, 54_000, PARTIAL_TP_FRACTION);
+    const btcBe = computeBreakevenRunnerStop("buy", 50_000, BREAKEVEN_RUNNER_BUFFER_BPS);
+    const xauTp1 = computePartialTp1Level("sell", 2_600, 2_520, PARTIAL_TP_FRACTION);
+    const xauBe = computeBreakevenRunnerStop("sell", 2_600, BREAKEVEN_RUNNER_BUFFER_BPS);
+    const [q1, q2] = splitQuantityForPartialTp(0.33333333, PARTIAL_TP_FRACTION);
+    if (
+      Math.abs(btcTp1 - 52_000) > 1e-6 ||
+      Math.abs(btcBe - 50_040) > 1e-6 ||
+      Math.abs(xauTp1 - 2_560) > 1e-6 ||
+      Math.abs(xauBe - 2_597.92) > 1e-6 ||
+      Math.abs(q1 + q2 - 0.33333333) > 1e-8
+    ) {
+      throw new Error(`Partial TP math mismatch: btc=${btcTp1}/${btcBe} xau=${xauTp1}/${xauBe} split=${q1}+${q2}`);
+    }
+    const pSim = createPersistentSimulator({
+      id: "partial-tp-sim",
+      dbPath: join(tempRoot, "partial-tp-sim.db"),
+      startingEquity: 100_000,
+      defaultFillPrice: 100,
+      currency: "USD",
+      enablePartialTp1Runner: true,
+    });
+    try {
+      // Case 1: BTC long TP1 -> SL ratchets to +8bp BE & resizes 0.5 -> TP2 closes flat
+      await pSim.placeOrder({ clientOrderId: "pt-btc", symbol: "BTCUSDT", side: "buy", type: "market", quantity: 1.0, referencePrice: 50_000, bracket: { takeProfitPrice: 54_000, stopLossPrice: 48_000 } });
+      pSim.updatePrice("BTCUSDT", 52_050);
+      const btcPosMid = (await pSim.getPositions()).find((p) => p.symbol === "BTCUSDT");
+      const btcSlMid = (await pSim.listOrders({ status: "open" })).find((o) => o.clientOrderId === "pt-btc:sl");
+      if (!btcPosMid || Math.abs(btcPosMid.quantity - 0.5) > 1e-6 || !btcSlMid || Math.abs(btcSlMid.quantity - 0.5) > 1e-6 || Math.abs((btcSlMid.stopPrice ?? 0) - 50_040) > 1e-6) {
+        throw new Error(`BTC TP1 mid-state mismatch: pos=${JSON.stringify(btcPosMid)} sl=${JSON.stringify(btcSlMid)}`);
+      }
+      pSim.updatePrice("BTCUSDT", 54_050);
+      // Case 2: XAU short TP1 -> BE stop hit cancels TP2 cleanly
+      await pSim.placeOrder({ clientOrderId: "pt-xau", symbol: "XAUUSD", side: "sell", type: "market", quantity: 10, referencePrice: 2_600, bracket: { takeProfitPrice: 2_520, stopLossPrice: 2_640 } });
+      pSim.updatePrice("XAUUSD", 2_559);
+      const xauSlMid = (await pSim.listOrders({ status: "open" })).find((o) => o.clientOrderId === "pt-xau:sl");
+      if (!xauSlMid || Math.abs(xauSlMid.quantity - 5) > 1e-6 || Math.abs((xauSlMid.stopPrice ?? 0) - 2_597.92) > 1e-6) {
+        throw new Error(`XAU TP1 BE stop mismatch: ${JSON.stringify(xauSlMid)}`);
+      }
+      pSim.updatePrice("XAUUSD", 2_598);
+      // Case 3: EURUSD long Initial SL before TP1 cancels both TP1 and TP2 cleanly
+      await pSim.placeOrder({ clientOrderId: "pt-eur", symbol: "EURUSD", side: "buy", type: "market", quantity: 10_000, referencePrice: 1.08, bracket: { takeProfitPrice: 1.10, stopLossPrice: 1.07 } });
+      pSim.updatePrice("EURUSD", 1.069);
+
+      const endPos = await pSim.getPositions();
+      const endOpen = await pSim.listOrders({ status: "open" });
+      const eq = await pSim.getEquity();
+      if (endPos.length !== 0 || endOpen.length !== 0 || !Number.isFinite(eq.equity)) {
+        throw new Error(`Partial TP cleanup failed: pos=${endPos.length} open=${endOpen.length} eq=${eq.equity}`);
+      }
+      partialTpPassed = true;
+      partialTpDetail = `BTC tp1=52000 be=50040->TP2, XAU tp1=2560 be=2597.92->BE, EUR SL->cancelBoth pos=0 open=0 eq=$${eq.equity.toFixed(2)}.`;
+    } finally {
+      pSim.closeDb();
+    }
+  } catch (e) {
+    partialTpDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  // Extra Check 20: Gemini Live 10s Tool-Call Timeout & Barge-In Buffer Flush Parity (TS == Kotlin)
+  let liveHardeningPassed = false;
+  let liveHardeningDetail = "";
+  try {
+    if (LIVE_TOOL_CALL_TIMEOUT_MS !== 10_000) {
+      throw new Error(`Expected LIVE_TOOL_CALL_TIMEOUT_MS=10000, got ${LIVE_TOOL_CALL_TIMEOUT_MS}`);
+    }
+    const okRes = await executeToolWithTimeout("market_get_snapshot", async () => ({ price: 50_000 }), 200);
+    const timeoutRes = await executeToolWithTimeout(
+      "pine_run_strategy",
+      () => new Promise((resolve) => setTimeout(() => resolve({ late: true }), 200)),
+      40,
+    );
+    const errRes = await executeToolWithTimeout("whale_summary", async () => {
+      throw new Error("boom");
+    }, 200);
+    const audioQueue = ["chunk1", "chunk2", "chunk3", "chunk4"];
+    const dropped = flushAudioBufferOnBargeIn(audioQueue);
+    const toErr = timeoutRes.result as { ok?: boolean; error?: string; tool?: string; timeoutMs?: number };
+    const exErr = errRes.result as { ok?: boolean; error?: string; message?: string };
+    if (
+      !okRes.ok || okRes.timedOut ||
+      timeoutRes.ok || !timeoutRes.timedOut || toErr.error !== "tool_timeout" || toErr.tool !== "pine_run_strategy" ||
+      errRes.ok || errRes.timedOut || exErr.error !== "tool_error" || exErr.message !== "boom" ||
+      dropped !== 4 || audioQueue.length !== 0
+    ) {
+      throw new Error(`Live hardening mismatch: ${JSON.stringify({ okRes, timeoutRes, errRes, dropped, len: audioQueue.length })}`);
+    }
+    liveHardeningPassed = true;
+    liveHardeningDetail = `timeoutCap=${LIVE_TOOL_CALL_TIMEOUT_MS}ms ok=pass slow=tool_timeout(40ms) err=tool_error bargeInFlush=${dropped}->0.`;
+  } catch (e) {
+    liveHardeningDetail = e instanceof Error ? e.message : String(e);
+  }
+
+  return [
+    {
+      id: "gemini-live-compliance",
+      name: "Gemini Live Model Sanitizer, Transport & 24kHz WAV Audio Guardrails",
+      passed: liveCompliancePassed,
+      durationMs: 0,
+      detail: liveComplianceDetail,
+    },
+    {
+      id: "gemini-live-65k-tpm-governor",
+      name: "Free-Tier 65,000 TPM Sliding-Window Governor & Real-Time Pulse",
+      passed: tpmGovPassed,
+      durationMs: 0,
+      detail: tpmGovDetail,
+    },
+    {
+      id: "multi-regime-4agent-benchmark",
+      name: "Multi-Regime 4-Agent Replay Benchmark & Chop Filter Guard",
+      passed: regimeBenchPassed,
+      durationMs: 0,
+      detail: regimeBenchDetail,
+    },
+    {
+      id: "dynamic-atr-stop-htf-parity",
+      name: "Dynamic ATR Breakeven/Trailing-Stop & HTF Alignment Parity (TS == Kotlin)",
+      passed: dynStopHtfPassed,
+      durationMs: 0,
+      detail: dynStopHtfDetail,
+    },
+    {
+      id: "walk-forward-oos-and-circuit-breaker",
+      name: "Walk-Forward 3-Fold OOS Validation & Circuit-Breaker Parity (TS == Kotlin)",
+      passed: walkForwardPassed,
+      durationMs: 0,
+      detail: walkForwardDetail,
+    },
+    {
+      id: "gemini-free-tier-failover-cooldown",
+      name: "Web Gemini Free-Tier RPD/429/503 Cooldown & Cascade Parity (TS == Kotlin)",
+      passed: geminiCascadePassed,
+      durationMs: 0,
+      detail: geminiCascadeDetail,
+    },
+    {
+      id: "portfolio-correlation-exposure-cap",
+      name: "Portfolio Correlation & Multi-Symbol Exposure Cap Parity (TS == Kotlin)",
+      passed: correlationGuardPassed,
+      durationMs: 0,
+      detail: correlationGuardDetail,
+    },
+    {
+      id: "volatility-sizing-liquidity-slippage",
+      name: "Volatility-Scaled Sizing & Liquidity-Aware Slippage Parity (TS == Kotlin)",
+      passed: volSlippagePassed,
+      durationMs: 0,
+      detail: volSlippageDetail,
+    },
+    {
+      id: "memory-recency-contradiction-supersede",
+      name: "5-Layer Memory Recency Weighting & Contradiction-Supersede Parity (TS == Kotlin)",
+      passed: memoryPolicyPassed,
+      durationMs: 0,
+      detail: memoryPolicyDetail,
+    },
+    {
+      id: "multi-asset-replay-parity",
+      name: "End-to-End 4-Asset Strategy Replay Parity Suite (BTC/XAU/EURUSD/AAPL)",
+      passed: multiAssetReplayPassed,
+      durationMs: 0,
+      detail: multiAssetReplayDetail,
+    },
+    {
+      id: "partial-tp1-breakeven-runner",
+      name: "Partial Take-Profit (TP1 50%) & Breakeven (+8bp) Runner Parity (TS == Kotlin)",
+      passed: partialTpPassed,
+      durationMs: 0,
+      detail: partialTpDetail,
+    },
+    {
+      id: "gemini-live-tool-timeout-barge-in",
+      name: "Gemini Live 10s Tool Timeout & Barge-In Buffer Flush Parity (TS == Kotlin)",
+      passed: liveHardeningPassed,
+      durationMs: 0,
+      detail: liveHardeningDetail,
+    },
+  ];
+}
