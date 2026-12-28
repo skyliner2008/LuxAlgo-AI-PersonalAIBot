@@ -2,6 +2,7 @@
  * Wave 73 deterministic cross-platform guard parity checks (Checks 66+)
  * keeping `wave67-checks.ts` and `wave70-checks.ts` comfortably `< 520` lines.
  */
+import { evaluateTrailingStopRatchet } from "../../packages/engines/execution/src/trailing-ratchet.js";
 import {
   evaluatePreTradeAdmission,
   evaluateRegimeFlipGuard,
@@ -227,6 +228,81 @@ export async function runWave73ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe68Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 69: Trailing-Stop Ratchet & Breakeven-Lock Guard Parity (TS == Kotlin <= 1e-6)
+  let ratchet69Passed = false;
+  let ratchet69Detail = "";
+  try {
+    const baseL = {
+      side: "long" as const,
+      entryPrice: 100.0,
+      initialStopPrice: 98.0,
+      currentStopPrice: 98.0,
+      highWaterPrice: 100.0,
+      currentPrice: 101.8,
+      atrValue: 1.6,
+    };
+    const pre1R = evaluateTrailingStopRatchet(baseL);
+    const at1R = evaluateTrailingStopRatchet({ ...baseL, highWaterPrice: 101.8, currentPrice: 102.0 });
+    const smallStep = evaluateTrailingStopRatchet({ ...baseL, currentStopPrice: 100.08, highWaterPrice: 102.0, currentPrice: 102.8 });
+    const trail2 = evaluateTrailingStopRatchet({ ...baseL, currentStopPrice: 100.08, highWaterPrice: 102.8, currentPrice: 103.4 });
+    const pullbackL = evaluateTrailingStopRatchet({ ...baseL, currentStopPrice: 100.88, highWaterPrice: 103.4, currentPrice: 101.5 });
+    const tighterL = evaluateTrailingStopRatchet({ ...baseL, currentStopPrice: 102.0, highWaterPrice: 103.4, currentPrice: 103.4 });
+    const tickL = evaluateTrailingStopRatchet({ ...baseL, currentStopPrice: 100.08, highWaterPrice: 102.8, currentPrice: 103.4, tickSize: 0.05 });
+    const highRL = evaluateTrailingStopRatchet({ ...baseL, currentPrice: 105.0 });
+
+    const baseS = {
+      side: "short" as const,
+      entryPrice: 100.0,
+      initialStopPrice: 102.0,
+      currentStopPrice: 102.0,
+      highWaterPrice: 100.0,
+      currentPrice: 98.0,
+      atrValue: 1.6,
+    };
+    const at1RS = evaluateTrailingStopRatchet(baseS);
+    const trail2S = evaluateTrailingStopRatchet({ ...baseS, currentStopPrice: 99.92, highWaterPrice: 98.0, currentPrice: 96.6 });
+    const tickS = evaluateTrailingStopRatchet({ ...baseS, currentStopPrice: 99.92, highWaterPrice: 98.0, currentPrice: 96.6, tickSize: 0.05 });
+    const pullbackS = evaluateTrailingStopRatchet({ ...baseS, currentStopPrice: 99.12, highWaterPrice: 96.6, currentPrice: 98.5 });
+
+    const invSide = evaluateTrailingStopRatchet({ ...baseL, side: "flat" as "long" });
+    const invR = evaluateTrailingStopRatchet({ ...baseL, initialStopPrice: 100.0 });
+    const zeroAtr = evaluateTrailingStopRatchet({ ...baseL, atrValue: 0.0, currentPrice: 102.0 });
+    const crossL = evaluateTrailingStopRatchet({ ...baseL, highWaterPrice: 102.0, currentPrice: 100.05 });
+
+    if (
+      pre1R.action === "HOLD" && !pre1R.updated && !pre1R.breakevenLocked && Math.abs(pre1R.nextStopPrice - 98.0) <= 1e-6 && Math.abs(pre1R.nextHighWaterPrice - 101.8) <= 1e-6 && Math.abs(pre1R.rMultiple - 0.9) <= 1e-6 &&
+      at1R.action === "BREAKEVEN_LOCK" && at1R.updated && at1R.breakevenLocked && Math.abs(at1R.nextStopPrice - 100.08) <= 1e-6 && at1R.stepsMoved === 1 &&
+      smallStep.action === "HOLD" && !smallStep.updated && smallStep.breakevenLocked && Math.abs(smallStep.nextStopPrice - 100.08) <= 1e-6 && Math.abs(smallStep.nextHighWaterPrice - 102.8) <= 1e-6 &&
+      trail2.action === "ATR_TRAIL" && trail2.updated && trail2.breakevenLocked && Math.abs(trail2.nextStopPrice - 100.88) <= 1e-6 && trail2.stepsMoved === 2 &&
+      pullbackL.action === "HOLD" && !pullbackL.updated && Math.abs(pullbackL.nextStopPrice - 100.88) <= 1e-6 && Math.abs(pullbackL.nextHighWaterPrice - 103.4) <= 1e-6 &&
+      tighterL.action === "HOLD" && !tighterL.updated && tighterL.breakevenLocked && Math.abs(tighterL.nextStopPrice - 102.0) <= 1e-6 &&
+      tickL.action === "ATR_TRAIL" && Math.abs(tickL.nextStopPrice - 100.85) <= 1e-6 &&
+      highRL.action === "ATR_TRAIL" && highRL.breakevenLocked && Math.abs(highRL.nextStopPrice - 102.4) <= 1e-6 && highRL.stepsMoved === 11 &&
+      at1RS.action === "BREAKEVEN_LOCK" && at1RS.updated && at1RS.breakevenLocked && Math.abs(at1RS.nextStopPrice - 99.92) <= 1e-6 &&
+      trail2S.action === "ATR_TRAIL" && Math.abs(trail2S.nextStopPrice - 99.12) <= 1e-6 && trail2S.stepsMoved === 2 &&
+      tickS.action === "ATR_TRAIL" && Math.abs(tickS.nextStopPrice - 99.15) <= 1e-6 &&
+      pullbackS.action === "HOLD" && Math.abs(pullbackS.nextStopPrice - 99.12) <= 1e-6 &&
+      invSide.action === "INVALID_INPUT" && invR.action === "INVALID_INPUT" &&
+      zeroAtr.action === "BREAKEVEN_LOCK" && Math.abs(zeroAtr.nextStopPrice - 100.08) <= 1e-6 && zeroAtr.trailDistance === 0 &&
+      crossL.action === "HOLD" && !crossL.updated
+    ) {
+      ratchet69Passed = true;
+      ratchet69Detail = `L:98->100.08(BE)->100.88(tick=100.85)/2.5R=102.4 S:102->99.92->99.12(tick=99.15) zeroAtr=BE cross=HOLD inv=ok`;
+    } else {
+      ratchet69Detail = JSON.stringify({
+        at1R: [at1R.action, at1R.nextStopPrice],
+        trail2: [trail2.action, trail2.nextStopPrice, trail2.stepsMoved],
+        tickL: tickL.nextStopPrice,
+        highRL: [highRL.nextStopPrice, highRL.stepsMoved],
+        trail2S: trail2S.nextStopPrice,
+        tickS: tickS.nextStopPrice,
+        crossL: crossL.action,
+      });
+    }
+  } catch (e) {
+    ratchet69Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "spread-velocity-guard-parity",
@@ -248,6 +324,13 @@ export async function runWave73ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe68Passed,
       durationMs: 0,
       detail: pipe68Detail,
+    },
+    {
+      id: "trailing-stop-ratchet-parity",
+      name: "Trailing-Stop Ratchet & Fee-Covered Breakeven-Lock Guard Parity (TS == Kotlin)",
+      passed: ratchet69Passed,
+      durationMs: 0,
+      detail: ratchet69Detail,
     },
   ];
 }

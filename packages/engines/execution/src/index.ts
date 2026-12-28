@@ -37,6 +37,17 @@ import {
   type VenueRow,
 } from "./execution-helpers.js";
 import { createPersistentSimulator, type PersistentSimulatorPort } from "./persistent-simulator.js";
+export { createPersistentSimulator, type PersistentSimulatorPort };
+export {
+  TRAILING_RATCHET_DEFAULT_ATR_MULT,
+  TRAILING_RATCHET_DEFAULT_BE_TRIGGER_R,
+  TRAILING_RATCHET_DEFAULT_FEE_BUFFER_BPS,
+  TRAILING_RATCHET_DEFAULT_STEP_ATR_FRACTION,
+  evaluateTrailingStopRatchet,
+  type TrailingRatchetAction,
+  type TrailingStopRatchetInput,
+  type TrailingStopRatchetResult,
+} from "./trailing-ratchet.js";
 import { LocalSecretVault } from "./vault.js";
 import { WatchAccountsService, type WatchAccountView } from "./watch-accounts.js";
 

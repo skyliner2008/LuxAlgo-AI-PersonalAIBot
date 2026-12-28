@@ -48,6 +48,16 @@ import {
   type ScaledSlippageResult,
 } from "./bracket-math.js";
 import {
+  TRAILING_RATCHET_DEFAULT_ATR_MULT,
+  TRAILING_RATCHET_DEFAULT_BE_TRIGGER_R,
+  TRAILING_RATCHET_DEFAULT_FEE_BUFFER_BPS,
+  TRAILING_RATCHET_DEFAULT_STEP_ATR_FRACTION,
+  evaluateTrailingStopRatchet,
+  type TrailingRatchetAction,
+  type TrailingStopRatchetInput,
+  type TrailingStopRatchetResult,
+} from "./trailing-ratchet.js";
+import {
   DEFAULT_MIN_NOTIONAL_USD,
   getInstrumentPrecisionSpec,
   normalizeOrderPrecisionWithSpec,
@@ -114,6 +124,14 @@ export {
   type PrecisionAssetClass,
   type PrecisionRejectReason,
   type QuantizedTrailingStopResult,
+  TRAILING_RATCHET_DEFAULT_ATR_MULT,
+  TRAILING_RATCHET_DEFAULT_BE_TRIGGER_R,
+  TRAILING_RATCHET_DEFAULT_FEE_BUFFER_BPS,
+  TRAILING_RATCHET_DEFAULT_STEP_ATR_FRACTION,
+  evaluateTrailingStopRatchet,
+  type TrailingRatchetAction,
+  type TrailingStopRatchetInput,
+  type TrailingStopRatchetResult,
 };
 
 export interface PersistentSimulatorOptions {
