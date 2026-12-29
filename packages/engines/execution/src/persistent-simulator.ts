@@ -6,67 +6,19 @@ import {
   type PortCapabilities,
   type PortEquity,
   type PortOrder,
-  type PortOrderRequest,
   type PortPosition,
   type PriceAnchor,
   type SimulatorPort,
 } from "@luxalgo/trade-relay";
-import { openSqlite, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
+import { type NodeSqliteDatabase } from "@luxalgo-ai/shared";
+import { resolveCarryAssetClass } from "./carry-math.js";
 import {
-  CRYPTO_FUNDING_BPS_PER_INTERVAL,
-  CRYPTO_FUNDING_INTERVAL_MS,
-  FX_ROLLOVER_UTC_HOUR,
-  FX_SWAP_BPS_PER_NIGHT,
-  METALS_SWAP_BPS_PER_NIGHT,
-  computeCarryCostUsd,
-  countCryptoFundingEvents,
-  countOvernightRolloverUnits,
-  resolveCarryAssetClass,
-  type CarryAssetClass,
-  type CarryCostResult,
-} from "./carry-math.js";
-import {
-  BREAKEVEN_RUNNER_BUFFER_BPS,
-  DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS,
-  DEFAULT_SPREAD_SLIPPAGE_WEIGHT,
-  MAX_SCALED_SLIPPAGE_BPS,
-  PARTIAL_TP_FRACTION,
-  applySlippageToFillPrice,
-  computeBreakevenRunnerStop,
-  computePartialTp1Level,
-  computeScaledSlippage,
-  evaluateOrderFillAndTif,
-  evaluateQuantizedTrailingStop,
-  resolveAssetSlippageBps,
-  splitQuantityForPartialTp,
-  DEFAULT_OCO_MIN_DISTANCE_BPS, evaluateNonWideningStopReprice, validateOcoBracketInvariant, type OcoBracketLeg, type OcoBracketRejectReason, type OcoBracketValidationResult, type StopRepriceRejectReason, type StopRepriceResult,
-  type OrderFillEvaluationResult,
-  type OrderFillOrderType,
-  type OrderFillStatus,
-  type OrderTimeInForce,
-  type QuantizedTrailingStopResult,
-  type ScaledSlippageResult,
-} from "./bracket-math.js";
-import {
-  TRAILING_RATCHET_DEFAULT_ATR_MULT,
-  TRAILING_RATCHET_DEFAULT_BE_TRIGGER_R,
-  TRAILING_RATCHET_DEFAULT_FEE_BUFFER_BPS,
-  TRAILING_RATCHET_DEFAULT_STEP_ATR_FRACTION,
-  evaluateTrailingStopRatchet,
-  type TrailingRatchetAction,
-  type TrailingStopRatchetInput,
-  type TrailingStopRatchetResult,
-} from "./trailing-ratchet.js";
-import {
-  DEFAULT_MIN_NOTIONAL_USD,
   getInstrumentPrecisionSpec,
   normalizeOrderPrecisionWithSpec,
   roundPriceToTickSize,
   roundQuantityToLotStep,
   type InstrumentPrecisionSpec,
   type OrderPrecisionResult,
-  type PrecisionAssetClass,
-  type PrecisionRejectReason,
 } from "./instrument-precision.js";
 import {
   MAX_ANCHORS_PER_SYMBOL,
@@ -79,60 +31,14 @@ import {
   syncSimParentLegs,
   validateAndApplyOrderPatch,
   type MakeSimOrderRequest,
-  type PersistedSimSnapshot,
   type SimOrder,
   type SimPosition,
 } from "./simulator-helpers.js";
 
-export {
-  BREAKEVEN_RUNNER_BUFFER_BPS,
-  CRYPTO_FUNDING_BPS_PER_INTERVAL,
-  CRYPTO_FUNDING_INTERVAL_MS,
-  DEFAULT_IMPACT_SLIPPAGE_COEFF_BPS,
-  DEFAULT_MIN_NOTIONAL_USD,
-  DEFAULT_SPREAD_SLIPPAGE_WEIGHT,
-  FX_ROLLOVER_UTC_HOUR,
-  FX_SWAP_BPS_PER_NIGHT,
-  MAX_SCALED_SLIPPAGE_BPS,
-  METALS_SWAP_BPS_PER_NIGHT,
-  PARTIAL_TP_FRACTION,
-  applySlippageToFillPrice,
-  computeBreakevenRunnerStop,
-  computeCarryCostUsd,
-  computePartialTp1Level,
-  computeScaledSlippage,
-  countCryptoFundingEvents,
-  countOvernightRolloverUnits,
-  evaluateOrderFillAndTif,
-  evaluateQuantizedTrailingStop,
-  getInstrumentPrecisionSpec,
-  resolveAssetSlippageBps,
-  resolveCarryAssetClass,
-  roundPriceToTickSize,
-  roundQuantityToLotStep,
-  splitQuantityForPartialTp,
-  type CarryAssetClass,
-  type CarryCostResult,
-  DEFAULT_OCO_MIN_DISTANCE_BPS, evaluateNonWideningStopReprice, validateOcoBracketInvariant, type OcoBracketLeg, type OcoBracketRejectReason, type OcoBracketValidationResult, type StopRepriceRejectReason, type StopRepriceResult,
-  type OrderFillEvaluationResult,
-  type OrderFillOrderType,
-  type OrderFillStatus,
-  type OrderTimeInForce,
-  type ScaledSlippageResult,
-  type InstrumentPrecisionSpec,
-  type OrderPrecisionResult,
-  type PrecisionAssetClass,
-  type PrecisionRejectReason,
-  type QuantizedTrailingStopResult,
-  TRAILING_RATCHET_DEFAULT_ATR_MULT,
-  TRAILING_RATCHET_DEFAULT_BE_TRIGGER_R,
-  TRAILING_RATCHET_DEFAULT_FEE_BUFFER_BPS,
-  TRAILING_RATCHET_DEFAULT_STEP_ATR_FRACTION,
-  evaluateTrailingStopRatchet,
-  type TrailingRatchetAction,
-  type TrailingStopRatchetInput,
-  type TrailingStopRatchetResult,
-};
+export * from "./carry-math.js";
+export * from "./bracket-math.js";
+export * from "./trailing-ratchet.js";
+export * from "./instrument-precision.js";
 
 export interface PersistentSimulatorOptions {
   id: string;
@@ -181,24 +87,16 @@ export interface ModifyOrderPatch {
   quantity?: number;
 }
 
-export interface TrailingRatchetSyncOptions {
-  breakevenTriggerR?: number;
-  feeBufferBps?: number;
-  trailAtrMultiplier?: number;
-  stepAtrFraction?: number;
-  tickSize?: number | null;
-}
+import {
+  applySimTrailingRatchet,
+  computeSimCarryDelta,
+  initAndLoadSimDb,
+  validateAndNormalizeSimOrder,
+  type TrailingRatchetSyncOptions,
+  type TrailingRatchetSyncResult,
+} from "./simulator-runtime-ops.js";
 
-export interface TrailingRatchetSyncResult {
-  orderId: string;
-  symbol: string;
-  action: TrailingRatchetAction;
-  updated: boolean;
-  breakevenLocked: boolean;
-  nextStopPrice: number;
-  nextHighWaterPrice: number;
-  rMultiple: number;
-}
+export type { TrailingRatchetSyncOptions, TrailingRatchetSyncResult };
 
 export type PersistentSimulatorPort = SimulatorPort & {
   reset: (newStartingEquity?: number) => void;
@@ -224,25 +122,18 @@ const CAPABILITIES: PortCapabilities = {
 };
 
 export function createPersistentSimulator(options: PersistentSimulatorOptions): PersistentSimulatorPort {
-  const db: NodeSqliteDatabase = openSqlite(options.dbPath);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS simulator_state (
-      id TEXT PRIMARY KEY,
-      snapshot_json TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
-
-  let startingEquity = options.startingEquity;
-  let cash = options.startingEquity;
   const positions = new Map<string, SimPosition>();
   const orders = new Map<string, SimOrder>();
   const byClientId = new Map<string, string>();
   const prices = new Map<string, number>();
   const anchors = new Map<string, PriceAnchor[]>();
+  const { db, state: loaded }: { db: NodeSqliteDatabase; state: ReturnType<typeof initAndLoadSimDb>["state"] } =
+    initAndLoadSimDb(options.dbPath, options.id, options.startingEquity, positions, orders, byClientId, prices, anchors);
+  let startingEquity = loaded.startingEquity;
+  let cash = loaded.cash;
   let lastPricePersistAt = 0;
-  let lastCarryAtMs = 0;
-  let accruedCarryUsd = 0;
+  let lastCarryAtMs = loaded.lastCarryAtMs;
+  let accruedCarryUsd = loaded.accruedCarryUsd;
 
   const persist = (): void => {
     const snapshot = buildPersistedSimSnapshot({
@@ -263,30 +154,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     ).run(options.id, JSON.stringify(snapshot), new Date().toISOString());
   };
 
-  // Restore saved state from SQLite on boot so paper positions & brackets survive restarts!
-  const saved = db
-    .prepare("SELECT snapshot_json FROM simulator_state WHERE id = ?")
-    .get<{ snapshot_json: string }>(options.id);
-  if (saved?.snapshot_json) {
-    try {
-      const parsed = JSON.parse(saved.snapshot_json) as PersistedSimSnapshot;
-      if (typeof parsed.startingEquity === "number") startingEquity = parsed.startingEquity;
-      if (typeof parsed.cash === "number") cash = parsed.cash;
-      for (const [k, v] of parsed.positions ?? []) positions.set(k, v);
-      for (const [k, v] of parsed.orders ?? []) orders.set(k, v);
-      for (const [k, v] of parsed.byClientId ?? []) byClientId.set(k, v);
-      for (const [k, v] of parsed.prices ?? []) prices.set(k, v);
-      for (const [k, v] of parsed.anchors ?? []) anchors.set(k, v);
-      if (typeof parsed.lastCarryAtMs === "number" && Number.isFinite(parsed.lastCarryAtMs)) {
-        lastCarryAtMs = parsed.lastCarryAtMs;
-      }
-      if (typeof parsed.accruedCarryUsd === "number" && Number.isFinite(parsed.accruedCarryUsd)) {
-        accruedCarryUsd = parsed.accruedCarryUsd;
-      }
-    } catch {
-      // Ignore corrupt snapshot and fall back to fresh equity
-    }
-  } else {
+  if (!loaded.hadSaved) {
     persist();
   }
 
@@ -294,7 +162,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
 
   // Boot crash-recovery reconciliation: restore missing clientOrderId indexes and cancel
   // orphaned open child bracket legs left behind when a symbol already went flat.
-  if (saved?.snapshot_json && healSimBootState(orders, byClientId, positions)) {
+  if (loaded.hadSaved && healSimBootState(orders, byClientId, positions)) {
     persist();
   }
 
@@ -402,43 +270,11 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     capabilities: () => ({ ...CAPABILITIES, orderTypes: [...CAPABILITIES.orderTypes] }),
 
     placeOrder: async (request) => {
-      if ((request.type === "limit" || request.type === "stop_limit") && !(request.limitPrice! > 0)) {
-        throw new Error(`simulator: ${request.type} orders need a positive limitPrice`);
-      }
-      if ((request.type === "stop" || request.type === "stop_limit") && !(request.stopPrice! > 0)) {
-        throw new Error(`simulator: ${request.type} orders need a positive stopPrice`);
-      }
-      if (request.type === "trailing_stop" && !(request.trailAmount! > 0) && !(request.trailPercent! > 0)) {
-        throw new Error("simulator: trailing_stop orders need trailAmount or trailPercent");
-      }
-      if ((request.quantity === undefined) === (request.notional === undefined)) {
-        throw new Error("simulator: provide exactly one of quantity or notional");
-      }
-      if (request.notional !== undefined && request.type !== "market") {
-        throw new Error("simulator: notional sizing is only supported for market orders");
-      }
       const existingId = byClientId.get(request.clientOrderId);
       if (existingId) return publicSimOrder(orders.get(existingId)!);
 
       const price = priceFor(request.symbol, request.referencePrice);
-      let normalizedReq: PortOrderRequest = request;
-      if (options.enableInstrumentPrecision) {
-        const refPrice = request.limitPrice ?? request.stopPrice ?? price;
-        const rawQty = request.quantity ?? (request.notional !== undefined ? request.notional / refPrice : 0);
-        const prec = normalizeOrderPrecision(request.symbol, rawQty, refPrice);
-        if (!prec.allowed) {
-          throw new Error(
-            `simulator: ${prec.reason} (${request.symbol}: qty=${prec.roundedQuantity}, notional=$${prec.notionalUsd.toFixed(2)}, min=$${prec.spec.minNotionalUsd.toFixed(2)})`,
-          );
-        }
-        const { notional: _dropNotional, ...restReq } = request;
-        normalizedReq = {
-          ...restReq,
-          quantity: prec.roundedQuantity,
-          ...(request.limitPrice !== undefined ? { limitPrice: roundPriceToTick(request.symbol, request.limitPrice) } : {}),
-          ...(request.stopPrice !== undefined ? { stopPrice: roundPriceToTick(request.symbol, request.stopPrice) } : {}),
-        };
-      }
+      const normalizedReq = validateAndNormalizeSimOrder(request, price, options.enableInstrumentPrecision);
       const order = makeOrder(normalizedReq);
       if (normalizedReq.bracket) order.bracketSpec = normalizedReq.bracket;
 
@@ -573,20 +409,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       if (!options.enableCarryCosts || !Number.isFinite(nowMs) || nowMs <= 0) return 0;
       const fromMs = lastCarryAtMs > 0 ? lastCarryAtMs : typeof seedFromMs === "number" && Number.isFinite(seedFromMs) && seedFromMs > 0 ? seedFromMs : nowMs;
       if (nowMs <= fromMs) return 0;
-      let totalCashDelta = 0;
-      for (const [symbol, pos] of positions.entries()) {
-        if (!Number.isFinite(pos.quantity) || Math.abs(pos.quantity) <= 1e-8) continue;
-        const markPx = prices.get(symbol) ?? pos.avgEntryPrice;
-        const notional = Math.abs(pos.quantity) * markPx;
-        const res = computeCarryCostUsd({
-          symbol,
-          side: pos.quantity >= 0 ? "buy" : "sell",
-          notionalUsd: notional,
-          fromMs,
-          toMs: nowMs,
-        });
-        totalCashDelta += res.signedCashDeltaUsd;
-      }
+      const totalCashDelta = computeSimCarryDelta(positions, prices, fromMs, nowMs);
       lastCarryAtMs = nowMs;
       if (Math.abs(totalCashDelta) > 0) {
         cash += totalCashDelta;
@@ -603,73 +426,15 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
       atrValue: number,
       ratchetOptions?: TrailingRatchetSyncOptions,
     ): TrailingRatchetSyncResult[] => {
-      const results: TrailingRatchetSyncResult[] = [];
-      const currentPrice = prices.get(symbol);
-      if (currentPrice === undefined || !Number.isFinite(currentPrice) || currentPrice <= 0) {
-        return results;
-      }
-      const pos = positions.get(symbol);
-      let dirty = false;
-      for (const order of orders.values()) {
-        if (order.symbol !== symbol) continue;
-        if (order.status !== "open" && order.status !== "pending") continue;
-        if (order.type !== "stop" && order.type !== "stop_limit") continue;
-        const currentStop = order.stopPrice;
-        if (currentStop === undefined || !Number.isFinite(currentStop) || currentStop <= 0) continue;
-        const entryPrice = order.ratchetEntryPrice ?? pos?.avgEntryPrice;
-        if (entryPrice === undefined || !Number.isFinite(entryPrice) || entryPrice <= 0) continue;
-        const isLongPos = order.side === "sell";
-        const initialStop = order.initialStopPrice ?? currentStop;
-        const highWater = order.ratchetHighWater ?? entryPrice;
-        if (order.initialStopPrice === undefined) {
-          order.initialStopPrice = initialStop;
-          dirty = true;
-        }
-        if (order.ratchetEntryPrice === undefined) {
-          order.ratchetEntryPrice = entryPrice;
-          dirty = true;
-        }
-        const res = evaluateTrailingStopRatchet({
-          side: isLongPos ? "long" : "short",
-          entryPrice,
-          initialStopPrice: initialStop,
-          currentStopPrice: currentStop,
-          highWaterPrice: highWater,
-          currentPrice,
-          atrValue,
-          ...(ratchetOptions?.breakevenTriggerR !== undefined ? { breakevenTriggerR: ratchetOptions.breakevenTriggerR } : {}),
-          ...(ratchetOptions?.feeBufferBps !== undefined ? { feeBufferBps: ratchetOptions.feeBufferBps } : {}),
-          ...(ratchetOptions?.trailAtrMultiplier !== undefined ? { trailAtrMultiplier: ratchetOptions.trailAtrMultiplier } : {}),
-          ...(ratchetOptions?.stepAtrFraction !== undefined ? { stepAtrFraction: ratchetOptions.stepAtrFraction } : {}),
-          ...(ratchetOptions?.tickSize !== undefined ? { tickSize: ratchetOptions.tickSize } : {}),
-        });
-        if (Math.abs(res.nextHighWaterPrice - highWater) > 1e-12) {
-          order.ratchetHighWater = res.nextHighWaterPrice;
-          dirty = true;
-        } else if (order.ratchetHighWater === undefined) {
-          order.ratchetHighWater = res.nextHighWaterPrice;
-          dirty = true;
-        }
-        if (res.updated) {
-          // Strict monotonic non-widening guard before mutating OCO SL & syncing parent bracket legs.
-          const monotonicStop = isLongPos
-            ? Math.max(currentStop, res.nextStopPrice)
-            : Math.min(currentStop, res.nextStopPrice);
-          order.stopPrice = monotonicStop;
-          syncParentLegs(order);
-          dirty = true;
-        }
-        results.push({
-          orderId: order.id,
-          symbol: order.symbol,
-          action: res.action,
-          updated: res.updated,
-          breakevenLocked: res.breakevenLocked,
-          nextStopPrice: order.stopPrice ?? currentStop,
-          nextHighWaterPrice: res.nextHighWaterPrice,
-          rMultiple: res.rMultiple,
-        });
-      }
+      const { results, dirty } = applySimTrailingRatchet({
+        symbol,
+        atrValue,
+        prices,
+        positions,
+        orders,
+        ratchetOptions,
+        syncParentLegs,
+      });
       if (dirty) persist();
       return results;
     },
