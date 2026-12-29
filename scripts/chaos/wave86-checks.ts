@@ -7,6 +7,7 @@ import {
   evaluateDirectionalBetaGuard,
   evaluatePositionHoldGuard,
   evaluatePreTradeAdmission,
+  evaluateVolumeParticipationGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
@@ -703,6 +704,61 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe96Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 97: Liquidity-Depth & Volume-Participation Cap Guard Parity (TS == Kotlin)
+  let vp97Passed = false;
+  let vp97Detail = "";
+  try {
+    const clear2 = evaluateVolumeParticipationGuard({
+      orderNotionalUsd: 20_000,
+      rollingBarDollarVolumeUsd: 1_000_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const taper35 = evaluateVolumeParticipationGuard({
+      orderNotionalUsd: 35_000,
+      rollingBarDollarVolumeUsd: 1_000_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const block6 = evaluateVolumeParticipationGuard({
+      orderNotionalUsd: 60_000,
+      rollingBarDollarVolumeUsd: 1_000_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const capped = evaluateVolumeParticipationGuard({
+      orderNotionalUsd: 30_000,
+      rollingBarDollarVolumeUsd: 1_000_000,
+      taperScale: 1.8,
+    });
+    const invVol = evaluateVolumeParticipationGuard({ orderNotionalUsd: 10_000, rollingBarDollarVolumeUsd: 0 });
+    const invNotional = evaluateVolumeParticipationGuard({ orderNotionalUsd: Number.NaN, rollingBarDollarVolumeUsd: 1_000_000 });
+    const invBounds = evaluateVolumeParticipationGuard({
+      orderNotionalUsd: 10_000,
+      rollingBarDollarVolumeUsd: 1_000_000,
+      taperParticipationPct: 6.0,
+      blockParticipationPct: 5.0,
+    });
+    const reduceEx = evaluateVolumeParticipationGuard({ orderNotionalUsd: -1, rollingBarDollarVolumeUsd: 0, isReduceOnly: true });
+    const stopEx = evaluateVolumeParticipationGuard({ orderNotionalUsd: 500_000, rollingBarDollarVolumeUsd: 100_000, isStopExit: true });
+
+    if (
+      clear2.allowed && clear2.band === "CLEAR_VOLUME_PARTICIPATION" && clear2.reason === null && Math.abs(clear2.participationPct - 2.0) <= 1e-6 && Math.abs(clear2.riskMultiplier - 0.8) <= 1e-6 &&
+      taper35.allowed && taper35.band === "VOLUME_IMPACT_TAPER_HALF" && taper35.reason === "VOLUME_IMPACT_TAPER" && Math.abs(taper35.participationPct - 3.5) <= 1e-6 && Math.abs(taper35.riskMultiplier - 0.4) <= 1e-6 &&
+      !block6.allowed && block6.band === "VOLUME_IMPACT_BLOCKED" && block6.reason === "VOLUME_IMPACT_BLOCKED" && Math.abs(block6.participationPct - 6.0) <= 1e-6 && block6.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invVol.allowed && invVol.band === "INVALID_VOLUME_INPUT" &&
+      !invNotional.allowed && invNotional.band === "INVALID_VOLUME_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_VOLUME_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      vp97Passed = true;
+      vp97Detail = "clear2%=0.8x taper3.5%=0.4x blk6%=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      vp97Detail = JSON.stringify({ clear2, taper35, block6, capped });
+    }
+  } catch (e) {
+    vp97Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "position-hold-duration-guard-parity",
@@ -745,6 +801,13 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe96Passed,
       durationMs: 0,
       detail: pipe96Detail,
+    },
+    {
+      id: "volume-participation-guard-parity",
+      name: "Liquidity-Depth & Volume-Participation Cap Guard Parity (TS == Kotlin)",
+      passed: vp97Passed,
+      durationMs: 0,
+      detail: vp97Detail,
     },
   ];
 }
