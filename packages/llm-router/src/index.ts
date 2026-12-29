@@ -26,3 +26,4 @@ export * from "./session-liquidity-guard.js";
 export * from "./basis-deviation-guard.js";
 export * from "./funding-carry-guard.js";
 export * from "./orderbook-imbalance-guard.js";
+export * from "./gap-shock-guard.js";

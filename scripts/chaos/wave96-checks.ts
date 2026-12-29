@@ -7,6 +7,7 @@ import {
   evaluatePreTradeAdmission,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave97ParityChecks } from "./wave97-checks.js";
 
 export async function runWave96ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 111: Order-Book Depth & Bid/Ask Imbalance Guard Parity (TS == Kotlin)
@@ -165,5 +166,6 @@ export async function runWave96ParityChecks(): Promise<ChaosCheckEntry[]> {
       durationMs: 0,
       detail: pipe112Detail,
     },
+    ...(await runWave97ParityChecks()),
   ];
 }
