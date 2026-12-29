@@ -213,7 +213,7 @@ class StandaloneMarketClient {
             }.getOrNull()
             if (older != null) {
                 providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
-                val filtered = older.filter { it.time < beforeTimeMs }
+                val filtered = MarketBarNormalizer.sanitize(older).filter { it.time < beforeTimeMs }
                 AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [BINANCE] | $binanceSym $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
                 return filtered
             }
@@ -236,7 +236,7 @@ class StandaloneMarketClient {
             )
         }.getOrNull() ?: return emptyList()
         providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
-        val filtered = older.filter { it.time < beforeTimeMs }
+        val filtered = MarketBarNormalizer.sanitize(older).filter { it.time < beforeTimeMs }
         AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [Yahoo] | $yahooTicker $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
         return filtered.takeLast(limit)
     }

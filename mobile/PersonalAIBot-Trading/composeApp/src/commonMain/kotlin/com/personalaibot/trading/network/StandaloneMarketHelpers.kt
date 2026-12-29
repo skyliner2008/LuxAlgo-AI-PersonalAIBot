@@ -59,6 +59,27 @@ object MarketBarNormalizer {
                 )
             }
     }
+
+    /**
+     * Cross-source history stitch helper for pagination & failover:
+     * sanitizes both slices, deduplicates by timestamp (preferring [existing] live bars
+     * over [older] backfilled bars), returns strictly ascending monotonic order, and
+     * caps at [maxBars] keeping the most recent candles.
+     */
+    fun stitchOlderBars(
+        existing: List<MarketBar>,
+        older: List<MarketBar>,
+        maxBars: Int = 3_000,
+    ): List<MarketBar> {
+        val cleanOlder = sanitize(older)
+        val cleanExisting = sanitize(existing)
+        if (cleanOlder.isEmpty() && cleanExisting.isEmpty()) return emptyList()
+        val merged = linkedMapOf<Long, MarketBar>()
+        for (bar in cleanOlder) merged[bar.time] = bar
+        for (bar in cleanExisting) merged[bar.time] = bar // prefer newer/existing on collision
+        val sorted = merged.values.sortedBy { it.time }
+        return if (maxBars > 0 && sorted.size > maxBars) sorted.takeLast(maxBars) else sorted
+    }
 }
 
 /**

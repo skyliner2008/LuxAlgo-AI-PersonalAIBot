@@ -1,0 +1,50 @@
+package com.personalaibot.trading.network
+
+import com.personalaibot.trading.model.MarketBar
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class MarketBarStitchTest {
+
+    @Test
+    fun stitchOlderBarsSanitizesDedupesAndEnforcesMonotonicOrder() {
+        val older = listOf(
+            MarketBar(time = 2_000L, open = 101.0, high = 102.0, low = 99.0, close = 100.0, volume = 5.0),
+            MarketBar(time = 1_000L, open = 100.0, high = 101.0, low = 99.0, close = 100.5, volume = -3.0),
+            MarketBar(time = 1_500L, open = Double.NaN, high = 101.0, low = 99.0, close = 100.0, volume = 1.0),
+            MarketBar(time = 1_600L, open = 100.0, high = 98.0, low = 99.0, close = 98.5, volume = 2.0), // inverted
+            MarketBar(time = 3_000L, open = 105.0, high = 106.0, low = 104.0, close = 105.5, volume = 10.0), // overlaps existing
+        )
+        val existing = listOf(
+            MarketBar(time = 4_000L, open = 107.0, high = 107.5, low = 106.5, close = 109.0, volume = 8.0), // high < close -> clamped
+            MarketBar(time = 3_000L, open = 105.0, high = 108.0, low = 104.0, close = 107.0, volume = 12.0), // preferred
+        )
+
+        val stitched = MarketBarNormalizer.stitchOlderBars(existing = existing, older = older)
+        assertEquals(listOf(1_000L, 2_000L, 3_000L, 4_000L), stitched.map { it.time })
+        // Negative volume clamped to 0.0
+        assertEquals(0.0, stitched[0].volume)
+        // Duplicate timestamp keeps existing bar (close 107.0, volume 12.0)
+        assertEquals(107.0, stitched[2].close)
+        assertEquals(12.0, stitched[2].volume)
+        // High clamped up to close
+        assertEquals(109.0, stitched[3].high)
+        // Strictly ascending timestamps
+        for (i in 1 until stitched.size) {
+            assertTrue(stitched[i].time > stitched[i - 1].time)
+        }
+    }
+
+    @Test
+    fun stitchOlderBarsRespectsMaxBarsKeepingNewest() {
+        val older = (1..5).map { idx ->
+            MarketBar(time = idx * 1_000L, open = 10.0, high = 11.0, low = 9.0, close = 10.5, volume = 1.0)
+        }
+        val existing = (6..8).map { idx ->
+            MarketBar(time = idx * 1_000L, open = 10.0, high = 11.0, low = 9.0, close = 10.5, volume = 1.0)
+        }
+        val capped = MarketBarNormalizer.stitchOlderBars(existing = existing, older = older, maxBars = 4)
+        assertEquals(listOf(5_000L, 6_000L, 7_000L, 8_000L), capped.map { it.time })
+    }
+}
