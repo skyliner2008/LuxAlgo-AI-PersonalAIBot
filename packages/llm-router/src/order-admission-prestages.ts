@@ -1,14 +1,36 @@
 /**
- * Optional Pre-Stage Guard Runner (`1b..1m`: Macro-Event Blackout through Signal-Freshness).
- * Extracted from `order-admission.ts` — strict acyclic DAG, zero circular imports.
+ * Optional Pre-Stage Guard Runner (`1b..1s`).
+ * Delegates `1l..1s` to `order-admission-late-prestages.ts` (Wave 89, Cycle 508)
+ * — strict acyclic DAG, zero caller changes.
  */
 
+import {
+  evaluateAdaptiveKellyDecay,
+  type AdaptiveKellyBand,
+  type AdaptiveKellyInput,
+} from "./adaptive-kelly-guard.js";
 import {
   EVENT_BLACKOUT_DEFAULT_TAPER_MULTIPLIER,
   evaluateEventBlackoutGuard,
   type EventBlackoutBand,
   type MacroEventWindowInput,
 } from "./event-blackout-guard.js";
+import {
+  evaluateLossStreakRecovery,
+  type LossStreakBand,
+  type LossStreakInput,
+} from "./loss-streak-guard.js";
+import {
+  evaluateLatePreStages,
+  type LatePreStageBands,
+  type LatePreStageInput,
+  type LatePreStageName,
+} from "./order-admission-late-prestages.js";
+import {
+  evaluatePortfolioVolBudget,
+  type PortfolioVolBudgetBand,
+  type PortfolioVolBudgetInput,
+} from "./portfolio-vol-budget.js";
 import {
   REGIME_FLIP_DEFAULT_TAPER_MULTIPLIER,
   evaluateRegimeFlipGuard,
@@ -22,6 +44,11 @@ import {
   type RolloverAuctionGuardInput,
 } from "./rollover-guard.js";
 import {
+  evaluateSlippageBudgetGuard,
+  type SlippageBudgetBand,
+  type SlippageBudgetInput,
+} from "./slippage-budget-guard.js";
+import {
   SPREAD_VELOCITY_DEFAULT_TAPER_MULTIPLIER,
   evaluateSpreadVelocityGuard,
   type SpreadVelocityBand,
@@ -33,70 +60,10 @@ import {
   type VolTargetScalerInput,
 } from "./vol-target-scaler.js";
 import {
-  evaluatePortfolioVolBudget,
-  type PortfolioVolBudgetBand,
-  type PortfolioVolBudgetInput,
-} from "./portfolio-vol-budget.js";
-import {
-  evaluateAdaptiveKellyDecay,
-  type AdaptiveKellyBand,
-  type AdaptiveKellyInput,
-} from "./adaptive-kelly-guard.js";
-import {
-  evaluateLossStreakRecovery,
-  type LossStreakBand,
-  type LossStreakInput,
-} from "./loss-streak-guard.js";
-import {
   evaluateWeekendGapGuard,
   type WeekendGapBand,
   type WeekendGapInput,
 } from "./weekend-gap-guard.js";
-import {
-  evaluateSlippageBudgetGuard,
-  type SlippageBudgetBand,
-  type SlippageBudgetInput,
-} from "./slippage-budget-guard.js";
-import {
-  evaluateMarginBufferGuard,
-  type MarginBufferBand,
-  type MarginBufferInput,
-} from "./margin-buffer-guard.js";
-import {
-  evaluateSignalFreshnessGuard,
-  type SignalFreshnessBand,
-  type SignalFreshnessInput,
-} from "./signal-freshness-guard.js";
-import {
-  evaluateProfitLockGuard,
-  type ProfitLockBand,
-  type ProfitLockInput,
-} from "./profit-lock-guard.js";
-import {
-  evaluateOrderChurnGuard,
-  type OrderChurnBand,
-  type OrderChurnInput,
-} from "./order-churn-guard.js";
-import {
-  evaluatePositionHoldGuard,
-  type PositionHoldBand,
-  type PositionHoldInput,
-} from "./position-hold-guard.js";
-import {
-  evaluateAtrShockGuard,
-  type AtrShockBand,
-  type AtrShockInput,
-} from "./atr-shock-guard.js";
-import {
-  evaluateDirectionalBetaGuard,
-  type DirectionalBetaBand,
-  type DirectionalBetaInput,
-} from "./directional-beta-guard.js";
-import {
-  evaluateVolumeParticipationGuard,
-  type VolumeParticipationBand,
-  type VolumeParticipationInput,
-} from "./volume-participation-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -109,24 +76,9 @@ export type PreStageName =
   | "LOSS_STREAK"
   | "WEEKEND_GAP"
   | "SLIPPAGE_BUDGET"
-  | "MARGIN_BUFFER"
-  | "SIGNAL_FRESHNESS"
-  | "PROFIT_LOCK"
-  | "ORDER_CHURN"
-  | "POSITION_HOLD"
-  | "ATR_SHOCK"
-  | "DIRECTIONAL_BETA"
-  | "VOLUME_PARTICIPATION";
+  | LatePreStageName;
 
-export interface OptionalPreStageInput {
-  symbol: string;
-  side: "long" | "short";
-  entryPrice: number;
-  stopLossPrice: number;
-  proposedNotionalUsd: number;
-  equity: number;
-  dailyStartEquity: number;
-  nowMs: number;
+export interface OptionalPreStageInput extends LatePreStageInput {
   macroEvents?: readonly MacroEventWindowInput[];
   eventBlackoutTaperMultiplier?: number;
   rolloverAuction?: Omit<RolloverAuctionGuardInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
@@ -138,17 +90,9 @@ export interface OptionalPreStageInput {
   lossStreak?: Omit<LossStreakInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   weekendGap?: Omit<WeekendGapInput, "nowMs" | "symbol" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   slippageBudget?: Omit<SlippageBudgetInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  marginBuffer?: Omit<MarginBufferInput, "equityUsd" | "entryPrice" | "stopLossPrice" | "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  signalFreshness?: Omit<SignalFreshnessInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  profitLock?: Omit<ProfitLockInput, "dailyStartEquity" | "currentEquity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  orderChurn?: Omit<OrderChurnInput, "symbol" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  positionHold?: Omit<PositionHoldInput, "symbol" | "side" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  atrShock?: Omit<AtrShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  directionalBeta?: Omit<DirectionalBetaInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
-export interface OptionalPreStageBands {
+export interface OptionalPreStageBands extends LatePreStageBands {
   eventBlackoutBand: EventBlackoutBand | null;
   rolloverAuctionBand: RolloverAuctionBand | null;
   spreadVelocityBand: SpreadVelocityBand | null;
@@ -159,14 +103,6 @@ export interface OptionalPreStageBands {
   lossStreakBand: LossStreakBand | null;
   weekendGapBand: WeekendGapBand | null;
   slippageBudgetBand: SlippageBudgetBand | null;
-  marginBufferBand: MarginBufferBand | null;
-  signalFreshnessBand: SignalFreshnessBand | null;
-  profitLockBand: ProfitLockBand | null;
-  orderChurnBand: OrderChurnBand | null;
-  positionHoldBand: PositionHoldBand | null;
-  atrShockBand: AtrShockBand | null;
-  directionalBetaBand: DirectionalBetaBand | null;
-  volumeParticipationBand: VolumeParticipationBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -178,6 +114,17 @@ export interface OptionalPreStageOutcome {
   pvbFinalNotionalUsd: number | null;
   bands: OptionalPreStageBands;
 }
+
+const EMPTY_LATE_BANDS: LatePreStageBands = {
+  marginBufferBand: null,
+  signalFreshnessBand: null,
+  profitLockBand: null,
+  orderChurnBand: null,
+  positionHoldBand: null,
+  atrShockBand: null,
+  directionalBetaBand: null,
+  volumeParticipationBand: null,
+};
 
 export function evaluateOptionalPreStages(
   input: OptionalPreStageInput,
@@ -217,32 +164,15 @@ export function evaluateOptionalPreStages(
   let slippageBudgetBand: SlippageBudgetBand | null = null;
   let slippageBudgetMult = 1;
   let slippageBudgetExempted = false;
-  let marginBufferBand: MarginBufferBand | null = null;
-  let marginBufferMult = 1;
-  let marginBufferExempted = false;
-  let signalFreshnessBand: SignalFreshnessBand | null = null;
-  let signalFreshnessMult = 1;
-  let signalFreshnessExempted = false;
-  let profitLockBand: ProfitLockBand | null = null;
-  let profitLockMult = 1;
-  let profitLockExempted = false;
-  let orderChurnBand: OrderChurnBand | null = null;
-  let orderChurnMult = 1;
-  let orderChurnExempted = false;
-  let positionHoldBand: PositionHoldBand | null = null;
-  let positionHoldMult = 1;
-  let positionHoldExempted = false;
-  let atrShockBand: AtrShockBand | null = null;
-  let atrShockMult = 1;
-  let atrShockExempted = false;
-  let directionalBetaBand: DirectionalBetaBand | null = null;
-  let directionalBetaMult = 1;
-  let directionalBetaExempted = false;
-  let volumeParticipationBand: VolumeParticipationBand | null = null;
-  let volumeParticipationMult = 1;
-  let volumeParticipationExempted = false;
 
-  const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
+  const makeEarlyOutcome = (
+    rejectedStage: PreStageName | null,
+    reason: string | null,
+    lateMult = 1,
+    lateSupplied = false,
+    lateExempted = false,
+    lateBands: LatePreStageBands = EMPTY_LATE_BANDS,
+  ): OptionalPreStageOutcome => ({
     rejectedStage,
     reason,
     combinedMultiplier:
@@ -256,14 +186,7 @@ export function evaluateOptionalPreStages(
       lossStreakMult *
       weekendGapMult *
       slippageBudgetMult *
-      marginBufferMult *
-      signalFreshnessMult *
-      profitLockMult *
-      orderChurnMult *
-      positionHoldMult *
-      atrShockMult *
-      directionalBetaMult *
-      volumeParticipationMult,
+      lateMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -275,14 +198,7 @@ export function evaluateOptionalPreStages(
       Boolean(input.lossStreak) ||
       Boolean(input.weekendGap) ||
       Boolean(input.slippageBudget) ||
-      Boolean(input.marginBuffer) ||
-      Boolean(input.signalFreshness) ||
-      Boolean(input.profitLock) ||
-      Boolean(input.orderChurn) ||
-      Boolean(input.positionHold) ||
-      Boolean(input.atrShock) ||
-      Boolean(input.directionalBeta) ||
-      Boolean(input.volumeParticipation),
+      lateSupplied,
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -294,14 +210,7 @@ export function evaluateOptionalPreStages(
       lossStreakExempted ||
       weekendGapExempted ||
       slippageBudgetExempted ||
-      marginBufferExempted ||
-      signalFreshnessExempted ||
-      profitLockExempted ||
-      orderChurnExempted ||
-      positionHoldExempted ||
-      atrShockExempted ||
-      directionalBetaExempted ||
-      volumeParticipationExempted,
+      lateExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -314,20 +223,14 @@ export function evaluateOptionalPreStages(
       lossStreakBand,
       weekendGapBand,
       slippageBudgetBand,
-      marginBufferBand,
-      signalFreshnessBand,
-      profitLockBand,
-      orderChurnBand,
-      positionHoldBand,
-      atrShockBand,
-      directionalBetaBand,
-      volumeParticipationBand,
+      ...lateBands,
     },
   });
 
-  const reject = (stage: PreStageName, reason: string | null): OptionalPreStageOutcome => makeOutcome(stage, reason);
+  const reject = (stage: PreStageName, reason: string | null): OptionalPreStageOutcome =>
+    makeEarlyOutcome(stage, reason);
 
-  // 1b. Macro-Event Blackout Window (only evaluated when macroEvents are supplied — preserves 9-stage callers)
+  // 1b. Macro-Event Blackout Window
   if (macroEvents.length > 0) {
     evaluated.push("MACRO_EVENT_BLACKOUT");
     const evtGuard = evaluateEventBlackoutGuard({
@@ -344,7 +247,7 @@ export function evaluateOptionalPreStages(
     if (!evtGuard.allowed) return reject("MACRO_EVENT_BLACKOUT", evtGuard.reason);
   }
 
-  // 1c. Session-Open Auction & Daily FX Rollover Illiquidity Guard (only when rolloverAuction is supplied)
+  // 1c. Rollover / Close Auction Liquidity Guard
   if (input.rolloverAuction) {
     evaluated.push("ROLLOVER_AUCTION");
     const rollGuard = evaluateRolloverAuctionGuard({
@@ -361,7 +264,7 @@ export function evaluateOptionalPreStages(
     if (!rollGuard.allowed) return reject("ROLLOVER_AUCTION", rollGuard.reason);
   }
 
-  // 1d. Spread-Expansion Velocity Spike Guard (only when spreadVelocity is supplied)
+  // 1d. Spread-Velocity & Quote-Widening Spike Guard
   if (input.spreadVelocity) {
     evaluated.push("SPREAD_VELOCITY");
     const svGuard = evaluateSpreadVelocityGuard({
@@ -377,7 +280,7 @@ export function evaluateOptionalPreStages(
     if (!svGuard.allowed) return reject("SPREAD_VELOCITY", svGuard.reason);
   }
 
-  // 1e. Intraday Regime-Flip Whipsaw Cooldown Guard (only when regimeFlip is supplied)
+  // 1e. Regime-Flip Cooldown & Anti-Whipsaw Guard
   if (input.regimeFlip) {
     evaluated.push("REGIME_FLIP");
     const rfGuard = evaluateRegimeFlipGuard({
@@ -394,7 +297,7 @@ export function evaluateOptionalPreStages(
     if (!rfGuard.allowed) return reject("REGIME_FLIP", rfGuard.reason);
   }
 
-  // 1f. Dynamic Volatility-Target Leverage Scaler (only when volTarget is supplied)
+  // 1f. Realized-Volatility Targeting Scaler
   if (input.volTarget) {
     evaluated.push("VOL_TARGET");
     const vtGuard = evaluateVolTargetScaler({
@@ -409,7 +312,7 @@ export function evaluateOptionalPreStages(
     if (!vtGuard.allowed) return reject("VOL_TARGET", vtGuard.reason);
   }
 
-  // 1g. Correlation-Adjusted Portfolio Volatility Budget Guard (only when portfolioVolBudget is supplied)
+  // 1g. Portfolio Correlation-Adjusted Risk-Budget Guard
   if (input.portfolioVolBudget) {
     evaluated.push("PORTFOLIO_VOL_BUDGET");
     const pvbGuard = evaluatePortfolioVolBudget({
@@ -422,11 +325,13 @@ export function evaluateOptionalPreStages(
     portfolioVolBudgetBand = pvbGuard.band;
     portfolioVolBudgetMult = pvbGuard.riskMultiplier;
     portfolioVolBudgetExempted = pvbGuard.exemptedExit;
+    if (pvbGuard.allowed && !pvbGuard.exemptedExit) {
+      pvbFinalNotionalUsd = pvbGuard.finalNotionalUsd;
+    }
     if (!pvbGuard.allowed) return reject("PORTFOLIO_VOL_BUDGET", pvbGuard.reason);
-    if (!pvbGuard.exemptedExit) pvbFinalNotionalUsd = pvbGuard.finalNotionalUsd;
   }
 
-  // 1h. Drawdown-Adaptive Kelly Fractional Decay Guard (only when adaptiveKelly is supplied)
+  // 1h. Adaptive Kelly Drawdown-Decay Guard
   if (input.adaptiveKelly) {
     evaluated.push("ADAPTIVE_KELLY");
     const akGuard = evaluateAdaptiveKellyDecay({
@@ -441,7 +346,7 @@ export function evaluateOptionalPreStages(
     if (!akGuard.allowed) return reject("ADAPTIVE_KELLY", akGuard.reason);
   }
 
-  // 1i. Consecutive-Loss Cool-Off & Recovery Ramp Guard (only when lossStreak is supplied)
+  // 1i. Consecutive-Loss Streak & Recovery-Ramp Guard
   if (input.lossStreak) {
     evaluated.push("LOSS_STREAK");
     const lsGuard = evaluateLossStreakRecovery({
@@ -457,13 +362,13 @@ export function evaluateOptionalPreStages(
     if (!lsGuard.allowed) return reject("LOSS_STREAK", lsGuard.reason);
   }
 
-  // 1j. Weekend-Gap & Pre-Close Illiquidity Guard (only when weekendGap is supplied)
+  // 1j. Weekend-Gap & Pre-Close Risk-Taper Guard
   if (input.weekendGap) {
     evaluated.push("WEEKEND_GAP");
     const wgGuard = evaluateWeekendGapGuard({
       ...input.weekendGap,
-      symbol: input.symbol,
       nowMs: input.nowMs,
+      symbol: input.symbol,
       baseRiskMultiplier: 1,
       isReduceOnly: reduceOnly,
       isStopExit,
@@ -474,7 +379,7 @@ export function evaluateOptionalPreStages(
     if (!wgGuard.allowed) return reject("WEEKEND_GAP", wgGuard.reason);
   }
 
-  // 1k. Slippage-Budget & Liquidity-Shock Auto-Downgrade Guard (only when slippageBudget is supplied)
+  // 1k. Slippage-Budget & Liquidity-Shock Auto-Downgrade Guard
   if (input.slippageBudget) {
     evaluated.push("SLIPPAGE_BUDGET");
     const sbGuard = evaluateSlippageBudgetGuard({
@@ -489,140 +394,16 @@ export function evaluateOptionalPreStages(
     if (!sbGuard.allowed) return reject("SLIPPAGE_BUDGET", sbGuard.reason);
   }
 
-  // 1l. Margin-Utilization & Liquidation-Buffer Guard (only when marginBuffer is supplied)
-  if (input.marginBuffer) {
-    evaluated.push("MARGIN_BUFFER");
-    const mbGuard = evaluateMarginBufferGuard({
-      ...input.marginBuffer,
-      equityUsd: input.equity,
-      entryPrice: input.entryPrice,
-      stopLossPrice: input.stopLossPrice,
-      side: input.side,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    marginBufferBand = mbGuard.band;
-    marginBufferMult = mbGuard.riskMultiplier;
-    marginBufferExempted = mbGuard.exemptedExit;
-    if (!mbGuard.allowed) return reject("MARGIN_BUFFER", mbGuard.reason);
-  }
-
-  // 1m. Signal-Freshness & Stale-TTL Decay Guard (only when signalFreshness is supplied)
-  if (input.signalFreshness) {
-    evaluated.push("SIGNAL_FRESHNESS");
-    const sfGuard = evaluateSignalFreshnessGuard({
-      ...input.signalFreshness,
-      nowMs: input.nowMs,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    signalFreshnessBand = sfGuard.band;
-    signalFreshnessMult = sfGuard.riskMultiplier;
-    signalFreshnessExempted = sfGuard.exemptedExit;
-    if (!sfGuard.allowed) return reject("SIGNAL_FRESHNESS", sfGuard.reason);
-  }
-
-
-  // 1n. Intraday Profit-Lock & Daily-Target Ratchet Guard (only when profitLock is supplied)
-  if (input.profitLock) {
-    evaluated.push("PROFIT_LOCK");
-    const plGuard = evaluateProfitLockGuard({
-      ...input.profitLock,
-      dailyStartEquity: input.dailyStartEquity,
-      currentEquity: input.equity,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    profitLockBand = plGuard.band;
-    profitLockMult = plGuard.riskMultiplier;
-    profitLockExempted = plGuard.exemptedExit;
-    if (!plGuard.allowed) return reject("PROFIT_LOCK", plGuard.reason);
-  }
-
-  // 1o. Symbol-Churn & Overtrading-Frequency Guard (only when orderChurn is supplied)
-  if (input.orderChurn) {
-    evaluated.push("ORDER_CHURN");
-    const ocGuard = evaluateOrderChurnGuard({
-      ...input.orderChurn,
-      symbol: input.symbol,
-      nowMs: input.nowMs,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    orderChurnBand = ocGuard.band;
-    orderChurnMult = ocGuard.riskMultiplier;
-    orderChurnExempted = ocGuard.exemptedExit;
-    if (!ocGuard.allowed) return reject("ORDER_CHURN", ocGuard.reason);
-  }
-
-  // 1p. Max-Hold-Duration & Stale-Position Auto-Decay Guard (only when positionHold is supplied)
-  if (input.positionHold) {
-    evaluated.push("POSITION_HOLD");
-    const phGuard = evaluatePositionHoldGuard({
-      ...input.positionHold,
-      symbol: input.symbol,
-      side: input.side,
-      nowMs: input.nowMs,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    positionHoldBand = phGuard.band;
-    positionHoldMult = phGuard.riskMultiplier;
-    positionHoldExempted = phGuard.exemptedExit;
-    if (!phGuard.allowed) return reject("POSITION_HOLD", phGuard.reason);
-  }
-
-  // 1q. Intraday-Volatility Spike & ATR-Expansion Shock Guard (only when atrShock is supplied)
-  if (input.atrShock) {
-    evaluated.push("ATR_SHOCK");
-    const atrGuard = evaluateAtrShockGuard({
-      ...input.atrShock,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    atrShockBand = atrGuard.band;
-    atrShockMult = atrGuard.riskMultiplier;
-    atrShockExempted = atrGuard.exemptedExit;
-    if (!atrGuard.allowed) return reject("ATR_SHOCK", atrGuard.reason);
-  }
-
-  // 1r. Exposure-Skew & Net-Directional Beta Cap Guard (only when directionalBeta is supplied)
-  if (input.directionalBeta) {
-    evaluated.push("DIRECTIONAL_BETA");
-    const dbGuard = evaluateDirectionalBetaGuard({
-      ...input.directionalBeta,
-      equity: input.equity,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    directionalBetaBand = dbGuard.band;
-    directionalBetaMult = dbGuard.riskMultiplier;
-    directionalBetaExempted = dbGuard.exemptedExit;
-    if (!dbGuard.allowed) return reject("DIRECTIONAL_BETA", dbGuard.reason);
-  }
-
-  // 1s. Liquidity-Depth & Volume-Participation Cap Guard (only when volumeParticipation is supplied)
-  if (input.volumeParticipation) {
-    evaluated.push("VOLUME_PARTICIPATION");
-    const vpGuard = evaluateVolumeParticipationGuard({
-      ...input.volumeParticipation,
-      orderNotionalUsd: input.proposedNotionalUsd,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    volumeParticipationBand = vpGuard.band;
-    volumeParticipationMult = vpGuard.riskMultiplier;
-    volumeParticipationExempted = vpGuard.exemptedExit;
-    if (!vpGuard.allowed) return reject("VOLUME_PARTICIPATION", vpGuard.reason);
-  }
-
-  return makeOutcome(null, null);
+  // 1l..1s. Late Optional Pre-Stage Guards
+  const lateEvaluated: LatePreStageName[] = [];
+  const late = evaluateLatePreStages(input, lateEvaluated, reduceOnly, isStopExit);
+  evaluated.push(...lateEvaluated);
+  return makeEarlyOutcome(
+    late.rejectedStage,
+    late.reason,
+    late.combinedMultiplier,
+    late.anySupplied,
+    late.anyExempted,
+    late.bands,
+  );
 }
