@@ -4,6 +4,7 @@
  */
 import {
   evaluateAtrShockGuard,
+  evaluateDirectionalBetaGuard,
   evaluatePositionHoldGuard,
   evaluatePreTradeAdmission,
 } from "../../packages/llm-router/src/index.js";
@@ -472,6 +473,81 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe94Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 95: Exposure-Skew & Net-Directional Beta Cap Guard Parity (TS == Kotlin)
+  let beta95Passed = false;
+  let beta95Detail = "";
+  try {
+    const clear120 = evaluateDirectionalBetaGuard({
+      equity: 100_000,
+      existingPositions: [{ notionalUsd: 80_000, side: "long", beta: 1.0 }],
+      candidateNotionalUsd: 40_000,
+      candidateSide: "long",
+      candidateBeta: 1.0,
+      baseRiskMultiplier: 0.8,
+    });
+    const taper150 = evaluateDirectionalBetaGuard({
+      equity: 100_000,
+      existingPositions: [{ notionalUsd: 100_000, side: "long", beta: 1.0 }],
+      candidateNotionalUsd: 25_000,
+      candidateSide: "long",
+      candidateBeta: 2.0,
+      baseRiskMultiplier: 0.8,
+    });
+    const block200 = evaluateDirectionalBetaGuard({
+      equity: 100_000,
+      existingPositions: [{ notionalUsd: 150_000, side: "short", beta: 1.0 }],
+      candidateNotionalUsd: 50_000,
+      candidateSide: "short",
+      candidateBeta: 1.0,
+      baseRiskMultiplier: 0.8,
+    });
+    const hedge = evaluateDirectionalBetaGuard({
+      equity: 100_000,
+      existingPositions: [{ notionalUsd: 200_000, side: "long", beta: 1.0 }],
+      candidateNotionalUsd: 40_000,
+      candidateSide: "short",
+      candidateBeta: 1.0,
+      baseRiskMultiplier: 0.8,
+    });
+    const capped = evaluateDirectionalBetaGuard({
+      equity: 100_000,
+      existingPositions: [{ notionalUsd: 100_000, side: "long", beta: 1.0 }],
+      candidateNotionalUsd: 40_000,
+      candidateSide: "long",
+      taperScale: 1.8,
+    });
+    const invEq = evaluateDirectionalBetaGuard({ equity: 0, existingPositions: [], candidateNotionalUsd: 10_000, candidateSide: "long" });
+    const invBeta = evaluateDirectionalBetaGuard({ equity: 100_000, existingPositions: [{ notionalUsd: 10_000, side: "long", beta: Number.NaN }], candidateNotionalUsd: 10_000, candidateSide: "long" });
+    const invBounds = evaluateDirectionalBetaGuard({ equity: 100_000, existingPositions: [], candidateNotionalUsd: 10_000, candidateSide: "long", taperNetBetaPct: 200, blockNetBetaPct: 150 });
+    const reduceEx = evaluateDirectionalBetaGuard({ equity: Number.NaN, existingPositions: [], candidateNotionalUsd: -1, candidateSide: "long", isReduceOnly: true });
+    const stopEx = evaluateDirectionalBetaGuard({ equity: 100_000, existingPositions: [{ notionalUsd: 300_000, side: "long", beta: 1.0 }], candidateNotionalUsd: 10_000, candidateSide: "long", isStopExit: true });
+
+    if (
+      clear120.allowed && clear120.band === "CLEAR_BETA_BALANCE" && clear120.reason === null && Math.abs(clear120.postNetBetaPct - 120) <= 1e-6 && Math.abs(clear120.riskMultiplier - 0.8) <= 1e-6 &&
+      taper150.allowed && taper150.band === "BETA_SKEW_TAPER_HALF" && taper150.reason === "BETA_SKEW_TAPER" && Math.abs(taper150.postNetBetaPct - 150) <= 1e-6 && Math.abs(taper150.riskMultiplier - 0.4) <= 1e-6 &&
+      !block200.allowed && block200.band === "BETA_SKEW_BLOCKED" && block200.reason === "BETA_SKEW_BLOCKED" && Math.abs(block200.postNetBetaPct + 200) <= 1e-6 && block200.riskMultiplier === 0 &&
+      hedge.allowed && hedge.band === "HEDGE_BETA_RELIEF" && hedge.reason === null && Math.abs(hedge.riskMultiplier - 0.8) <= 1e-6 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invEq.allowed && invEq.band === "INVALID_BETA_INPUT" &&
+      !invBeta.allowed && invBeta.band === "INVALID_BETA_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_BETA_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      beta95Passed = true;
+      beta95Detail = "clear120=0.8x taper150=0.4x blk-200=0x hedge=0.8x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      beta95Detail = JSON.stringify({
+        clear120: [clear120.band, clear120.postNetBetaPct],
+        taper150: [taper150.band, taper150.postNetBetaPct, taper150.riskMultiplier],
+        block200: [block200.band, block200.postNetBetaPct],
+        hedge: [hedge.band, hedge.postNetBetaPct],
+      });
+    }
+  } catch (e) {
+    beta95Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "position-hold-duration-guard-parity",
@@ -500,6 +576,13 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe94Passed,
       durationMs: 0,
       detail: pipe94Detail,
+    },
+    {
+      id: "directional-beta-guard-parity",
+      name: "Exposure-Skew & Net-Directional Beta Cap Guard Parity (TS == Kotlin)",
+      passed: beta95Passed,
+      durationMs: 0,
+      detail: beta95Detail,
     },
   ];
 }
