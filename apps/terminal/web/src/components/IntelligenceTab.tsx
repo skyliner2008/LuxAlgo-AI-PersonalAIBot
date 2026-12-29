@@ -1,23 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  BarChart3,
-  Building2,
-  Download,
-  Flame,
-  Radar,
-  RefreshCw,
-  TrendingUp,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import {
-  buildIntelExportFilename,
-  formatIntelSnapshotCsv,
-  formatIntelSnapshotJson,
-  upsertEdgeComparison,
-  type EdgeComparisonEntry,
-} from "../intelExport";
+import { upsertEdgeComparison, type EdgeComparisonEntry } from "../intelExport";
 import type { TradingViewQuoteView } from "../types";
 import type { WhaleRightFilter, WhaleSortMode } from "../whaleFilter";
 import type { NetFlowSortMode } from "../whaleNetFlow";
@@ -31,12 +16,18 @@ import { summarizeMarketPulse } from "../intelMarketPulse";
 import { computeRatingBreadth } from "../intelRatingBreadth";
 import { auditContractAwards } from "../contractAwardAudit";
 import { auditFedCadence } from "../fedCadenceAudit";
-import { evaluateEntityDivergence, type SignalStance } from "../entityDivergence";
+import { evaluateEntityDivergence } from "../entityDivergence";
 import { EdgeStatsPanel } from "./intel/EdgeStatsPanel";
 import { WhaleFlowPanel } from "./intel/WhaleFlowPanel";
 import { MarketTrackersPanel } from "./intel/MarketTrackersPanel";
 import { TradingViewScreenerPanel, type TvMarketId } from "./intel/TradingViewScreenerPanel";
-import type { IntelSummaryData, SourceHealth } from "./intel/intelTypes";
+import { IntelligenceHeaderBar, type IntelSubTab } from "./intel/IntelligenceHeaderBar";
+import {
+  buildEdgeComparisonEntry,
+  downloadIntelSnapshot,
+  seedEdgeComparisonsFromSnapshot,
+} from "./intel/intelExportActions";
+import type { IntelSummaryData } from "./intel/intelTypes";
 
 interface IntelligenceTabProps {
   activeSymbol: string;
@@ -46,7 +37,7 @@ interface IntelligenceTabProps {
 
 export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol }: IntelligenceTabProps) {
   const { t } = useI18n();
-  const [subTab, setSubTab] = useState<"edge" | "whale" | "trackers" | "tv">("edge");
+  const [subTab, setSubTab] = useState<IntelSubTab>("edge");
   const [data, setData] = useState<IntelSummaryData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -192,86 +183,19 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   );
 
   const recordComparisonFromResult = (id: string, label: string, raw: Record<string, unknown>) => {
-    const r = raw as {
-      query?: { dsl?: string };
-      n?: number;
-      successes?: number;
-      estimate?: number | null;
-      ci95?: [number, number] | null;
-      guards?: { lowSample?: boolean; refused?: boolean };
-      stability?: { firstHalf?: { estimate?: number | null }; secondHalf?: { estimate?: number | null } };
-    };
-    const entry: EdgeComparisonEntry = {
-      id,
-      label,
-      dsl: String(r.query?.dsl ?? dsl),
-      symbol: activeSymbol.toUpperCase(),
-      n: typeof r.n === "number" ? r.n : 0,
-      successes: typeof r.successes === "number" ? r.successes : 0,
-      estimate: typeof r.estimate === "number" ? r.estimate : null,
-      ci95: Array.isArray(r.ci95) && r.ci95.length === 2 ? [Number(r.ci95[0]), Number(r.ci95[1])] : null,
-      firstHalf: typeof r.stability?.firstHalf?.estimate === "number" ? r.stability.firstHalf.estimate : null,
-      secondHalf: typeof r.stability?.secondHalf?.estimate === "number" ? r.stability.secondHalf.estimate : null,
-      lowSample: Boolean(r.guards?.lowSample),
-      refused: Boolean(r.guards?.refused),
-      capturedAt: new Date().toISOString(),
-    };
+    const entry = buildEdgeComparisonEntry(id, label, dsl, activeSymbol, raw);
     setEdgeComparisons((prev) => upsertEdgeComparison(prev, entry));
   };
 
   const handleSeedSnapshotComparisons = () => {
     const snap = data?.edgeStats?.snapshot;
     if (!snap || !snap.edges || snap.edges.length === 0) return;
-    const nowIso = new Date().toISOString();
-    setEdgeComparisons((prev) => {
-      let next = prev;
-      for (const e of [...snap.edges].reverse()) {
-        next = upsertEdgeComparison(next, {
-          id: `snap:${e.id}`,
-          label: e.title,
-          dsl: e.dsl,
-          symbol: snap.resolvedSymbol,
-          n: e.n,
-          successes: e.rate !== null ? Math.round(e.rate * e.n) : 0,
-          estimate: e.rate,
-          ci95: e.ci95,
-          firstHalf: null,
-          secondHalf: null,
-          lowSample: e.status.toLowerCase().includes("low"),
-          refused: e.status.toLowerCase().includes("refus"),
-          capturedAt: nowIso,
-        });
-      }
-      return next;
-    });
+    setEdgeComparisons((prev) => seedEdgeComparisonsFromSnapshot(prev, snap));
   };
 
   const handleExportIntel = (ext: "csv" | "json") => {
     if (!data) return;
-    const payload = {
-      symbol: activeSymbol,
-      ...(data.fetchedAt ? { fetchedAt: data.fetchedAt } : {}),
-      ...(data.health ? { health: data.health as Record<string, { ok: boolean; error?: string } | undefined> } : {}),
-      edgeSnapshot: data.edgeStats.snapshot,
-      edgeComparisons,
-      whale: {
-        resolvedUnderlying: data.whale.resolvedUnderlying,
-        topEvents: data.whale.topEvents,
-      },
-      trackers: data.trackers,
-    };
-    const body = ext === "csv" ? formatIntelSnapshotCsv(payload) : formatIntelSnapshotJson(payload);
-    const mime = ext === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8";
-    const filename = buildIntelExportFilename(activeSymbol, ext);
-    const blob = new Blob([body], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const filename = downloadIntelSnapshot(data, activeSymbol, edgeComparisons, ext);
     onToast("ok", `${t("intel.export.done")}: ${filename}`);
   };
 
@@ -339,122 +263,16 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Intel 360° Header & Sub-Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0c1018] px-5 py-2.5">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
-            <Radar className="h-4 w-4 text-cyan-400" />
-            <span>{t("intel.title")}</span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-emerald-300">{activeSymbol}</span>
-          </div>
-
-          <div className="flex rounded-md border border-slate-800 bg-[#080b11] p-0.5 text-xs">
-            <button
-              onClick={() => setSubTab("edge")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
-                subTab === "edge" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <BarChart3 className="h-3.5 w-3.5" /> {t("intel.subEdge")}
-            </button>
-            <button
-              onClick={() => setSubTab("whale")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
-                subTab === "whale" ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Flame className="h-3.5 w-3.5" /> {t("intel.subWhale")}
-            </button>
-            <button
-              onClick={() => setSubTab("trackers")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
-                subTab === "trackers" ? "bg-amber-500/20 text-amber-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Building2 className="h-3.5 w-3.5" /> {t("intel.subTrackers")}
-            </button>
-            <button
-              onClick={() => setSubTab("tv")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
-                subTab === "tv" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <TrendingUp className="h-3.5 w-3.5" /> {t("intel.subTv")}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {data?.health && (() => {
-            const entries = [data.health.edgeStats, data.health.whale, data.health.trackers, data.health.tradingviewTa].filter(
-              (x): x is SourceHealth => Boolean(x),
-            );
-            const degraded = entries.filter((x) => !x.ok).length;
-            const timeLabel = data.fetchedAt
-              ? new Date(data.fetchedAt).toLocaleTimeString([], { hour12: false })
-              : "";
-            return (
-              <>
-                <span
-                  className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[10px] sm:inline-flex ${
-                    degraded > 0
-                      ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  }`}
-                >
-                  {degraded > 0 && <AlertTriangle className="h-3 w-3 shrink-0" />}
-                  {degraded > 0
-                    ? `${entries.length - degraded}/${entries.length} ${t("intel.partialBadge")}`
-                    : `${entries.length}/${entries.length} ${t("intel.freshBadge")}`}
-                  {timeLabel && <span className="text-slate-400">· {timeLabel}</span>}
-                </span>
-                {confluence.activeSources >= 2 && (() => {
-                  const sLabel = (st: SignalStance) =>
-                    st === "bull" ? t("intel.div.bull") : st === "bear" ? t("intel.div.bear") : st === "neutral" ? "—" : "n/a";
-                  const tip = `${t("intel.div.whale")}: ${sLabel(confluence.whale)} · ${t("intel.div.ta")}: ${sLabel(confluence.tvTa)} · ${t("intel.div.gov")}: ${sLabel(confluence.gov)} (${confluence.govBuyCount}B/${confluence.govSellCount}S)`;
-                  const cls =
-                    confluence.verdict === "aligned_bull"
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                      : confluence.verdict === "aligned_bear"
-                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                        : confluence.verdict === "divergent"
-                          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                          : "border-slate-700 bg-slate-800/80 text-slate-300";
-                  return (
-                    <span
-                      title={tip}
-                      className={`hidden items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 font-mono text-[9.5px] font-bold xl:inline-flex ${cls}`}
-                    >
-                      {t(`intel.div.${confluence.verdict}`)} ({confluence.bullSources}B/{confluence.bearSources}S)
-                    </span>
-                  );
-                })()}
-              </>
-            );
-          })()}
-          <button
-            type="button"
-            disabled={!data}
-            onClick={() => handleExportIntel("csv")}
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-40"
-          >
-            <Download className="h-3 w-3" /> {t("intel.export.csv")}
-          </button>
-          <button
-            type="button"
-            disabled={!data}
-            onClick={() => handleExportIntel("json")}
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-[#090c13] px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
-          >
-            <Download className="h-3 w-3" /> {t("intel.export.json")}
-          </button>
-          <button
-            onClick={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> {t("intel.refresh")}
-          </button>
-        </div>
-      </div>
+      <IntelligenceHeaderBar
+        activeSymbol={activeSymbol}
+        subTab={subTab}
+        onSelectSubTab={setSubTab}
+        data={data}
+        loading={loading}
+        confluence={confluence}
+        onExport={handleExportIntel}
+        onRefresh={() => void loadSummary(subTab === "whale" ? whaleSym : activeSymbol)}
+      />
 
       {/* Main Content */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
