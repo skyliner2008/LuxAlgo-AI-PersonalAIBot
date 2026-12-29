@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   buildRoundTrips,
@@ -20,31 +20,15 @@ import {
 } from "@luxalgo/journal-core";
 import { FORMATS, parseAuto } from "@luxalgo/journal-importers";
 import { openSqlite, type ExecutionFillEvent, type KernelEventBus, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
-
-interface ExecutionRow {
-  id: string;
-  account_id: string;
-  symbol: string;
-  side: "buy" | "sell";
-  quantity: number;
-  price: number;
-  fee: number;
-  executed_at: string;
-  asset_class: string | null;
-  source: "sync" | "import" | "manual";
-}
-
-interface AnnotationRow {
-  trade_key: string;
-  note: string | null;
-  tags_json: string | null;
-  mistakes_json: string | null;
-  playbook: string | null;
-  rating: number | null;
-  stop_loss: number | null;
-  profit_target: number | null;
-  reviewed: number;
-}
+import {
+  exportJournalBackup,
+  formatExecutionsCsv,
+  hashExecution,
+  hashImportedExecution,
+  type AnnotationRow,
+  type ExecutionRow,
+  type JournalBackupData,
+} from "./journal-codec.js";
 
 export interface JournalOverview {
   metrics: TradeMetrics;
@@ -115,52 +99,8 @@ export class JournalEngineService {
     if (balance > 0) this.initialBalance = balance;
   }
 
-  private hashExecution(exec: Pick<Execution, "accountId" | "symbol" | "side" | "quantity" | "price" | "executedAt" | "id">): string {
-    return createHash("sha256")
-      .update(`${exec.id}|${exec.accountId}|${exec.symbol}|${exec.side}|${exec.quantity}|${exec.price}|${exec.executedAt}`)
-      .digest("hex");
-  }
-
-  private hashImportedExecution(
-    accountId: string,
-    exec: {
-      symbol: string;
-      side: "buy" | "sell";
-      quantity: number;
-      price: number;
-      fee: number;
-      executedAt: string;
-      importId?: string;
-    },
-    occurrence: number,
-  ): string {
-    // Deterministic hash omits random UUID so re-importing the same CSV deduplicates cleanly
-    // while per-batch occurrence preserves legitimate identical partial fills.
-    return createHash("sha256")
-      .update(
-        `import|${accountId}|${exec.symbol.toUpperCase()}|${exec.side}|${exec.quantity}|${exec.price}|${exec.fee}|${exec.executedAt}|${exec.importId ?? ""}|#${occurrence}`,
-      )
-      .digest("hex");
-  }
-
-  private formatCsvNumber(value: number): string {
-    if (!Number.isFinite(value)) return "0";
-    if (value === 0) return "0";
-    const s = String(value);
-    if (!/[eE]/.test(s)) return s;
-    return value.toFixed(10).replace(/\.?0+$/, "") || "0";
-  }
-
-  private escapeCsvCell(value: string): string {
-    const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-    if (/[",\r\n]/.test(safe)) {
-      return `"${safe.replace(/"/g, '""')}"`;
-    }
-    return safe;
-  }
-
   recordFill(fill: ExecutionFillEvent): { inserted: boolean } {
-    const hash = this.hashExecution({
+    const hash = hashExecution({
       id: fill.id,
       accountId: fill.accountId,
       symbol: fill.symbol,
@@ -250,7 +190,7 @@ export class JournalEngineService {
       const occ = ex.occurrence !== undefined ? ex.occurrence : seenCount;
 
       const id = `imp-${randomUUID()}`;
-      const hash = this.hashImportedExecution(
+      const hash = hashImportedExecution(
         accountId,
         {
           symbol,
@@ -307,29 +247,7 @@ export class JournalEngineService {
     const rows = this.db
       .prepare("SELECT * FROM executions ORDER BY executed_at ASC, id ASC")
       .all<ExecutionRow>();
-    const header = "Date,Time,Symbol,Quantity,Price,Side,Commission,TransFee,ECNFee";
-    const lines = [header];
-    for (const r of rows) {
-      const ms = Date.parse(r.executed_at);
-      if (Number.isNaN(ms)) continue;
-      const iso = new Date(ms).toISOString();
-      const datePart = iso.slice(0, 10);
-      const timePart = iso.slice(11, 23);
-      lines.push(
-        [
-          datePart,
-          timePart,
-          this.escapeCsvCell(r.symbol),
-          this.formatCsvNumber(r.quantity),
-          this.formatCsvNumber(r.price),
-          r.side === "buy" ? "BUY" : "SELL",
-          this.formatCsvNumber(r.fee),
-          "0",
-          "0",
-        ].join(","),
-      );
-    }
-    return lines.join("\n");
+    return formatExecutionsCsv(rows);
   }
 
   saveTradeAnnotation(
@@ -447,60 +365,8 @@ export class JournalEngineService {
     return calendarMonth(ov.trades, year, month, "UTC");
   }
 
-  exportBackupData(): {
-    initialBalance: number;
-    executions: Array<{
-      id: string;
-      accountId: string;
-      symbol: string;
-      side: "buy" | "sell";
-      quantity: number;
-      price: number;
-      fee: number;
-      executedAt: string;
-      assetClass: string | null;
-      source: "sync" | "import" | "manual";
-    }>;
-    annotations: Array<{
-      tradeKey: string;
-      note: string | null;
-      tags: string[] | null;
-      mistakes: string[] | null;
-      playbook: string | null;
-      rating: number | null;
-      stopLoss: number | null;
-      profitTarget: number | null;
-      reviewed: boolean;
-    }>;
-  } {
-    const execRows = this.db.prepare("SELECT * FROM executions ORDER BY executed_at ASC").all<ExecutionRow>();
-    const annRows = this.db.prepare("SELECT * FROM trade_annotations").all<AnnotationRow>();
-    return {
-      initialBalance: this.initialBalance,
-      executions: execRows.map((r) => ({
-        id: r.id,
-        accountId: r.account_id,
-        symbol: r.symbol,
-        side: r.side,
-        quantity: r.quantity,
-        price: r.price,
-        fee: r.fee,
-        executedAt: r.executed_at,
-        assetClass: r.asset_class,
-        source: r.source,
-      })),
-      annotations: annRows.map((a) => ({
-        tradeKey: a.trade_key,
-        note: a.note,
-        tags: a.tags_json ? (JSON.parse(a.tags_json) as string[]) : null,
-        mistakes: a.mistakes_json ? (JSON.parse(a.mistakes_json) as string[]) : null,
-        playbook: a.playbook,
-        rating: a.rating,
-        stopLoss: a.stop_loss,
-        profitTarget: a.profit_target,
-        reviewed: a.reviewed === 1,
-      })),
-    };
+  exportBackupData(): JournalBackupData {
+    return exportJournalBackup(this.db, this.initialBalance);
   }
 
   restoreBackupData(
@@ -546,7 +412,7 @@ export class JournalEngineService {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const ex of data.executions ?? []) {
-      const hash = this.hashExecution({
+      const hash = hashExecution({
         id: ex.id,
         accountId: ex.accountId,
         symbol: ex.symbol,
