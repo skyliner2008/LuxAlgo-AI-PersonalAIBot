@@ -313,6 +313,8 @@ export async function evaluateStage2RiskOfficer(params: {
             positionHoldBand: admission.positionHoldBand,
             sectorClusterBand: admission.sectorClusterBand,
             directionalBetaBand: admission.directionalBetaBand,
+            atrShockBand: admission.atrShockBand,
+            spreadVelocityBand: admission.spreadVelocityBand,
             sessionLiquidityBand: admission.sessionLiquidityBand,
             drawdownVelocityBand: admission.drawdownVelocityBand,
             lossStreakBand: admission.lossStreakBand,

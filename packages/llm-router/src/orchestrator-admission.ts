@@ -141,6 +141,13 @@ export function evaluateStage2LiveAdmission(params: {
     betaPositions.push({ notionalUsd: rawNotional, side: p.quantity >= 0 ? "long" : "short", beta: resolveBeta(pCluster) });
   }
 
+  const cleanBaselineAtrs = Array.isArray(mc?.baselineAtrs)
+    ? mc.baselineAtrs.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+    : [];
+  const cleanBaselineSpreads = Array.isArray(mc?.baselineSpreadsBps)
+    ? mc.baselineSpreadsBps.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+    : [];
+
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
 
@@ -194,6 +201,14 @@ export function evaluateStage2LiveAdmission(params: {
     volumeParticipation:
       typeof mc?.rollingBarDollarVolumeUsd === "number" && Number.isFinite(mc.rollingBarDollarVolumeUsd) && mc.rollingBarDollarVolumeUsd > 0
         ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }
+        : null,
+    atrShock:
+      atrValue > 0 && cleanBaselineAtrs.length > 0
+        ? { currentAtr: atrValue, baselineAtrs: cleanBaselineAtrs }
+        : null,
+    spreadVelocity:
+      derivedSpreadBps !== null && derivedSpreadBps > 0 && cleanBaselineSpreads.length > 0
+        ? { liveSpreadBps: derivedSpreadBps, baselineSpreadsBps: cleanBaselineSpreads }
         : null,
     profitTargetPct: null,
   });

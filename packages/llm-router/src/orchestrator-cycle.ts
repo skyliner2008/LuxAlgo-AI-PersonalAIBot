@@ -130,6 +130,8 @@ export interface LiveRiskMarketContext {
   openPrice?: number | null;
   prevClose?: number | null;
   rollingBarDollarVolumeUsd?: number | null;
+  baselineAtrs?: readonly number[] | null;
+  baselineSpreadsBps?: readonly number[] | null;
 }
 
 export interface Stage1MarketAnalystOutput {

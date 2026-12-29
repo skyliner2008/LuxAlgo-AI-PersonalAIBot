@@ -242,4 +242,79 @@ class AutoBotLiveAdmissionTest {
         )
         assertNull(neutralSkip)
     }
+
+    @Test
+    fun liveVolatilityTelemetryBlocksAtrShockAndSpreadVelocitySpike() {
+        val fixedNow = 1_784_152_320_000L // 2026-07-15T21:52:00Z
+        val baselineBars = listOf(
+            MarketBar(time = fixedNow - 5 * 900_000L, open = 50_000.0, high = 50_100.0, low = 49_900.0, close = 50_000.0, volume = 100.0),
+            MarketBar(time = fixedNow - 4 * 900_000L, open = 50_000.0, high = 50_110.0, low = 49_910.0, close = 50_010.0, volume = 100.0),
+            MarketBar(time = fixedNow - 3 * 900_000L, open = 50_010.0, high = 50_100.0, low = 49_900.0, close = 49_990.0, volume = 100.0),
+            MarketBar(time = fixedNow - 2 * 900_000L, open = 49_990.0, high = 50_090.0, low = 49_890.0, close = 50_000.0, volume = 100.0),
+            MarketBar(time = fixedNow, open = 50_010.0, high = 50_060.0, low = 49_960.0, close = 50_000.0, volume = 120.0),
+        )
+        val normalSpreads = listOf(1.8, 2.0, 2.1, 1.9)
+
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_010.0).copy(bars = baselineBars),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            baselineSpreadsBps = normalSpreads,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("CLEAR_NORMAL_ATR", clear.atrShockBand)
+        assertEquals("CLEAR", clear.spreadVelocityBand)
+
+        val atrBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_010.0).copy(bars = baselineBars),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 1.6,
+            nowMs = fixedNow,
+            baselineSpreadsBps = normalSpreads,
+        )
+        assertNotNull(atrBlocked)
+        assertFalse(atrBlocked.allowed)
+        assertEquals("ATR_SHOCK", atrBlocked.rejectedStage)
+        assertEquals("ATR_SHOCK_BLOCKED", atrBlocked.atrShockBand)
+
+        val spreadBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_010.0).copy(
+                bars = baselineBars,
+                watchlist = listOf(
+                    WatchlistItem(
+                        symbol = "BTCUSDT",
+                        displayTitle = "BINANCE:BTCUSDT",
+                        subtitle = "Binance",
+                        exchange = "BINANCE",
+                        feedMode = "crypto",
+                        assetClass = "crypto",
+                        price = 50_000.0,
+                        changePct = 0.5,
+                        decimals = 2,
+                        bid = 49_970.0,
+                        ask = 50_030.0,
+                    ),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            baselineSpreadsBps = normalSpreads,
+        )
+        assertNotNull(spreadBlocked)
+        assertFalse(spreadBlocked.allowed)
+        assertEquals("SPREAD_VELOCITY", spreadBlocked.rejectedStage)
+        assertEquals("VELOCITY_SPIKE_BLOCK", spreadBlocked.spreadVelocityBand)
+    }
 }

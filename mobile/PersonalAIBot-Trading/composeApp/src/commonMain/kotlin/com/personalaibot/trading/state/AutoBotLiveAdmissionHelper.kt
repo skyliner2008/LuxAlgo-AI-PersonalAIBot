@@ -26,6 +26,8 @@ internal object AutoBotLiveAdmissionHelper {
         val positionHoldBand: String?,
         val sectorClusterBand: String?,
         val directionalBetaBand: String?,
+        val atrShockBand: String?,
+        val spreadVelocityBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -39,6 +41,7 @@ internal object AutoBotLiveAdmissionHelper {
         tpPct: Double,
         atrPct: Double,
         nowMs: Long,
+        baselineSpreadsBps: List<Double> = emptyList(),
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -134,6 +137,22 @@ internal object AutoBotLiveAdmissionHelper {
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
         val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
 
+        val baselineAtrs = buildList {
+            if (cur.bars.size >= 4) {
+                val endExclusive = cur.bars.size - 1
+                val startIdx = maxOf(1, endExclusive - 14)
+                for (i in startIdx until endExclusive) {
+                    val prevC = cur.bars[i - 1].close
+                    val b = cur.bars[i]
+                    if (prevC.isFinite() && prevC > 0.0 && b.high.isFinite() && b.low.isFinite()) {
+                        val tr = maxOf(b.high - b.low, abs(b.high - prevC), abs(b.low - prevC))
+                        if (tr.isFinite() && tr > 0.0) add(tr)
+                    }
+                }
+            }
+        }
+        val cleanBaselineSpreads = baselineSpreadsBps.filter { it.isFinite() && it > 0.0 }
+
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(
                 symbol = cur.activeDisplaySymbol,
@@ -207,6 +226,16 @@ internal object AutoBotLiveAdmissionHelper {
                     candidateSide = bias,
                     candidateBeta = candidateBeta,
                 ),
+                atrShock = if (atrValue > 0.0 && baselineAtrs.isNotEmpty()) {
+                    AtrShockInput(currentAtr = atrValue, baselineAtrs = baselineAtrs)
+                } else {
+                    null
+                },
+                spreadVelocity = if (spreadBps != null && spreadBps > 0.0 && cleanBaselineSpreads.isNotEmpty()) {
+                    SpreadVelocityGuardInput(liveSpreadBps = spreadBps, baselineSpreadsBps = cleanBaselineSpreads)
+                } else {
+                    null
+                },
             ),
         )
 
@@ -234,6 +263,8 @@ internal object AutoBotLiveAdmissionHelper {
             positionHoldBand = res.positionHoldBand,
             sectorClusterBand = res.sectorClusterBand,
             directionalBetaBand = res.directionalBetaBand,
+            atrShockBand = res.atrShockBand,
+            spreadVelocityBand = res.spreadVelocityBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

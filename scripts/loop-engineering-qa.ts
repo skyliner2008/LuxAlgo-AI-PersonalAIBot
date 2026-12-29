@@ -599,6 +599,96 @@ async function main() {
     return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} churnBlk=${churnData.admissionRejectedStage} holdBlk=${holdData.admissionRejectedStage} clusterBlk=${clusterData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
   });
 
+  await check("AgentsE2E", "Stage 2 Live Volatility Telemetry (ATR Shock & Spread Velocity)", async () => {
+    const { evaluateStage2RiskOfficer } = await import("../packages/llm-router/src/orchestrator-risk.js");
+    const fixedNow = Date.parse("2026-07-15T21:52:00Z");
+    const okInvoke = async (name: string) => {
+      if (name === "execution_get_snapshot") {
+        return {
+          trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+          data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } },
+        };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+    };
+    const common = {
+      symbol: "BINANCE:BTCUSDT",
+      bias: "long" as const,
+      confidence: 80,
+      currentPrice: 50_000,
+      stopLoss: 49_500,
+      takeProfit: 51_250,
+      atrValue: 200,
+      trailingPlan: null,
+      minConfidenceToTrade: 60,
+      killSwitchOn: false,
+      nowMs: fixedNow,
+      invokeTool: okInvoke,
+    };
+    const clear = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_995,
+        ask: 50_005,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+        baselineAtrs: [180, 195, 205, 210],
+        baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+      },
+    });
+    const atrBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      atrValue: 800,
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_995,
+        ask: 50_005,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+        baselineAtrs: [180, 195, 200, 210],
+        baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+      },
+    });
+    const svBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_970,
+        ask: 50_030,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+        baselineAtrs: [180, 195, 205, 210],
+        baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+      },
+    });
+    const clearD = clear.stage.data as Record<string, unknown>;
+    const atrD = atrBlk.stage.data as Record<string, unknown>;
+    const svD = svBlk.stage.data as Record<string, unknown>;
+    if (!clear.riskApproved || clearD.atrShockBand !== "CLEAR_NORMAL_ATR" || clearD.spreadVelocityBand !== "CLEAR") {
+      throw new Error(`Expected clear ATR/spread telemetry, got ${JSON.stringify(clearD)}`);
+    }
+    if (atrBlk.riskApproved || atrD.admissionRejectedStage !== "ATR_SHOCK" || atrD.atrShockBand !== "ATR_SHOCK_BLOCKED") {
+      throw new Error(`Expected ATR_SHOCK block, got ${JSON.stringify(atrD)}`);
+    }
+    if (svBlk.riskApproved || svD.admissionRejectedStage !== "SPREAD_VELOCITY" || svD.spreadVelocityBand !== "VELOCITY_SPIKE_BLOCK") {
+      throw new Error(`Expected SPREAD_VELOCITY block, got ${JSON.stringify(svD)}`);
+    }
+    return `clear@${clearD.admissionStagesEvaluated}s atr=${clearD.atrShockBand} sv=${clearD.spreadVelocityBand} atrBlk=${atrD.admissionRejectedStage} svBlk=${svD.admissionRejectedStage}`;
+  });
+
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");
     const transientOk =
