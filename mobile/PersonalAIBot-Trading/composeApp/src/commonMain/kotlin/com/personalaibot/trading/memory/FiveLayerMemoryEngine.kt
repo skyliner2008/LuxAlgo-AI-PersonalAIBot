@@ -218,9 +218,9 @@ class FiveLayerMemoryEngine(
         }
     }
 
-    suspend fun searchArchivalSemantic(query: String, limit: Int = 4): List<Pair<String, Float>> =
+    suspend fun searchArchivalSemantic(query: String, limit: Int = 4, activeSymbol: String = ""): List<Pair<String, Float>> =
         withContext(Dispatchers.Default) {
-            MemoryRecallHelper.searchArchivalSemantic(query, limit, json, RAW_TRANSCRIPT_PREFIX, activeEmbedder())
+            MemoryRecallHelper.searchArchivalSemantic(query, limit, json, RAW_TRANSCRIPT_PREFIX, activeEmbedder(), activeSymbol)
         }
 
     suspend fun listCuratedFacts(limit: Int = 25): List<ArchivalFactRow> = withContext(Dispatchers.Default) {
@@ -289,7 +289,7 @@ class FiveLayerMemoryEngine(
     suspend fun recallMemory(query: String, activeSymbol: String): String {
         val core = buildCoreMemoryContext()
         val working = buildRecentConversationContext(limit = 4)
-        val archivalHits = searchArchivalSemantic(query, limit = 4)
+        val archivalHits = searchArchivalSemantic(query, limit = 4, activeSymbol = activeSymbol)
         val graph = getGraphContext(query, activeSymbol, maxNodes = 4)
 
         val parts = mutableListOf<String>()

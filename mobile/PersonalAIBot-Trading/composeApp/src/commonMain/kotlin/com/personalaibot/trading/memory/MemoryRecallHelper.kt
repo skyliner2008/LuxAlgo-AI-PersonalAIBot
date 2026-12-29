@@ -7,10 +7,68 @@ import com.personalaibot.trading.theme.formatPrice
 import kotlinx.serialization.json.Json
 
 /**
- * Layer 3 Archival Semantic Search & Layer 4 GraphRAG retrieval helpers.
- * Extracted from [FiveLayerMemoryEngine] (Wave 94, Cycle 533) — strict acyclic DAG, zero caller changes.
+ * Layer 3 Archival Hybrid Semantic+Keyword Search & Layer 4 Alias-Aware GraphRAG retrieval helpers.
+ * Upgraded in Wave 100 Cycle 565 (Pillar 2): hybrid recall + active-symbol boosting + symbol alias
+ * resolution (`OANDA:XAUUSD` ↔ `XAUUSD` ↔ `GOLD`, `BTC-USD` ↔ `BTCUSDT`, `FX:EURUSD` ↔ `EURUSD`).
  */
 internal object MemoryRecallHelper {
+
+    private val SYMBOL_ALIAS_GROUPS: List<List<String>> = listOf(
+        listOf("XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD"),
+        listOf("XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD"),
+        listOf("BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC"),
+        listOf("ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH"),
+        listOf("SOLUSDT", "SOL-USD", "SOLUSD", "SOL/USD", "BINANCE:SOLUSDT", "SOL"),
+        listOf("EURUSD", "FX:EURUSD", "EUR/USD", "OANDA:EURUSD"),
+        listOf("GBPUSD", "FX:GBPUSD", "GBP/USD", "OANDA:GBPUSD"),
+        listOf("USDJPY", "FX:USDJPY", "USD/JPY", "OANDA:USDJPY"),
+    )
+
+    /**
+     * Expand a symbol or keyword into ordered, deduplicated, case-insensitive GraphRAG lookup candidates.
+     */
+    fun expandSymbolAliases(raw: String): List<String> {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return emptyList()
+        val upper = clean.uppercase()
+        val stripped = upper.substringAfter(':').replace("-", "").replace("/", "")
+        val out = linkedSetOf<String>()
+        out.add(upper)
+        if (stripped.isNotEmpty()) out.add(stripped)
+        if (':' in upper) {
+            val bare = upper.substringAfter(':')
+            if (bare.isNotEmpty()) out.add(bare)
+        }
+        for (group in SYMBOL_ALIAS_GROUPS) {
+            val normalizedGroup = group.map { it.uppercase().substringAfter(':').replace("-", "").replace("/", "") }
+            if (upper in group || stripped in normalizedGroup) {
+                group.forEach { out.add(it) }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Pure hybrid merge that boosts hits matching the active symbol or any of its aliases.
+     */
+    fun mergeHybridWithSymbolBoost(
+        semanticHits: List<MemorySearchHit>,
+        keywordHits: List<MemorySearchHit>,
+        activeSymbol: String,
+        limit: Int,
+    ): List<MemorySearchHit> {
+        val merged = MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, (limit * 2).coerceAtLeast(limit))
+        val aliases = expandSymbolAliases(activeSymbol).filter { it.length >= 3 }.map { it.uppercase() }
+        if (aliases.isEmpty()) return merged.take(limit)
+        return merged
+            .map { hit ->
+                val contentUpper = hit.content.uppercase()
+                val matched = aliases.any { alias -> contentUpper.contains(alias) }
+                if (matched) hit.copy(score = (hit.score * 1.15f).coerceAtMost(1.5f)) else hit
+            }
+            .sortedByDescending { it.score }
+            .take(limit)
+    }
 
     suspend fun searchArchivalSemantic(
         query: String,
@@ -18,28 +76,41 @@ internal object MemoryRecallHelper {
         json: Json,
         rawTranscriptPrefix: String,
         embedder: TradingEmbeddingProvider?,
+        activeSymbol: String = "",
     ): List<Pair<String, Float>> {
         val now = currentTimeMillis()
-        val fallbackTop = {
-            PlatformMemoryDb.getTopArchivalFacts(limit.coerceAtLeast(1) * 3)
-                .filterNot { it.content.startsWith(rawTranscriptPrefix) }
-                .map { row ->
-                    row.content to MemoryCurationHelper.applyRecencyWeighting(
-                        baseScore = row.importance.toFloat(),
-                        timestampMs = row.timestamp,
-                        nowMs = now,
-                        sourceRole = row.sourceRole,
-                    )
-                }
-                .sortedByDescending { it.second }
-                .take(limit)
+        val clean = query.trim()
+        val allFacts = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 120)
+        val keywordHits = if (clean.isNotEmpty()) {
+            MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit, nowMs = now)
+        } else {
+            emptyList()
         }
-        if (embedder == null || !embedder.isAvailable()) return fallbackTop()
-        val qVec = embedder.embed(query, "RETRIEVAL_QUERY")
-        if (qVec.isEmpty()) return fallbackTop()
+        val fallbackHybrid = {
+            if (keywordHits.isNotEmpty()) {
+                val boosted = mergeHybridWithSymbolBoost(emptyList(), keywordHits, activeSymbol, limit)
+                boosted.map { it.content to it.score }
+            } else {
+                PlatformMemoryDb.getTopArchivalFacts(limit.coerceAtLeast(1) * 3)
+                    .filterNot { it.content.startsWith(rawTranscriptPrefix) }
+                    .map { row ->
+                        row.content to MemoryCurationHelper.applyRecencyWeighting(
+                            baseScore = row.importance.toFloat(),
+                            timestampMs = row.timestamp,
+                            nowMs = now,
+                            sourceRole = row.sourceRole,
+                        )
+                    }
+                    .sortedByDescending { it.second }
+                    .take(limit)
+            }
+        }
+        if (embedder == null || !embedder.isAvailable()) return fallbackHybrid()
+        val qVec = embedder.embed(clean.ifEmpty { query }, "RETRIEVAL_QUERY")
+        if (qVec.isEmpty()) return fallbackHybrid()
         val space = embedder.vectorSpace
         val rows = PlatformMemoryDb.getArchivalInVectorSpace(space)
-        if (rows.isEmpty()) return fallbackTop()
+        if (rows.isEmpty()) return fallbackHybrid()
         val scored = rows.mapNotNull { row ->
             if (row.content.startsWith(rawTranscriptPrefix)) return@mapNotNull null
             val vec = row.embeddingJson?.let { runCatching { json.decodeFromString<List<Float>>(it) }.getOrNull() }
@@ -55,10 +126,14 @@ internal object MemoryRecallHelper {
                 MemorySearchHit(row.id, row.content, recencyScore, row.sourceRole, row.embeddingModel, true)
             } else null
         }
-        val deduped = MemoryCurationHelper.deduplicateHits(scored, limit)
-        deduped.forEach { hit -> PlatformMemoryDb.incrementArchivalAccess(hit.id) }
-        AppLog.d(LogTags.MEMORY, "Layer 3 Semantic Recall | space=$space candidates=${rows.size} hits=${deduped.size}")
-        return deduped.map { it.content to it.score }
+        val dedupedSemantic = MemoryCurationHelper.deduplicateHits(scored, limit)
+        val hybrid = mergeHybridWithSymbolBoost(dedupedSemantic, keywordHits, activeSymbol, limit)
+        hybrid.forEach { hit -> PlatformMemoryDb.incrementArchivalAccess(hit.id) }
+        AppLog.d(
+            LogTags.MEMORY,
+            "Layer 3 Hybrid Recall | space=$space candidates=${rows.size} sem=${dedupedSemantic.size} kw=${keywordHits.size} out=${hybrid.size}",
+        )
+        return hybrid.map { it.content to it.score }
     }
 
     suspend fun searchMemoryInteractive(
@@ -67,6 +142,7 @@ internal object MemoryRecallHelper {
         json: Json,
         rawTranscriptPrefix: String,
         embedder: TradingEmbeddingProvider?,
+        activeSymbol: String = "",
     ): List<MemorySearchHit> {
         val now = currentTimeMillis()
         val clean = query.trim()
@@ -75,9 +151,11 @@ internal object MemoryRecallHelper {
             return MemoryCurationHelper.rankKeywordMatches(allFacts, "", limit, nowMs = now)
         }
         val keywordHits = MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit, nowMs = now)
-        if (embedder == null || !embedder.isAvailable()) return keywordHits
+        if (embedder == null || !embedder.isAvailable()) {
+            return mergeHybridWithSymbolBoost(emptyList(), keywordHits, activeSymbol, limit)
+        }
         val qVec = embedder.embed(clean, "RETRIEVAL_QUERY")
-        if (qVec.isEmpty()) return keywordHits
+        if (qVec.isEmpty()) return mergeHybridWithSymbolBoost(emptyList(), keywordHits, activeSymbol, limit)
         val space = embedder.vectorSpace
         val semanticHits = PlatformMemoryDb.getArchivalInVectorSpace(space)
             .filterNot { it.content.startsWith(rawTranscriptPrefix) }
@@ -104,17 +182,22 @@ internal object MemoryRecallHelper {
             }
             .sortedByDescending { it.score }
             .take(limit)
-        return MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, limit)
+        return mergeHybridWithSymbolBoost(semanticHits, keywordHits, activeSymbol, limit)
     }
 
     suspend fun getGraphContext(query: String, activeSymbol: String, maxNodes: Int): String {
         val keywords = MemoryConsolidationHelper.extractKeywords(query, activeSymbol)
         if (keywords.isEmpty()) return ""
+        val seenNodeIds = mutableSetOf<Long>()
         return buildString {
             var shown = 0
             for (kw in keywords) {
                 if (shown >= maxNodes) break
-                val node = PlatformMemoryDb.getNodeByName(kw) ?: continue
+                val candidates = expandSymbolAliases(kw)
+                val node = candidates.firstNotNullOfOrNull { cand ->
+                    PlatformMemoryDb.getNodeByName(cand) ?: PlatformMemoryDb.getNodeByName(cand.lowercase())
+                }
+                if (node == null || !seenNodeIds.add(node.id)) continue
                 val edges = PlatformMemoryDb.getEdgesForNode(node.id, 3)
                 if (edges.isEmpty()) continue
                 val relText = edges.joinToString("; ") { e ->

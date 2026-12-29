@@ -1,0 +1,56 @@
+package com.personalaibot.trading.memory
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class MemoryRecallHelperTest {
+
+    @Test
+    fun expandSymbolAliasesResolvesCrossVenueTickers() {
+        val gold = MemoryRecallHelper.expandSymbolAliases("OANDA:XAUUSD")
+        assertTrue("XAUUSD" in gold)
+        assertTrue("GOLD" in gold)
+
+        val btc = MemoryRecallHelper.expandSymbolAliases("BTC-USD")
+        assertTrue("BTCUSDT" in btc)
+        assertTrue("BTCUSD" in btc)
+        assertTrue("BINANCE:BTCUSDT" in btc)
+
+        val eur = MemoryRecallHelper.expandSymbolAliases("FX:EURUSD")
+        assertTrue("EURUSD" in eur)
+        assertTrue("EUR/USD" in eur)
+
+        assertTrue(MemoryRecallHelper.expandSymbolAliases("   ").isEmpty())
+    }
+
+    @Test
+    fun mergeHybridWithSymbolBoostPrefersActiveSymbolHits() {
+        val genericHit = MemorySearchHit(
+            id = 1L,
+            content = "EMA crossover rule works in trending markets",
+            score = 0.72f,
+            sourceRole = "playbook",
+            vectorSpace = "local",
+            semantic = true,
+        )
+        val symbolHit = MemorySearchHit(
+            id = 2L,
+            content = "GOLD London open liquidity sweep setup with 2.1 R:R",
+            score = 0.68f,
+            sourceRole = "reflection",
+            vectorSpace = "keyword",
+            semantic = false,
+        )
+        val merged = MemoryRecallHelper.mergeHybridWithSymbolBoost(
+            semanticHits = listOf(genericHit),
+            keywordHits = listOf(symbolHit),
+            activeSymbol = "OANDA:XAUUSD",
+            limit = 2,
+        )
+        assertEquals(2, merged.size)
+        // Boosted 0.68 * 1.15 = 0.782 > 0.72
+        assertEquals(2L, merged[0].id)
+        assertTrue(merged[0].score > merged[1].score)
+    }
+}
