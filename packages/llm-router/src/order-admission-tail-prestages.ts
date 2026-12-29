@@ -32,6 +32,11 @@ import {
   type GapShockBand,
   type GapShockInput,
 } from "./gap-shock-guard.js";
+import {
+  evaluateQuoteStalenessGuard,
+  type QuoteStalenessBand,
+  type QuoteStalenessInput,
+} from "./quote-staleness-guard.js";
 
 export type TailPreStageName =
   | "DRAWDOWN_VELOCITY"
@@ -39,7 +44,8 @@ export type TailPreStageName =
   | "BASIS_DEVIATION"
   | "FUNDING_CARRY"
   | "ORDERBOOK_IMBALANCE"
-  | "GAP_SHOCK";
+  | "GAP_SHOCK"
+  | "QUOTE_STALENESS";
 
 export interface TailPreStageInput {
   side: "long" | "short";
@@ -50,6 +56,7 @@ export interface TailPreStageInput {
   fundingCarry?: Omit<FundingCarryInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   orderBookImbalance?: Omit<OrderBookImbalanceInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   gapShock?: Omit<GapShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  quoteStaleness?: Omit<QuoteStalenessInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface TailPreStageBands {
@@ -59,6 +66,7 @@ export interface TailPreStageBands {
   fundingCarryBand: FundingCarryBand | null;
   orderBookImbalanceBand: OrderBookImbalanceBand | null;
   gapShockBand: GapShockBand | null;
+  quoteStalenessBand: QuoteStalenessBand | null;
 }
 
 export interface TailPreStageOutcome {
@@ -94,6 +102,9 @@ export function evaluateTailPreStages(
   let gapShockBand: GapShockBand | null = null;
   let gapShockMult = 1;
   let gapShockExempted = false;
+  let quoteStalenessBand: QuoteStalenessBand | null = null;
+  let quoteStalenessMult = 1;
+  let quoteStalenessExempted = false;
 
   const makeOutcome = (rejectedStage: TailPreStageName | null, reason: string | null): TailPreStageOutcome => ({
     rejectedStage,
@@ -104,21 +115,24 @@ export function evaluateTailPreStages(
       basisDeviationMult *
       fundingCarryMult *
       orderBookImbalanceMult *
-      gapShockMult,
+      gapShockMult *
+      quoteStalenessMult,
     anySupplied:
       Boolean(input.drawdownVelocity) ||
       Boolean(input.sessionLiquidity) ||
       Boolean(input.basisDeviation) ||
       Boolean(input.fundingCarry) ||
       Boolean(input.orderBookImbalance) ||
-      Boolean(input.gapShock),
+      Boolean(input.gapShock) ||
+      Boolean(input.quoteStaleness),
     anyExempted:
       drawdownVelocityExempted ||
       sessionLiquidityExempted ||
       basisDeviationExempted ||
       fundingCarryExempted ||
       orderBookImbalanceExempted ||
-      gapShockExempted,
+      gapShockExempted ||
+      quoteStalenessExempted,
     bands: {
       drawdownVelocityBand,
       sessionLiquidityBand,
@@ -126,6 +140,7 @@ export function evaluateTailPreStages(
       fundingCarryBand,
       orderBookImbalanceBand,
       gapShockBand,
+      quoteStalenessBand,
     },
   });
 
@@ -223,6 +238,22 @@ export function evaluateTailPreStages(
     gapShockMult = gsGuard.riskMultiplier;
     gapShockExempted = gsGuard.exemptedExit;
     if (!gsGuard.allowed) return reject("GAP_SHOCK", gsGuard.reason);
+  }
+
+  // 1ab. Cross-Venue Quote-Staleness & Drift Guard
+  if (input.quoteStaleness) {
+    evaluated.push("QUOTE_STALENESS");
+    const qsGuard = evaluateQuoteStalenessGuard({
+      ...input.quoteStaleness,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    quoteStalenessBand = qsGuard.band;
+    quoteStalenessMult = qsGuard.riskMultiplier;
+    quoteStalenessExempted = qsGuard.exemptedExit;
+    if (!qsGuard.allowed) return reject("QUOTE_STALENESS", qsGuard.reason);
   }
 
   return makeOutcome(null, null);

@@ -132,6 +132,7 @@ const EMPTY_LATE_BANDS: LatePreStageBands = {
   fundingCarryBand: null,
   orderBookImbalanceBand: null,
   gapShockBand: null,
+  quoteStalenessBand: null,
 };
 
 export function evaluateOptionalPreStages(
