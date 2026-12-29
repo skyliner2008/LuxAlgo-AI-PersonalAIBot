@@ -1,8 +1,11 @@
 /**
- * Wave 91 deterministic cross-platform risk-sizing parity checks (Check 101+).
- * Wired via `runWave88ParityChecks()` (Wave 91, Cycle 516).
+ * Wave 91 deterministic cross-platform risk-sizing parity checks (Checks 101-102).
+ * Wired via `runWave88ParityChecks()` (Wave 91, Cycle 516–517).
  */
-import { evaluateTailCvarGuard } from "../../packages/llm-router/src/index.js";
+import {
+  evaluatePreTradeAdmission,
+  evaluateTailCvarGuard,
+} from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave91ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -41,13 +44,113 @@ export async function runWave91ParityChecks(): Promise<ChaosCheckEntry[]> {
     tc101Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 102: TailCvarGuard 31-Stage Admission Pipeline Replay Audit (TS == Kotlin)
+  let pipe102Passed = false;
+  let pipe102Detail = "";
+  try {
+    const min = 60_000;
+    const hr = 3_600_000;
+    const tRollBuf = 1_784_152_320_000;
+    const sat1200 = 1_784_376_000_000;
+    const ev = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: tRollBuf + offsetMin * min, direction: dir });
+    const evSat = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: sat1200 + offsetMin * min, direction: dir });
+    const churnEntry = (offsetMin: number, symbol = "BINANCE:BTCUSDT") => ({ symbol, timestampMs: tRollBuf + offsetMin * min });
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT", side: "long" as const, timeframe: "15m",
+      entryPrice: 50_000, stopLossPrice: 49_500, takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000, equity: 100_000, dailyStartEquity: 98_000,
+      intradayHighWaterMark: 100_000, baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000, nowMs: tRollBuf, quoteTimestampMs: tRollBuf - 1_000,
+      profitTargetPct: null,
+    };
+    const tcTaper = { returnsPct: [1.0, -4.0, 0.5, 1.2, -1.0] };
+    const tcBlock = { returnsPct: [1.0, -6.0, 0.5, 1.2, -1.0] };
+    const tcInvalid = { returnsPct: [Number.NaN] };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult30 = 0.01171875 * expectedSStar * 0.5625 * Math.pow(0.5, 11);
+    const expectedMult31 = expectedMult30 * 0.5;
+    const full30 = {
+      ...baseInput,
+      macroEvents: [{ kind: "CPI" as const, timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" as const },
+      spreadVelocity: { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] },
+      regimeFlip: { events: [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")] },
+      volTarget: { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 },
+      portfolioVolBudget: {
+        existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+        candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+      },
+      adaptiveKelly: { winRate: 0.55, payoffRatio: 1.8, closedTrades: 20, drawdownPct: 5.0 },
+      lossStreak: { closedTradePnls: [50, -10, 0, -20, -5] },
+      weekendGap: {},
+      slippageBudget: { entrySlippageBps: 15, exitSlippageBps: 15, expectedTpEdgeBps: 100, roundTripFeeBps: 4 },
+      marginBuffer: { postOrderMarginUsedUsd: 65_000, liquidationPrice: 48_000 },
+      signalFreshness: { signalTimestampMs: tRollBuf - 180_000 },
+      profitLock: { intradayPeakEquity: 100_500 },
+      orderChurn: { recentEntries: [churnEntry(-50), churnEntry(-40), churnEntry(-20), churnEntry(-10)] },
+      positionHold: { openPositions: [{ symbol: "BINANCE:BTCUSDT", side: "long" as const, openedAtMs: tRollBuf - 60 * hr }] },
+      atrShock: { currentAtr: 275, baselineAtrs: [120, 90, 140, 100] },
+      directionalBeta: { existingPositions: [{ notionalUsd: 100_000, side: "long" as const, beta: 1.0 }], candidateNotionalUsd: 25_000, candidateSide: "long" as const, candidateBeta: 2.0 },
+      volumeParticipation: { rollingBarDollarVolumeUsd: 600_000 },
+      sectorCluster: { activeCluster: "CRYPTO_MAJOR", existingPositions: [{ cluster: "CRYPTO_MAJOR", notionalUsd: 30_000 }] },
+      carryCost: { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 },
+      depthImpact: { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true },
+    };
+    const combo31 = evaluatePreTradeAdmission({ ...full30, tailCvar: tcTaper });
+    const combo30NoTc = evaluatePreTradeAdmission(full30);
+    const tcOnly = evaluatePreTradeAdmission({ ...baseInput, tailCvar: tcTaper });
+    const tcBlk = evaluatePreTradeAdmission({ ...baseInput, tailCvar: tcBlock });
+    const tcInvBlk = evaluatePreTradeAdmission({ ...baseInput, tailCvar: tcInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, tailCvar: tcInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput, symbol: "OANDA:EURUSD", sessionStartMs: sat1200 - 3_600_000, nowMs: sat1200, quoteTimestampMs: sat1200 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: sat1200 }], rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] },
+      regimeFlip: { events: [evSat(-40, "bull"), evSat(-35, "bear"), evSat(-25, "bull"), evSat(-18, "bear"), evSat(-12, "bull"), evSat(-5, "bear")] },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: { existingPositions: [], candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 } },
+      adaptiveKelly: { winRate: 1.2, payoffRatio: 2.0, closedTrades: 15, drawdownPct: 0.0 },
+      lossStreak: { closedTradePnls: [10, Number.NaN] }, weekendGap: {},
+      slippageBudget: { entrySlippageBps: Number.NaN, exitSlippageBps: 5, expectedTpEdgeBps: 100 },
+      marginBuffer: { postOrderMarginUsedUsd: Number.NaN, liquidationPrice: 48_000 },
+      signalFreshness: { signalTimestampMs: Number.NaN }, profitLock: { intradayPeakEquity: Number.NaN },
+      orderChurn: { recentEntries: [{ symbol: "BINANCE:BTCUSDT", timestampMs: Number.NaN }] },
+      positionHold: { openPositions: [{ symbol: "BINANCE:BTCUSDT", side: "long", openedAtMs: Number.NaN }] },
+      atrShock: { currentAtr: Number.NaN, baselineAtrs: [100, 100, 100] },
+      directionalBeta: { existingPositions: [{ notionalUsd: 10_000, side: "long", beta: Number.NaN }], candidateNotionalUsd: 10_000, candidateSide: "long" },
+      volumeParticipation: { rollingBarDollarVolumeUsd: 0 }, sectorCluster: { activeCluster: "   ", existingPositions: [] },
+      tailCvar: tcInvalid,
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+    if (
+      combo31.allowed && combo31.evaluatedStages.length === 31 && combo31.tailCvarBand === "CVAR_ELEVATED_TAPER_HALF" &&
+      Math.abs(combo31.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo31.effectiveRiskMultiplier - expectedMult31) <= 1e-6 &&
+      Math.abs(combo31.effectiveRiskPerTradePct - 2.0 * expectedMult31) <= 1e-6 &&
+      combo30NoTc.allowed && combo30NoTc.evaluatedStages.length === 30 && combo30NoTc.tailCvarBand === null &&
+      Math.abs(combo30NoTc.effectiveRiskMultiplier - expectedMult30) <= 1e-6 &&
+      tcOnly.allowed && tcOnly.evaluatedStages.length === 10 && tcOnly.tailCvarBand === "CVAR_ELEVATED_TAPER_HALF" && Math.abs(tcOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !tcBlk.allowed && tcBlk.rejectedStage === "TAIL_CVAR" && tcBlk.reason === "CVAR_EXTREME_BLOCKED" && tcBlk.evaluatedStages.length === 2 && tcBlk.finalOrderNotionalUsd === 0 &&
+      !tcInvBlk.allowed && tcInvBlk.rejectedStage === "TAIL_CVAR" && tcInvBlk.reason === "INVALID_CVAR_PARAMS" && tcInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.tailCvarBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.tailCvarBand === "EXIT_EXEMPT" && reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 && reduceEx.evaluatedStages.length === 22 &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.tailCvarBand === null
+    ) {
+      pipe102Passed = true;
+      pipe102Detail = `combo31=${expectedMult31.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) tcOnly=1.0%@10 blk/inv=blk@2 stopEx=1.0x@10 reduceOnly=1.0x@22 compat=9/30`;
+    } else {
+      pipe102Detail = JSON.stringify({ combo31: combo31.evaluatedStages.length, tcBlk: tcBlk.reason, reduce: reduceEx.evaluatedStages.length });
+    }
+  } catch (e) {
+    pipe102Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
-    {
-      id: "tail-cvar-guard-parity",
-      name: "Tail-Risk CVaR / Expected-Shortfall Sizing Guard Parity (TS == Kotlin)",
-      passed: tc101Passed,
-      durationMs: 0,
-      detail: tc101Detail,
-    },
+    { id: "tail-cvar-guard-parity", name: "Tail-Risk CVaR / Expected-Shortfall Sizing Guard Parity (TS == Kotlin)", passed: tc101Passed, durationMs: 0, detail: tc101Detail },
+    { id: "tail-cvar-31-stage-admission-replay", name: "TailCvarGuard 31-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe102Passed, durationMs: 0, detail: pipe102Detail },
   ];
 }

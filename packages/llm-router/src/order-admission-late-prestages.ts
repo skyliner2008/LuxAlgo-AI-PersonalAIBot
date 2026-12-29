@@ -48,6 +48,11 @@ import {
   type SectorClusterBand,
   type SectorClusterInput,
 } from "./sector-cluster-guard.js";
+import {
+  evaluateTailCvarGuard,
+  type TailCvarBand,
+  type TailCvarInput,
+} from "./tail-cvar-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -58,7 +63,8 @@ export type LatePreStageName =
   | "ATR_SHOCK"
   | "DIRECTIONAL_BETA"
   | "VOLUME_PARTICIPATION"
-  | "SECTOR_CLUSTER";
+  | "SECTOR_CLUSTER"
+  | "TAIL_CVAR";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -78,6 +84,7 @@ export interface LatePreStageInput {
   directionalBeta?: Omit<DirectionalBetaInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   sectorCluster?: Omit<SectorClusterInput, "equity" | "candidateNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  tailCvar?: Omit<TailCvarInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -90,6 +97,7 @@ export interface LatePreStageBands {
   directionalBetaBand: DirectionalBetaBand | null;
   volumeParticipationBand: VolumeParticipationBand | null;
   sectorClusterBand: SectorClusterBand | null;
+  tailCvarBand: TailCvarBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -134,6 +142,9 @@ export function evaluateLatePreStages(
   let sectorClusterBand: SectorClusterBand | null = null;
   let sectorClusterMult = 1;
   let sectorClusterExempted = false;
+  let tailCvarBand: TailCvarBand | null = null;
+  let tailCvarMult = 1;
+  let tailCvarExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -147,7 +158,8 @@ export function evaluateLatePreStages(
       atrShockMult *
       directionalBetaMult *
       volumeParticipationMult *
-      sectorClusterMult,
+      sectorClusterMult *
+      tailCvarMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -157,7 +169,8 @@ export function evaluateLatePreStages(
       Boolean(input.atrShock) ||
       Boolean(input.directionalBeta) ||
       Boolean(input.volumeParticipation) ||
-      Boolean(input.sectorCluster),
+      Boolean(input.sectorCluster) ||
+      Boolean(input.tailCvar),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -167,7 +180,8 @@ export function evaluateLatePreStages(
       atrShockExempted ||
       directionalBetaExempted ||
       volumeParticipationExempted ||
-      sectorClusterExempted,
+      sectorClusterExempted ||
+      tailCvarExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -178,6 +192,7 @@ export function evaluateLatePreStages(
       directionalBetaBand,
       volumeParticipationBand,
       sectorClusterBand,
+      tailCvarBand,
     },
   });
 
@@ -333,6 +348,21 @@ export function evaluateLatePreStages(
     sectorClusterMult = scGuard.riskMultiplier;
     sectorClusterExempted = scGuard.exemptedExit;
     if (!scGuard.allowed) return reject("SECTOR_CLUSTER", scGuard.reason);
+  }
+
+  // 1u. Tail-Risk CVaR / Expected-Shortfall Sizing Guard
+  if (input.tailCvar) {
+    evaluated.push("TAIL_CVAR");
+    const tcGuard = evaluateTailCvarGuard({
+      ...input.tailCvar,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    tailCvarBand = tcGuard.band;
+    tailCvarMult = tcGuard.riskMultiplier;
+    tailCvarExempted = tcGuard.exemptedExit;
+    if (!tcGuard.allowed) return reject("TAIL_CVAR", tcGuard.reason);
   }
 
   return makeOutcome(null, null);

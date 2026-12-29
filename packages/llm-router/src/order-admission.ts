@@ -137,6 +137,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   directionalBetaBand: null,
   volumeParticipationBand: null,
   sectorClusterBand: null,
+  tailCvarBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {

@@ -125,6 +125,7 @@ const EMPTY_LATE_BANDS: LatePreStageBands = {
   directionalBetaBand: null,
   volumeParticipationBand: null,
   sectorClusterBand: null,
+  tailCvarBand: null,
 };
 
 export function evaluateOptionalPreStages(

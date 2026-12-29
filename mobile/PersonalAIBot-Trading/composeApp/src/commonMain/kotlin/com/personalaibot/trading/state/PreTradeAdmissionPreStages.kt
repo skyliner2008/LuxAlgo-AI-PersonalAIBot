@@ -26,6 +26,7 @@ internal data class OptionalPreStagesOutcome(
     val directionalBetaBand: String? = null,
     val volumeParticipationBand: String? = null,
     val sectorClusterBand: String? = null,
+    val tailCvarBand: String? = null,
 )
 
 /**
@@ -96,6 +97,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var sectorClusterBand: String? = null
         var sectorClusterMult = 1.0
         var sectorClusterExempted = false
+        var tailCvarBand: String? = null
+        var tailCvarMult = 1.0
+        var tailCvarExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -116,7 +120,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.atrShock != null ||
                 input.directionalBeta != null ||
                 input.volumeParticipation != null ||
-                input.sectorCluster != null
+                input.sectorCluster != null ||
+                input.tailCvar != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -141,7 +146,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         atrShockMult *
                         directionalBetaMult *
                         volumeParticipationMult *
-                        sectorClusterMult,
+                        sectorClusterMult *
+                        tailCvarMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -162,7 +168,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         atrShockExempted ||
                         directionalBetaExempted ||
                         volumeParticipationExempted ||
-                        sectorClusterExempted,
+                        sectorClusterExempted ||
+                        tailCvarExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -183,6 +190,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 directionalBetaBand = directionalBetaBand,
                 volumeParticipationBand = volumeParticipationBand,
                 sectorClusterBand = sectorClusterBand,
+                tailCvarBand = tailCvarBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -534,6 +542,23 @@ internal object QuantPreTradeAdmissionPreStages {
             sectorClusterMult = scGuard.riskMultiplier
             sectorClusterExempted = scGuard.exemptedExit
             if (!scGuard.allowed) return reject("SECTOR_CLUSTER", scGuard.reason)
+        }
+
+        // 1u. Tail-Risk CVaR / Expected-Shortfall Sizing Guard (only when tailCvar is supplied)
+        val tcInput = input.tailCvar
+        if (tcInput != null) {
+            evaluated.add("TAIL_CVAR")
+            val tcGuard = QuantTailCvarGuard.evaluateTailCvarGuard(
+                tcInput.copy(
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            tailCvarBand = tcGuard.band
+            tailCvarMult = tcGuard.riskMultiplier
+            tailCvarExempted = tcGuard.exemptedExit
+            if (!tcGuard.allowed) return reject("TAIL_CVAR", tcGuard.reason)
         }
 
         return makeOutcome(null, null)
