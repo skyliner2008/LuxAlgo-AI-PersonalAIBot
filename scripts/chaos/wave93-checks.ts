@@ -9,6 +9,7 @@ import {
   evaluateSessionLiquidityGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave96ParityChecks } from "./wave96-checks.js";
 
 export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 105: Session-Liquidity & Off-Hours Rollover Guard Parity (TS == Kotlin)
@@ -481,5 +482,6 @@ export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
       durationMs: 0,
       detail: pipe110Detail,
     },
+    ...(await runWave96ParityChecks()),
   ];
 }
