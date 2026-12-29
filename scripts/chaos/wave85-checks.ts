@@ -3,6 +3,7 @@
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
 import {
+  evaluateAtrShockGuard,
   evaluateOrderChurnGuard,
   evaluatePositionHoldGuard,
   evaluatePreTradeAdmission,
@@ -533,6 +534,47 @@ export async function runWave85ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe92Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 93: Intraday-Volatility Spike & ATR-Expansion Shock Guard Parity (TS == Kotlin)
+  let atr93Passed = false;
+  let atr93Detail = "";
+  try {
+    const warmup = evaluateAtrShockGuard({ currentAtr: 500, baselineAtrs: [100, 120], baseRiskMultiplier: 0.8 });
+    const clear2x = evaluateAtrShockGuard({ currentAtr: 200, baselineAtrs: [150, 80, 100], baseRiskMultiplier: 0.8 });
+    const taper = evaluateAtrShockGuard({ currentAtr: 275, baselineAtrs: [120, 90, 140, 100], baseRiskMultiplier: 0.8 });
+    const blocked = evaluateAtrShockGuard({ currentAtr: 360, baselineAtrs: [100, 100, 100], baseRiskMultiplier: 0.8 });
+    const capped = evaluateAtrShockGuard({ currentAtr: 250, baselineAtrs: [100, 100, 100], taperScale: 1.8 });
+    const invAtr = evaluateAtrShockGuard({ currentAtr: 0, baselineAtrs: [100, 100, 100] });
+    const invSample = evaluateAtrShockGuard({ currentAtr: 100, baselineAtrs: [100, Number.NaN, 100] });
+    const invBounds = evaluateAtrShockGuard({ currentAtr: 100, baselineAtrs: [100, 100, 100], taperRatio: 4, blockRatio: 3 });
+    const reduceEx = evaluateAtrShockGuard({ currentAtr: Number.NaN, baselineAtrs: [], isReduceOnly: true });
+    const stopEx = evaluateAtrShockGuard({ currentAtr: 999, baselineAtrs: [100, 100, 100], isStopExit: true });
+
+    if (
+      warmup.allowed && warmup.band === "BASELINE_WARMUP" && warmup.reason === null && Math.abs(warmup.riskMultiplier - 0.8) <= 1e-6 &&
+      clear2x.allowed && clear2x.band === "CLEAR_NORMAL_ATR" && Math.abs(clear2x.baselineMedian - 100) <= 1e-6 && Math.abs(clear2x.expansionRatio - 2.0) <= 1e-6 &&
+      taper.allowed && taper.band === "ATR_EXPANSION_TAPER_HALF" && taper.reason === "ATR_EXPANSION_TAPER" && Math.abs(taper.baselineMedian - 110) <= 1e-6 && Math.abs(taper.expansionRatio - 2.5) <= 1e-6 && Math.abs(taper.riskMultiplier - 0.4) <= 1e-6 &&
+      !blocked.allowed && blocked.band === "ATR_SHOCK_BLOCKED" && blocked.reason === "ATR_SHOCK_BLOCKED" && blocked.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invAtr.allowed && invAtr.band === "INVALID_ATR_INPUT" && invAtr.reason === "INVALID_ATR_PARAMS" &&
+      !invSample.allowed && invSample.band === "INVALID_ATR_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_ATR_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      atr93Passed = true;
+      atr93Detail = "warmup=0.8x clear2x=0.8x taper2.5x=0.4x blk3.6x=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      atr93Detail = JSON.stringify({
+        warmup: [warmup.band, warmup.riskMultiplier],
+        clear2x: [clear2x.band, clear2x.baselineMedian, clear2x.expansionRatio],
+        taper: [taper.band, taper.baselineMedian, taper.expansionRatio, taper.riskMultiplier],
+        blocked: [blocked.band, blocked.riskMultiplier],
+      });
+    }
+  } catch (e) {
+    atr93Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "order-churn-frequency-guard-parity",
@@ -561,6 +603,13 @@ export async function runWave85ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe92Passed,
       durationMs: 0,
       detail: pipe92Detail,
+    },
+    {
+      id: "atr-shock-guard-parity",
+      name: "Intraday-Volatility Spike & ATR-Expansion Shock Guard Parity (TS == Kotlin)",
+      passed: atr93Passed,
+      durationMs: 0,
+      detail: atr93Detail,
     },
   ];
 }

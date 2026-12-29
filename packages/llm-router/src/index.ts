@@ -16,3 +16,4 @@ export * from "./signal-freshness-guard.js";
 export * from "./profit-lock-guard.js";
 export * from "./order-churn-guard.js";
 export * from "./position-hold-guard.js";
+export * from "./atr-shock-guard.js";
