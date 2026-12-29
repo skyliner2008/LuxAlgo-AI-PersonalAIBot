@@ -10,6 +10,7 @@ import { runWave75ParityChecks } from "./wave75-checks.js";
 import { runWave77ParityChecks } from "./wave77-checks.js";
 import { runWave79ParityChecks } from "./wave79-checks.js";
 import { runWave81ParityChecks } from "./wave81-checks.js";
+import { runWave85ParityChecks } from "./wave85-checks.js";
 
 export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 55: Signal Confidence Calibration & Multi-Agent Disagreement Dampener Parity (TS == Kotlin <= 1e-6)
@@ -347,5 +348,6 @@ export async function runWave67ParityChecks(): Promise<ChaosCheckEntry[]> {
     ...(await runWave77ParityChecks()),
     ...(await runWave79ParityChecks()),
     ...(await runWave81ParityChecks()),
+    ...(await runWave85ParityChecks()),
   ];
 }
