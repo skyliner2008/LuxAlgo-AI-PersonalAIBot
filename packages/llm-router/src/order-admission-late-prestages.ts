@@ -208,6 +208,7 @@ export function evaluateLatePreStages(
       basisDeviationBand: tail?.bands.basisDeviationBand ?? null,
       fundingCarryBand: tail?.bands.fundingCarryBand ?? null,
       orderBookImbalanceBand: tail?.bands.orderBookImbalanceBand ?? null,
+      gapShockBand: tail?.bands.gapShockBand ?? null,
     },
   });
 
