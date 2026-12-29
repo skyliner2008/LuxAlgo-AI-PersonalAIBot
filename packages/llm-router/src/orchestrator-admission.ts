@@ -1,0 +1,181 @@
+/**
+ * Live-telemetry pre-trade admission bridge extracted from `orchestrator-risk.ts`
+ * (Wave 102, Cycle 576) — strict acyclic DAG, zero API/behavior drift, 39 stages frozen.
+ */
+import { evaluatePreTradeAdmission, type PreTradeAdmissionResult } from "./order-admission.js";
+import type { LiveRiskMarketContext } from "./orchestrator-cycle.js";
+import type { ExecSnapshotPayload, JournalOverviewPayload } from "./orchestrator-risk.js";
+
+export interface LiveAdmissionEvaluation {
+  admission: PreTradeAdmissionResult | null;
+  effectiveProposedQty: number;
+  effectiveNotionalUsd: number;
+  effectiveStopLossUsd: number;
+}
+
+export function evaluateStage2LiveAdmission(params: {
+  symbol: string;
+  bias: "long" | "short" | "neutral";
+  currentPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  proposedQty: number;
+  proposedNotionalUsd: number;
+  estimatedStopLossUsd: number;
+  stopDist: number;
+  qtyScale: number;
+  equity: number;
+  dailyStartEquity: number;
+  atrValue: number;
+  assetSlippageBps: number;
+  nowMs: number;
+  marketContext?: LiveRiskMarketContext;
+  execSnap: ExecSnapshotPayload | null;
+  journalData: JournalOverviewPayload | null;
+  closedRecentPnls: number[];
+}): LiveAdmissionEvaluation {
+  const {
+    symbol,
+    bias,
+    currentPrice,
+    stopLoss,
+    takeProfit,
+    proposedQty,
+    proposedNotionalUsd,
+    estimatedStopLossUsd,
+    stopDist,
+    qtyScale,
+    equity,
+    dailyStartEquity,
+    atrValue,
+    assetSlippageBps,
+    nowMs,
+    marketContext: mc,
+    execSnap,
+    journalData: j,
+    closedRecentPnls,
+  } = params;
+
+  if (bias === "neutral" || proposedQty <= 0) {
+    return {
+      admission: null,
+      effectiveProposedQty: proposedQty,
+      effectiveNotionalUsd: proposedNotionalUsd,
+      effectiveStopLossUsd: estimatedStopLossUsd,
+    };
+  }
+
+  const upperSym = symbol.toUpperCase();
+  const assetClass =
+    upperSym.endsWith("USDT") || upperSym.includes("BTC") || upperSym.includes("ETH")
+      ? "crypto"
+      : upperSym.includes("XAU") || upperSym.includes("XAG")
+        ? "metals"
+        : upperSym.includes("EUR") || upperSym.includes("GBP") || upperSym.includes("JPY") || upperSym.startsWith("FX:")
+          ? "fx"
+          : "equity";
+
+  const hasBidAsk =
+    typeof mc?.bid === "number" && mc.bid > 0 && typeof mc?.ask === "number" && mc.ask >= mc.bid;
+  const derivedSpreadBps =
+    typeof mc?.spreadBps === "number" && Number.isFinite(mc.spreadBps) && mc.spreadBps >= 0
+      ? mc.spreadBps
+      : hasBidAsk
+        ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
+        : null;
+  const quoteTs =
+    typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0
+      ? mc.quoteTimestampMs
+      : nowMs;
+
+  const parseTsMs = (raw: string | number | undefined): number | null => {
+    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= nowMs ? raw : null;
+    if (typeof raw === "string" && raw.trim()) {
+      const parsed = Date.parse(raw);
+      return Number.isFinite(parsed) && parsed > 0 && parsed <= nowMs ? parsed : null;
+    }
+    return null;
+  };
+
+  const churnEntries: Array<{ symbol: string; timestampMs: number }> = [];
+  for (const t of j?.recentTrades ?? []) {
+    const ts = parseTsMs(t.openedAt ?? t.closedAt);
+    if (ts !== null && typeof t.symbol === "string" && t.symbol.trim()) {
+      churnEntries.push({ symbol: t.symbol.trim(), timestampMs: ts });
+    }
+  }
+  const openHoldRecords: Array<{ symbol: string; side: "long" | "short"; openedAtMs: number }> = [];
+  for (const p of execSnap?.positions ?? []) {
+    if (Math.abs(p.quantity) <= 1e-6) continue;
+    const openedMs = parseTsMs(p.openedAt);
+    if (openedMs !== null) {
+      const pSide = p.quantity >= 0 ? ("long" as const) : ("short" as const);
+      openHoldRecords.push({ symbol: p.symbol, side: pSide, openedAtMs: openedMs });
+      churnEntries.push({ symbol: p.symbol, timestampMs: openedMs });
+    }
+  }
+
+  const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+  const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
+
+  const admission = evaluatePreTradeAdmission({
+    symbol,
+    side: bias,
+    timeframe: mc?.timeframe ?? "15m",
+    entryPrice: currentPrice,
+    stopLossPrice: stopLoss,
+    takeProfitPrice: takeProfit,
+    proposedNotionalUsd,
+    equity,
+    dailyStartEquity,
+    intradayHighWaterMark: Math.max(equity, dailyStartEquity),
+    dailyLossLimitUsd: 5_000,
+    baseRiskPerTradePct: 0.75,
+    sessionStartMs: utcDayStart,
+    nowMs,
+    quoteTimestampMs: quoteTs,
+    bid: hasBidAsk ? mc!.bid! : null,
+    ask: hasBidAsk ? mc!.ask! : null,
+    spreadBps: derivedSpreadBps,
+    openPrice: mc?.openPrice ?? null,
+    prevClose: mc?.prevClose ?? null,
+    atrValue,
+    roundTripSlippageBps: assetSlippageBps,
+    sessionLiquidity: { assetClass },
+    drawdownVelocity: { peakEquity: Math.max(equity, dailyStartEquity), currentEquity: equity, elapsedHours },
+    lossStreak: closedRecentPnls.length > 0 ? { closedTradePnls: closedRecentPnls } : null,
+    orderChurn: churnEntries.length > 0 ? { recentEntries: churnEntries } : null,
+    positionHold: openHoldRecords.length > 0 ? { openPositions: openHoldRecords } : null,
+    gapShock:
+      typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
+        ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }
+        : null,
+    quoteStaleness:
+      typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0 && mc.quoteTimestampMs <= nowMs
+        ? { quoteMs: mc.quoteTimestampMs }
+        : null,
+    signalFreshness:
+      typeof mc?.signalTimestampMs === "number" && Number.isFinite(mc.signalTimestampMs) && mc.signalTimestampMs > 0 && mc.signalTimestampMs <= nowMs
+        ? { signalTimestampMs: mc.signalTimestampMs }
+        : null,
+    volumeParticipation:
+      typeof mc?.rollingBarDollarVolumeUsd === "number" && Number.isFinite(mc.rollingBarDollarVolumeUsd) && mc.rollingBarDollarVolumeUsd > 0
+        ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }
+        : null,
+    profitTargetPct: null,
+  });
+
+  let effectiveProposedQty = proposedQty;
+  let effectiveNotionalUsd = proposedNotionalUsd;
+  let effectiveStopLossUsd = estimatedStopLossUsd;
+  if (admission.allowed && admission.effectiveRiskMultiplier > 0 && admission.effectiveRiskMultiplier < 0.999) {
+    const scaled = Math.floor(proposedQty * admission.effectiveRiskMultiplier * qtyScale + 1e-12) / qtyScale;
+    if (scaled > 0) {
+      effectiveProposedQty = scaled;
+      effectiveNotionalUsd = Number((effectiveProposedQty * currentPrice).toFixed(2));
+      effectiveStopLossUsd = Number((effectiveProposedQty * stopDist).toFixed(2));
+    }
+  }
+
+  return { admission, effectiveProposedQty, effectiveNotionalUsd, effectiveStopLossUsd };
+}

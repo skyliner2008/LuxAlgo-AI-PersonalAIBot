@@ -3,22 +3,17 @@ import { timeframeToMs } from "@luxalgo-ai/shared";
 import {
   SYMBOL_CATALOG,
   findSymbolSpec,
-  generateSyntheticBars,
   getDefaultSymbolForMode,
   stepSyntheticTick,
 } from "./synthetic.js";
+import { loadProviderBars } from "./feed-loader.js";
 import {
   MarketProviderCircuitBreaker,
   PROVIDER_BINANCE,
-  PROVIDER_TRADINGVIEW_BARS,
   PROVIDER_TRADINGVIEW_SCAN,
-  PROVIDER_YAHOO,
-  DEFAULT_FEED_COOLDOWN_MS,
-  DEFAULT_FEED_FAILURE_THRESHOLD,
   type ProviderHealthEntry,
 } from "./circuit-breaker.js";
 import {
-  fetchTradingViewBars,
   fetchTradingViewQuotes,
   fetchTradingViewScreener,
   inferTradingViewSymbol,
@@ -30,8 +25,8 @@ import {
 
 import {
   MAX_BARS_CACHE,
-  MAX_BAR_CACHE_ENTRIES,
   MAX_CUSTOM_SYMBOLS_ENTRIES,
+  MAX_BAR_CACHE_ENTRIES,
   MAX_LAST_PRICES_ENTRIES,
   MAX_TV_QUOTE_CACHE_ENTRIES,
   applyTradingViewQuotePulse,
@@ -40,7 +35,6 @@ import {
   feedCacheTtlMs,
   fetchBinanceKlinesRest,
   mergeIncomingBinanceBars,
-  sanitizeMarketBars,
   setBoundedMap,
 } from "./feed-utils.js";
 
@@ -241,63 +235,12 @@ export class MarketFeedHub {
       return cached.bars.slice(-clampedLimit);
     }
 
-    let bars: MarketBar[] | null = null;
-    let source = "synthetic-us";
-
-    if (spec.feedMode === "tradingview") {
-      if (!this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_BARS)) {
-        bars = await fetchTradingViewBars(spec.symbol, timeframe, MAX_BARS_CACHE).catch(() => null);
-        if (bars && bars.length > 0) {
-          this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_BARS);
-          bars = sanitizeMarketBars(bars);
-          source = "tradingview-live";
-        } else {
-          this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_BARS);
-        }
-      }
-      if (!bars || bars.length === 0) {
-        if (cached && cached.bars.length > 0) {
-          bars = cached.bars;
-          source = "tradingview-stale-cache";
-        } else {
-          // Fallback if TradingView WS is unreachable/cooling down and no stale cache exists
-          const quotes = !this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)
-            ? await fetchTradingViewQuotes([spec.symbol]).catch(() => [])
-            : [];
-          if (quotes[0]) this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
-          else if (!this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
-            this.circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
-          }
-          const seededSpec = quotes[0] ? { ...spec, basePrice: quotes[0].close } : spec;
-          bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
-          source = quotes[0] ? "tradingview-quote-fallback" : "tradingview-offline-sim";
-        }
-      }
-    } else if (spec.feedMode === "crypto-live") {
-      if (!this.circuitBreaker.isOpen(PROVIDER_BINANCE)) {
-        bars = await this.fetchBinanceKlines(spec.symbol, timeframe, MAX_BARS_CACHE);
-        if (bars && bars.length > 0) {
-          this.circuitBreaker.recordSuccess(PROVIDER_BINANCE);
-          bars = sanitizeMarketBars(bars);
-          source = "binance-live";
-        } else {
-          this.circuitBreaker.recordFailure(PROVIDER_BINANCE);
-        }
-      }
-      if (!bars || bars.length === 0) {
-        if (cached && cached.bars.length > 0) {
-          bars = cached.bars;
-          source = "binance-stale-cache";
-        } else {
-          // Offline / geo-blocked fallback keeps the terminal 100% operational
-          bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
-          source = "crypto-fallback-sim";
-        }
-      }
-    } else {
-      bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
-      source = "synthetic-us";
-    }
+    const { bars, source } = await loadProviderBars({
+      spec,
+      timeframe,
+      cachedBars: cached?.bars,
+      circuitBreaker: this.circuitBreaker,
+    });
 
     const evictedBarKey = setBoundedMap(this.barCache, key, { at: Date.now(), bars }, MAX_BAR_CACHE_ENTRIES);
     if (evictedBarKey !== undefined) {
