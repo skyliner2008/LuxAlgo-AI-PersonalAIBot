@@ -24,6 +24,8 @@ internal object AutoBotLiveAdmissionHelper {
         val volumeParticipationBand: String?,
         val orderChurnBand: String?,
         val positionHoldBand: String?,
+        val sectorClusterBand: String?,
+        val directionalBetaBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -101,6 +103,33 @@ internal object AutoBotLiveAdmissionHelper {
             val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: return@mapNotNull null
             OpenPositionHoldRecord(symbol = p.symbol, side = p.side, openedAtMs = ts.toDouble())
         }
+        fun classifyCluster(rawSym: String): String {
+            val u = rawSym.uppercase()
+            return when {
+                u.endsWith("USDT") || u.contains("BTC") || u.contains("ETH") || u.contains("SOL") -> "CRYPTO_MAJOR"
+                u.contains("XAU") || u.contains("XAG") || u.contains("GOLD") || u.contains("SILVER") -> "METALS"
+                u.contains("EUR") || u.contains("GBP") || u.contains("JPY") || u.contains("AUD") || u.contains("CAD") || u.contains("CHF") || u.contains("NZD") || u.startsWith("FX:") -> "FX_G10"
+                else -> "US_EQUITY"
+            }
+        }
+        fun resolveBeta(cluster: String): Double = when (cluster) {
+            "CRYPTO_MAJOR" -> 1.6
+            "METALS" -> 0.6
+            "FX_G10" -> 0.4
+            else -> 1.0
+        }
+        val activeCluster = classifyCluster(cur.activeDisplaySymbol)
+        val candidateBeta = resolveBeta(activeCluster)
+        val sectorPositions = cur.positions.mapNotNull { p ->
+            val rawNotional = abs(p.marketValue)
+            if (!rawNotional.isFinite() || rawNotional <= 0.0) null
+            else SectorClusterPosition(cluster = classifyCluster(p.symbol), notionalUsd = rawNotional)
+        }
+        val betaPositions = cur.positions.mapNotNull { p ->
+            val rawNotional = abs(p.marketValue)
+            if (!rawNotional.isFinite() || rawNotional <= 0.0) null
+            else DirectionalBetaPosition(notionalUsd = rawNotional, side = p.side, beta = resolveBeta(classifyCluster(p.symbol)))
+        }
 
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
         val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
@@ -165,6 +194,19 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
+                sectorCluster = SectorClusterInput(
+                    equity = cur.equity,
+                    activeCluster = activeCluster,
+                    existingPositions = sectorPositions,
+                    candidateNotionalUsd = notionalUsd,
+                ),
+                directionalBeta = DirectionalBetaInput(
+                    equity = cur.equity,
+                    existingPositions = betaPositions,
+                    candidateNotionalUsd = notionalUsd,
+                    candidateSide = bias,
+                    candidateBeta = candidateBeta,
+                ),
             ),
         )
 
@@ -190,6 +232,8 @@ internal object AutoBotLiveAdmissionHelper {
             volumeParticipationBand = res.volumeParticipationBand,
             orderChurnBand = res.orderChurnBand,
             positionHoldBand = res.positionHoldBand,
+            sectorClusterBand = res.sectorClusterBand,
+            directionalBetaBand = res.directionalBetaBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

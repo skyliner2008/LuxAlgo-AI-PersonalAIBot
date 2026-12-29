@@ -537,6 +537,26 @@ async function main() {
         return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
       },
     });
+    const clusterBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+      invokeTool: async (name) => {
+        if (name === "execution_get_snapshot") {
+          return {
+            trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+            data: {
+              equity: { equity: 100_000 },
+              positions: [{ symbol: "BINANCE:ETHUSDT", quantity: 20, marketValue: 50_000 }],
+              guardrails: { maxPositionSize: 20_000 },
+            },
+          };
+        }
+        if (name === "risk_check_pretrade") {
+          return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+        }
+        return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+      },
+    });
     const clearData = clear.stage.data as Record<string, unknown>;
     const gapData = gapBlk.stage.data as Record<string, unknown>;
     const staleData = staleTaper.stage.data as Record<string, unknown>;
@@ -544,7 +564,15 @@ async function main() {
     const sigData = sigTaper.stage.data as Record<string, unknown>;
     const churnData = churnBlk.stage.data as Record<string, unknown>;
     const holdData = holdBlk.stage.data as Record<string, unknown>;
-    if (!clear.riskApproved || clearData.admissionAllowed !== true || clearData.signalFreshnessBand !== "CLEAR_FRESH" || clearData.volumeParticipationBand !== "CLEAR_VOLUME_PARTICIPATION") {
+    const clusterData = clusterBlk.stage.data as Record<string, unknown>;
+    if (
+      !clear.riskApproved ||
+      clearData.admissionAllowed !== true ||
+      clearData.signalFreshnessBand !== "CLEAR_FRESH" ||
+      clearData.volumeParticipationBand !== "CLEAR_VOLUME_PARTICIPATION" ||
+      clearData.sectorClusterBand !== "CLEAR_CLUSTER_BALANCE" ||
+      clearData.directionalBetaBand !== "CLEAR_BETA_BALANCE"
+    ) {
       throw new Error(`Expected clear admission approved, got ${JSON.stringify(clearData)}`);
     }
     if (gapBlk.riskApproved || gapData.admissionRejectedStage !== "GAP_SHOCK") {
@@ -565,7 +593,10 @@ async function main() {
     if (holdBlk.riskApproved || holdData.admissionRejectedStage !== "POSITION_HOLD") {
       throw new Error(`Expected POSITION_HOLD block, got ${JSON.stringify(holdData)}`);
     }
-    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} churnBlk=${churnData.admissionRejectedStage} holdBlk=${holdData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
+    if (clusterBlk.riskApproved || clusterData.admissionRejectedStage !== "SECTOR_CLUSTER") {
+      throw new Error(`Expected SECTOR_CLUSTER block, got ${JSON.stringify(clusterData)}`);
+    }
+    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} churnBlk=${churnData.admissionRejectedStage} holdBlk=${holdData.admissionRejectedStage} clusterBlk=${clusterData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
   });
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {

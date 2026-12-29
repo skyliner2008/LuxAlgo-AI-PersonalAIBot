@@ -115,6 +115,32 @@ export function evaluateStage2LiveAdmission(params: {
     }
   }
 
+  const classifyCluster = (rawSym: string): string => {
+    const u = rawSym.toUpperCase();
+    if (u.endsWith("USDT") || u.includes("BTC") || u.includes("ETH") || u.includes("SOL")) return "CRYPTO_MAJOR";
+    if (u.includes("XAU") || u.includes("XAG") || u.includes("GOLD") || u.includes("SILVER")) return "METALS";
+    if (u.includes("EUR") || u.includes("GBP") || u.includes("JPY") || u.includes("AUD") || u.includes("CAD") || u.includes("CHF") || u.includes("NZD") || u.startsWith("FX:")) return "FX_G10";
+    return "US_EQUITY";
+  };
+  const resolveBeta = (cluster: string): number =>
+    cluster === "CRYPTO_MAJOR" ? 1.6 : cluster === "METALS" ? 0.6 : cluster === "FX_G10" ? 0.4 : 1.0;
+
+  const activeCluster = classifyCluster(symbol);
+  const candidateBeta = resolveBeta(activeCluster);
+  const sectorPositions: Array<{ cluster: string; notionalUsd: number }> = [];
+  const betaPositions: Array<{ notionalUsd: number; side: "long" | "short"; beta: number }> = [];
+  for (const p of execSnap?.positions ?? []) {
+    if (Math.abs(p.quantity) <= 1e-6) continue;
+    const rawNotional =
+      typeof p.marketValue === "number" && Number.isFinite(p.marketValue)
+        ? Math.abs(p.marketValue)
+        : Math.abs(p.quantity * (p.currentPrice ?? p.averageEntryPrice ?? 0));
+    if (!Number.isFinite(rawNotional) || rawNotional <= 0) continue;
+    const pCluster = classifyCluster(p.symbol);
+    sectorPositions.push({ cluster: pCluster, notionalUsd: rawNotional });
+    betaPositions.push({ notionalUsd: rawNotional, side: p.quantity >= 0 ? "long" : "short", beta: resolveBeta(pCluster) });
+  }
+
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
 
@@ -146,6 +172,13 @@ export function evaluateStage2LiveAdmission(params: {
     lossStreak: closedRecentPnls.length > 0 ? { closedTradePnls: closedRecentPnls } : null,
     orderChurn: churnEntries.length > 0 ? { recentEntries: churnEntries } : null,
     positionHold: openHoldRecords.length > 0 ? { openPositions: openHoldRecords } : null,
+    sectorCluster: { activeCluster, existingPositions: sectorPositions },
+    directionalBeta: {
+      existingPositions: betaPositions,
+      candidateNotionalUsd: proposedNotionalUsd,
+      candidateSide: bias,
+      candidateBeta,
+    },
     gapShock:
       typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
         ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }

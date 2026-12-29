@@ -163,6 +163,45 @@ class AutoBotLiveAdmissionTest {
         assertEquals("POSITION_HOLD", staleHoldBlocked.rejectedStage)
         assertEquals("HOLD_EXPIRED_BLOCKED", staleHoldBlocked.positionHoldBand)
 
+        assertEquals("CLEAR_CLUSTER_BALANCE", clear.sectorClusterBand)
+        assertEquals("CLEAR_BETA_BALANCE", clear.directionalBetaBand)
+
+        val clusterBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                positions = listOf(
+                    PositionItem(id = "p-eth", symbol = "BINANCE:ETHUSDT", side = "long", quantity = 20.0, marketValue = 55_000.0),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(clusterBlocked)
+        assertFalse(clusterBlocked.allowed)
+        assertEquals("SECTOR_CLUSTER", clusterBlocked.rejectedStage)
+        assertEquals("CLUSTER_CAP_BLOCKED", clusterBlocked.sectorClusterBand)
+
+        val betaBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                positions = listOf(
+                    PositionItem(id = "p-nvda", symbol = "NASDAQ:NVDA", side = "long", quantity = 100.0, marketValue = 175_000.0),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(betaBlocked)
+        assertFalse(betaBlocked.allowed)
+        assertEquals("DIRECTIONAL_BETA", betaBlocked.rejectedStage)
+        assertEquals("BETA_SKEW_BLOCKED", betaBlocked.directionalBetaBand)
+
         val gapBlocked = AutoBotLiveAdmissionHelper.evaluate(
             cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 51_000.0),
             bias = "long",
