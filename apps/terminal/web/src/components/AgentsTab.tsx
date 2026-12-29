@@ -1,36 +1,12 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useState,
 } from "react";
-import {
-  Bot,
-  Brain,
-  Play,
-  Sparkles,
-} from "lucide-react";
 import {
   type MemoryCategoryFilter,
 } from "../agentMemoryFilter";
 import { type AgentActionFilter } from "../agentTrace";
-import { summarizeAgentMetrics } from "../agentMetrics";
-import { aggregateToolCallAudit, filterToolAuditRows } from "../toolCallAudit";
-import { evaluateToolReliability } from "../agentToolReliability";
-import { buildAgentHealthMatrix } from "../agentHealthMatrix";
-import { computeGuardrailTrend } from "../guardrailTrend";
-import { computeAgentProviderAudit } from "../agentProviderAudit";
-import { evaluateLatencyQuality } from "../agentLatencyQuality";
-import { computeConversionFunnel } from "../agentConversionFunnel";
-import { auditAgentConsensus } from "../agentConsensusAudit";
-import { computeAgentTriggerYield } from "../agentTriggerYield";
-import { computeAgentSymbolFocus } from "../agentSymbolFocus";
-import { computeAgentOutcomeAudit } from "../agentOutcomeAudit";
-import { computeAgentStageLatency } from "../agentStageLatency";
-import { computeAgentTokenEfficiency } from "../agentTokenEfficiency";
-import { computePulseCalibration } from "../agentPulseCalibration";
-import { evaluatePulseCadence } from "../agentPulseCadence";
-import { auditAgentMemory } from "../agentMemoryAudit";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { captureActiveVelaChartJpeg } from "../liveWebRtc";
@@ -40,6 +16,8 @@ import { LivePulsePanel } from "./agents/LivePulsePanel";
 import { AgentRunHistoryPanel } from "./agents/AgentRunHistoryPanel";
 import { MemoryAndMcpPanels } from "./agents/MemoryAndMcpPanels";
 import { AgentBrainRouterCard } from "./agents/AgentBrainRouterCard";
+import { AgentPipelineControlCard } from "./agents/AgentPipelineControlCard";
+import { useAgentStudioMetrics } from "./agents/useAgentStudioMetrics";
 import type { AgentStudioData } from "./agents/agentTypes";
 
 interface AgentsTabProps {
@@ -246,85 +224,35 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
     2,
   );
 
-  const tpm = liveStatus?.tpm;
-  const tpmPct = tpm?.utilizationPct ?? 0;
-  const agentMetrics = useMemo(
-    () => summarizeAgentMetrics(studio?.runs ?? [], liveInsights, tpmPct, 12),
-    [studio?.runs, liveInsights, tpmPct],
-  );
-  const symbolHealth = useMemo(
-    () => buildAgentHealthMatrix(studio?.runs ?? [], 8),
-    [studio?.runs],
-  );
-  const guardrailTrend = useMemo(
-    () => computeGuardrailTrend(studio?.runs ?? [], 4),
-    [studio?.runs],
-  );
-  const providerAudit = useMemo(
-    () => computeAgentProviderAudit(studio?.runs ?? [], 5),
-    [studio?.runs],
-  );
-  const latencyQuality = useMemo(
-    () => evaluateLatencyQuality(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const conversionFunnel = useMemo(
-    () => computeConversionFunnel(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const consensusAudit = useMemo(
-    () => auditAgentConsensus(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const triggerYield = useMemo(
-    () => computeAgentTriggerYield(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const symbolFocus = useMemo(
-    () => computeAgentSymbolFocus(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const outcomeAudit = useMemo(
-    () => computeAgentOutcomeAudit(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const stageLatency = useMemo(
-    () => computeAgentStageLatency(studio?.runs ?? []),
-    [studio?.runs],
-  );
-  const tokenEff = useMemo(
-    () => computeAgentTokenEfficiency(studio?.runs ?? [], liveInsights, tpm),
-    [studio?.runs, liveInsights, tpm],
-  );
-  const pulseCal = useMemo(
-    () => computePulseCalibration(liveInsights, studio?.runs ?? []),
-    [liveInsights, studio?.runs],
-  );
-  const pulseCadence = useMemo(
-    () =>
-      evaluatePulseCadence(
-        liveInsights,
-        liveStatus?.realtimePulse.intervalSec ?? (Number(pulseIntervalSec) || 15),
-        liveStatus?.realtimePulse.enabled ?? false,
-      ),
-    [liveInsights, liveStatus?.realtimePulse.intervalSec, liveStatus?.realtimePulse.enabled, pulseIntervalSec],
-  );
-  const memoryAudit = useMemo(
-    () => auditAgentMemory(studio?.memory ?? []),
-    [studio?.memory],
-  );
-  const toolAudit = useMemo(
-    () => aggregateToolCallAudit(studio?.runs ?? [], liveInsights),
-    [studio?.runs, liveInsights],
-  );
-  const toolReliability = useMemo(
-    () => evaluateToolReliability(toolAudit, studio?.runs ?? []),
-    [toolAudit, studio?.runs],
-  );
-  const filteredToolRows = useMemo(
-    () => filterToolAuditRows(toolAudit.rows, toolAuditQuery, toolAuditErrorsOnly),
-    [toolAudit.rows, toolAuditQuery, toolAuditErrorsOnly],
-  );
+  const {
+    tpm,
+    tpmPct,
+    agentMetrics,
+    symbolHealth,
+    guardrailTrend,
+    providerAudit,
+    latencyQuality,
+    conversionFunnel,
+    consensusAudit,
+    triggerYield,
+    symbolFocus,
+    outcomeAudit,
+    stageLatency,
+    tokenEff,
+    pulseCal,
+    pulseCadence,
+    memoryAudit,
+    toolAudit,
+    toolReliability,
+    filteredToolRows,
+  } = useAgentStudioMetrics({
+    studio,
+    liveInsights,
+    liveStatus,
+    pulseIntervalSec,
+    toolAuditQuery,
+    toolAuditErrorsOnly,
+  });
 
   if (!studio) {
     return (
@@ -376,62 +304,15 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
           />
 
           {/* 4-Agent Orchestrator Control */}
-          <div className="flex flex-col justify-between rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Bot className="h-4 w-4 text-cyan-400" />
-                  <h3 className="text-sm font-semibold text-slate-100">
-                    {t("ag.pipelineTitle")} ({state.market.activeSymbol})
-                  </h3>
-                </div>
-                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
-                  {t("ag.mode")} {t(`autonomy.${state.app.autonomyMode}`)}
-                </span>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                1. <strong>Analyst</strong> (Gemini Live + PineTS + TradingView TA + edge-stats + whale-options + trackers + Memory) → 2.{" "}
-                <strong>Risk Officer</strong> (prop-firm-sim RuleState Gate) → 3. <strong>Execution</strong>{" "}
-                (trade-relay 9 Guardrails) → 4. <strong>Reflection Coach</strong> (Journal Edge Score v2).
-              </p>
-
-              {/* Supported Multimodal I/O Pill Matrix */}
-              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
-                <div className="rounded border border-slate-800 bg-[#090c13] p-2">
-                  <div className="text-slate-500">SUPPORTED INPUTS</div>
-                  <div className="mt-1 text-emerald-300">Text · Images/Chart · Audio (16kHz) · Video (1 FPS)</div>
-                </div>
-                <div className="rounded border border-slate-800 bg-[#090c13] p-2">
-                  <div className="text-slate-500">SUPPORTED OUTPUTS & TOOLS</div>
-                  <div className="mt-1 text-cyan-300">Text + Audio (24kHz) · {studio.tools.length} Function Tools</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                disabled={runningCycle}
-                onClick={() => void handleRunCycle(false)}
-                className="flex items-center gap-1.5 rounded bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
-              >
-                <Play className="h-3.5 w-3.5" />
-                {runningCycle ? t("ag.runningAgents") : `${t("ag.runCycle")} (${state.market.activeSymbol})`}
-              </button>
-              <button
-                disabled={runningCycle || state.execution.status.killSwitch.on}
-                onClick={() => void handleRunCycle(true)}
-                className="flex items-center gap-1.5 rounded bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-40"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> {t("ag.runExecute")}
-              </button>
-              <button
-                onClick={() => void handleReflect()}
-                className="flex items-center gap-1.5 rounded bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-slate-700"
-              >
-                <Brain className="h-3.5 w-3.5 text-amber-400" /> {t("ag.runReflect")}
-              </button>
-            </div>
-          </div>
+          <AgentPipelineControlCard
+            activeSymbol={state.market.activeSymbol}
+            autonomyMode={state.app.autonomyMode}
+            killSwitchOn={state.execution.status.killSwitch.on}
+            toolsCount={studio.tools.length}
+            runningCycle={runningCycle}
+            onRunCycle={(forceExecute) => void handleRunCycle(forceExecute)}
+            onReflect={() => void handleReflect()}
+          />
         </div>
 
         <LivePulsePanel
