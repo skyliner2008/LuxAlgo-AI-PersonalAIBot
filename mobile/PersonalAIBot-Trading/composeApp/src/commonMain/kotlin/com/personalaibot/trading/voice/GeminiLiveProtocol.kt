@@ -137,6 +137,51 @@ object GeminiVoiceSessionHelper {
 
     /** Prevents a cancelled earlier voice/reader job from tearing down a newer session's audio hardware. */
     fun isCurrentEpoch(activeEpoch: Long, ownerEpoch: Long): Boolean = activeEpoch == ownerEpoch
+
+    /**
+     * Detects transient mid-session network/socket drops eligible for bounded auto-reconnect,
+     * while returning `false` for deterministic auth/quota/config failures (400/401/403/404/429).
+     */
+    fun isTransientNetworkDrop(message: String?): Boolean {
+        val m = message?.lowercase()?.trim() ?: return false
+        if (m.isEmpty()) return false
+        if (
+            m.contains("400") || m.contains("401") || m.contains("403") ||
+            m.contains("404") || m.contains("429") || m.contains("quota") ||
+            m.contains("api key") || m.contains("audiorecord") || m.contains("audiotrack")
+        ) {
+            return false
+        }
+        return m.contains("connection reset") ||
+            m.contains("broken pipe") ||
+            m.contains("eofexception") ||
+            m.contains("socket") ||
+            m.contains("network is unreachable") ||
+            m.contains("software caused connection abort") ||
+            m.contains("closed unexpectedly") ||
+            m.contains("timed out")
+    }
+
+    /**
+     * Appends a compact, bounded continuity recap of the previous turn so a reconnected
+     * Gemini Live Voice session resumes seamlessly without losing conversational context.
+     */
+    fun buildReconnectSystemInstruction(
+        baseInstruction: String,
+        lastUserTurn: String,
+        lastAiTurn: String,
+        maxCharsPerTurn: Int = 300,
+    ): String {
+        val u = lastUserTurn.trim().replace(Regex("\\s+"), " ").take(maxCharsPerTurn)
+        val a = lastAiTurn.trim().replace(Regex("\\s+"), " ").take(maxCharsPerTurn)
+        if (u.isEmpty() && a.isEmpty()) return baseInstruction
+        return buildString {
+            append(baseInstruction.trimEnd())
+            append("\n\n[Session Reconnect Context — resume naturally without repeating the greeting]")
+            if (u.isNotEmpty()) append("\n- Previous user turn: $u")
+            if (a.isNotEmpty()) append("\n- Previous assistant turn: $a")
+        }
+    }
 }
 
 /**

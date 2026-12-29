@@ -220,11 +220,21 @@ class GeminiLiveVoiceSession(
                 var attempts = 0
                 var lastModelErr: Throwable? = null
                 while (!stoppingFlag && GeminiVoiceSessionHelper.isCurrentEpoch(sessionEpoch, myEpoch) && attempts <= GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
+                    val curSnap = _voiceState.value
+                    val effectiveInstruction = if (attempts > 0) {
+                        GeminiVoiceSessionHelper.buildReconnectSystemInstruction(
+                            baseInstruction = systemInstruction,
+                            lastUserTurn = curSnap.lastUserTurn,
+                            lastAiTurn = curSnap.lastAiTurn,
+                        )
+                    } else {
+                        systemInstruction
+                    }
                     val outcome = runCatching {
                         if (model == "gemini-4-live") {
-                            GeminiLiveTransportRunners.runBidiVoiceSession(transportHooks, apiKey, model, systemInstruction, voiceName)
+                            GeminiLiveTransportRunners.runBidiVoiceSession(transportHooks, apiKey, model, effectiveInstruction, voiceName)
                         } else {
-                            GeminiLiveTransportRunners.runLiveInteractionsVoiceSession(transportHooks, apiKey, model, systemInstruction, voiceName, bcp47Lang)
+                            GeminiLiveTransportRunners.runLiveInteractionsVoiceSession(transportHooks, apiKey, model, effectiveInstruction, voiceName, bcp47Lang)
                         }
                     }
                     val err = outcome.exceptionOrNull()
@@ -236,7 +246,8 @@ class GeminiLiveVoiceSession(
                         modelSucceeded = true
                         break
                     }
-                    if (err is LiveReconnectSignal && attempts < GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
+                    val shouldRetry = err is LiveReconnectSignal || GeminiVoiceSessionHelper.isTransientNetworkDrop(err.message)
+                    if (shouldRetry && attempts < GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS) {
                         attempts++
                         val backoff = GeminiVoiceSessionHelper.reconnectBackoffMs(attempts - 1)
                         AppLog.w(LogTags.VOICE, "$model graceful reconnect #$attempts/${GeminiVoiceSessionHelper.MAX_RECONNECT_ATTEMPTS} after ${backoff}ms (${err.message})")
