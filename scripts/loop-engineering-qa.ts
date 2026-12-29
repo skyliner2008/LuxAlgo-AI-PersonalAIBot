@@ -689,6 +689,94 @@ async function main() {
     return `clear@${clearD.admissionStagesEvaluated}s atr=${clearD.atrShockBand} sv=${clearD.spreadVelocityBand} atrBlk=${atrD.admissionRejectedStage} svBlk=${svD.admissionRejectedStage}`;
   });
 
+  await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol-Target Telemetry", async () => {
+    const { evaluateStage2RiskOfficer } = await import("../packages/llm-router/src/orchestrator-risk.js");
+    const fixedNow = Date.parse("2026-07-15T21:52:00Z");
+    const okInvoke = async (name: string) => {
+      if (name === "execution_get_snapshot") {
+        return {
+          trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+          data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } },
+        };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+    };
+    const common = {
+      symbol: "BINANCE:BTCUSDT",
+      bias: "long" as const,
+      confidence: 80,
+      currentPrice: 50_000,
+      stopLoss: 49_500,
+      takeProfit: 51_250,
+      atrValue: 200,
+      trailingPlan: null,
+      minConfidenceToTrade: 60,
+      killSwitchOn: false,
+      nowMs: fixedNow,
+      invokeTool: okInvoke,
+    };
+    const clear = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_995,
+        ask: 50_005,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+        baselineAtrs: [180, 195, 205, 210],
+        baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+        realizedAnnualVolPct: 12.0,
+      },
+    });
+    const slipBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      takeProfit: 50_050, // 10 bps TP edge vs 6 bps slip + 8 bps fees -> NEGATIVE_NET_EDGE_BLOCK
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_995,
+        ask: 50_005,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+      },
+    });
+    const volScale = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: {
+        timeframe: "15m",
+        quoteTimestampMs: fixedNow - 1_000,
+        signalTimestampMs: fixedNow - 1_000,
+        bid: 49_995,
+        ask: 50_005,
+        openPrice: 50_050,
+        prevClose: 50_000,
+        rollingBarDollarVolumeUsd: 5_000_000,
+        realizedAnnualVolPct: 30.0, // 2x target (15%) -> 0.5x scale
+      },
+    });
+    const clearD = clear.stage.data as Record<string, unknown>;
+    const slipD = slipBlk.stage.data as Record<string, unknown>;
+    const volD = volScale.stage.data as Record<string, unknown>;
+    if (!clear.riskApproved || clearD.slippageBudgetBand !== "CLEAR_FULL" || clearD.volTargetBand !== "CLEAR_FULL") {
+      throw new Error(`Expected clear slippage/volTarget, got ${JSON.stringify(clearD)}`);
+    }
+    if (slipBlk.riskApproved || slipD.admissionRejectedStage !== "SLIPPAGE_BUDGET") {
+      throw new Error(`Expected SLIPPAGE_BUDGET block, got ${JSON.stringify(slipD)}`);
+    }
+    if (!volScale.riskApproved || volD.volTargetBand !== "VOL_SCALED_DOWN" || volScale.proposedQty >= clear.proposedQty) {
+      throw new Error(`Expected VOL_SCALED_DOWN taper, got clear=${clear.proposedQty} scaled=${volScale.proposedQty} band=${volD.volTargetBand}`);
+    }
+    return `clear@${clearD.admissionStagesEvaluated}s slip=${clearD.slippageBudgetBand} vt=${clearD.volTargetBand} slipBlk=${slipD.admissionRejectedStage} vtQty=${volScale.proposedQty}<${clear.proposedQty}`;
+  });
+
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");
     const transientOk =

@@ -132,6 +132,7 @@ export interface LiveRiskMarketContext {
   rollingBarDollarVolumeUsd?: number | null;
   baselineAtrs?: readonly number[] | null;
   baselineSpreadsBps?: readonly number[] | null;
+  realizedAnnualVolPct?: number | null;
 }
 
 export interface Stage1MarketAnalystOutput {

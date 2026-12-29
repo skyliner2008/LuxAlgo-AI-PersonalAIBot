@@ -28,6 +28,8 @@ internal object AutoBotLiveAdmissionHelper {
         val directionalBetaBand: String?,
         val atrShockBand: String?,
         val spreadVelocityBand: String?,
+        val slippageBudgetBand: String?,
+        val volTargetBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -42,6 +44,7 @@ internal object AutoBotLiveAdmissionHelper {
         atrPct: Double,
         nowMs: Long,
         baselineSpreadsBps: List<Double> = emptyList(),
+        realizedAnnualVolPct: Double? = null,
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -152,6 +155,15 @@ internal object AutoBotLiveAdmissionHelper {
             }
         }
         val cleanBaselineSpreads = baselineSpreadsBps.filter { it.isFinite() && it > 0.0 }
+        val baseSlippageBps = when (assetClass) {
+            "crypto" -> 3.0
+            "metals" -> 2.5
+            "fx" -> 1.0
+            else -> 2.0
+        }
+        val estSideSlippageBps = maxOf(baseSlippageBps, if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0) spreadBps / 2.0 else 0.0)
+        val expectedTpEdgeBps = if (tpPct.isFinite() && tpPct > 0.0) tpPct * 100.0 else 0.0
+        val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
 
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(
@@ -236,6 +248,19 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
+                slippageBudget = if (expectedTpEdgeBps > 0.0) {
+                    SlippageBudgetInput(
+                        entrySlippageBps = estSideSlippageBps,
+                        exitSlippageBps = estSideSlippageBps,
+                        expectedTpEdgeBps = expectedTpEdgeBps,
+                        roundTripFeeBps = 8.0,
+                    )
+                } else {
+                    null
+                },
+                volTarget = cleanRealizedVolPct?.let {
+                    VolTargetScalerInput(realizedAnnualVolPct = it)
+                },
             ),
         )
 
@@ -265,6 +290,8 @@ internal object AutoBotLiveAdmissionHelper {
             directionalBetaBand = res.directionalBetaBand,
             atrShockBand = res.atrShockBand,
             spreadVelocityBand = res.spreadVelocityBand,
+            slippageBudgetBand = res.slippageBudgetBand,
+            volTargetBand = res.volTargetBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

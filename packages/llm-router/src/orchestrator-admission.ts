@@ -148,6 +148,19 @@ export function evaluateStage2LiveAdmission(params: {
     ? mc.baselineSpreadsBps.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
     : [];
 
+  const expectedTpEdgeBps =
+    currentPrice > 0 && Number.isFinite(takeProfit) && takeProfit > 0
+      ? (Math.abs(takeProfit - currentPrice) / currentPrice) * 10_000
+      : 0;
+  const estSideSlippageBps = Math.max(
+    assetSlippageBps,
+    derivedSpreadBps !== null && Number.isFinite(derivedSpreadBps) && derivedSpreadBps > 0 ? derivedSpreadBps / 2 : 0,
+  );
+  const cleanRealizedVolPct =
+    typeof mc?.realizedAnnualVolPct === "number" && Number.isFinite(mc.realizedAnnualVolPct) && mc.realizedAnnualVolPct > 0
+      ? mc.realizedAnnualVolPct
+      : null;
+
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
 
@@ -209,6 +222,19 @@ export function evaluateStage2LiveAdmission(params: {
     spreadVelocity:
       derivedSpreadBps !== null && derivedSpreadBps > 0 && cleanBaselineSpreads.length > 0
         ? { liveSpreadBps: derivedSpreadBps, baselineSpreadsBps: cleanBaselineSpreads }
+        : null,
+    slippageBudget:
+      expectedTpEdgeBps > 0
+        ? {
+            entrySlippageBps: estSideSlippageBps,
+            exitSlippageBps: estSideSlippageBps,
+            expectedTpEdgeBps,
+            roundTripFeeBps: 8,
+          }
+        : null,
+    volTarget:
+      cleanRealizedVolPct !== null
+        ? { realizedAnnualVolPct: cleanRealizedVolPct }
         : null,
     profitTargetPct: null,
   });

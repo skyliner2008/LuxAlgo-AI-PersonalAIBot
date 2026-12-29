@@ -317,4 +317,53 @@ class AutoBotLiveAdmissionTest {
         assertEquals("SPREAD_VELOCITY", spreadBlocked.rejectedStage)
         assertEquals("VELOCITY_SPIKE_BLOCK", spreadBlocked.spreadVelocityBand)
     }
+
+    @Test
+    fun liveSlippageBudgetAndVolTargetTelemetryEnforceBudgetAndScale() {
+        val fixedNow = 1_784_152_320_000L
+        val state = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = state,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            realizedAnnualVolPct = 12.0,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("CLEAR_FULL", clear.slippageBudgetBand)
+        assertEquals("CLEAR_FULL", clear.volTargetBand)
+
+        val slipBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = state,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 0.1, // 10 bps TP edge < 6 bps slip + 8 bps fees
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(slipBlocked)
+        assertFalse(slipBlocked.allowed)
+        assertEquals("SLIPPAGE_BUDGET", slipBlocked.rejectedStage)
+
+        val volScaled = AutoBotLiveAdmissionHelper.evaluate(
+            cur = state,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            realizedAnnualVolPct = 30.0,
+        )
+        assertNotNull(volScaled)
+        assertTrue(volScaled.allowed)
+        assertEquals("VOL_SCALED_DOWN", volScaled.volTargetBand)
+        assertTrue(volScaled.adjustedNotionalUsd < clear.adjustedNotionalUsd)
+    }
 }
