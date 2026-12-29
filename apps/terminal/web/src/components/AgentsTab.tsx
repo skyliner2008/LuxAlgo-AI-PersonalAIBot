@@ -7,7 +7,6 @@ import {
 import {
   Bot,
   Brain,
-  KeyRound,
   Play,
   Sparkles,
 } from "lucide-react";
@@ -40,6 +39,7 @@ import type { GlobalAppState } from "../types";
 import { LivePulsePanel } from "./agents/LivePulsePanel";
 import { AgentRunHistoryPanel } from "./agents/AgentRunHistoryPanel";
 import { MemoryAndMcpPanels } from "./agents/MemoryAndMcpPanels";
+import { AgentBrainRouterCard } from "./agents/AgentBrainRouterCard";
 import type { AgentStudioData } from "./agents/agentTypes";
 
 interface AgentsTabProps {
@@ -346,220 +346,34 @@ export function AgentsTab({ state, onRefresh, onToast }: AgentsTabProps) {
         {/* Top Row: Central AI Brain Router (Gemini Live / Interactions) + 4-Agent Pipeline */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Central AI Brain Settings */}
-          <div className="rounded-lg border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <KeyRound className="h-4 w-4 shrink-0 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-slate-100">{t("ag.routerTitle")}</h3>
-              </div>
-              <span
-                className={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] ${
-                  studio.settings.hasGeminiKey
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                {studio.settings.hasGeminiKey ? t("ag.geminiConfigured") : t("ag.localFallback")}
-              </span>
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-              <label className="text-slate-400">
-                {t("ag.activeProvider")}
-                <select
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value as typeof provider)}
-                  className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                >
-                  <option value="gemini-live">Gemini Live API (Real-Time Multimodal · 65K TPM)</option>
-                  <option value="gemini">Gemini Interactions API (Unary Fast)</option>
-                  <option value="openai-compatible">Ollama / OpenAI-Compatible</option>
-                  <option value="local-quant">Local Quant Mode (Zero Key)</option>
-                </select>
-              </label>
-
-              <label className="text-slate-400">
-                {t("ag.minConf")}
-                <input
-                  type="number"
-                  value={minConf}
-                  onChange={(e) => setMinConf(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                />
-              </label>
-
-              {provider === "gemini-live" && (
-                <>
-                  <label className="col-span-2 text-slate-400">
-                    {t("ag.liveModel")}
-                    <select
-                      value={liveModel}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setLiveModel(next);
-                        if (next === "gemini-4-live") setLiveTransport("bidi-ws");
-                        else if (next === "gemini-live-duplex-1") {
-                          setLiveTransport("live-interactions");
-                          if (liveThinkingLevel === "minimal") setLiveThinkingLevel("low");
-                        }
-                      }}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      {(studio.geminiLiveModels ?? []).map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="text-slate-400">
-                    {t("ag.liveTransport")}
-                    <select
-                      value={liveTransport}
-                      disabled={liveModel === "gemini-4-live" || liveModel === "gemini-live-duplex-1"}
-                      onChange={(e) => setLiveTransport(e.target.value as typeof liveTransport)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100 disabled:opacity-60"
-                    >
-                      <option value="live-interactions">Live Interactions v1beta (WS + WebRTC)</option>
-                      <option value="bidi-ws">BidiGenerateContent WS (v1beta)</option>
-                    </select>
-                  </label>
-
-                  <label className="text-slate-400">
-                    {t("ag.liveVoice")}
-                    <select
-                      value={liveVoice}
-                      onChange={(e) => setLiveVoice(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      {(studio.geminiLiveVoices ?? []).map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="text-slate-400">
-                    {t("ag.liveThinking")}
-                    <select
-                      value={liveThinkingLevel}
-                      onChange={(e) => setLiveThinkingLevel(e.target.value as typeof liveThinkingLevel)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      {liveModel !== "gemini-live-duplex-1" && (
-                        <option value="minimal">minimal (Lowest Latency / Lowest TPM)</option>
-                      )}
-                      <option value="low">low (Fast Reasoning)</option>
-                      <option value="medium">medium (Balanced)</option>
-                      <option value="high">high (Deep Quant Reasoning)</option>
-                    </select>
-                  </label>
-
-                  <label className="text-slate-400">
-                    {t("ag.liveOutput")}
-                    <select
-                      value={liveOutputMode}
-                      onChange={(e) => setLiveOutputMode(e.target.value as typeof liveOutputMode)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      <option value="text+audio">Text + Audio (24 kHz Voice)</option>
-                      <option value="text">Text Only (Lowest TPM)</option>
-                    </select>
-                  </label>
-
-                  <label className="text-slate-400">
-                    {t("ag.liveTpmCap")}
-                    <input
-                      type="number"
-                      min={5000}
-                      step={5000}
-                      value={liveTpmLimit}
-                      onChange={(e) => setLiveTpmLimit(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    />
-                  </label>
-
-                  <label className="text-slate-400">
-                    GEMINI_API_KEY {studio.settings.hasGeminiKey ? `(${studio.settings.geminiApiKey})` : ""}
-                    <input
-                      type="password"
-                      placeholder={t("ag.pasteKey")}
-                      value={geminiApiKey}
-                      onChange={(e) => setGeminiApiKey(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    />
-                  </label>
-                </>
-              )}
-
-              {provider === "gemini" && (
-                <>
-                  <label className="text-slate-400">
-                    {t("ag.geminiModel")}
-                    <select
-                      value={geminiModel}
-                      onChange={(e) => setGeminiModel(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      {studio.geminiModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-slate-400">
-                    GEMINI_API_KEY {studio.settings.hasGeminiKey ? `(${studio.settings.geminiApiKey})` : ""}
-                    <input
-                      type="password"
-                      placeholder={t("ag.pasteKey")}
-                      value={geminiApiKey}
-                      onChange={(e) => setGeminiApiKey(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    />
-                  </label>
-                </>
-              )}
-
-              {provider === "openai-compatible" && (
-                <>
-                  <label className="text-slate-400">
-                    {t("ag.baseUrl")}
-                    <input
-                      value={openaiBaseUrl}
-                      onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    />
-                  </label>
-                  <label className="text-slate-400">
-                    {t("ag.modelId")}
-                    <input
-                      value={openaiModel}
-                      onChange={(e) => setOpenaiModel(e.target.value)}
-                      className="mt-1 w-full rounded border border-slate-700 bg-[#090c13] px-2 py-1.5 font-mono text-slate-100"
-                    />
-                  </label>
-                </>
-              )}
-            </div>
-
-            {provider === "gemini-live" && (
-              <div className="mt-2.5 rounded border border-cyan-500/20 bg-cyan-950/20 px-2.5 py-2 text-[11px] leading-relaxed text-cyan-200/90">
-                {t("ag.liveNote")}
-              </div>
-            )}
-
-            <div className="mt-3 flex justify-end">
-              <button
-                onClick={() => void handleSaveSettings()}
-                className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-              >
-                {t("ag.saveRouter")}
-              </button>
-            </div>
-          </div>
+          <AgentBrainRouterCard
+            studio={studio}
+            provider={provider}
+            setProvider={setProvider}
+            minConf={minConf}
+            setMinConf={setMinConf}
+            geminiApiKey={geminiApiKey}
+            setGeminiApiKey={setGeminiApiKey}
+            geminiModel={geminiModel}
+            setGeminiModel={setGeminiModel}
+            liveModel={liveModel}
+            setLiveModel={setLiveModel}
+            liveTransport={liveTransport}
+            setLiveTransport={setLiveTransport}
+            liveVoice={liveVoice}
+            setLiveVoice={setLiveVoice}
+            liveThinkingLevel={liveThinkingLevel}
+            setLiveThinkingLevel={setLiveThinkingLevel}
+            liveOutputMode={liveOutputMode}
+            setLiveOutputMode={setLiveOutputMode}
+            liveTpmLimit={liveTpmLimit}
+            setLiveTpmLimit={setLiveTpmLimit}
+            openaiBaseUrl={openaiBaseUrl}
+            setOpenaiBaseUrl={setOpenaiBaseUrl}
+            openaiModel={openaiModel}
+            setOpenaiModel={setOpenaiModel}
+            onSaveSettings={handleSaveSettings}
+          />
 
           {/* 4-Agent Orchestrator Control */}
           <div className="flex flex-col justify-between rounded-lg border border-slate-800 bg-[#0d121c] p-4">
