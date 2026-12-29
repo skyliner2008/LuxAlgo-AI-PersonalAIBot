@@ -82,6 +82,11 @@ import {
   type PositionHoldBand,
   type PositionHoldInput,
 } from "./position-hold-guard.js";
+import {
+  evaluateAtrShockGuard,
+  type AtrShockBand,
+  type AtrShockInput,
+} from "./atr-shock-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -98,7 +103,8 @@ export type PreStageName =
   | "SIGNAL_FRESHNESS"
   | "PROFIT_LOCK"
   | "ORDER_CHURN"
-  | "POSITION_HOLD";
+  | "POSITION_HOLD"
+  | "ATR_SHOCK";
 
 export interface OptionalPreStageInput {
   symbol: string;
@@ -124,6 +130,7 @@ export interface OptionalPreStageInput {
   profitLock?: Omit<ProfitLockInput, "dailyStartEquity" | "currentEquity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   orderChurn?: Omit<OrderChurnInput, "symbol" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   positionHold?: Omit<PositionHoldInput, "symbol" | "side" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  atrShock?: Omit<AtrShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface OptionalPreStageBands {
@@ -142,6 +149,7 @@ export interface OptionalPreStageBands {
   profitLockBand: ProfitLockBand | null;
   orderChurnBand: OrderChurnBand | null;
   positionHoldBand: PositionHoldBand | null;
+  atrShockBand: AtrShockBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -207,6 +215,9 @@ export function evaluateOptionalPreStages(
   let positionHoldBand: PositionHoldBand | null = null;
   let positionHoldMult = 1;
   let positionHoldExempted = false;
+  let atrShockBand: AtrShockBand | null = null;
+  let atrShockMult = 1;
+  let atrShockExempted = false;
 
   const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
     rejectedStage,
@@ -226,7 +237,8 @@ export function evaluateOptionalPreStages(
       signalFreshnessMult *
       profitLockMult *
       orderChurnMult *
-      positionHoldMult,
+      positionHoldMult *
+      atrShockMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -242,7 +254,8 @@ export function evaluateOptionalPreStages(
       Boolean(input.signalFreshness) ||
       Boolean(input.profitLock) ||
       Boolean(input.orderChurn) ||
-      Boolean(input.positionHold),
+      Boolean(input.positionHold) ||
+      Boolean(input.atrShock),
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -258,7 +271,8 @@ export function evaluateOptionalPreStages(
       signalFreshnessExempted ||
       profitLockExempted ||
       orderChurnExempted ||
-      positionHoldExempted,
+      positionHoldExempted ||
+      atrShockExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -276,6 +290,7 @@ export function evaluateOptionalPreStages(
       profitLockBand,
       orderChurnBand,
       positionHoldBand,
+      atrShockBand,
     },
   });
 
@@ -529,6 +544,21 @@ export function evaluateOptionalPreStages(
     positionHoldMult = phGuard.riskMultiplier;
     positionHoldExempted = phGuard.exemptedExit;
     if (!phGuard.allowed) return reject("POSITION_HOLD", phGuard.reason);
+  }
+
+  // 1q. Intraday-Volatility Spike & ATR-Expansion Shock Guard (only when atrShock is supplied)
+  if (input.atrShock) {
+    evaluated.push("ATR_SHOCK");
+    const atrGuard = evaluateAtrShockGuard({
+      ...input.atrShock,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    atrShockBand = atrGuard.band;
+    atrShockMult = atrGuard.riskMultiplier;
+    atrShockExempted = atrGuard.exemptedExit;
+    if (!atrGuard.allowed) return reject("ATR_SHOCK", atrGuard.reason);
   }
 
   return makeOutcome(null, null);
