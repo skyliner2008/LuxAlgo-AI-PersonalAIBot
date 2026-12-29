@@ -47,12 +47,11 @@ object IndicatorEngine {
         val last = bars.lastOrNull()
         val sortedIds = if (activeIds.isEmpty()) "" else activeIds.sorted().joinToString(",")
         var scriptsHash = 1
-        for (s in customPineScripts) {
-            if (s.id in activeIds) {
-                scriptsHash = 31 * scriptsHash + s.id.hashCode()
-                scriptsHash = 31 * scriptsHash + s.source.hashCode()
-                scriptsHash = 31 * scriptsHash + s.overlay.hashCode()
-            }
+        val activeScripts = customPineScripts.filter { it.id in activeIds }.sortedBy { it.id }
+        for (s in activeScripts) {
+            scriptsHash = 31 * scriptsHash + s.id.hashCode()
+            scriptsHash = 31 * scriptsHash + s.source.hashCode()
+            scriptsHash = 31 * scriptsHash + s.overlay.hashCode()
         }
         return IndicatorCacheKey(
             symbol = symbol.trim().uppercase(),

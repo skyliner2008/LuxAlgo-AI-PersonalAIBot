@@ -134,7 +134,14 @@ fun ChartScreen(
 
         // Compact MTF Higher-Timeframe Confluence Strip (tap any pill to switch TF!)
         val activeMtfMap = if (state.mtfSymbol == state.activeSymbol) state.mtfTrends else emptyMap()
-        val mtfStates = remember(activeMtfMap, state.activeTimeframe, state.bars) {
+        val mtfStates = remember(
+            activeMtfMap,
+            state.activeTimeframe,
+            state.bars.size,
+            cacheFirstBarTime,
+            cacheLastBar?.time,
+            cacheLastBar?.close,
+        ) {
             ChartMtfHelper.HTF_TIMEFRAMES.map { tf ->
                 val raw = activeMtfMap[tf]
                 val dir = if (raw != null) {
