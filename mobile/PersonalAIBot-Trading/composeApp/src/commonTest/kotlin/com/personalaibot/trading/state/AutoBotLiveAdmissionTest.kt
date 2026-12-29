@@ -1,0 +1,108 @@
+package com.personalaibot.trading.state
+
+import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.RiskHudSnapshot
+import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.model.WatchlistItem
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AutoBotLiveAdmissionTest {
+
+    private fun baseState(
+        nowMs: Long,
+        syncMs: Long,
+        prevClose: Double,
+        lastOpen: Double,
+    ): TradingUiState = TradingUiState(
+        activeSymbol = "BTCUSDT",
+        activeDisplaySymbol = "BINANCE:BTCUSDT",
+        activeTimeframe = "15m",
+        activePrice = 50_000.0,
+        equity = 100_000.0,
+        lastWatchlistSyncMs = syncMs,
+        riskHud = RiskHudSnapshot(dailyHeadroom = 5_000.0, maxHeadroom = 10_000.0),
+        watchlist = listOf(
+            WatchlistItem(
+                symbol = "BTCUSDT",
+                displayTitle = "BINANCE:BTCUSDT",
+                subtitle = "Binance",
+                exchange = "BINANCE",
+                feedMode = "crypto",
+                assetClass = "crypto",
+                price = 50_000.0,
+                changePct = 0.5,
+                decimals = 2,
+                bid = 49_995.0,
+                ask = 50_005.0,
+            ),
+        ),
+        bars = listOf(
+            MarketBar(time = nowMs - 900_000L, open = prevClose - 50.0, high = prevClose + 20.0, low = prevClose - 80.0, close = prevClose, volume = 100.0),
+            MarketBar(time = nowMs, open = lastOpen, high = lastOpen + 50.0, low = lastOpen - 50.0, close = 50_000.0, volume = 120.0),
+        ),
+    )
+
+    @Test
+    fun liveTelemetryAdmissionHandlesClearGapBlockAndStaleTaper() {
+        val fixedNow = 1_784_152_320_000L // 2026-07-15T21:52:00Z
+
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("GAP_CLEAR", clear.gapShockBand)
+        assertEquals("QUOTE_FRESH_CLEAR", clear.quoteStalenessBand)
+
+        val gapBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 51_000.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(gapBlocked)
+        assertFalse(gapBlocked.allowed)
+        assertEquals("GAP_SHOCK", gapBlocked.rejectedStage)
+        assertTrue(AutoBotLiveAdmissionHelper.formatBlockSummary(gapBlocked, isTh = false).contains("GAP_SHOCK"))
+
+        val staleTaper = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 4_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(staleTaper)
+        assertTrue(staleTaper.allowed)
+        assertEquals("STALE_QUOTE_TAPER_HALF", staleTaper.quoteStalenessBand)
+        assertTrue(staleTaper.adjustedNotionalUsd < clear.adjustedNotionalUsd)
+        assertTrue(AutoBotLiveAdmissionHelper.formatTaperSuffix(staleTaper).contains("admit="))
+
+        val neutralSkip = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "neutral",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNull(neutralSkip)
+    }
+}

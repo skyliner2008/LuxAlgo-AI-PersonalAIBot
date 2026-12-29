@@ -1,0 +1,162 @@
+package com.personalaibot.trading.state
+
+import com.personalaibot.trading.model.TradingUiState
+import com.personalaibot.trading.theme.formatPrice
+import kotlin.math.abs
+
+/**
+ * Pure live-market admission bridge for `AutoBotExecutionCoordinator` (Wave 100 Cycle 564).
+ * Connects on-device Watchlist/Bar/Portfolio telemetry directly into the frozen 39-stage
+ * [QuantPreTradeAdmission.evaluatePreTradeAdmission] pipeline (zero new `Strings` fields).
+ */
+internal object AutoBotLiveAdmissionHelper {
+    data class Outcome(
+        val allowed: Boolean,
+        val rejectedStage: String?,
+        val reason: String?,
+        val evaluatedStagesCount: Int,
+        val multiplier: Double,
+        val adjustedNotionalUsd: Double,
+        val adjustedRiskUsd: Double,
+        val gapShockBand: String?,
+        val quoteStalenessBand: String?,
+        val sessionLiquidityBand: String?,
+        val drawdownVelocityBand: String?,
+        val lossStreakBand: String?,
+    )
+
+    fun evaluate(
+        cur: TradingUiState,
+        bias: String,
+        notionalUsd: Double,
+        slPct: Double,
+        tpPct: Double,
+        atrPct: Double,
+        nowMs: Long,
+    ): Outcome? {
+        if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
+
+        val upperSym = cur.activeDisplaySymbol.uppercase()
+        val assetClass = when {
+            upperSym.endsWith("USDT") || upperSym.contains("BTC") || upperSym.contains("ETH") -> "crypto"
+            upperSym.contains("XAU") || upperSym.contains("XAG") -> "metals"
+            upperSym.contains("EUR") || upperSym.contains("GBP") || upperSym.contains("JPY") || upperSym.startsWith("FX:") -> "fx"
+            else -> "equity"
+        }
+
+        val matched = cur.watchlist.firstOrNull {
+            it.symbol.equals(cur.activeSymbol, ignoreCase = true) ||
+                it.displayTitle.equals(cur.activeDisplaySymbol, ignoreCase = true)
+        }
+        val bid = matched?.bid?.takeIf { it.isFinite() && it > 0.0 }
+        val ask = matched?.ask?.takeIf { it.isFinite() && bid != null && it >= bid }
+        val spreadBps = if (bid != null && ask != null) {
+            ((ask - bid) / ((ask + bid) / 2.0)) * 10_000.0
+        } else {
+            null
+        }
+
+        val lastBar = cur.bars.lastOrNull()
+        val prevBar = if (cur.bars.size >= 2) cur.bars[cur.bars.size - 2] else null
+        val atrValue = if (atrPct.isFinite() && atrPct > 0.0) cur.activePrice * (atrPct / 100.0) else cur.activePrice * 0.01
+        val openPx = lastBar?.open?.takeIf { it.isFinite() && it > 0.0 }
+        val prevClosePx = prevBar?.close?.takeIf { it.isFinite() && it > 0.0 }
+
+        val dailyLimit = cur.riskGuardrails.maxDailyLossUsd.takeIf { it.isFinite() && it > 0.0 }
+            ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
+        val dailyStartEquity = cur.equity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
+        val utcDayStart = (nowMs / 86_400_000L) * 86_400_000L
+        val elapsedHours = maxOf(0.25, (nowMs - utcDayStart) / 3_600_000.0)
+
+        val quoteTs = cur.lastWatchlistSyncMs.takeIf { it > 0L && it <= nowMs } ?: nowMs
+        val closedPnls: List<Double> = cur.journal.recentClosedTrades.map { it.netPnlUsd }.filter { it.isFinite() }
+
+        val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
+        val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
+
+        val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
+            PreTradeAdmissionInput(
+                symbol = cur.activeDisplaySymbol,
+                side = bias,
+                timeframe = cur.activeTimeframe,
+                entryPrice = cur.activePrice,
+                stopLossPrice = slPrice,
+                takeProfitPrice = tpPrice,
+                proposedNotionalUsd = notionalUsd,
+                equity = cur.equity,
+                dailyStartEquity = dailyStartEquity,
+                intradayHighWaterMark = maxOf(cur.equity, dailyStartEquity),
+                dailyLossLimitUsd = dailyLimit,
+                baseRiskPerTradePct = cur.riskGuardrails.riskPerTradePct,
+                sessionStartMs = utcDayStart,
+                nowMs = nowMs,
+                quoteTimestampMs = quoteTs,
+                bid = bid,
+                ask = ask,
+                spreadBps = spreadBps,
+                prevClose = prevClosePx,
+                openPrice = openPx,
+                positions = cur.positions.map {
+                    PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
+                },
+                atrValue = atrValue,
+                profitTargetPct = null,
+                sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = nowMs.toDouble()),
+                drawdownVelocity = DrawdownVelocityGuard.Input(
+                    peakEquity = maxOf(cur.equity, dailyStartEquity),
+                    currentEquity = cur.equity,
+                    elapsedHours = elapsedHours,
+                ),
+                lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,
+                gapShock = if (openPx != null && prevClosePx != null && atrValue > 0.0) {
+                    GapShockGuard.Input(openPrice = openPx, prevClose = prevClosePx, atr = atrValue)
+                } else {
+                    null
+                },
+                quoteStaleness = if (cur.lastWatchlistSyncMs > 0L && cur.lastWatchlistSyncMs <= nowMs) {
+                    QuoteStalenessGuard.Input(nowMs = nowMs.toDouble(), quoteMs = cur.lastWatchlistSyncMs.toDouble())
+                } else {
+                    null
+                },
+            ),
+        )
+
+        val mult = res.effectiveRiskMultiplier
+        val adjustedNotional = if (res.allowed && mult > 0.0 && mult < 0.999) {
+            maxOf(0.0, notionalUsd * mult)
+        } else {
+            notionalUsd
+        }
+        val adjustedRisk = adjustedNotional * (slPct / 100.0)
+
+        return Outcome(
+            allowed = res.allowed,
+            rejectedStage = res.rejectedStage,
+            reason = res.reason,
+            evaluatedStagesCount = res.evaluatedStages.size,
+            multiplier = mult,
+            adjustedNotionalUsd = adjustedNotional,
+            adjustedRiskUsd = adjustedRisk,
+            gapShockBand = res.gapShockBand,
+            quoteStalenessBand = res.quoteStalenessBand,
+            sessionLiquidityBand = res.sessionLiquidityBand,
+            drawdownVelocityBand = res.drawdownVelocityBand,
+            lossStreakBand = res.lossStreakBand,
+        )
+    }
+
+    fun formatBlockSummary(outcome: Outcome, isTh: Boolean): String {
+        val stage = outcome.rejectedStage ?: "ADMISSION"
+        val why = outcome.reason ?: "blocked"
+        return if (isTh) {
+            "ถูกบล็อกโดยด่านความเสี่ยง $stage ($why)"
+        } else {
+            "Blocked by admission $stage ($why)"
+        }
+    }
+
+    fun formatTaperSuffix(outcome: Outcome): String {
+        if (!outcome.allowed || outcome.multiplier >= 0.999) return ""
+        return " [admit=${formatPrice(outcome.multiplier, 2)}x/${outcome.evaluatedStagesCount}s]"
+    }
+}

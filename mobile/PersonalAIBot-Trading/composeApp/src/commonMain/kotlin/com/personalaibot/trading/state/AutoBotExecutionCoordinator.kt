@@ -286,10 +286,9 @@ internal class AutoBotExecutionCoordinator(
         val conf = q.confidence
         val tpPct = q.tpPct
         val slPct = q.slPct
-        val notionalUsd = q.notionalUsd
+        val rawNotionalUsd = q.notionalUsd
         val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
-        val estRiskUsd = notionalUsd * (slPct / 100.0)
 
         val duplicateSameSide = cur.positions.any {
             it.symbol.equals(cur.activeDisplaySymbol, ignoreCase = true) && it.side == bias
@@ -298,16 +297,30 @@ internal class AutoBotExecutionCoordinator(
             equity = cur.equity,
             symbol = cur.activeDisplaySymbol,
             side = bias,
-            proposedNotionalUsd = notionalUsd,
+            proposedNotionalUsd = rawNotionalUsd,
             positions = cur.positions.map {
                 PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
             },
         )
         val corrBlocked = corrGuard != null && !corrGuard.allowed && !duplicateSameSide
+        val liveAdmission = AutoBotLiveAdmissionHelper.evaluate(
+            cur = cur,
+            bias = bias,
+            notionalUsd = rawNotionalUsd,
+            slPct = slPct,
+            tpPct = tpPct,
+            atrPct = q.atrPct,
+            nowMs = currentTimeMillis(),
+        )
+        val admissionBlocked = liveAdmission != null && !liveAdmission.allowed && !duplicateSameSide && !corrBlocked
+        val notionalUsd = liveAdmission?.adjustedNotionalUsd ?: rawNotionalUsd
+        val estRiskUsd = liveAdmission?.adjustedRiskUsd ?: (notionalUsd * (slPct / 100.0))
+        val admitTaperSuffix = if (liveAdmission != null) AutoBotLiveAdmissionHelper.formatTaperSuffix(liveAdmission) else ""
         val riskOk = bias != "neutral" &&
             !cur.killSwitchOn &&
             !duplicateSameSide &&
             !corrBlocked &&
+            !admissionBlocked &&
             cur.riskHud.dailyHeadroom > estRiskUsd &&
             cur.riskHud.maxHeadroom > estRiskUsd
 
@@ -358,6 +371,11 @@ internal class AutoBotExecutionCoordinator(
                 execSummary = AutoBotPulseAndSettingsController.formatCorrelationBlockSummary(corrGuard!!, bias, isTh)
                 nextProposal = null
             }
+            admissionBlocked -> {
+                finalAct = "blocked"
+                execSummary = AutoBotLiveAdmissionHelper.formatBlockSummary(liveAdmission!!, isTh)
+                nextProposal = null
+            }
             !riskOk -> {
                 finalAct = if (bias == "neutral") "hold" else "blocked"
                 execSummary = if (bias == "neutral") {
@@ -372,9 +390,9 @@ internal class AutoBotExecutionCoordinator(
                 finalAct = if (executed) "executed" else "blocked"
                 execSummary = if (executed) {
                     if (isTh) {
-                        "Full-Auto เปิดออเดอร์จำลอง ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)"
+                        "Full-Auto เปิดออเดอร์จำลอง ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)$admitTaperSuffix"
                     } else {
-                        "Full-Auto executed paper ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)"
+                        "Full-Auto executed paper ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)$admitTaperSuffix"
                     }
                 } else {
                     if (isTh) "คำสั่งไม่ผ่านด่านความเสี่ยง Prop Risk Gate" else "Order rejected by Prop Risk Gate"
@@ -384,9 +402,9 @@ internal class AutoBotExecutionCoordinator(
             else -> {
                 finalAct = "proposed"
                 execSummary = if (isTh) {
-                    "Co-Pilot สร้างแผน ${bias.uppercase()} ขนาด $${formatPrice(notionalUsd, 0)} (R:R 2:1) รอคุณกดยืนยันด้านบน"
+                    "Co-Pilot สร้างแผน ${bias.uppercase()} ขนาด $${formatPrice(notionalUsd, 0)} (R:R 2:1)$admitTaperSuffix รอคุณกดยืนยันด้านบน"
                 } else {
-                    "Co-Pilot prepared ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (2:1 R:R) — awaiting your approval"
+                    "Co-Pilot prepared ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (2:1 R:R)$admitTaperSuffix — awaiting your approval"
                 }
                 nextProposal = TradeProposalItem(
                     id = "prop-${currentTimeMillis()}",
