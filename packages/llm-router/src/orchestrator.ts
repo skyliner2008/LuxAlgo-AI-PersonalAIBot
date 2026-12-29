@@ -12,10 +12,8 @@ import {
 import {
   buildLiveSystemInstructionText,
   buildLocalQuantChatReply,
-  buildRealtimePulseFallbackSummary,
-  buildRealtimePulsePrompt,
-  parseLlmBiasJson,
 } from "./orchestrator-prompts.js";
+import { executeRealtimePulse, generateCoachReflectionText, invokeOrchestratorTool } from "./orchestrator-pulse.js";
 import { evaluateStage2RiskOfficer, executeStage3Order } from "./orchestrator-risk.js";
 import type {
   AgentMemoryNote,
@@ -227,132 +225,23 @@ export class MultiAgentOrchestrator {
     this.ctx.onLiveStatusChange?.(this.getLiveStatus());
 
     try {
-      const [mktRes, pineRes, tvRes, riskRes] = await Promise.all([
-        this.invokeTool("market_get_snapshot", { symbol }),
-        this.invokeTool("pine_run_strategy", { symbol }),
-        this.invokeTool("tradingview_get_ta", { symbol }),
-        this.invokeTool("risk_get_state", {}),
-      ]);
-
-      const toolCalls: ToolCallTrace[] = [mktRes.trace, pineRes.trace, tvRes.trace, riskRes.trace];
-      const mkt = mktRes.data as { price?: number; change24hPct?: number } | null;
-      const pine = pineRes.data as {
-        strategyId?: string;
-        latestSignal?: { action: "buy" | "sell"; price: number; message: string } | null;
-      } | null;
-      const tv = tvRes.data as {
-        close?: number;
-        rsi?: number | null;
-        macd?: number | null;
-        ema20?: number | null;
-        ema50?: number | null;
-        rating?: string;
-      } | null;
-      const risk = riskRes.data as { hud?: { dailyHeadroom?: number; maxHeadroom?: number } } | null;
-
-      const price = mkt?.price ?? tv?.close ?? pine?.latestSignal?.price ?? 0;
-      let bias: "long" | "short" | "neutral" =
-        pine?.latestSignal?.action === "buy" ? "long" : pine?.latestSignal?.action === "sell" ? "short" : "neutral";
-      if (bias === "neutral" && tv?.rating) {
-        if (tv.rating === "STRONG_BUY") bias = "long";
-        else if (tv.rating === "STRONG_SELL") bias = "short";
-      }
-      let confidence = bias === "neutral" ? 45 : 68;
-      if (tv?.rating === "STRONG_BUY" && bias === "long") confidence = Math.min(92, confidence + 10);
-      if (tv?.rating === "STRONG_SELL" && bias === "short") confidence = Math.min(92, confidence + 10);
-
-      let providerUsed = "local-quant";
-      let modelUsed = "realtime-quant-pulse";
-      let summary = buildRealtimePulseFallbackSummary({
+      const insight = await executeRealtimePulse({
         symbol,
-        price,
-        change24hPct: mkt?.change24hPct,
-        pineAction: pine?.latestSignal?.action,
-        tvRating: tv?.rating,
-        tvRsi: tv?.rsi,
-        dailyHeadroom: risk?.hud?.dailyHeadroom,
+        trigger: params?.trigger,
         lang: params?.lang,
+        chartImageBase64: params?.chartImageBase64,
+        includeAudioOutput: params?.includeAudioOutput,
+        settings: this.settings,
+        live: this.live,
+        getTools: () => this.ctx.getTools(),
+        getAutonomyMode: () => this.ctx.getAutonomyMode(),
+        isKillSwitchOn: () => this.ctx.isKillSwitchOn(),
+        buildLiveSystemInstruction: (l) => this.buildLiveSystemInstruction(l),
+        invokeTool: (name, args) => this.invokeTool(name, args),
+        runCycle: (p) => this.runCycle(p),
       });
-      let tokensUsed = 0;
-      let audioWavBase64: string | undefined;
-
-      if (this.settings.provider !== "local-quant" && this.settings.geminiApiKey.trim()) {
-        const tpmSnap = this.live.tpm.getStatus(this.settings.realtimePulseIntervalSec);
-        const compactPrompt = buildRealtimePulsePrompt({
-          symbol,
-          price,
-          change24hPct: mkt?.change24hPct,
-          trigger: params?.trigger,
-          compactMode: tpmSnap.compactMode,
-          tpmUtilizationPct: tpmSnap.utilizationPct,
-          pineStrategyId: pine?.strategyId,
-          pineLatestSignal: pine?.latestSignal,
-          tv,
-          dailyHeadroom: risk?.hud?.dailyHeadroom,
-          maxHeadroom: risk?.hud?.maxHeadroom,
-          hasChartImage: Boolean(params?.chartImageBase64),
-          lang: params?.lang,
-        });
-        const turn = await runLlmWithTools({
-          settings: this.settings,
-          systemInstruction: this.buildLiveSystemInstruction(params?.lang ?? "en"),
-          prompt: compactPrompt,
-          tools: tpmSnap.compactMode ? [] : this.ctx.getTools(),
-          liveManager: this.live,
-          multimodal: {
-            text: compactPrompt,
-            lang: params?.lang ?? "en",
-            includeAudioOutput: Boolean(params?.includeAudioOutput),
-            ...(params?.chartImageBase64
-              ? { images: [{ dataB64: params.chartImageBase64, mimeType: "image/jpeg", label: "vela-chart" }] }
-              : {}),
-          },
-        });
-        providerUsed = turn.providerUsed;
-        modelUsed = turn.modelUsed;
-        tokensUsed = turn.tokensUsed ?? 0;
-        audioWavBase64 = turn.audioWavBase64;
-        if (turn.toolCalls.length > 0) toolCalls.push(...turn.toolCalls);
-        if (turn.text) {
-          const parsed = parseLlmBiasJson(turn.text, 320);
-          if (parsed.bias) bias = parsed.bias;
-          if (parsed.confidence !== undefined) confidence = parsed.confidence;
-          if (parsed.summary) summary = parsed.summary;
-          else if (parsed.fallbackText) summary = parsed.fallbackText;
-        }
-      }
-
-      let triggeredAgentAction: string | undefined;
-      if (
-        bias !== "neutral" &&
-        confidence >= this.settings.minConfidenceToTrade &&
-        this.ctx.getAutonomyMode() === "full-auto" &&
-        !this.ctx.isKillSwitchOn() &&
-        params?.trigger !== "manual-pulse-readonly"
-      ) {
-        const run = await this.runCycle({ symbol, trigger: `live-pulse:${providerUsed}` });
-        triggeredAgentAction = run.finalAction;
-      }
-
       this.pulseCount += 1;
-      this.lastPulseAt = new Date().toISOString();
-      const tpmAfter = this.live.tpm.getStatus(this.settings.realtimePulseIntervalSec);
-      const insight: LiveInsightRecord = {
-        id: randomUUID(),
-        at: this.lastPulseAt,
-        symbol,
-        price,
-        bias,
-        confidence,
-        summary,
-        providerUsed,
-        modelUsed,
-        toolCalls,
-        tokensUsed,
-        tpmUtilizationPct: tpmAfter.utilizationPct,
-        ...(audioWavBase64 ? { audioWavBase64 } : {}),
-        ...(triggeredAgentAction ? { triggeredAgentAction } : {}),
-      };
+      this.lastPulseAt = insight.at;
       this.liveInsights.push(insight);
       if (this.liveInsights.length > 30) this.liveInsights.shift();
       this.ctx.onLiveInsight?.(insight);
@@ -426,35 +315,7 @@ export class MultiAgentOrchestrator {
   }
 
   private async invokeTool(name: string, args: Record<string, unknown>): Promise<{ trace: ToolCallTrace; data: unknown }> {
-    const tool = this.ctx.getTools().find((t) => t.name === name);
-    const t0 = performance.now();
-    if (!tool) {
-      return {
-        trace: { id: randomUUID(), name, args, resultPreview: `Unknown tool ${name}`, durationMs: 0, ok: false },
-        data: null,
-      };
-    }
-    try {
-      const data = await tool.execute(args);
-      const raw = JSON.stringify(data);
-      return {
-        trace: {
-          id: randomUUID(),
-          name,
-          args,
-          resultPreview: raw.length > 360 ? `${raw.slice(0, 360)}…` : raw,
-          durationMs: Number((performance.now() - t0).toFixed(1)),
-          ok: true,
-        },
-        data,
-      };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      return {
-        trace: { id: randomUUID(), name, args, resultPreview: msg, durationMs: Number((performance.now() - t0).toFixed(1)), ok: false },
-        data: null,
-      };
-    }
+    return invokeOrchestratorTool(this.ctx.getTools(), name, args);
   }
 
   /** Executes the 4-Agent Autonomous Cycle: Analyst -> Risk Officer -> Execution -> Reflection Coach. */
@@ -575,25 +436,12 @@ export class MultiAgentOrchestrator {
         source: "coach",
       };
     }
-    const jRes = await this.invokeTool("journal_get_overview", {});
-    const j = jRes.data as {
-      metrics?: { closedTrades?: number; netPnl?: number; winRate?: number | null };
-      edgeScore?: { score?: number | null };
-      trades?: Array<{ symbol: string; direction: string; status: string; netPnl: number }>;
-    } | null;
-
-    let reflectionText = `Journal snapshot: ${j?.metrics?.closedTrades ?? 0} closed trades, Net P&L $${(j?.metrics?.netPnl ?? 0).toFixed(2)}, Win Rate ${j?.metrics?.winRate != null ? `${(j.metrics.winRate * 100).toFixed(1)}%` : "n/a"}, Edge Score v2=${j?.edgeScore?.score ?? "pending"}. Keep risking <=1% per setup and adhere to OCO TP/SL brackets.`;
-    if (!this.closed && this.settings.provider !== "local-quant") {
-      const turn = await runLlmWithTools({
-        settings: this.settings,
-        systemInstruction: "You are a strict quantitative trading coach. Give one 2-sentence actionable playbook rule based on the trader's journal metrics.",
-        prompt: `Review these auto-synced journal metrics and recent trades: ${JSON.stringify({ metrics: j?.metrics, edgeScore: j?.edgeScore, recentTrades: (j?.trades ?? []).slice(0, 6) })}`,
-        tools: [],
-        liveManager: this.live,
-        multimodal: { includeAudioOutput: false },
-      });
-      if (turn.text.trim()) reflectionText = turn.text.trim().slice(0, 420);
-    }
+    const reflectionText = await generateCoachReflectionText({
+      settings: this.settings,
+      live: this.live,
+      invokeTool: (name, args) => this.invokeTool(name, args),
+      isClosed: () => this.closed,
+    });
     if (this.closed) {
       return {
         id: randomUUID(),

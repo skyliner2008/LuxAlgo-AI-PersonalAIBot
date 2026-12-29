@@ -1,41 +1,33 @@
 import { GoogleGenAI, type Session } from "@google/genai";
 import { TpmBudgetGovernor } from "./tpm-governor.js";
 import {
-  LIVE_RECONNECT_MAX_ATTEMPTS,
   clearPendingTurnTimers,
-  computeLiveReconnectDelayMs,
   normalizeLiveThinkingLevel,
   resolveEffectiveLiveTransport,
   sanitizeGeminiLiveModel,
   type PendingTurn,
 } from "./live-lifecycle.js";
 import {
-  buildBidiConnectionCallbacks,
-  buildCompletedLiveTurnResult,
-  buildFallbackLiveTurnResult,
   buildLiveSessionStatus,
-  buildTpmBlockedTurnResult,
   closeBidiSessionSafely,
   createAndConnectLiveInteractions,
-  createPendingTurnRecord,
   detachLiveConnSafely,
-  dispatchBidiToolCalls,
   dispatchLiveInteractionsToolCall,
-  reconnectLiveInteractions,
   resolveLiveConnectTargets,
   resolvePendingTurnCompletion,
   resolvePendingTurnTimeout,
-  type CompletedPendingTurn,
 } from "./live-turn-helpers.js";
 import {
-  applyBidiServerContent,
-  applyLiveInteractionsTurnEvent,
-  buildBidiConnectConfig,
-  dispatchBidiMultimodal,
-  dispatchLiveInteractionsMultimodal,
   mintBrowserWebRtcSession,
   type LiveInteractionsConn,
 } from "./live-bidi-protocol.js";
+import {
+  connectBidiGenerateContentSession,
+  executeLiveTurnTask,
+  processBidiMessage,
+  runLiveInteractionsEventPump,
+  scheduleLiveInteractionsReconnect,
+} from "./live-event-pump.js";
 import type {
   GeminiLiveThinkingLevel,
   GeminiLiveTransport,
@@ -267,200 +259,119 @@ export class GeminiLiveSessionManager {
 
   private scheduleLiveReconnect(conn: LiveInteractionsConn, epoch: number): void {
     const prevId = this.interactionId;
-    detachLiveConnSafely(conn);
-    if (this.sessionEpoch !== epoch) return;
-    this.liveConn = null;
-    this.connected = false;
-    if (this.reconnectAttempts >= LIVE_RECONNECT_MAX_ATTEMPTS || !this.ai || !prevId) {
-      this.lastError = `Live reconnect exhausted after ${this.reconnectAttempts}/${LIVE_RECONNECT_MAX_ATTEMPTS} attempt(s).`;
-      this.emitStatus();
-      return;
-    }
-    const delayMs = computeLiveReconnectDelayMs(this.reconnectAttempts);
-    this.reconnectAttempts += 1;
-    this.reconnections += 1;
-    this.clearReconnectTimer();
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.sessionEpoch !== epoch || this.liveConn !== null || !this.ai || !prevId) return;
-      void reconnectLiveInteractions({ ai: this.ai, interactionId: prevId, isCurrent: () => this.sessionEpoch === epoch })
-        .then((nextConn) => {
-          if (!nextConn) return;
-          this.liveConn = nextConn;
-          this.connected = true;
-          this.reconnectAttempts = 0;
-          this.emitStatus();
-          void this.pumpLiveInteractionsEvents(nextConn, epoch);
-        })
-        .catch((reErr) => {
-          if (this.sessionEpoch === epoch) {
-            this.lastError = reErr instanceof Error ? reErr.message : String(reErr);
-            this.connected = false;
-            this.emitStatus();
-          }
-        });
-    }, delayMs);
-    this.emitStatus();
+    scheduleLiveInteractionsReconnect({
+      conn,
+      interactionId: prevId,
+      ai: this.ai,
+      reconnectAttempts: this.reconnectAttempts,
+      isCurrent: () => this.sessionEpoch === epoch,
+      onDisconnected: () => { this.liveConn = null; this.connected = false; },
+      onExhausted: (message) => { this.lastError = message; this.emitStatus(); },
+      onAttemptScheduled: () => {
+        this.reconnectAttempts += 1;
+        this.reconnections += 1;
+        this.clearReconnectTimer();
+        return { setTimer: (timer) => { this.reconnectTimer = timer; this.emitStatus(); } };
+      },
+      shouldRunReconnect: () => {
+        this.reconnectTimer = null;
+        return this.sessionEpoch === epoch && this.liveConn === null && Boolean(this.ai) && Boolean(prevId);
+      },
+      onReconnected: (nextConn) => {
+        this.liveConn = nextConn;
+        this.connected = true;
+        this.reconnectAttempts = 0;
+        this.emitStatus();
+        void this.pumpLiveInteractionsEvents(nextConn, epoch);
+      },
+      onReconnectError: (message) => { this.lastError = message; this.connected = false; this.emitStatus(); },
+    });
   }
 
   private async pumpLiveInteractionsEvents(conn: LiveInteractionsConn, epoch: number): Promise<void> {
-    try {
-      for await (const raw of conn.receive()) {
-        if (this.liveConn !== conn || this.sessionEpoch !== epoch) break;
-        const event = raw as Record<string, unknown>;
-        const evType = String(event.event_type ?? "");
-        this.lastActivityAt = new Date().toISOString();
-
-        if (evType === "interaction.requires_reconnection") {
-          this.scheduleLiveReconnect(conn, epoch);
-          return;
-        }
-        if (evType === "error") {
-          const errObj = event.error as { code?: string; message?: string } | undefined;
-          const msg = `${errObj?.code ?? "live_error"}: ${errObj?.message ?? JSON.stringify(event)}`;
-          this.lastError = msg;
-          console.warn(`[GeminiLive] Server error (${this.activeModel}): ${msg}`);
-          this.rejectPendingTurn(msg);
-          continue;
-        }
-        if (evType === "function_call") {
-          if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-          await this.handleLiveInteractionsFunctionCall(conn, epoch, event);
-          if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-          continue;
-        }
-        const p = this.pendingTurn;
-        if (!p) continue;
-        applyLiveInteractionsTurnEvent({
-          evType,
-          event,
-          pendingTurn: p,
-          outputMode: this.activeOutputMode,
-          onTouch: () => this.touchPendingTurn(p),
-          onUsageTokens: (totalTokens) => {
-            p.latestUsageTokens = totalTokens;
-            this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, totalTokens);
-          },
-          onDrain: (drainMs, reason) => this.schedulePendingTurnDrain(p, drainMs, reason),
-          onTerminalError: (message) => {
-            console.warn(`[GeminiLive] ${message}`);
-            if (this.pendingTurn === p) {
-              this.pendingTurn = null;
-              clearPendingTurnTimers(p);
-              p.reject(new Error(message));
-            }
-          },
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.lastError = msg;
-      console.warn(`[GeminiLive] LiveInteractions event pump error: ${msg}`);
-      this.rejectPendingTurn(msg);
-    } finally {
-      if (this.liveConn === conn && this.sessionEpoch === epoch) {
-        this.connected = false;
-        this.liveConn = null;
-        this.emitStatus();
-      }
-    }
+    await runLiveInteractionsEventPump({
+      conn,
+      activeModel: this.activeModel,
+      outputMode: this.activeOutputMode,
+      isActiveConn: () => this.liveConn === conn && this.sessionEpoch === epoch,
+      onActivity: () => { this.lastActivityAt = new Date().toISOString(); },
+      onRequiresReconnection: () => this.scheduleLiveReconnect(conn, epoch),
+      onError: (msg) => { this.lastError = msg; this.rejectPendingTurn(msg); },
+      onFunctionCall: (event) => this.handleLiveInteractionsFunctionCall(conn, epoch, event),
+      getPendingTurn: () => this.pendingTurn,
+      onTouchTurn: (p) => this.touchPendingTurn(p),
+      onUsageTokens: (p, totalTokens) => {
+        p.latestUsageTokens = totalTokens;
+        this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, totalTokens);
+      },
+      onDrainTurn: (p, drainMs, reason) => this.schedulePendingTurnDrain(p, drainMs, reason),
+      onTerminalError: (p, message) => {
+        if (this.pendingTurn === p) { this.pendingTurn = null; clearPendingTurnTimers(p); p.reject(new Error(message)); }
+      },
+      onPumpFinally: () => { this.connected = false; this.liveConn = null; this.emitStatus(); },
+    });
   }
 
   private async handleLiveInteractionsFunctionCall(conn: LiveInteractionsConn, epoch: number, event: Record<string, unknown>): Promise<void> {
-    const err = await dispatchLiveInteractionsToolCall({
-      conn,
-      event,
-      pendingTurn: this.pendingTurn,
-      getTools: this.getToolsFn,
-      isCurrent: () => this.liveConn === conn && this.sessionEpoch === epoch,
-    });
+    const err = await dispatchLiveInteractionsToolCall({ conn, event, pendingTurn: this.pendingTurn, getTools: this.getToolsFn, isCurrent: () => this.liveConn === conn && this.sessionEpoch === epoch });
     if (err && this.sessionEpoch === epoch) this.lastError = err;
   }
 
   private async openBidiGenerateContentWs(systemInstruction: string, epoch: number): Promise<void> {
     if (!this.ai) throw new Error("GoogleGenAI client not initialized");
-    const config = buildBidiConnectConfig({
+    const session = await connectBidiGenerateContentSession({
+      ai: this.ai,
+      activeModel: this.activeModel,
       systemInstruction,
       tools: this.getToolsFn(),
       thinkingLevel: this.activeThinking,
       voice: this.activeVoice,
       outputMode: this.activeOutputMode,
+      isCurrent: (opened) => this.sessionEpoch === epoch && (!opened || this.bidiSession === opened),
+      onMessage: (msg) => void this.handleBidiMessage(msg),
+      onError: (msg) => {
+        this.lastError = msg;
+        this.rejectPendingTurn(msg);
+      },
+      onClose: () => {
+        this.connected = false;
+        this.bidiSession = null;
+        if (this.pendingTurn) {
+          const p = this.pendingTurn;
+          this.pendingTurn = null;
+          clearPendingTurnTimers(p);
+          if (p.textChunks.length > 0 || p.transcriptMap.size > 0) this.finishPendingTurn(p, "bidi-close-partial");
+          else p.reject(new Error("BidiGenerateContent WebSocket closed before turn completion."));
+        }
+        this.emitStatus();
+      },
     });
-
-    let openedSession: Session | null = null;
-    const session = await this.ai.live.connect({
-      model: this.activeModel,
-      config: config as Parameters<typeof this.ai.live.connect>[0]["config"],
-      callbacks: buildBidiConnectionCallbacks({
-        activeModel: this.activeModel,
-        isCurrent: () => this.sessionEpoch === epoch && (!openedSession || this.bidiSession === openedSession),
-        onMessage: (msg) => void this.handleBidiMessage(msg),
-        onError: (msg) => {
-          this.lastError = msg;
-          this.rejectPendingTurn(msg);
-        },
-        onClose: () => {
-          this.connected = false;
-          this.bidiSession = null;
-          if (this.pendingTurn) {
-            const p = this.pendingTurn;
-            this.pendingTurn = null;
-            clearPendingTurnTimers(p);
-            if (p.textChunks.length > 0 || p.transcriptMap.size > 0) this.finishPendingTurn(p, "bidi-close-partial");
-            else p.reject(new Error("BidiGenerateContent WebSocket closed before turn completion."));
-          }
-          this.emitStatus();
-        },
-      }),
-    });
-
-    openedSession = session;
-    if (this.sessionEpoch !== epoch) {
-      closeBidiSessionSafely(session);
-      return;
-    }
+    if (!session) return;
     this.bidiSession = session;
     this.interactionId = `bidi:${this.activeModel}`;
   }
 
   private async handleBidiMessage(msg: Record<string, unknown>): Promise<void> {
-    this.lastActivityAt = new Date().toISOString();
-    if (msg.goAway) {
-      this.reconnections += 1;
-      this.connected = false;
-    }
-    const usageMeta = msg.usageMetadata as { totalTokenCount?: number } | undefined;
-    if (usageMeta?.totalTokenCount && this.pendingTurn) {
-      this.pendingTurn.latestUsageTokens = usageMeta.totalTokenCount;
-      this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, usageMeta.totalTokenCount);
-    }
-
-    const toolCall = msg.toolCall as {
-      functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>;
-    } | undefined;
-    if (toolCall?.functionCalls && toolCall.functionCalls.length > 0 && this.bidiSession) {
-      if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-      await dispatchBidiToolCalls({
-        bidiSession: this.bidiSession,
-        functionCalls: toolCall.functionCalls,
-        pendingTurn: this.pendingTurn,
-        getTools: this.getToolsFn,
-        onTouch: this.pendingTurn ? () => this.pendingTurn && this.touchPendingTurn(this.pendingTurn) : undefined,
-      });
-      if (this.pendingTurn) this.touchPendingTurn(this.pendingTurn);
-      return;
-    }
-
-    const p = this.pendingTurn;
-    const sc = msg.serverContent as Record<string, unknown> | undefined;
-    if (!p || !sc) return;
-    applyBidiServerContent({
-      serverContent: sc,
-      pendingTurn: p,
+    await processBidiMessage({
+      msg,
+      bidiSession: this.bidiSession,
+      pendingTurn: this.pendingTurn,
       outputMode: this.activeOutputMode,
       thinkingLevel: this.activeThinking,
-      onTouch: () => this.touchPendingTurn(p),
-      onDrain: (drainMs, reason) => this.schedulePendingTurnDrain(p, drainMs, reason),
+      getTools: this.getToolsFn,
+      onActivity: () => {
+        this.lastActivityAt = new Date().toISOString();
+      },
+      onGoAway: () => {
+        this.reconnections += 1;
+        this.connected = false;
+      },
+      onUsageTokens: (p, totalTokens) => {
+        p.latestUsageTokens = totalTokens;
+        this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, totalTokens);
+      },
+      onTouchTurn: (p) => this.touchPendingTurn(p),
+      onDrainTurn: (p, drainMs, reason) => this.schedulePendingTurnDrain(p, drainMs, reason),
     });
   }
 
@@ -524,95 +435,32 @@ export class GeminiLiveSessionManager {
     multimodal?: MultimodalTurnInput;
     timeoutMs?: number;
   }): Promise<LlmTurnResult> {
-    const runTask = async (): Promise<LlmTurnResult> => {
-      const started = performance.now();
-      const { settings, systemInstruction, prompt, tools, multimodal } = params;
-      this.tpm.setLimitTpm(settings.liveTpmLimit || 65_000);
-
-      const estimatedTokens = this.tpm.estimateTurnTokens({
-        text: prompt,
-        systemInstruction: this.connected ? undefined : systemInstruction,
-        toolCount: this.connected ? 0 : tools.length,
-        multimodal,
+    const runTask = (): Promise<LlmTurnResult> =>
+      executeLiveTurnTask({
+        ...params,
+        tpm: this.tpm,
+        isConnected: () => this.connected,
+        ensureConnected: (s, sys, lang) => this.ensureConnected(s, sys, lang),
+        getCumulativeSessionTokens: () => this.cumulativeSessionTokens,
+        getActiveModel: () => this.activeModel,
+        getActiveTransport: () => this.activeTransport,
+        getActiveOutputMode: () => this.activeOutputMode,
+        getRequestedModelNotice: () => this.requestedModelNotice,
+        getPulseIntervalSec: () => this.pulseMeta.intervalSec,
+        getLiveConn: () => this.liveConn,
+        getBidiSession: () => this.bidiSession,
+        setPendingTurn: (p) => {
+          this.pendingTurn = p;
+        },
+        isPendingTurn: (p) => this.pendingTurn === p,
+        onTouchTurn: (p) => this.touchPendingTurn(p),
+        onTimeoutTurn: (p, reason) => this.handlePendingTurnTimeout(p, reason),
+        onEmitStatus: (s) => this.emitStatus(s),
+        onError: (reason) => {
+          this.lastError = reason;
+        },
+        disconnect: () => this.disconnect(),
       });
-      const budget = this.tpm.canSpend(estimatedTokens);
-      if (!budget.allowed) {
-        return buildTpmBlockedTurnResult(budget, started);
-      }
-
-      this.tpm.record(estimatedTokens, "request");
-      let dispatched = false;
-
-      try {
-        const lang = multimodal?.lang ?? (/[\u0E00-\u0E7F]/.test(prompt) ? "th" : "en");
-        await this.ensureConnected(settings, systemInstruction, lang);
-
-        const idleTimeoutMs = params.timeoutMs ?? 28_000;
-        const maxTurnMs = Math.max(120_000, idleTimeoutMs * 3);
-        const baseUsage = this.cumulativeSessionTokens;
-
-        const turnPromise = new Promise<CompletedPendingTurn>((resolve, reject) => {
-          const pending = createPendingTurnRecord({
-            resolve,
-            reject,
-            baseUsageTokens: baseUsage,
-            idleTimeoutMs,
-            tools,
-            compactMode: budget.compactMode,
-          });
-          pending.hardTimer = setTimeout(() => {
-            if (this.pendingTurn === pending) {
-              this.handlePendingTurnTimeout(pending, `max turn cap (${maxTurnMs / 1000}s)`);
-            }
-          }, maxTurnMs);
-          this.pendingTurn = pending;
-          this.touchPendingTurn(pending);
-        });
-
-        if (this.activeTransport === "live-interactions" && this.liveConn) {
-          dispatched = true;
-          await dispatchLiveInteractionsMultimodal(this.liveConn, prompt, multimodal);
-        } else if (this.activeTransport === "bidi-ws" && this.bidiSession) {
-          dispatched = true;
-          dispatchBidiMultimodal(this.bidiSession, prompt, multimodal);
-        } else {
-          throw new Error("No active Gemini Live connection available.");
-        }
-
-        const completed = await turnPromise;
-        const actualTokens =
-          completed.tokensUsed > 0
-            ? completed.tokensUsed
-            : estimatedTokens + Math.ceil((completed.text.length || 0) / 3);
-        const tpmStatus = this.tpm.reconcile(estimatedTokens, actualTokens);
-        this.emitStatus(settings);
-        return buildCompletedLiveTurnResult({
-          activeModel: this.activeModel,
-          activeTransport: this.activeTransport,
-          activeOutputMode: this.activeOutputMode,
-          requestedModelNotice: this.requestedModelNotice,
-          compactMode: budget.compactMode,
-          completed,
-          multimodal,
-          actualTokens,
-          tpmStatus,
-          startedMs: started,
-        });
-      } catch (err) {
-        if (!dispatched) {
-          this.tpm.reconcile(estimatedTokens, 0);
-        }
-        const reason = err instanceof Error ? err.message : String(err);
-        this.lastError = reason;
-        await this.disconnect().catch(() => {});
-        return buildFallbackLiveTurnResult({
-          activeModel: this.activeModel,
-          reason,
-          startedMs: started,
-          tpmStatus: this.tpm.getStatus(this.pulseMeta.intervalSec),
-        });
-      }
-    };
 
     if (params.multimodal?.mode === "immediate" && this.pendingTurn) {
       const p = this.pendingTurn;
