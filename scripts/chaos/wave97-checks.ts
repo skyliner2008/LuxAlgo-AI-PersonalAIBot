@@ -7,6 +7,7 @@ import {
   evaluatePreTradeAdmission,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave98ParityChecks } from "./wave98-checks.js";
 
 export async function runWave97ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 113: Liquidity-Gap & Price-Jump Shock Guard Parity (TS == Kotlin)
@@ -167,5 +168,6 @@ export async function runWave97ParityChecks(): Promise<ChaosCheckEntry[]> {
       durationMs: 0,
       detail: pipe114Detail,
     },
+    ...(await runWave98ParityChecks()),
   ];
 }
