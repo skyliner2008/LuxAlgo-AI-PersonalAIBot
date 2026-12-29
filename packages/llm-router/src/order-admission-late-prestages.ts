@@ -53,6 +53,11 @@ import {
   type TailCvarBand,
   type TailCvarInput,
 } from "./tail-cvar-guard.js";
+import {
+  evaluateDrawdownVelocityGuard,
+  type DrawdownVelocityBand,
+  type DrawdownVelocityInput,
+} from "./drawdown-velocity-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -64,7 +69,8 @@ export type LatePreStageName =
   | "DIRECTIONAL_BETA"
   | "VOLUME_PARTICIPATION"
   | "SECTOR_CLUSTER"
-  | "TAIL_CVAR";
+  | "TAIL_CVAR"
+  | "DRAWDOWN_VELOCITY";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -85,6 +91,7 @@ export interface LatePreStageInput {
   volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   sectorCluster?: Omit<SectorClusterInput, "equity" | "candidateNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   tailCvar?: Omit<TailCvarInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  drawdownVelocity?: Omit<DrawdownVelocityInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -98,6 +105,7 @@ export interface LatePreStageBands {
   volumeParticipationBand: VolumeParticipationBand | null;
   sectorClusterBand: SectorClusterBand | null;
   tailCvarBand: TailCvarBand | null;
+  drawdownVelocityBand: DrawdownVelocityBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -145,6 +153,9 @@ export function evaluateLatePreStages(
   let tailCvarBand: TailCvarBand | null = null;
   let tailCvarMult = 1;
   let tailCvarExempted = false;
+  let drawdownVelocityBand: DrawdownVelocityBand | null = null;
+  let drawdownVelocityMult = 1;
+  let drawdownVelocityExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -159,7 +170,8 @@ export function evaluateLatePreStages(
       directionalBetaMult *
       volumeParticipationMult *
       sectorClusterMult *
-      tailCvarMult,
+      tailCvarMult *
+      drawdownVelocityMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -170,7 +182,8 @@ export function evaluateLatePreStages(
       Boolean(input.directionalBeta) ||
       Boolean(input.volumeParticipation) ||
       Boolean(input.sectorCluster) ||
-      Boolean(input.tailCvar),
+      Boolean(input.tailCvar) ||
+      Boolean(input.drawdownVelocity),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -181,7 +194,8 @@ export function evaluateLatePreStages(
       directionalBetaExempted ||
       volumeParticipationExempted ||
       sectorClusterExempted ||
-      tailCvarExempted,
+      tailCvarExempted ||
+      drawdownVelocityExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -193,6 +207,7 @@ export function evaluateLatePreStages(
       volumeParticipationBand,
       sectorClusterBand,
       tailCvarBand,
+      drawdownVelocityBand,
     },
   });
 
@@ -363,6 +378,21 @@ export function evaluateLatePreStages(
     tailCvarMult = tcGuard.riskMultiplier;
     tailCvarExempted = tcGuard.exemptedExit;
     if (!tcGuard.allowed) return reject("TAIL_CVAR", tcGuard.reason);
+  }
+
+  // 1v. Intraday Drawdown-Velocity & Equity-Slope Shock Guard
+  if (input.drawdownVelocity) {
+    evaluated.push("DRAWDOWN_VELOCITY");
+    const dvGuard = evaluateDrawdownVelocityGuard({
+      ...input.drawdownVelocity,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    drawdownVelocityBand = dvGuard.band;
+    drawdownVelocityMult = dvGuard.riskMultiplier;
+    drawdownVelocityExempted = dvGuard.exemptedExit;
+    if (!dvGuard.allowed) return reject("DRAWDOWN_VELOCITY", dvGuard.reason);
   }
 
   return makeOutcome(null, null);
