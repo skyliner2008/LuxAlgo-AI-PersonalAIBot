@@ -183,4 +183,65 @@ class MemoryRecallPrecisionAuditTest {
         assertTrue("US10Y" in hop2Targets, "GraphRAG 2-hop must reach US10Y from XAUUSD -> DXY -> US10Y: $hop2Targets")
         assertTrue(protectedCoreId !in superseded && otherTfId !in superseded && otherSymId !in superseded)
     }
+
+    @Test
+    fun aliasAwareFallbackAndSleepConsolidationDedupePreserveCanonicalAliases() {
+        val nowMs = 1_800_000_000_000L
+        val facts = listOf(
+            ArchivalFactRow(
+                id = 1L,
+                content = "OANDA:XAUUSD 15m bullish breakout above resistance with strong volume",
+                embeddingModel = null,
+                sourceRole = "sleep-cycle",
+                importance = 0.80,
+                timestamp = nowMs,
+            ),
+            ArchivalFactRow(
+                id = 2L,
+                content = "FX:EURUSD London open liquidity sweep rejected lower wick",
+                embeddingModel = null,
+                sourceRole = "sleep-cycle",
+                importance = 0.78,
+                timestamp = nowMs,
+            ),
+            ArchivalFactRow(
+                id = 3L,
+                content = "AAPL earnings gap watch neutral",
+                embeddingModel = null,
+                sourceRole = "sleep-cycle",
+                importance = 0.85,
+                timestamp = nowMs,
+            ),
+        )
+
+        // Alias-aware keyword recall: GOLD -> OANDA:XAUUSD, EURUSD -> FX:EURUSD
+        val goldHits = MemoryRecallHelper.rankAliasAwareKeywordMatches(facts, "GOLD breakout", limit = 5, nowMs = nowMs)
+        assertTrue(goldHits.isNotEmpty())
+        assertEquals(1L, goldHits.first().id)
+        val eurHits = MemoryRecallHelper.rankAliasAwareKeywordMatches(facts, "EURUSD liquidity", limit = 5, nowMs = nowMs)
+        assertTrue(eurHits.isNotEmpty())
+        assertEquals(2L, eurHits.first().id)
+
+        // Fallback active-symbol boost lifts XAUUSD (0.80 * 1.15 = 0.92) over AAPL (0.85)
+        val boostedFallback = MemoryRecallHelper.boostRowsForActiveSymbol(facts, activeSymbol = "GOLD", nowMs = nowMs, limit = 3)
+        assertTrue(boostedFallback.first().first.contains("OANDA:XAUUSD"))
+
+        // Sleep consolidation dedupe drops alias-equivalent duplicates & preserves unique facts
+        val existing = facts.map { it.content }
+        val candidates = listOf(
+            FiveLayerMemoryEngine.SleepFact("GOLD 15m bullish breakout above resistance with strong volume", 0.9f),
+            FiveLayerMemoryEngine.SleepFact("EURUSD London open liquidity sweep rejected lower wick", 0.8f),
+            FiveLayerMemoryEngine.SleepFact("BTCUSDT NY session funding rate reset below baseline", 0.82f),
+            FiveLayerMemoryEngine.SleepFact("BTC-USD NY session funding rate reset below baseline", 0.80f),
+        )
+        val unique = MemoryRecallHelper.filterUniqueSleepFacts(candidates, existing, maxCount = 8)
+        assertEquals(1, unique.size)
+        assertTrue(unique.first().content.contains("BTCUSDT"))
+        assertTrue(
+            MemoryRecallHelper.hasAliasEquivalentFact(
+                "Sleep Summary: GOLD 15m bullish breakout above resistance with strong volume",
+                listOf("Sleep Summary: OANDA:XAUUSD 15m bullish breakout above resistance with strong volume"),
+            ),
+        )
+    }
 }

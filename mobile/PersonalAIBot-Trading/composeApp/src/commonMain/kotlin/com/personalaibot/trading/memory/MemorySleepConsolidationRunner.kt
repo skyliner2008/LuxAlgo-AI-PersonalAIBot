@@ -45,10 +45,23 @@ internal object MemorySleepConsolidationRunner {
         val payload = parsed ?: MemoryConsolidationHelper.buildOnDeviceDeterministicConsolidation(oldMessages)
         val now = currentTimeMillis()
 
-        // 1. Archive summary + extracted facts with 768d embeddings
-        archiveFact("Sleep Summary: ${payload.summary}", "sleep-cycle", 0.95f)
-        payload.newArchivalFacts.take(8).forEach { f ->
+        // 1. Archive summary + alias-deduplicated extracted facts with 768d embeddings
+        val existingContents = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 120).map { it.content }
+        val summaryLine = "Sleep Summary: ${payload.summary.trim()}"
+        var archivedCount = 0
+        if (payload.summary.isNotBlank() && !MemoryRecallHelper.hasAliasEquivalentFact(summaryLine, existingContents, rawTranscriptPrefix)) {
+            archiveFact(summaryLine, "sleep-cycle", 0.95f)
+            archivedCount++
+        }
+        val uniqueFacts = MemoryRecallHelper.filterUniqueSleepFacts(
+            candidates = payload.newArchivalFacts,
+            existingContents = existingContents + summaryLine,
+            maxCount = 8,
+            rawTranscriptPrefix = rawTranscriptPrefix,
+        )
+        uniqueFacts.forEach { f ->
             archiveFact(f.content, "sleep-cycle", f.importance.coerceIn(0.3f, 1.0f))
+            archivedCount++
         }
 
         // 2. Commit GraphRAG nodes & edges
@@ -94,7 +107,7 @@ internal object MemorySleepConsolidationRunner {
         PlatformMemoryDb.putMeta("last_sleep_cycle_at", now.toString())
         PlatformMemoryDb.putMeta("total_sleep_cycles", (prevCycles + 1).toString())
 
-        val msg = "Consolidated ${oldMessages.size} msgs → ${payload.newArchivalFacts.size + 1} facts, ${payload.nodesToCreateOrUpdate.size} nodes"
+        val msg = "Consolidated ${oldMessages.size} msgs → $archivedCount facts, ${payload.nodesToCreateOrUpdate.size} nodes"
         AppLog.i(LogTags.MEMORY, "Layer 5 Sleep Cycle COMPLETE | $msg")
         true to msg
     }

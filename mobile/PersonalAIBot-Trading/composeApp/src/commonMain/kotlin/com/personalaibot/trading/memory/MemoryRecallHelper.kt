@@ -70,6 +70,116 @@ internal object MemoryRecallHelper {
             .take(limit)
     }
 
+    /**
+     * Alias-aware Layer 3 keyword recall so queries like `GOLD` match `OANDA:XAUUSD`
+     * and `EURUSD` matches `FX:EURUSD` even when Layer 3 embeddings are unavailable.
+     */
+    fun rankAliasAwareKeywordMatches(
+        facts: List<ArchivalFactRow>,
+        query: String,
+        limit: Int = 12,
+        nowMs: Long = 0L,
+    ): List<MemorySearchHit> {
+        val direct = MemoryCurationHelper.rankKeywordMatches(facts, query, limit, nowMs = nowMs)
+        val tokens = query.trim().split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")).filter { it.length >= 2 }
+        val extraAliases = tokens
+            .flatMap { expandSymbolAliases(it) }
+            .map { it.lowercase() }
+            .filter { it.length >= 3 && !query.lowercase().contains(it) }
+            .distinct()
+        if (extraAliases.isEmpty()) return direct
+        val seenIds = direct.mapTo(hashSetOf()) { it.id }
+        val aliasHits = extraAliases.flatMap { alias ->
+            MemoryCurationHelper.rankKeywordMatches(facts, alias, limit, nowMs = nowMs)
+                .filterNot { it.id in seenIds }
+                .map { it.copy(score = (it.score * 0.92f).coerceIn(0f, 1f)) }
+        }
+        return MemoryCurationHelper.mergeSemanticAndKeyword(direct, aliasHits, limit)
+    }
+
+    /**
+     * Fallback ranking when neither embeddings nor keyword hits are available:
+     * applies recency weighting and boosts facts matching `activeSymbol` or its aliases.
+     */
+    fun boostRowsForActiveSymbol(
+        rows: List<ArchivalFactRow>,
+        activeSymbol: String,
+        nowMs: Long,
+        limit: Int,
+        rawTranscriptPrefix: String = MemoryCurationHelper.RAW_PREFIX,
+    ): List<Pair<String, Float>> {
+        val aliases = expandSymbolAliases(activeSymbol).filter { it.length >= 3 }.map { it.uppercase() }
+        return rows
+            .filterNot { it.content.startsWith(rawTranscriptPrefix) }
+            .map { row ->
+                val base = MemoryCurationHelper.applyRecencyWeighting(
+                    baseScore = row.importance.toFloat(),
+                    timestampMs = row.timestamp,
+                    nowMs = nowMs,
+                    sourceRole = row.sourceRole,
+                )
+                val upper = row.content.uppercase()
+                val boosted = if (aliases.isNotEmpty() && aliases.any { upper.contains(it) }) {
+                    (base * 1.15f).coerceAtMost(1.5f)
+                } else {
+                    base
+                }
+                row.content to boosted
+            }
+            .sortedByDescending { it.second }
+            .take(limit)
+    }
+
+    /**
+     * Normalizes known symbol aliases (e.g. `OANDA:XAUUSD` / `GOLD` -> `xauusd`,
+     * `FX:EURUSD` -> `eurusd`) for alias-aware duplicate detection in sleep consolidation.
+     */
+    fun canonicalizeSymbolFactForDedupe(text: String): String {
+        var norm = MemoryCurationHelper.normalizeFactText(text)
+        for (group in SYMBOL_ALIAS_GROUPS) {
+            val canonical = group.first().lowercase()
+            for (alias in group) {
+                val a = alias.lowercase()
+                if (a == canonical) continue
+                val regex = Regex("(?<![a-z0-9])${Regex.escape(a)}(?![a-z0-9])")
+                norm = regex.replace(norm, canonical)
+            }
+        }
+        return norm.replace(Regex("\\s+"), " ").trim()
+    }
+
+    fun hasAliasEquivalentFact(
+        candidate: String,
+        existingContents: List<String>,
+        rawTranscriptPrefix: String = MemoryCurationHelper.RAW_PREFIX,
+    ): Boolean {
+        val candCanon = canonicalizeSymbolFactForDedupe(candidate)
+        if (candCanon.isEmpty()) return true
+        return existingContents.any { existing ->
+            if (existing.startsWith(rawTranscriptPrefix)) return@any false
+            MemoryCurationHelper.isDuplicateFact(candCanon, canonicalizeSymbolFactForDedupe(existing))
+        }
+    }
+
+    fun filterUniqueSleepFacts(
+        candidates: List<FiveLayerMemoryEngine.SleepFact>,
+        existingContents: List<String>,
+        maxCount: Int = 8,
+        rawTranscriptPrefix: String = MemoryCurationHelper.RAW_PREFIX,
+    ): List<FiveLayerMemoryEngine.SleepFact> {
+        val acceptedContents = existingContents.toMutableList()
+        val kept = mutableListOf<FiveLayerMemoryEngine.SleepFact>()
+        for (fact in candidates) {
+            if (kept.size >= maxCount) break
+            val clean = fact.content.trim()
+            if (clean.isEmpty()) continue
+            if (hasAliasEquivalentFact(clean, acceptedContents, rawTranscriptPrefix)) continue
+            acceptedContents += clean
+            kept += fact.copy(content = clean)
+        }
+        return kept
+    }
+
     suspend fun searchArchivalSemantic(
         query: String,
         limit: Int,
@@ -82,7 +192,7 @@ internal object MemoryRecallHelper {
         val clean = query.trim()
         val allFacts = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 120)
         val keywordHits = if (clean.isNotEmpty()) {
-            MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit, nowMs = now)
+            rankAliasAwareKeywordMatches(allFacts, clean, limit, nowMs = now)
         } else {
             emptyList()
         }
@@ -91,18 +201,8 @@ internal object MemoryRecallHelper {
                 val boosted = mergeHybridWithSymbolBoost(emptyList(), keywordHits, activeSymbol, limit)
                 boosted.map { it.content to it.score }
             } else {
-                PlatformMemoryDb.getTopArchivalFacts(limit.coerceAtLeast(1) * 3)
-                    .filterNot { it.content.startsWith(rawTranscriptPrefix) }
-                    .map { row ->
-                        row.content to MemoryCurationHelper.applyRecencyWeighting(
-                            baseScore = row.importance.toFloat(),
-                            timestampMs = row.timestamp,
-                            nowMs = now,
-                            sourceRole = row.sourceRole,
-                        )
-                    }
-                    .sortedByDescending { it.second }
-                    .take(limit)
+                val topRows = PlatformMemoryDb.getTopArchivalFacts(limit.coerceAtLeast(1) * 3)
+                boostRowsForActiveSymbol(topRows, activeSymbol, now, limit, rawTranscriptPrefix)
             }
         }
         if (embedder == null || !embedder.isAvailable()) return fallbackHybrid()
@@ -150,7 +250,7 @@ internal object MemoryRecallHelper {
         if (clean.isEmpty()) {
             return MemoryCurationHelper.rankKeywordMatches(allFacts, "", limit, nowMs = now)
         }
-        val keywordHits = MemoryCurationHelper.rankKeywordMatches(allFacts, clean, limit, nowMs = now)
+        val keywordHits = rankAliasAwareKeywordMatches(allFacts, clean, limit, nowMs = now)
         if (embedder == null || !embedder.isAvailable()) {
             return mergeHybridWithSymbolBoost(emptyList(), keywordHits, activeSymbol, limit)
         }
