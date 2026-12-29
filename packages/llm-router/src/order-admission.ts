@@ -130,6 +130,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   slippageBudgetBand: null,
   marginBufferBand: null,
   signalFreshnessBand: null,
+  profitLockBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {

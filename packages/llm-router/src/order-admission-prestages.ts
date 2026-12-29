@@ -67,6 +67,11 @@ import {
   type SignalFreshnessBand,
   type SignalFreshnessInput,
 } from "./signal-freshness-guard.js";
+import {
+  evaluateProfitLockGuard,
+  type ProfitLockBand,
+  type ProfitLockInput,
+} from "./profit-lock-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -80,7 +85,8 @@ export type PreStageName =
   | "WEEKEND_GAP"
   | "SLIPPAGE_BUDGET"
   | "MARGIN_BUFFER"
-  | "SIGNAL_FRESHNESS";
+  | "SIGNAL_FRESHNESS"
+  | "PROFIT_LOCK";
 
 export interface OptionalPreStageInput {
   symbol: string;
@@ -88,6 +94,7 @@ export interface OptionalPreStageInput {
   entryPrice: number;
   stopLossPrice: number;
   equity: number;
+  dailyStartEquity: number;
   nowMs: number;
   macroEvents?: readonly MacroEventWindowInput[];
   eventBlackoutTaperMultiplier?: number;
@@ -102,6 +109,7 @@ export interface OptionalPreStageInput {
   slippageBudget?: Omit<SlippageBudgetInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   marginBuffer?: Omit<MarginBufferInput, "equityUsd" | "entryPrice" | "stopLossPrice" | "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   signalFreshness?: Omit<SignalFreshnessInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  profitLock?: Omit<ProfitLockInput, "dailyStartEquity" | "currentEquity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface OptionalPreStageBands {
@@ -117,6 +125,7 @@ export interface OptionalPreStageBands {
   slippageBudgetBand: SlippageBudgetBand | null;
   marginBufferBand: MarginBufferBand | null;
   signalFreshnessBand: SignalFreshnessBand | null;
+  profitLockBand: ProfitLockBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -173,6 +182,9 @@ export function evaluateOptionalPreStages(
   let signalFreshnessBand: SignalFreshnessBand | null = null;
   let signalFreshnessMult = 1;
   let signalFreshnessExempted = false;
+  let profitLockBand: ProfitLockBand | null = null;
+  let profitLockMult = 1;
+  let profitLockExempted = false;
 
   const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
     rejectedStage,
@@ -189,7 +201,8 @@ export function evaluateOptionalPreStages(
       weekendGapMult *
       slippageBudgetMult *
       marginBufferMult *
-      signalFreshnessMult,
+      signalFreshnessMult *
+      profitLockMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -202,7 +215,8 @@ export function evaluateOptionalPreStages(
       Boolean(input.weekendGap) ||
       Boolean(input.slippageBudget) ||
       Boolean(input.marginBuffer) ||
-      Boolean(input.signalFreshness),
+      Boolean(input.signalFreshness) ||
+      Boolean(input.profitLock),
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -215,7 +229,8 @@ export function evaluateOptionalPreStages(
       weekendGapExempted ||
       slippageBudgetExempted ||
       marginBufferExempted ||
-      signalFreshnessExempted,
+      signalFreshnessExempted ||
+      profitLockExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -230,6 +245,7 @@ export function evaluateOptionalPreStages(
       slippageBudgetBand,
       marginBufferBand,
       signalFreshnessBand,
+      profitLockBand,
     },
   });
 
@@ -432,6 +448,23 @@ export function evaluateOptionalPreStages(
     if (!sfGuard.allowed) return reject("SIGNAL_FRESHNESS", sfGuard.reason);
   }
 
+
+  // 1n. Intraday Profit-Lock & Daily-Target Ratchet Guard (only when profitLock is supplied)
+  if (input.profitLock) {
+    evaluated.push("PROFIT_LOCK");
+    const plGuard = evaluateProfitLockGuard({
+      ...input.profitLock,
+      dailyStartEquity: input.dailyStartEquity,
+      currentEquity: input.equity,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    profitLockBand = plGuard.band;
+    profitLockMult = plGuard.riskMultiplier;
+    profitLockExempted = plGuard.exemptedExit;
+    if (!plGuard.allowed) return reject("PROFIT_LOCK", plGuard.reason);
+  }
 
   return makeOutcome(null, null);
 }

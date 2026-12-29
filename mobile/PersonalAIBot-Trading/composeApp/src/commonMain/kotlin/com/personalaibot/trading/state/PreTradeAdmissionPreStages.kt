@@ -19,6 +19,7 @@ internal data class OptionalPreStagesOutcome(
     val slippageBudgetBand: String? = null,
     val marginBufferBand: String? = null,
     val signalFreshnessBand: String? = null,
+    val profitLockBand: String? = null,
 )
 
 /**
@@ -68,6 +69,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var signalFreshnessBand: String? = null
         var signalFreshnessMult = 1.0
         var signalFreshnessExempted = false
+        var profitLockBand: String? = null
+        var profitLockMult = 1.0
+        var profitLockExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -81,7 +85,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.weekendGap != null ||
                 input.slippageBudget != null ||
                 input.marginBuffer != null ||
-                input.signalFreshness != null
+                input.signalFreshness != null ||
+                input.profitLock != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -99,7 +104,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         weekendGapMult *
                         slippageBudgetMult *
                         marginBufferMult *
-                        signalFreshnessMult,
+                        signalFreshnessMult *
+                        profitLockMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -113,7 +119,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         weekendGapExempted ||
                         slippageBudgetExempted ||
                         marginBufferExempted ||
-                        signalFreshnessExempted,
+                        signalFreshnessExempted ||
+                        profitLockExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -127,6 +134,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 slippageBudgetBand = slippageBudgetBand,
                 marginBufferBand = marginBufferBand,
                 signalFreshnessBand = signalFreshnessBand,
+                profitLockBand = profitLockBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -349,6 +357,25 @@ internal object QuantPreTradeAdmissionPreStages {
             if (!sfGuard.allowed) return reject("SIGNAL_FRESHNESS", sfGuard.reason)
         }
 
+
+        // 1n. Intraday Profit-Lock & Daily-Target Ratchet Guard (only when profitLock is supplied)
+        val plInput = input.profitLock
+        if (plInput != null) {
+            evaluated.add("PROFIT_LOCK")
+            val plGuard = QuantProfitLockGuard.evaluateProfitLockGuard(
+                plInput.copy(
+                    dailyStartEquity = input.dailyStartEquity,
+                    currentEquity = input.equity,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            profitLockBand = plGuard.band
+            profitLockMult = plGuard.riskMultiplier
+            profitLockExempted = plGuard.exemptedExit
+            if (!plGuard.allowed) return reject("PROFIT_LOCK", plGuard.reason)
+        }
 
         return makeOutcome(null, null)
     }
