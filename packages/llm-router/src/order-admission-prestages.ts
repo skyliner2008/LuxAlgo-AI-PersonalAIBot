@@ -72,6 +72,11 @@ import {
   type ProfitLockBand,
   type ProfitLockInput,
 } from "./profit-lock-guard.js";
+import {
+  evaluateOrderChurnGuard,
+  type OrderChurnBand,
+  type OrderChurnInput,
+} from "./order-churn-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -86,7 +91,8 @@ export type PreStageName =
   | "SLIPPAGE_BUDGET"
   | "MARGIN_BUFFER"
   | "SIGNAL_FRESHNESS"
-  | "PROFIT_LOCK";
+  | "PROFIT_LOCK"
+  | "ORDER_CHURN";
 
 export interface OptionalPreStageInput {
   symbol: string;
@@ -110,6 +116,7 @@ export interface OptionalPreStageInput {
   marginBuffer?: Omit<MarginBufferInput, "equityUsd" | "entryPrice" | "stopLossPrice" | "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   signalFreshness?: Omit<SignalFreshnessInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   profitLock?: Omit<ProfitLockInput, "dailyStartEquity" | "currentEquity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  orderChurn?: Omit<OrderChurnInput, "symbol" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface OptionalPreStageBands {
@@ -126,6 +133,7 @@ export interface OptionalPreStageBands {
   marginBufferBand: MarginBufferBand | null;
   signalFreshnessBand: SignalFreshnessBand | null;
   profitLockBand: ProfitLockBand | null;
+  orderChurnBand: OrderChurnBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -185,6 +193,9 @@ export function evaluateOptionalPreStages(
   let profitLockBand: ProfitLockBand | null = null;
   let profitLockMult = 1;
   let profitLockExempted = false;
+  let orderChurnBand: OrderChurnBand | null = null;
+  let orderChurnMult = 1;
+  let orderChurnExempted = false;
 
   const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
     rejectedStage,
@@ -202,7 +213,8 @@ export function evaluateOptionalPreStages(
       slippageBudgetMult *
       marginBufferMult *
       signalFreshnessMult *
-      profitLockMult,
+      profitLockMult *
+      orderChurnMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -216,7 +228,8 @@ export function evaluateOptionalPreStages(
       Boolean(input.slippageBudget) ||
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
-      Boolean(input.profitLock),
+      Boolean(input.profitLock) ||
+      Boolean(input.orderChurn),
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -230,7 +243,8 @@ export function evaluateOptionalPreStages(
       slippageBudgetExempted ||
       marginBufferExempted ||
       signalFreshnessExempted ||
-      profitLockExempted,
+      profitLockExempted ||
+      orderChurnExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -246,6 +260,7 @@ export function evaluateOptionalPreStages(
       marginBufferBand,
       signalFreshnessBand,
       profitLockBand,
+      orderChurnBand,
     },
   });
 
@@ -464,6 +479,23 @@ export function evaluateOptionalPreStages(
     profitLockMult = plGuard.riskMultiplier;
     profitLockExempted = plGuard.exemptedExit;
     if (!plGuard.allowed) return reject("PROFIT_LOCK", plGuard.reason);
+  }
+
+  // 1o. Symbol-Churn & Overtrading-Frequency Guard (only when orderChurn is supplied)
+  if (input.orderChurn) {
+    evaluated.push("ORDER_CHURN");
+    const ocGuard = evaluateOrderChurnGuard({
+      ...input.orderChurn,
+      symbol: input.symbol,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    orderChurnBand = ocGuard.band;
+    orderChurnMult = ocGuard.riskMultiplier;
+    orderChurnExempted = ocGuard.exemptedExit;
+    if (!ocGuard.allowed) return reject("ORDER_CHURN", ocGuard.reason);
   }
 
   return makeOutcome(null, null);
