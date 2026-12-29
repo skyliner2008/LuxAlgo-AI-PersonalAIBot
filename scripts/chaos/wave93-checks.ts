@@ -3,6 +3,7 @@
  * Wired via `runWave91ParityChecks()` (Wave 93, Cycle 526+).
  */
 import {
+  evaluateBasisDeviationGuard,
   evaluatePreTradeAdmission,
   evaluateSessionLiquidityGuard,
 } from "../../packages/llm-router/src/index.js";
@@ -150,6 +151,41 @@ export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe106Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 107: Basis-Deviation & Mark-vs-Last Dislocation Guard Parity (TS == Kotlin)
+  let bd107Passed = false;
+  let bd107Detail = "";
+  try {
+    const clear = evaluateBasisDeviationGuard({ lastPrice: 50_100, markPrice: 50_000, baseRiskMultiplier: 0.8 });
+    const exactBoundary = evaluateBasisDeviationGuard({ lastPrice: 50_125, markPrice: 50_000, baseRiskMultiplier: 0.8 });
+    const taper = evaluateBasisDeviationGuard({ lastPrice: 49_750, markPrice: 50_000, baseRiskMultiplier: 0.8 });
+    const blocked = evaluateBasisDeviationGuard({ lastPrice: 50_450, markPrice: 50_000, baseRiskMultiplier: 0.8 });
+    const capped = evaluateBasisDeviationGuard({ lastPrice: 50_250, markPrice: 50_000, taperScale: 1.8 });
+    const invPrice = evaluateBasisDeviationGuard({ lastPrice: Number.NaN, markPrice: 50_000 });
+    const invMark = evaluateBasisDeviationGuard({ lastPrice: 50_000, markPrice: 0 });
+    const invBounds = evaluateBasisDeviationGuard({ lastPrice: 50_000, markPrice: 50_000, taperBps: 80, blockBps: 50 });
+    const reduceEx = evaluateBasisDeviationGuard({ lastPrice: 0, markPrice: 0, isReduceOnly: true });
+    const stopEx = evaluateBasisDeviationGuard({ lastPrice: 51_000, markPrice: 50_000, isStopExit: true });
+    if (
+      clear.allowed && clear.band === "BASIS_ALIGNED_CLEAR" && clear.reason === null && Math.abs(clear.basisBps - 20) <= 1e-6 && Math.abs(clear.riskMultiplier - 0.8) <= 1e-6 &&
+      exactBoundary.allowed && exactBoundary.band === "BASIS_ALIGNED_CLEAR" && Math.abs(exactBoundary.basisBps - 25) <= 1e-6 &&
+      taper.allowed && taper.band === "BASIS_DEVIATION_TAPER_HALF" && taper.reason === "BASIS_DEVIATION_TAPER" && Math.abs(taper.basisBps - 50) <= 1e-6 && Math.abs(taper.riskMultiplier - 0.4) <= 1e-6 &&
+      !blocked.allowed && blocked.band === "BASIS_DISLOCATION_BLOCKED" && blocked.reason === "BASIS_DISLOCATION_BLOCKED" && Math.abs(blocked.basisBps - 90) <= 1e-6 && blocked.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invPrice.allowed && invPrice.band === "INVALID_BASIS_DEVIATION_INPUT" && invPrice.reason === "INVALID_BASIS_DEVIATION_PARAMS" &&
+      !invMark.allowed && invMark.band === "INVALID_BASIS_DEVIATION_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_BASIS_DEVIATION_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      bd107Passed = true;
+      bd107Detail = "clear20bp=0.8x bound25bp=ok taper50bp=0.4x blk90bp=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      bd107Detail = JSON.stringify({ clear, taper, blocked });
+    }
+  } catch (e) {
+    bd107Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "session-liquidity-guard-parity",
@@ -164,6 +200,13 @@ export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe106Passed,
       durationMs: 0,
       detail: pipe106Detail,
+    },
+    {
+      id: "basis-deviation-guard-parity",
+      name: "Basis-Deviation & Mark-vs-Last Dislocation Guard Parity (TS == Kotlin)",
+      passed: bd107Passed,
+      durationMs: 0,
+      detail: bd107Detail,
     },
   ];
 }

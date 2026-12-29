@@ -23,3 +23,4 @@ export * from "./sector-cluster-guard.js";
 export * from "./tail-cvar-guard.js";
 export * from "./drawdown-velocity-guard.js";
 export * from "./session-liquidity-guard.js";
+export * from "./basis-deviation-guard.js";
