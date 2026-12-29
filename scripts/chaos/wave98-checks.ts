@@ -7,6 +7,7 @@ import {
   evaluateQuoteStalenessGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave99ParityChecks } from "./wave99-checks.js";
 
 export async function runWave98ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 115: Cross-Venue Quote-Staleness & Drift Guard Parity (TS == Kotlin)
@@ -171,5 +172,6 @@ export async function runWave98ParityChecks(): Promise<ChaosCheckEntry[]> {
       durationMs: 0,
       detail: pipe116Detail,
     },
+    ...(await runWave99ParityChecks()),
   ];
 }

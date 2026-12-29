@@ -28,3 +28,4 @@ export * from "./funding-carry-guard.js";
 export * from "./orderbook-imbalance-guard.js";
 export * from "./gap-shock-guard.js";
 export * from "./quote-staleness-guard.js";
+export * from "./fill-latency-guard.js";
