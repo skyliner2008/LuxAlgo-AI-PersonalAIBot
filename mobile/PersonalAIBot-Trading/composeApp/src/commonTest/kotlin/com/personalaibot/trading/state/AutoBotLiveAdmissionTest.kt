@@ -1,6 +1,9 @@
 package com.personalaibot.trading.state
 
+import com.personalaibot.trading.model.ClosedTradeRecord
+import com.personalaibot.trading.model.JournalSnapshot
 import com.personalaibot.trading.model.MarketBar
+import com.personalaibot.trading.model.PositionItem
 import com.personalaibot.trading.model.RiskHudSnapshot
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.WatchlistItem
@@ -104,6 +107,61 @@ class AutoBotLiveAdmissionTest {
         assertTrue(agingSignal.allowed)
         assertEquals("SIGNAL_AGING_TAPER_HALF", agingSignal.signalFreshnessBand)
         assertTrue(agingSignal.adjustedNotionalUsd < clear.adjustedNotionalUsd)
+
+        val churnEntries = (1..6).map { idx ->
+            ClosedTradeRecord(
+                id = "c$idx",
+                symbol = "BINANCE:BTCUSDT",
+                side = "long",
+                quantity = 0.01,
+                entryPrice = 50_000.0,
+                exitPrice = 50_100.0,
+                netPnlUsd = 10.0,
+                returnPct = 0.2,
+                openedAtMs = fixedNow - (idx * 300_000L),
+                closedAtMs = fixedNow - ((idx - 1) * 300_000L),
+            )
+        }
+        val churnBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                journal = JournalSnapshot(recentClosedTrades = churnEntries),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(churnBlocked)
+        assertFalse(churnBlocked.allowed)
+        assertEquals("ORDER_CHURN", churnBlocked.rejectedStage)
+        assertEquals("CHURN_RATE_BLOCKED", churnBlocked.orderChurnBand)
+
+        val staleHoldBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                positions = listOf(
+                    PositionItem(
+                        id = "p1",
+                        symbol = "BINANCE:BTCUSDT",
+                        side = "long",
+                        quantity = 0.1,
+                        marketValue = 5_000.0,
+                        openedAtMs = fixedNow - (100L * 3_600_000L),
+                    ),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(staleHoldBlocked)
+        assertFalse(staleHoldBlocked.allowed)
+        assertEquals("POSITION_HOLD", staleHoldBlocked.rejectedStage)
+        assertEquals("HOLD_EXPIRED_BLOCKED", staleHoldBlocked.positionHoldBand)
 
         val gapBlocked = AutoBotLiveAdmissionHelper.evaluate(
             cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 51_000.0),

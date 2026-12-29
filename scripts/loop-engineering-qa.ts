@@ -497,11 +497,53 @@ async function main() {
       ...common,
       marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 180_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
     });
+    const churnBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+      invokeTool: async (name) => {
+        if (name === "execution_get_snapshot") {
+          return { trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } } };
+        }
+        if (name === "risk_check_pretrade") {
+          return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+        }
+        const recentTrades = Array.from({ length: 6 }, (_, i) => ({
+          status: "closed",
+          symbol: "BINANCE:BTCUSDT",
+          openedAt: new Date(fixedNow - (i + 1) * 300_000).toISOString(),
+          closedAt: new Date(fixedNow - i * 300_000).toISOString(),
+          netPnl: 25,
+        }));
+        return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 6, netPnl: 150 }, recentTrades } };
+      },
+    });
+    const holdBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+      invokeTool: async (name) => {
+        if (name === "execution_get_snapshot") {
+          return {
+            trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+            data: {
+              equity: { equity: 100_000 },
+              positions: [{ symbol: "BINANCE:BTCUSDT", quantity: 0.1, marketValue: 5_000, openedAt: new Date(fixedNow - 100 * 3_600_000).toISOString() }],
+              guardrails: { maxPositionSize: 20_000 },
+            },
+          };
+        }
+        if (name === "risk_check_pretrade") {
+          return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+        }
+        return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+      },
+    });
     const clearData = clear.stage.data as Record<string, unknown>;
     const gapData = gapBlk.stage.data as Record<string, unknown>;
     const staleData = staleTaper.stage.data as Record<string, unknown>;
     const volData = volBlk.stage.data as Record<string, unknown>;
     const sigData = sigTaper.stage.data as Record<string, unknown>;
+    const churnData = churnBlk.stage.data as Record<string, unknown>;
+    const holdData = holdBlk.stage.data as Record<string, unknown>;
     if (!clear.riskApproved || clearData.admissionAllowed !== true || clearData.signalFreshnessBand !== "CLEAR_FRESH" || clearData.volumeParticipationBand !== "CLEAR_VOLUME_PARTICIPATION") {
       throw new Error(`Expected clear admission approved, got ${JSON.stringify(clearData)}`);
     }
@@ -517,7 +559,13 @@ async function main() {
     if (!sigTaper.riskApproved || sigData.signalFreshnessBand !== "SIGNAL_AGING_TAPER_HALF" || sigTaper.proposedQty >= clear.proposedQty) {
       throw new Error(`Expected signal freshness taper qty reduction, got clear=${clear.proposedQty} sig=${sigTaper.proposedQty}`);
     }
-    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
+    if (churnBlk.riskApproved || churnData.admissionRejectedStage !== "ORDER_CHURN") {
+      throw new Error(`Expected ORDER_CHURN block, got ${JSON.stringify(churnData)}`);
+    }
+    if (holdBlk.riskApproved || holdData.admissionRejectedStage !== "POSITION_HOLD") {
+      throw new Error(`Expected POSITION_HOLD block, got ${JSON.stringify(holdData)}`);
+    }
+    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} churnBlk=${churnData.admissionRejectedStage} holdBlk=${holdData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
   });
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {

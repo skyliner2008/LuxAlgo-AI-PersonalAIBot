@@ -22,6 +22,8 @@ internal object AutoBotLiveAdmissionHelper {
         val quoteStalenessBand: String?,
         val signalFreshnessBand: String?,
         val volumeParticipationBand: String?,
+        val orderChurnBand: String?,
+        val positionHoldBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -83,6 +85,22 @@ internal object AutoBotLiveAdmissionHelper {
 
         val quoteTs = cur.lastWatchlistSyncMs.takeIf { it > 0L && it <= nowMs } ?: nowMs
         val closedPnls: List<Double> = cur.journal.recentClosedTrades.map { it.netPnlUsd }.filter { it.isFinite() }
+        val churnEntries = buildList {
+            for (t in cur.journal.recentClosedTrades) {
+                val ts = t.openedAtMs.takeIf { it > 0L && it <= nowMs }
+                    ?: t.closedAtMs.takeIf { it > 0L && it <= nowMs }
+                    ?: continue
+                add(OrderChurnEntry(symbol = t.symbol, timestampMs = ts.toDouble()))
+            }
+            for (p in cur.positions) {
+                val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: continue
+                add(OrderChurnEntry(symbol = p.symbol, timestampMs = ts.toDouble()))
+            }
+        }
+        val openHoldRecords = cur.positions.mapNotNull { p ->
+            val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: return@mapNotNull null
+            OpenPositionHoldRecord(symbol = p.symbol, side = p.side, openedAtMs = ts.toDouble())
+        }
 
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
         val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
@@ -137,6 +155,16 @@ internal object AutoBotLiveAdmissionHelper {
                 volumeParticipation = barDollarVol?.let {
                     VolumeParticipationInput(orderNotionalUsd = notionalUsd, rollingBarDollarVolumeUsd = it)
                 },
+                orderChurn = if (churnEntries.isNotEmpty()) {
+                    OrderChurnInput(symbol = cur.activeDisplaySymbol, nowMs = nowMs.toDouble(), recentEntries = churnEntries)
+                } else {
+                    null
+                },
+                positionHold = if (openHoldRecords.isNotEmpty()) {
+                    PositionHoldInput(symbol = cur.activeDisplaySymbol, side = bias, nowMs = nowMs.toDouble(), openPositions = openHoldRecords)
+                } else {
+                    null
+                },
             ),
         )
 
@@ -160,6 +188,8 @@ internal object AutoBotLiveAdmissionHelper {
             quoteStalenessBand = res.quoteStalenessBand,
             signalFreshnessBand = res.signalFreshnessBand,
             volumeParticipationBand = res.volumeParticipationBand,
+            orderChurnBand = res.orderChurnBand,
+            positionHoldBand = res.positionHoldBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

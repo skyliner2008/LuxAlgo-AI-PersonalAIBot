@@ -34,6 +34,7 @@ export interface ExecSnapshotPayload {
     marketValue?: number;
     currentPrice?: number;
     averageEntryPrice?: number;
+    openedAt?: string | number;
   }>;
   guardrails?: {
     maxPositionSize?: number | { notional?: number; quantity?: number };
@@ -45,7 +46,7 @@ export interface ExecSnapshotPayload {
 export interface JournalOverviewPayload {
   metrics?: { closedTrades?: number; netPnl?: number; winRate?: number | null };
   edgeScore?: { score?: number | null };
-  recentTrades?: Array<{ status?: string; closedAt?: string; netPnl?: number }>;
+  recentTrades?: Array<{ status?: string; symbol?: string; openedAt?: string; closedAt?: string; netPnl?: number }>;
 }
 
 export function buildTrailingStopPlan(params: {
@@ -197,6 +198,31 @@ export async function evaluateStage2RiskOfficer(params: {
     typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0
       ? mc.quoteTimestampMs
       : nowMs;
+  const parseTsMs = (raw: string | number | undefined): number | null => {
+    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= nowMs ? raw : null;
+    if (typeof raw === "string" && raw.trim()) {
+      const parsed = Date.parse(raw);
+      return Number.isFinite(parsed) && parsed > 0 && parsed <= nowMs ? parsed : null;
+    }
+    return null;
+  };
+  const churnEntries: Array<{ symbol: string; timestampMs: number }> = [];
+  for (const t of j?.recentTrades ?? []) {
+    const ts = parseTsMs(t.openedAt ?? t.closedAt);
+    if (ts !== null && typeof t.symbol === "string" && t.symbol.trim()) {
+      churnEntries.push({ symbol: t.symbol.trim(), timestampMs: ts });
+    }
+  }
+  const openHoldRecords: Array<{ symbol: string; side: "long" | "short"; openedAtMs: number }> = [];
+  for (const p of execSnap?.positions ?? []) {
+    if (Math.abs(p.quantity) <= 1e-6) continue;
+    const openedMs = parseTsMs(p.openedAt);
+    if (openedMs !== null) {
+      const pSide = p.quantity >= 0 ? ("long" as const) : ("short" as const);
+      openHoldRecords.push({ symbol: p.symbol, side: pSide, openedAtMs: openedMs });
+      churnEntries.push({ symbol: p.symbol, timestampMs: openedMs });
+    }
+  }
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
   const admission =
@@ -228,6 +254,8 @@ export async function evaluateStage2RiskOfficer(params: {
           sessionLiquidity: { assetClass },
           drawdownVelocity: { peakEquity: Math.max(equity, dailyStartEquity), currentEquity: equity, elapsedHours },
           lossStreak: closedRecent.length > 0 ? { closedTradePnls: closedRecent.map((t) => t.netPnl as number) } : null,
+          orderChurn: churnEntries.length > 0 ? { recentEntries: churnEntries } : null,
+          positionHold: openHoldRecords.length > 0 ? { openPositions: openHoldRecords } : null,
           gapShock:
             typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
               ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }
@@ -371,6 +399,8 @@ export async function evaluateStage2RiskOfficer(params: {
             quoteStalenessBand: admission.quoteStalenessBand,
             signalFreshnessBand: admission.signalFreshnessBand,
             volumeParticipationBand: admission.volumeParticipationBand,
+            orderChurnBand: admission.orderChurnBand,
+            positionHoldBand: admission.positionHoldBand,
             sessionLiquidityBand: admission.sessionLiquidityBand,
             drawdownVelocityBand: admission.drawdownVelocityBand,
             lossStreakBand: admission.lossStreakBand,
