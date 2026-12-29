@@ -133,6 +133,7 @@ const EMPTY_LATE_BANDS: LatePreStageBands = {
   orderBookImbalanceBand: null,
   gapShockBand: null,
   quoteStalenessBand: null,
+  fillLatencyBand: null,
 };
 
 export function evaluateOptionalPreStages(

@@ -210,6 +210,7 @@ export function evaluateLatePreStages(
       orderBookImbalanceBand: tail?.bands.orderBookImbalanceBand ?? null,
       gapShockBand: tail?.bands.gapShockBand ?? null,
       quoteStalenessBand: tail?.bands.quoteStalenessBand ?? null,
+      fillLatencyBand: tail?.bands.fillLatencyBand ?? null,
     },
   });
 

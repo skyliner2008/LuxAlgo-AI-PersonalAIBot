@@ -72,6 +72,7 @@ data class PreTradeAdmissionInput(
     val orderBookImbalance: OrderBookImbalanceGuard.Input? = null,
     val gapShock: GapShockGuard.Input? = null,
     val quoteStaleness: QuoteStalenessGuard.Input? = null,
+    val fillLatency: FillLatencyGuard.Input? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -113,6 +114,7 @@ data class PreTradeAdmissionResult(
     val orderBookImbalanceBand: String? = null,
     val gapShockBand: String? = null,
     val quoteStalenessBand: String? = null,
+    val fillLatencyBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,

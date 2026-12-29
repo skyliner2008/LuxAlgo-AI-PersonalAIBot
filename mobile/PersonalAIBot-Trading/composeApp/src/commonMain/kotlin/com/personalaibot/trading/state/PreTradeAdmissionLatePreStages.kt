@@ -28,6 +28,7 @@ internal data class LatePreStagesOutcome(
     val orderBookImbalanceBand: String? = null,
     val gapShockBand: String? = null,
     val quoteStalenessBand: String? = null,
+    val fillLatencyBand: String? = null,
 )
 
 internal object QuantPreTradeAdmissionLatePreStages {
@@ -87,6 +88,9 @@ internal object QuantPreTradeAdmissionLatePreStages {
         var quoteStalenessBand: String? = null
         var quoteStalenessMult = 1.0
         var quoteStalenessExempted = false
+        var fillLatencyBand: String? = null
+        var fillLatencyMult = 1.0
+        var fillLatencyExempted = false
 
         val anySupplied =
             input.marginBuffer != null ||
@@ -105,7 +109,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                 input.fundingCarry != null ||
                 input.orderBookImbalance != null ||
                 input.gapShock != null ||
-                input.quoteStaleness != null
+                input.quoteStaleness != null ||
+                input.fillLatency != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): LatePreStagesOutcome =
             LatePreStagesOutcome(
@@ -128,7 +133,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                         fundingCarryMult *
                         orderBookImbalanceMult *
                         gapShockMult *
-                        quoteStalenessMult,
+                        quoteStalenessMult *
+                        fillLatencyMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     marginBufferExempted ||
@@ -147,7 +153,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                         fundingCarryExempted ||
                         orderBookImbalanceExempted ||
                         gapShockExempted ||
-                        quoteStalenessExempted,
+                        quoteStalenessExempted ||
+                        fillLatencyExempted,
                 marginBufferBand = marginBufferBand,
                 signalFreshnessBand = signalFreshnessBand,
                 profitLockBand = profitLockBand,
@@ -165,6 +172,7 @@ internal object QuantPreTradeAdmissionLatePreStages {
                 orderBookImbalanceBand = orderBookImbalanceBand,
                 gapShockBand = gapShockBand,
                 quoteStalenessBand = quoteStalenessBand,
+                fillLatencyBand = fillLatencyBand,
             )
 
         fun reject(stage: String, reason: String?): LatePreStagesOutcome = makeOutcome(stage, reason)
@@ -476,6 +484,23 @@ internal object QuantPreTradeAdmissionLatePreStages {
             quoteStalenessMult = qsGuard.riskMultiplier
             quoteStalenessExempted = qsGuard.exemptedExit
             if (!qsGuard.allowed) return reject("QUOTE_STALENESS", qsGuard.reason)
+        }
+
+        // 1ac. Fill-Latency & Execution-Slippage Anomaly Guard
+        val flInput = input.fillLatency
+        if (flInput != null) {
+            evaluated.add("FILL_LATENCY")
+            val flGuard = FillLatencyGuard.evaluate(
+                flInput.copy(
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            fillLatencyBand = flGuard.band
+            fillLatencyMult = flGuard.riskMultiplier
+            fillLatencyExempted = flGuard.exemptedExit
+            if (!flGuard.allowed) return reject("FILL_LATENCY", flGuard.reason)
         }
 
         return makeOutcome(null, null)

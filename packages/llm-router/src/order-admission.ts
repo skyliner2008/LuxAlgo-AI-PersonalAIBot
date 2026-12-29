@@ -145,6 +145,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   orderBookImbalanceBand: null,
   gapShockBand: null,
   quoteStalenessBand: null,
+  fillLatencyBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
