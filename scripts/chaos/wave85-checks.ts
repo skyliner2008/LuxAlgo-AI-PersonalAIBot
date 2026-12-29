@@ -2,7 +2,11 @@
  * Wave 85 deterministic cross-platform risk-sizing parity checks (Checks 89+)
  * wired via `scripts/chaos/wave67-checks.ts`.
  */
-import { evaluateOrderChurnGuard, evaluatePreTradeAdmission } from "../../packages/llm-router/src/index.js";
+import {
+  evaluateOrderChurnGuard,
+  evaluatePositionHoldGuard,
+  evaluatePreTradeAdmission,
+} from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
 
 export async function runWave85ParityChecks(): Promise<ChaosCheckEntry[]> {
@@ -259,6 +263,111 @@ export async function runWave85ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe90Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 91: Max-Hold-Duration & Stale-Position Auto-Decay Guard Parity (TS == Kotlin <= 1e-6)
+  let ph91Passed = false;
+  let ph91Detail = "";
+  try {
+    const now = 1_784_152_320_000;
+    const hr = 3_600_000;
+    const freshExact = evaluatePositionHoldGuard({
+      symbol: "btcusdt",
+      side: "long",
+      nowMs: now,
+      openPositions: [
+        { symbol: "BTCUSDT", side: "long", openedAtMs: now - 48 * hr },
+        { symbol: "BTCUSDT", side: "short", openedAtMs: now - 120 * hr },
+        { symbol: "ETHUSDT", side: "long", openedAtMs: now - 150 * hr },
+      ],
+      baseRiskMultiplier: 0.8,
+    });
+    const aging = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [
+        { symbol: "BTCUSDT", side: "long", openedAtMs: now - 10 * hr },
+        { symbol: "BTCUSDT", side: "long", openedAtMs: now - 60 * hr },
+      ],
+      baseRiskMultiplier: 0.8,
+    });
+    const expired = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [{ symbol: "BTCUSDT", side: "long", openedAtMs: now - 96 * hr - 1 }],
+      baseRiskMultiplier: 0.8,
+    });
+    const capNoUp = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [{ symbol: "BTCUSDT", side: "long", openedAtMs: now - 60 * hr }],
+      taperScale: 1.8,
+    });
+    const invFuture = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [{ symbol: "BTCUSDT", side: "long", openedAtMs: now + 1 }],
+    });
+    const invBounds = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [],
+      taperAfterMs: 100 * hr,
+      maxHoldMs: 96 * hr,
+    });
+    const invNan = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: Number.NaN,
+      openPositions: [],
+    });
+    const reduceEx = evaluatePositionHoldGuard({
+      symbol: "",
+      side: "long",
+      nowMs: Number.NaN,
+      openPositions: [{ symbol: "BTCUSDT", side: "long", openedAtMs: Number.NaN }],
+      isReduceOnly: true,
+    });
+    const stopEx = evaluatePositionHoldGuard({
+      symbol: "BTCUSDT",
+      side: "long",
+      nowMs: now,
+      openPositions: [{ symbol: "BTCUSDT", side: "long", openedAtMs: now - 200 * hr }],
+      isStopExit: true,
+    });
+
+    if (
+      freshExact.allowed && freshExact.band === "CLEAR_FRESH_HOLD" && freshExact.reason === null &&
+      freshExact.matchingOpenCount === 1 && freshExact.oldestHoldMs === 48 * hr &&
+      Math.abs(freshExact.riskMultiplier - 0.8) <= 1e-6 &&
+      aging.allowed && aging.band === "HOLD_AGING_TAPER_HALF" && aging.reason === "HOLD_AGING_TAPER" &&
+      aging.matchingOpenCount === 2 && aging.oldestHoldMs === 60 * hr &&
+      Math.abs(aging.riskMultiplier - 0.4) <= 1e-6 &&
+      !expired.allowed && expired.band === "HOLD_EXPIRED_BLOCKED" && expired.reason === "HOLD_DURATION_EXCEEDED" &&
+      expired.riskMultiplier === 0 &&
+      capNoUp.allowed && capNoUp.scaleFactor === 1.0 &&
+      !invFuture.allowed && invFuture.band === "INVALID_HOLD_INPUT" && invFuture.reason === "INVALID_HOLD_PARAMS" &&
+      !invBounds.allowed && invBounds.band === "INVALID_HOLD_INPUT" &&
+      !invNan.allowed && invNan.band === "INVALID_HOLD_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      ph91Passed = true;
+      ph91Detail = `fresh48h=0.8x age60h=0.4x exp96h+1ms=blk cap1.8->1.0x inv=3xblk exit=1.0x`;
+    } else {
+      ph91Detail = JSON.stringify({
+        freshExact: [freshExact.band, freshExact.matchingOpenCount, freshExact.riskMultiplier],
+        aging: [aging.band, aging.oldestHoldMs, aging.riskMultiplier],
+        expired: [expired.band, expired.reason],
+      });
+    }
+  } catch (e) {
+    ph91Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "order-churn-frequency-guard-parity",
@@ -273,6 +382,13 @@ export async function runWave85ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe90Passed,
       durationMs: 0,
       detail: pipe90Detail,
+    },
+    {
+      id: "position-hold-duration-guard-parity",
+      name: "Max-Hold-Duration & Stale-Position Auto-Decay Guard Parity (TS == Kotlin)",
+      passed: ph91Passed,
+      durationMs: 0,
+      detail: ph91Detail,
     },
   ];
 }
