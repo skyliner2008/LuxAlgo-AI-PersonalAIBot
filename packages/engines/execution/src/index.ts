@@ -11,12 +11,10 @@ import {
   createEngine,
   createNotifier,
   createSqliteStorage,
-  tradeStatsForPort,
   type BrokerPort,
   type Engine,
   type PortEquity,
   type PortOrder,
-  type PortPosition,
   type RelayConfig,
   type RiskConfig,
   type SignalRecord,
@@ -24,16 +22,19 @@ import {
 } from "@luxalgo/trade-relay";
 import { openSqlite, type ExecutionFillEvent, type KernelEventBus, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
 import {
-  buildBlockedDecisionSummary,
   buildBrokerCatalog,
   buildExecutionVenueViews,
   buildOrderSubmitPayload,
   buildRelayConfig,
-  computeMarkedPositions,
   ENDPOINT_ID,
   mergeGuardrailsConfig,
   type VenueRow,
 } from "./execution-helpers.js";
+import {
+  emitBlockedDecisionMark,
+  loadExecutionSnapshot,
+  type ExecutionSnapshotView,
+} from "./execution-snapshot.js";
 import { createPersistentSimulator, type PersistentSimulatorPort } from "./persistent-simulator.js";
 export { createPersistentSimulator, type PersistentSimulatorPort };
 export {
@@ -299,16 +300,12 @@ export class ExecutionEngineService {
     }
 
     if (record.status === "rejected" && refPrice !== undefined) {
-      this.bus.emit("decisionMark", {
-        id: randomUUID(),
-        time: Date.now(),
+      emitBlockedDecisionMark({
+        bus: this.bus,
         symbol,
         price: refPrice,
-        action: "blocked",
         title: `GUARDRAIL BLOCKED ${input.action.toUpperCase()} ${symbol}`,
-        summary: buildBlockedDecisionSummary(record),
-        source: "relay",
-        signalId: record.id,
+        record,
       });
     }
 
@@ -330,16 +327,12 @@ export class ExecutionEngineService {
     }
 
     if (record.status === "rejected" && refPrice !== undefined) {
-      this.bus.emit("decisionMark", {
-        id: randomUUID(),
-        time: Date.now(),
+      emitBlockedDecisionMark({
+        bus: this.bus,
         symbol,
         price: refPrice,
-        action: "blocked",
         title: `TV WEBHOOK BLOCKED ${symbol}`,
-        summary: buildBlockedDecisionSummary(record),
-        source: "relay",
-        signalId: record.id,
+        record,
       });
     }
 
@@ -401,71 +394,17 @@ export class ExecutionEngineService {
     this.bus.emit("executionUpdated", { reason: "simulator_reset" });
   }
 
-  async getSnapshot(): Promise<{
-    activeVenueId: ExecutionVenueId;
-    activeEnvironment: string;
-    brokerError: string | null;
-    status: ReturnType<Engine["status"]>;
-    equity: PortEquity;
-    startingEquity: number;
-    unrealizedPnl: number;
-    positions: Array<PortPosition & { currentPrice: number; unrealizedPnl: number; unrealizedPnlPct: number }>;
-    openOrders: PortOrder[];
-    recentOrders: PortOrder[];
-    guardrails: RiskConfig;
-    accountStats: Awaited<ReturnType<typeof tradeStatsForPort>> | null;
-    venues: ExecutionVenueView[];
-    watchAccounts: WatchAccountView[];
-  }> {
-    let brokerError: string | null = null;
-    let equity: PortEquity = { equity: this.simulator.getStartingEquity(), cash: this.simulator.getStartingEquity(), currency: "USD" };
-    let rawPositions: PortPosition[] = [];
-    let openOrders: PortOrder[] = [];
-    let recentOrders: PortOrder[] = [];
-    let accountStats: Awaited<ReturnType<typeof tradeStatsForPort>> | null = null;
-
-    try {
-      const [eq, pos, open, recent, stats] = await Promise.all([
-        this.activePort.getEquity(),
-        this.activePort.getPositions(),
-        this.activePort.listOrders({ status: "open", limit: 100 }),
-        this.activePort.listOrders({ status: "all", limit: 50 }).catch(() => []),
-        tradeStatsForPort(this.activePort).catch(() => null),
-      ]);
-      equity = eq;
-      rawPositions = pos;
-      openOrders = open;
-      recentOrders = recent;
-      accountStats = stats;
-    } catch (e) {
-      brokerError = e instanceof Error ? e.message : String(e);
-      if (this.activeVenueId !== "simulator") {
-        // Still attempt to fetch open orders for read-limited sandboxes like Tradier
-        openOrders = await this.activePort.listOrders({ status: "open", limit: 50 }).catch(() => []);
-      }
-    }
-
-    const { positions, totalUnrealized } = computeMarkedPositions(
-      rawPositions,
-      (sym) => this.simulator.lastPrice(sym),
-    );
-
-    return {
+  async getSnapshot(): Promise<ExecutionSnapshotView> {
+    return loadExecutionSnapshot({
       activeVenueId: this.activeVenueId,
-      activeEnvironment: this.activePort.environment,
-      brokerError,
+      activePort: this.activePort,
+      simulatorStartingEquity: this.simulator.getStartingEquity(),
       status: this.engine.status(),
-      equity,
-      startingEquity: this.activeVenueId === "simulator" ? this.simulator.getStartingEquity() : equity.equity,
-      unrealizedPnl: totalUnrealized,
-      positions,
-      openOrders,
-      recentOrders,
       guardrails: this.getGuardrails(),
-      accountStats,
       venues: this.listExecutionVenues(),
       watchAccounts: this.listWatchAccounts(),
-    };
+      lastPrice: (sym) => this.simulator.lastPrice(sym),
+    });
   }
 
   listSignals(limit = 40): SignalRecord[] {
