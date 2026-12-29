@@ -22,3 +22,4 @@ export * from "./volume-participation-guard.js";
 export * from "./sector-cluster-guard.js";
 export * from "./tail-cvar-guard.js";
 export * from "./drawdown-velocity-guard.js";
+export * from "./session-liquidity-guard.js";

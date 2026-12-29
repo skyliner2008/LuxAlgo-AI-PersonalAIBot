@@ -8,6 +8,7 @@ import {
   evaluateTailCvarGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave93ParityChecks } from "./wave93-checks.js";
 
 export async function runWave91ParityChecks(): Promise<ChaosCheckEntry[]> {
   // Check 101: Tail-Risk CVaR / Expected-Shortfall Sizing Guard Parity (TS == Kotlin)
@@ -296,5 +297,6 @@ export async function runWave91ParityChecks(): Promise<ChaosCheckEntry[]> {
     { id: "tail-cvar-31-stage-admission-replay", name: "TailCvarGuard 31-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe102Passed, durationMs: 0, detail: pipe102Detail },
     { id: "drawdown-velocity-guard-parity", name: "Intraday Drawdown-Velocity & Equity-Slope Shock Guard Parity (TS == Kotlin)", passed: dv103Passed, durationMs: 0, detail: dv103Detail },
     { id: "drawdown-velocity-32-stage-admission-replay", name: "DrawdownVelocityGuard 32-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe104Passed, durationMs: 0, detail: pipe104Detail },
+    ...(await runWave93ParityChecks()),
   ];
 }
