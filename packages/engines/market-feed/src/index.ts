@@ -28,76 +28,34 @@ import {
   type TradingViewQuote,
 } from "./tradingview.js";
 
+import {
+  MAX_BARS_CACHE,
+  MAX_BAR_CACHE_ENTRIES,
+  MAX_CUSTOM_SYMBOLS_ENTRIES,
+  MAX_LAST_PRICES_ENTRIES,
+  MAX_TV_QUOTE_CACHE_ENTRIES,
+  applyTradingViewQuotePulse,
+  computeFeedChangePct,
+  feedCacheKey,
+  feedCacheTtlMs,
+  fetchBinanceKlinesRest,
+  mergeIncomingBinanceBars,
+  sanitizeMarketBars,
+  setBoundedMap,
+} from "./feed-utils.js";
+
+export {
+  MAX_BAR_CACHE_ENTRIES,
+  MAX_CUSTOM_SYMBOLS_ENTRIES,
+  MAX_LAST_PRICES_ENTRIES,
+  MAX_TV_QUOTE_CACHE_ENTRIES,
+  sanitizeMarketBars,
+} from "./feed-utils.js";
+
 interface CachedBarSeries {
   at: number;
   bars: MarketBar[];
 }
-
-export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
-  const byTime = new Map<number, MarketBar>();
-  for (const b of bars) {
-    if (
-      !Number.isFinite(b.time) ||
-      !Number.isFinite(b.open) ||
-      !Number.isFinite(b.high) ||
-      !Number.isFinite(b.low) ||
-      !Number.isFinite(b.close) ||
-      b.open <= 0 ||
-      b.high <= 0 ||
-      b.low <= 0 ||
-      b.close <= 0 ||
-      b.high < b.low
-    ) {
-      continue;
-    }
-    byTime.set(b.time, {
-      time: b.time,
-      open: b.open,
-      high: Math.max(b.high, b.open, b.close),
-      low: Math.min(b.low, b.open, b.close),
-      close: b.close,
-      volume: Number.isFinite(b.volume) && b.volume >= 0 ? b.volume : 0,
-    });
-  }
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
-}
-
-const BINANCE_REST_HOSTS = [
-  "https://data-api.binance.vision",
-  "https://api.binance.com",
-];
-
-const MAX_BARS_CACHE = 500;
-export const MAX_BAR_CACHE_ENTRIES = 64;
-export const MAX_LAST_PRICES_ENTRIES = 256;
-export const MAX_CUSTOM_SYMBOLS_ENTRIES = 256;
-export const MAX_TV_QUOTE_CACHE_ENTRIES = 128;
-
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
-  if (map.has(key)) {
-    map.delete(key);
-  } else if (map.size >= maxEntries) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) {
-      map.delete(oldest);
-      map.set(key, value);
-      return oldest;
-    }
-  }
-  map.set(key, value);
-  return undefined;
-}
-
-type BinanceKline = [
-  number, // open time
-  string, // open
-  string, // high
-  string, // low
-  string, // close
-  string, // volume
-  number, // close time
-  ...unknown[],
-];
 
 export interface MarketFeedOptions {
   bus: KernelEventBus;
@@ -436,50 +394,12 @@ export class MarketFeedHub {
       this.lastTvPulseAt = now;
       const quote = await this.getTradingViewTa(symbol);
       if (!quote) return;
-
-      const tfMs = timeframeToMs(timeframe);
-      const bucket = Math.floor(now / tfMs) * tfMs;
-      const prevLast = bars[bars.length - 1]!;
-      let closedBar: MarketBar | undefined;
-
-      if (bucket > prevLast.time && now - prevLast.time < tfMs * 6) {
-        // Intraday live candle rolled over to a fresh bucket
-        closedBar = prevLast;
-        const fresh: MarketBar = {
-          time: bucket,
-          open: prevLast.close,
-          high: Math.max(prevLast.close, quote.close),
-          low: Math.min(prevLast.close, quote.close),
-          close: quote.close,
-          volume: 0,
-        };
-        bars.push(fresh);
-        if (bars.length > MAX_BARS_CACHE) bars.shift();
-      } else {
-        // Update active bar's close/high/low live (also safe when equity market is after-hours)
-        bars[bars.length - 1] = {
-          ...prevLast,
-          high: Math.max(prevLast.high, quote.close),
-          low: Math.min(prevLast.low, quote.close),
-          close: quote.close,
-        };
-      }
-
-      const activeBar = bars[bars.length - 1]!;
-      const tick: PriceTick = {
-        symbol,
-        timeframe,
-        price: quote.close,
-        time: now,
-        change24hPct: quote.changePct ?? this.computeChangePct(bars, quote.close),
-        bar: activeBar,
-        source: currentSource,
-      };
+      const { tick, closedBar } = applyTradingViewQuotePulse({
+        bars, quote, symbol, timeframe, source: currentSource, now,
+      });
       this.lastPrices.set(symbol, tick);
       this.bus.emit("tick", tick);
-      if (closedBar) {
-        this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
-      }
+      if (closedBar) this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
       return;
     }
 
@@ -489,24 +409,9 @@ export class MarketFeedHub {
       const latest = await this.fetchBinanceKlines(symbol, timeframe, 3);
       if (latest && latest.length > 0) {
         this.circuitBreaker.recordSuccess(PROVIDER_BINANCE);
-        let closedBar: MarketBar | undefined;
-        for (const incoming of latest) {
-          const prevLast = bars[bars.length - 1];
-          if (!prevLast) {
-            bars.push(incoming);
-          } else if (incoming.time === prevLast.time) {
-            bars[bars.length - 1] = incoming;
-          } else if (incoming.time > prevLast.time) {
-            closedBar = prevLast;
-            bars.push(incoming);
-            if (bars.length > MAX_BARS_CACHE) bars.shift();
-          }
-        }
-        const activeBar = bars[bars.length - 1]!;
-        this.emitTick(symbol, timeframe, activeBar, bars, "binance-live");
-        if (closedBar) {
-          this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
-        }
+        const closedBar = mergeIncomingBinanceBars(bars, latest);
+        this.emitTick(symbol, timeframe, bars[bars.length - 1]!, bars, "binance-live");
+        if (closedBar) this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
         return;
       }
       this.circuitBreaker.recordFailure(PROVIDER_BINANCE);
@@ -530,39 +435,11 @@ export class MarketFeedHub {
   }
 
   private async fetchBinanceKlines(symbol: string, timeframe: Timeframe, limit: number): Promise<MarketBar[] | null> {
-    for (const host of BINANCE_REST_HOSTS) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
-      try {
-        const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=${limit}`;
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeout);
-        if (!res.ok) continue;
-        const rows = (await res.json()) as BinanceKline[];
-        if (!Array.isArray(rows) || rows.length === 0) continue;
-        const parsed = sanitizeMarketBars(
-          rows.map((row) => ({
-            time: Number(row[0]),
-            open: Number(row[1]),
-            high: Number(row[2]),
-            low: Number(row[3]),
-            close: Number(row[4]),
-            volume: Number(row[5]),
-          })),
-        );
-        if (parsed.length > 0) return parsed;
-        continue;
-      } catch {
-        clearTimeout(timeout);
-      }
-    }
-    return null;
+    return fetchBinanceKlinesRest(symbol, timeframe, limit);
   }
 
   private computeChangePct(bars: MarketBar[], currentPrice: number): number {
-    const ref = bars[0]?.open;
-    if (!ref || ref <= 0) return 0;
-    return Number((((currentPrice - ref) / ref) * 100).toFixed(2));
+    return computeFeedChangePct(bars, currentPrice);
   }
 
   private recordTickOnly(
@@ -591,20 +468,11 @@ export class MarketFeedHub {
   }
 
   private cacheTtlMs(timeframe: Timeframe): number {
-    switch (timeframe) {
-      case "1m":
-        return 15_000;
-      case "5m":
-        return 30_000;
-      case "15m":
-        return 60_000;
-      default:
-        return 120_000;
-    }
+    return feedCacheTtlMs(timeframe);
   }
 
   private cacheKey(symbol: string, timeframe: Timeframe): string {
-    return `${symbol.toUpperCase()}:${timeframe}`;
+    return feedCacheKey(symbol, timeframe);
   }
 }
 
