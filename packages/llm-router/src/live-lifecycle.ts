@@ -220,3 +220,63 @@ export function resolveTurnText(p: PendingTurn): string {
   const directText = p.textChunks.join("").trim();
   return directText || transcriptText;
 }
+
+/**
+ * Detects transient mid-session network/socket drops eligible for bounded auto-reconnect,
+ * while returning `false` for deterministic auth/quota/config failures (400/401/403/404/429).
+ * Exact parity with Mobile `GeminiVoiceSessionHelper.isTransientNetworkDrop`.
+ */
+export function isTransientLiveNetworkDrop(message: string | null | undefined): boolean {
+  const m = (message ?? "").toLowerCase().trim();
+  if (!m) return false;
+  if (
+    m.includes("400") ||
+    m.includes("401") ||
+    m.includes("403") ||
+    m.includes("404") ||
+    m.includes("429") ||
+    m.includes("quota") ||
+    m.includes("api key") ||
+    m.includes("audiorecord") ||
+    m.includes("audiotrack")
+  ) {
+    return false;
+  }
+  return (
+    m.includes("connection reset") ||
+    m.includes("econnreset") ||
+    m.includes("etimedout") ||
+    m.includes("broken pipe") ||
+    m.includes("eofexception") ||
+    m.includes("socket") ||
+    m.includes("network is unreachable") ||
+    m.includes("software caused connection abort") ||
+    m.includes("closed unexpectedly") ||
+    m.includes("timed out")
+  );
+}
+
+/**
+ * Appends a compact, bounded continuity recap of the previous turn so a reconnected
+ * Gemini Live Voice session resumes seamlessly without losing conversational context.
+ * Exact parity with Mobile `GeminiVoiceSessionHelper.buildReconnectSystemInstruction`.
+ */
+export function buildReconnectSystemInstruction(
+  baseInstruction: string,
+  lastUserTurn: string,
+  lastAiTurn: string,
+  maxCharsPerTurn = 300,
+): string {
+  const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn > 0 ? Math.floor(maxCharsPerTurn) : 300;
+  const u = lastUserTurn.trim().replace(/\s+/g, " ").slice(0, cap);
+  const a = lastAiTurn.trim().replace(/\s+/g, " ").slice(0, cap);
+  if (!u && !a) return baseInstruction;
+  const lines = [
+    baseInstruction.trimEnd(),
+    "",
+    "[Session Reconnect Context — resume naturally without repeating the greeting]",
+  ];
+  if (u) lines.push(`- Previous user turn: ${u}`);
+  if (a) lines.push(`- Previous assistant turn: ${a}`);
+  return lines.join("\n");
+}

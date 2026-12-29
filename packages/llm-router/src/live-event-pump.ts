@@ -3,6 +3,7 @@ import type { TpmBudgetGovernor } from "./tpm-governor.js";
 import {
   LIVE_RECONNECT_MAX_ATTEMPTS,
   computeLiveReconnectDelayMs,
+  isTransientLiveNetworkDrop,
   type PendingTurn,
 } from "./live-lifecycle.js";
 import {
@@ -167,6 +168,10 @@ export async function runLiveInteractionsEventPump(params: {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`[GeminiLive] LiveInteractions event pump error: ${msg}`);
     onError(msg);
+    if (isActiveConn() && isTransientLiveNetworkDrop(msg)) {
+      onRequiresReconnection();
+      return;
+    }
   } finally {
     if (isActiveConn()) {
       onPumpFinally();

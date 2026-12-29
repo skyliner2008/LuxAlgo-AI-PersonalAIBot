@@ -520,6 +520,35 @@ async function main() {
     return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
   });
 
+  await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
+    const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");
+    const transientOk =
+      isTransientLiveNetworkDrop("Socket closed unexpectedly") &&
+      isTransientLiveNetworkDrop("read ECONNRESET") &&
+      isTransientLiveNetworkDrop("Connection timed out") &&
+      isTransientLiveNetworkDrop("Broken pipe");
+    const nonTransientRejected =
+      !isTransientLiveNetworkDrop("HTTP 429 quota exceeded") &&
+      !isTransientLiveNetworkDrop("401 Invalid API key") &&
+      !isTransientLiveNetworkDrop("404 model not found") &&
+      !isTransientLiveNetworkDrop("400 Bad Request") &&
+      !isTransientLiveNetworkDrop("403 Forbidden") &&
+      !isTransientLiveNetworkDrop("");
+    if (!transientOk || !nonTransientRejected) {
+      throw new Error(`Transient drop classification mismatch: transientOk=${transientOk} nonTransientRejected=${nonTransientRejected}`);
+    }
+    const base = "You are a quant analyst.";
+    const unchanged = buildReconnectSystemInstruction(base, "   ", "");
+    const longUser = "Analyze   BTCUSDT\n" + "x".repeat(400);
+    const recap = buildReconnectSystemInstruction(base, longUser, "Bias is long.", 300);
+    const userLine = recap.split("\n").find((l) => l.startsWith("- Previous user turn: ")) ?? "";
+    const userPayloadLen = userLine.replace("- Previous user turn: ", "").length;
+    if (unchanged !== base || !recap.includes("[Session Reconnect Context") || !recap.includes("Previous assistant turn: Bias is long.") || userPayloadLen !== 300) {
+      throw new Error(`Unexpected reconnect recap output: len=${userPayloadLen}`);
+    }
+    return `transient=4/4 blocked=6/6 recapCap=${userPayloadLen}ch`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);
