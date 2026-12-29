@@ -135,6 +135,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   positionHoldBand: null,
   atrShockBand: null,
   directionalBetaBand: null,
+  volumeParticipationBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {

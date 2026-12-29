@@ -92,6 +92,11 @@ import {
   type DirectionalBetaBand,
   type DirectionalBetaInput,
 } from "./directional-beta-guard.js";
+import {
+  evaluateVolumeParticipationGuard,
+  type VolumeParticipationBand,
+  type VolumeParticipationInput,
+} from "./volume-participation-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -110,13 +115,15 @@ export type PreStageName =
   | "ORDER_CHURN"
   | "POSITION_HOLD"
   | "ATR_SHOCK"
-  | "DIRECTIONAL_BETA";
+  | "DIRECTIONAL_BETA"
+  | "VOLUME_PARTICIPATION";
 
 export interface OptionalPreStageInput {
   symbol: string;
   side: "long" | "short";
   entryPrice: number;
   stopLossPrice: number;
+  proposedNotionalUsd: number;
   equity: number;
   dailyStartEquity: number;
   nowMs: number;
@@ -138,6 +145,7 @@ export interface OptionalPreStageInput {
   positionHold?: Omit<PositionHoldInput, "symbol" | "side" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   atrShock?: Omit<AtrShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   directionalBeta?: Omit<DirectionalBetaInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface OptionalPreStageBands {
@@ -158,6 +166,7 @@ export interface OptionalPreStageBands {
   positionHoldBand: PositionHoldBand | null;
   atrShockBand: AtrShockBand | null;
   directionalBetaBand: DirectionalBetaBand | null;
+  volumeParticipationBand: VolumeParticipationBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -229,6 +238,9 @@ export function evaluateOptionalPreStages(
   let directionalBetaBand: DirectionalBetaBand | null = null;
   let directionalBetaMult = 1;
   let directionalBetaExempted = false;
+  let volumeParticipationBand: VolumeParticipationBand | null = null;
+  let volumeParticipationMult = 1;
+  let volumeParticipationExempted = false;
 
   const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
     rejectedStage,
@@ -250,7 +262,8 @@ export function evaluateOptionalPreStages(
       orderChurnMult *
       positionHoldMult *
       atrShockMult *
-      directionalBetaMult,
+      directionalBetaMult *
+      volumeParticipationMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -268,7 +281,8 @@ export function evaluateOptionalPreStages(
       Boolean(input.orderChurn) ||
       Boolean(input.positionHold) ||
       Boolean(input.atrShock) ||
-      Boolean(input.directionalBeta),
+      Boolean(input.directionalBeta) ||
+      Boolean(input.volumeParticipation),
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -286,7 +300,8 @@ export function evaluateOptionalPreStages(
       orderChurnExempted ||
       positionHoldExempted ||
       atrShockExempted ||
-      directionalBetaExempted,
+      directionalBetaExempted ||
+      volumeParticipationExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -306,6 +321,7 @@ export function evaluateOptionalPreStages(
       positionHoldBand,
       atrShockBand,
       directionalBetaBand,
+      volumeParticipationBand,
     },
   });
 
@@ -590,6 +606,22 @@ export function evaluateOptionalPreStages(
     directionalBetaMult = dbGuard.riskMultiplier;
     directionalBetaExempted = dbGuard.exemptedExit;
     if (!dbGuard.allowed) return reject("DIRECTIONAL_BETA", dbGuard.reason);
+  }
+
+  // 1s. Liquidity-Depth & Volume-Participation Cap Guard (only when volumeParticipation is supplied)
+  if (input.volumeParticipation) {
+    evaluated.push("VOLUME_PARTICIPATION");
+    const vpGuard = evaluateVolumeParticipationGuard({
+      ...input.volumeParticipation,
+      orderNotionalUsd: input.proposedNotionalUsd,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    volumeParticipationBand = vpGuard.band;
+    volumeParticipationMult = vpGuard.riskMultiplier;
+    volumeParticipationExempted = vpGuard.exemptedExit;
+    if (!vpGuard.allowed) return reject("VOLUME_PARTICIPATION", vpGuard.reason);
   }
 
   return makeOutcome(null, null);

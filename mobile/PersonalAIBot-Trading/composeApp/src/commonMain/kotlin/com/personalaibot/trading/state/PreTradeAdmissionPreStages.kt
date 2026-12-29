@@ -24,6 +24,7 @@ internal data class OptionalPreStagesOutcome(
     val positionHoldBand: String? = null,
     val atrShockBand: String? = null,
     val directionalBetaBand: String? = null,
+    val volumeParticipationBand: String? = null,
 )
 
 /**
@@ -88,6 +89,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var directionalBetaBand: String? = null
         var directionalBetaMult = 1.0
         var directionalBetaExempted = false
+        var volumeParticipationBand: String? = null
+        var volumeParticipationMult = 1.0
+        var volumeParticipationExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -106,7 +110,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.orderChurn != null ||
                 input.positionHold != null ||
                 input.atrShock != null ||
-                input.directionalBeta != null
+                input.directionalBeta != null ||
+                input.volumeParticipation != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -129,7 +134,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         orderChurnMult *
                         positionHoldMult *
                         atrShockMult *
-                        directionalBetaMult,
+                        directionalBetaMult *
+                        volumeParticipationMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -148,7 +154,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         orderChurnExempted ||
                         positionHoldExempted ||
                         atrShockExempted ||
-                        directionalBetaExempted,
+                        directionalBetaExempted ||
+                        volumeParticipationExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -167,6 +174,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 positionHoldBand = positionHoldBand,
                 atrShockBand = atrShockBand,
                 directionalBetaBand = directionalBetaBand,
+                volumeParticipationBand = volumeParticipationBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -481,6 +489,24 @@ internal object QuantPreTradeAdmissionPreStages {
             directionalBetaMult = dbGuard.riskMultiplier
             directionalBetaExempted = dbGuard.exemptedExit
             if (!dbGuard.allowed) return reject("DIRECTIONAL_BETA", dbGuard.reason)
+        }
+
+        // 1s. Liquidity-Depth & Volume-Participation Cap Guard (only when volumeParticipation is supplied)
+        val vpInput = input.volumeParticipation
+        if (vpInput != null) {
+            evaluated.add("VOLUME_PARTICIPATION")
+            val vpGuard = QuantVolumeParticipationGuard.evaluateVolumeParticipationGuard(
+                vpInput.copy(
+                    orderNotionalUsd = input.proposedNotionalUsd,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            volumeParticipationBand = vpGuard.band
+            volumeParticipationMult = vpGuard.riskMultiplier
+            volumeParticipationExempted = vpGuard.exemptedExit
+            if (!vpGuard.allowed) return reject("VOLUME_PARTICIPATION", vpGuard.reason)
         }
 
         return makeOutcome(null, null)
