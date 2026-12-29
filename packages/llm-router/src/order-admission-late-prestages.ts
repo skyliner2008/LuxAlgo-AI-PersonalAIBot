@@ -54,30 +54,12 @@ import {
   type TailCvarInput,
 } from "./tail-cvar-guard.js";
 import {
-  evaluateDrawdownVelocityGuard,
-  type DrawdownVelocityBand,
-  type DrawdownVelocityInput,
-} from "./drawdown-velocity-guard.js";
-import {
-  evaluateSessionLiquidityGuard,
-  type SessionLiquidityBand,
-  type SessionLiquidityInput,
-} from "./session-liquidity-guard.js";
-import {
-  evaluateBasisDeviationGuard,
-  type BasisDeviationBand,
-  type BasisDeviationInput,
-} from "./basis-deviation-guard.js";
-import {
-  evaluateFundingCarryGuard,
-  type FundingCarryBand,
-  type FundingCarryInput,
-} from "./funding-carry-guard.js";
-import {
-  evaluateOrderBookImbalanceGuard,
-  type OrderBookImbalanceBand,
-  type OrderBookImbalanceInput,
-} from "./orderbook-imbalance-guard.js";
+  evaluateTailPreStages,
+  type TailPreStageBands,
+  type TailPreStageInput,
+  type TailPreStageName,
+  type TailPreStageOutcome,
+} from "./order-admission-tail-prestages.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -90,21 +72,15 @@ export type LatePreStageName =
   | "VOLUME_PARTICIPATION"
   | "SECTOR_CLUSTER"
   | "TAIL_CVAR"
-  | "DRAWDOWN_VELOCITY"
-  | "SESSION_LIQUIDITY"
-  | "BASIS_DEVIATION"
-  | "FUNDING_CARRY"
-  | "ORDERBOOK_IMBALANCE";
+  | TailPreStageName;
 
-export interface LatePreStageInput {
+export interface LatePreStageInput extends TailPreStageInput {
   symbol: string;
-  side: "long" | "short";
   entryPrice: number;
   stopLossPrice: number;
   proposedNotionalUsd: number;
   equity: number;
   dailyStartEquity: number;
-  nowMs: number;
   marginBuffer?: Omit<MarginBufferInput, "equityUsd" | "entryPrice" | "stopLossPrice" | "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   signalFreshness?: Omit<SignalFreshnessInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   profitLock?: Omit<ProfitLockInput, "dailyStartEquity" | "currentEquity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
@@ -115,14 +91,9 @@ export interface LatePreStageInput {
   volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   sectorCluster?: Omit<SectorClusterInput, "equity" | "candidateNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   tailCvar?: Omit<TailCvarInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  drawdownVelocity?: Omit<DrawdownVelocityInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  sessionLiquidity?: Omit<SessionLiquidityInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  basisDeviation?: Omit<BasisDeviationInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  fundingCarry?: Omit<FundingCarryInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
-  orderBookImbalance?: Omit<OrderBookImbalanceInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
-export interface LatePreStageBands {
+export interface LatePreStageBands extends TailPreStageBands {
   marginBufferBand: MarginBufferBand | null;
   signalFreshnessBand: SignalFreshnessBand | null;
   profitLockBand: ProfitLockBand | null;
@@ -133,11 +104,6 @@ export interface LatePreStageBands {
   volumeParticipationBand: VolumeParticipationBand | null;
   sectorClusterBand: SectorClusterBand | null;
   tailCvarBand: TailCvarBand | null;
-  drawdownVelocityBand: DrawdownVelocityBand | null;
-  sessionLiquidityBand: SessionLiquidityBand | null;
-  basisDeviationBand: BasisDeviationBand | null;
-  fundingCarryBand: FundingCarryBand | null;
-  orderBookImbalanceBand: OrderBookImbalanceBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -185,21 +151,7 @@ export function evaluateLatePreStages(
   let tailCvarBand: TailCvarBand | null = null;
   let tailCvarMult = 1;
   let tailCvarExempted = false;
-  let drawdownVelocityBand: DrawdownVelocityBand | null = null;
-  let drawdownVelocityMult = 1;
-  let drawdownVelocityExempted = false;
-  let sessionLiquidityBand: SessionLiquidityBand | null = null;
-  let sessionLiquidityMult = 1;
-  let sessionLiquidityExempted = false;
-  let basisDeviationBand: BasisDeviationBand | null = null;
-  let basisDeviationMult = 1;
-  let basisDeviationExempted = false;
-  let fundingCarryBand: FundingCarryBand | null = null;
-  let fundingCarryMult = 1;
-  let fundingCarryExempted = false;
-  let orderBookImbalanceBand: OrderBookImbalanceBand | null = null;
-  let orderBookImbalanceMult = 1;
-  let orderBookImbalanceExempted = false;
+  let tail: TailPreStageOutcome | null = null;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -215,11 +167,7 @@ export function evaluateLatePreStages(
       volumeParticipationMult *
       sectorClusterMult *
       tailCvarMult *
-      drawdownVelocityMult *
-      sessionLiquidityMult *
-      basisDeviationMult *
-      fundingCarryMult *
-      orderBookImbalanceMult,
+      (tail?.combinedMultiplier ?? 1),
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -231,11 +179,7 @@ export function evaluateLatePreStages(
       Boolean(input.volumeParticipation) ||
       Boolean(input.sectorCluster) ||
       Boolean(input.tailCvar) ||
-      Boolean(input.drawdownVelocity) ||
-      Boolean(input.sessionLiquidity) ||
-      Boolean(input.basisDeviation) ||
-      Boolean(input.fundingCarry) ||
-      Boolean(input.orderBookImbalance),
+      (tail?.anySupplied ?? false),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -247,11 +191,7 @@ export function evaluateLatePreStages(
       volumeParticipationExempted ||
       sectorClusterExempted ||
       tailCvarExempted ||
-      drawdownVelocityExempted ||
-      sessionLiquidityExempted ||
-      basisDeviationExempted ||
-      fundingCarryExempted ||
-      orderBookImbalanceExempted,
+      (tail?.anyExempted ?? false),
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -263,11 +203,11 @@ export function evaluateLatePreStages(
       volumeParticipationBand,
       sectorClusterBand,
       tailCvarBand,
-      drawdownVelocityBand,
-      sessionLiquidityBand,
-      basisDeviationBand,
-      fundingCarryBand,
-      orderBookImbalanceBand,
+      drawdownVelocityBand: tail?.bands.drawdownVelocityBand ?? null,
+      sessionLiquidityBand: tail?.bands.sessionLiquidityBand ?? null,
+      basisDeviationBand: tail?.bands.basisDeviationBand ?? null,
+      fundingCarryBand: tail?.bands.fundingCarryBand ?? null,
+      orderBookImbalanceBand: tail?.bands.orderBookImbalanceBand ?? null,
     },
   });
 
@@ -440,83 +380,9 @@ export function evaluateLatePreStages(
     if (!tcGuard.allowed) return reject("TAIL_CVAR", tcGuard.reason);
   }
 
-  // 1v. Intraday Drawdown-Velocity & Equity-Slope Shock Guard
-  if (input.drawdownVelocity) {
-    evaluated.push("DRAWDOWN_VELOCITY");
-    const dvGuard = evaluateDrawdownVelocityGuard({
-      ...input.drawdownVelocity,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    drawdownVelocityBand = dvGuard.band;
-    drawdownVelocityMult = dvGuard.riskMultiplier;
-    drawdownVelocityExempted = dvGuard.exemptedExit;
-    if (!dvGuard.allowed) return reject("DRAWDOWN_VELOCITY", dvGuard.reason);
-  }
-
-  // 1w. Session-Liquidity & Off-Hours Rollover Guard
-  if (input.sessionLiquidity) {
-    evaluated.push("SESSION_LIQUIDITY");
-    const slGuard = evaluateSessionLiquidityGuard({
-      ...input.sessionLiquidity,
-      nowMs: input.nowMs,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    sessionLiquidityBand = slGuard.band;
-    sessionLiquidityMult = slGuard.riskMultiplier;
-    sessionLiquidityExempted = slGuard.exemptedExit;
-    if (!slGuard.allowed) return reject("SESSION_LIQUIDITY", slGuard.reason);
-  }
-
-  // 1x. Basis-Deviation & Mark-vs-Last Dislocation Guard
-  if (input.basisDeviation) {
-    evaluated.push("BASIS_DEVIATION");
-    const bdGuard = evaluateBasisDeviationGuard({
-      ...input.basisDeviation,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    basisDeviationBand = bdGuard.band;
-    basisDeviationMult = bdGuard.riskMultiplier;
-    basisDeviationExempted = bdGuard.exemptedExit;
-    if (!bdGuard.allowed) return reject("BASIS_DEVIATION", bdGuard.reason);
-  }
-
-  // 1y. Funding-Rate Carry & Borrow-Cost Guard
-  if (input.fundingCarry) {
-    evaluated.push("FUNDING_CARRY");
-    const fcGuard = evaluateFundingCarryGuard({
-      ...input.fundingCarry,
-      side: input.side,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    fundingCarryBand = fcGuard.band;
-    fundingCarryMult = fcGuard.riskMultiplier;
-    fundingCarryExempted = fcGuard.exemptedExit;
-    if (!fcGuard.allowed) return reject("FUNDING_CARRY", fcGuard.reason);
-  }
-
-  // 1z. Order-Book Depth & Bid/Ask Imbalance Guard
-  if (input.orderBookImbalance) {
-    evaluated.push("ORDERBOOK_IMBALANCE");
-    const obGuard = evaluateOrderBookImbalanceGuard({
-      ...input.orderBookImbalance,
-      side: input.side,
-      baseRiskMultiplier: 1,
-      isReduceOnly: reduceOnly,
-      isStopExit,
-    });
-    orderBookImbalanceBand = obGuard.band;
-    orderBookImbalanceMult = obGuard.riskMultiplier;
-    orderBookImbalanceExempted = obGuard.exemptedExit;
-    if (!obGuard.allowed) return reject("ORDERBOOK_IMBALANCE", obGuard.reason);
-  }
+  // 1v..1z. Tail Pre-Stage Guards (extracted to order-admission-tail-prestages.ts)
+  tail = evaluateTailPreStages(input, evaluated as TailPreStageName[], reduceOnly, isStopExit);
+  if (tail.rejectedStage !== null) return reject(tail.rejectedStage, tail.reason);
 
   return makeOutcome(null, null);
 }
