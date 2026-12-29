@@ -26,12 +26,51 @@ const META_NEGATION_PATTERN = /\b(avoid|never|don't|do\s+not)\b|หลีกเ�
 
 const SYMBOL_ALIASES: Record<string, string> = {
   GOLD: "XAUUSD",
+  SILVER: "XAGUSD",
   XAU: "XAUUSD",
   XAG: "XAGUSD",
   BTC: "BTCUSDT",
+  BTCUSD: "BTCUSDT",
   ETH: "ETHUSDT",
+  ETHUSD: "ETHUSDT",
   SOL: "SOLUSDT",
+  SOLUSD: "SOLUSDT",
 };
+
+const SYMBOL_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ["XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD"],
+  ["XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD"],
+  ["BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC"],
+  ["ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH"],
+  ["SOLUSDT", "SOL-USD", "SOLUSD", "SOL/USD", "BINANCE:SOLUSDT", "SOL"],
+  ["EURUSD", "FX:EURUSD", "EUR/USD", "OANDA:EURUSD"],
+  ["GBPUSD", "FX:GBPUSD", "GBP/USD", "OANDA:GBPUSD"],
+  ["USDJPY", "FX:USDJPY", "USD/JPY", "OANDA:USDJPY"],
+];
+
+/**
+ * Expands a symbol or keyword into ordered, deduplicated alias candidates
+ * (exact parity with Mobile `MemoryRecallHelper.expandSymbolAliases`).
+ */
+export function expandMemorySymbolAliases(raw: string): string[] {
+  const clean = raw.trim();
+  if (!clean) return [];
+  const upper = clean.toUpperCase();
+  const stripped = upper.replace(/^[^:]+:/, "").replace(/[\/\-_\s]/g, "");
+  const out = new Set<string>([upper]);
+  if (stripped) out.add(stripped);
+  if (upper.includes(":")) {
+    const bare = upper.slice(upper.indexOf(":") + 1);
+    if (bare) out.add(bare);
+  }
+  for (const group of SYMBOL_ALIAS_GROUPS) {
+    const normalizedGroup = group.map((g) => g.toUpperCase().replace(/^[^:]+:/, "").replace(/[\/\-_\s]/g, ""));
+    if (group.includes(upper) || normalizedGroup.includes(stripped)) {
+      for (const alias of group) out.add(alias);
+    }
+  }
+  return Array.from(out);
+}
 
 const TIMEFRAME_ALIASES: Record<string, string> = {
   m5: "5m",
@@ -161,8 +200,13 @@ export function rankAgentMemories(
   const nowMs = options?.nowMs ?? Date.now();
   const limit = options?.limit ?? 6;
   const activeSymbol = options?.symbol?.trim() ? normalizeMemorySymbol(options.symbol) : "";
+  const activeAliases = activeSymbol
+    ? expandMemorySymbolAliases(options?.symbol ?? activeSymbol)
+        .filter((a) => a.length >= 3)
+        .map((a) => a.toUpperCase())
+    : [];
 
-  return notes
+  const scored = notes
     .map((note) => {
       const parsedMs = Date.parse(note.createdAt);
       const timestampMs = Number.isFinite(parsedMs) ? parsedMs : 0;
@@ -170,15 +214,32 @@ export function rankAgentMemories(
       const recencyWeight = computeRecencyWeight(timestampMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, exempt);
       const baseWeight = note.category === "playbook" ? 1.0 : note.category === "mistake" ? 0.9 : 0.8;
       const noteSym = note.symbol?.trim() ? normalizeMemorySymbol(note.symbol) : "";
-      const symBoost = activeSymbol && noteSym === activeSymbol ? 1.15 : 1.0;
+      const contentUpper = note.content.toUpperCase();
+      const contentMatchedSym = activeSymbol && !noteSym ? extractSymbolFromText(note.content) : null;
+      const isAliasMatch =
+        activeSymbol !== "" &&
+        (noteSym === activeSymbol ||
+          contentMatchedSym === activeSymbol ||
+          activeAliases.some((alias) => contentUpper.includes(alias)));
+      const symBoost = isAliasMatch ? 1.15 : 1.0;
+      const dedupeKey = `${note.category}|${noteSym || contentMatchedSym || ""}|${note.content.trim().toLowerCase().replace(/\s+/g, " ")}`;
       return {
         note,
         score: baseWeight * recencyWeight * symBoost,
         recencyWeight,
         timestampMs,
+        dedupeKey,
       };
     })
-    .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.timestampMs - a.timestampMs))
-    .slice(0, Math.max(0, limit))
-    .map(({ note, score, recencyWeight }) => ({ note, score, recencyWeight }));
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.timestampMs - a.timestampMs));
+
+  const seen = new Set<string>();
+  const deduped: RankedAgentMemory[] = [];
+  for (const item of scored) {
+    if (seen.has(item.dedupeKey)) continue;
+    seen.add(item.dedupeKey);
+    deduped.push({ note: item.note, score: item.score, recencyWeight: item.recencyWeight });
+    if (deduped.length >= Math.max(0, limit)) break;
+  }
+  return deduped;
 }

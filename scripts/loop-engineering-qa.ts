@@ -597,6 +597,34 @@ async function main() {
     return `transient=4/4 blocked=6/6 recapCap=${userPayloadLen}ch`;
   });
 
+  await check("AgentsE2E", "Hybrid Memory Alias-Aware Recall & Deduplication Parity", async () => {
+    const { expandMemorySymbolAliases, rankAgentMemories } = await import("../packages/llm-router/src/memory-policy.js");
+    const xauAliases = expandMemorySymbolAliases("OANDA:XAUUSD");
+    const eurAliases = expandMemorySymbolAliases("FX:EURUSD");
+    if (!xauAliases.includes("XAUUSD") || !xauAliases.includes("GOLD") || !eurAliases.includes("EURUSD")) {
+      throw new Error(`Alias expansion mismatch: xau=${JSON.stringify(xauAliases)} eur=${JSON.stringify(eurAliases)}`);
+    }
+    const nowMs = Date.parse("2026-12-30T00:00:00Z");
+    const ranked = rankAgentMemories(
+      [
+        { id: "m-old-dup", createdAt: "2026-12-28T00:00:00Z", category: "regime", symbol: "XAUUSD", content: "GOLD sweeps London lows", source: "manual" },
+        { id: "m-new-dup", createdAt: "2026-12-29T12:00:00Z", category: "regime", symbol: "OANDA:XAUUSD", content: "GOLD  sweeps   London lows", source: "manual" },
+        { id: "m-other", createdAt: "2026-12-29T12:00:00Z", category: "regime", symbol: "AAPL", content: "Tech earnings drift", source: "manual" },
+        { id: "m-alias-text", createdAt: "2026-12-29T12:00:00Z", category: "regime", content: "Watch GOLD rejection at OB", source: "manual" },
+      ],
+      { symbol: "OANDA:XAUUSD", nowMs, limit: 10 },
+    );
+    if (ranked.length !== 3 || ranked.some((r) => r.note.id === "m-old-dup")) {
+      throw new Error(`Expected deduped 3 notes dropping m-old-dup, got ${JSON.stringify(ranked.map((r) => r.note.id))}`);
+    }
+    const aliasScore = ranked.find((r) => r.note.id === "m-alias-text")?.score ?? 0;
+    const otherScore = ranked.find((r) => r.note.id === "m-other")?.score ?? 0;
+    if (aliasScore <= otherScore) {
+      throw new Error(`Expected alias-matched note to outrank unrelated note: alias=${aliasScore} other=${otherScore}`);
+    }
+    return `aliases=ok dedup=4->3 top=${ranked[0].note.id} boost=${aliasScore.toFixed(3)}>${otherScore.toFixed(3)}`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);
