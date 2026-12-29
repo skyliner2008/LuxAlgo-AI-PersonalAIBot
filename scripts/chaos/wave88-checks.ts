@@ -9,6 +9,7 @@ import {
   evaluateVolumeParticipationGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
+import { runWave91ParityChecks } from "./wave91-checks.js";
 
 function createPipelineFixtures() {
   const min = 60_000;
@@ -469,6 +470,8 @@ export async function runWave88ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe100Detail = e instanceof Error ? e.message : String(e);
   }
 
+  const wave91Checks = await runWave91ParityChecks();
+
   return [
     { id: "atr-shock-27-stage-admission-replay", name: "AtrShockGuard 27-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe94Passed, durationMs: 0, detail: pipe94Detail },
     { id: "directional-beta-guard-parity", name: "Exposure-Skew & Net-Directional Beta Cap Guard Parity (TS == Kotlin)", passed: beta95Passed, durationMs: 0, detail: beta95Detail },
@@ -477,5 +480,6 @@ export async function runWave88ParityChecks(): Promise<ChaosCheckEntry[]> {
     { id: "volume-participation-29-stage-admission-replay", name: "VolumeParticipationGuard 29-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe98Passed, durationMs: 0, detail: pipe98Detail },
     { id: "sector-cluster-guard-parity", name: "Correlation-Cluster & Sector-Concentration Guard Parity (TS == Kotlin)", passed: sc99Passed, durationMs: 0, detail: sc99Detail },
     { id: "sector-cluster-30-stage-admission-replay", name: "SectorClusterGuard 30-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe100Passed, durationMs: 0, detail: pipe100Detail },
+    ...wave91Checks,
   ];
 }

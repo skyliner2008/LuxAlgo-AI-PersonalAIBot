@@ -20,3 +20,4 @@ export * from "./atr-shock-guard.js";
 export * from "./directional-beta-guard.js";
 export * from "./volume-participation-guard.js";
 export * from "./sector-cluster-guard.js";
+export * from "./tail-cvar-guard.js";
