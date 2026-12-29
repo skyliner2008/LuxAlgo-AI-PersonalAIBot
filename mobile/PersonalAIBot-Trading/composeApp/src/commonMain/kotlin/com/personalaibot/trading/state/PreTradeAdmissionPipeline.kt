@@ -52,6 +52,7 @@ data class PreTradeAdmissionInput(
     val weekendGap: WeekendGapInput? = null,
     val slippageBudget: SlippageBudgetInput? = null,
     val marginBuffer: MarginBufferInput? = null,
+    val signalFreshness: SignalFreshnessInput? = null,
     val carryCost: CarryCostGuardInput? = null,
     val depthImpact: DepthImpactGuardInput? = null,
 )
@@ -77,6 +78,7 @@ data class PreTradeAdmissionResult(
     val weekendGapBand: String? = null,
     val slippageBudgetBand: String? = null,
     val marginBufferBand: String? = null,
+    val signalFreshnessBand: String? = null,
     val carryBand: String? = null,
     val depthImpactBand: String? = null,
     val finalOrderNotionalUsd: Double = 0.0,
@@ -86,7 +88,7 @@ data class PreTradeAdmissionResult(
  * Unified Pre-Trade Order-Admission Pipeline Aggregator.
  * Executes all 9 core risk, session, execution-quality, and portfolio guards (plus optional
  * `MACRO_EVENT_BLACKOUT`, `ROLLOVER_AUCTION`, `SPREAD_VELOCITY`, `REGIME_FLIP`, `VOL_TARGET`,
- * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `SLIPPAGE_BUDGET`, `MARGIN_BUFFER`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 22 stages full — when supplied)
+ * `PORTFOLIO_VOL_BUDGET`, `ADAPTIVE_KELLY`, `LOSS_STREAK`, `WEEKEND_GAP`, `SLIPPAGE_BUDGET`, `MARGIN_BUFFER`, `SIGNAL_FRESHNESS`, `CARRY_COST`, and `DEPTH_IMPACT` stages — 23 stages full — when supplied)
  * in strict deterministic priority order and short-circuits on the first blocking violation. Exact parity with Web
  * `packages/llm-router/src/order-admission.ts`.
  */
@@ -128,6 +130,9 @@ internal object QuantPreTradeAdmission {
         var marginBufferBand: String? = null
         var marginBufferMult = 1.0
         var marginBufferExempted = false
+        var signalFreshnessBand: String? = null
+        var signalFreshnessMult = 1.0
+        var signalFreshnessExempted = false
         fun reject(
             stage: String,
             reason: String?,
@@ -156,6 +161,7 @@ internal object QuantPreTradeAdmission {
             weekendGapBand = weekendGapBand,
             slippageBudgetBand = slippageBudgetBand,
             marginBufferBand = marginBufferBand,
+            signalFreshnessBand = signalFreshnessBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = 0.0,
@@ -372,6 +378,24 @@ internal object QuantPreTradeAdmission {
             if (!mbGuard.allowed) return reject("MARGIN_BUFFER", mbGuard.reason)
         }
 
+        // 1m. Signal-Freshness & Stale-TTL Decay Guard (only when signalFreshness is supplied)
+        val sfInput = input.signalFreshness
+        if (sfInput != null) {
+            evaluated.add("SIGNAL_FRESHNESS")
+            val sfGuard = QuantSignalFreshnessGuard.evaluateSignalFreshnessGuard(
+                sfInput.copy(
+                    nowMs = input.nowMs.toDouble(),
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            signalFreshnessBand = sfGuard.band
+            signalFreshnessMult = sfGuard.riskMultiplier
+            signalFreshnessExempted = sfGuard.exemptedExit
+            if (!sfGuard.allowed) return reject("SIGNAL_FRESHNESS", sfGuard.reason)
+        }
+
         // 2. Daily Trade Cap & Profit-Target Lockout
         evaluated.add("DAILY_ACTIVITY_LOCK")
         val dailyLock = QuantSessionBlackoutGuard.evaluateDailyTradeCapAndProfitLock(
@@ -409,7 +433,8 @@ internal object QuantPreTradeAdmission {
                         lossStreakExempted ||
                         weekendGapExempted ||
                         slippageBudgetExempted ||
-                        marginBufferExempted,
+                        marginBufferExempted ||
+                        signalFreshnessExempted,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
                 spreadVelocityBand = spreadVelocityBand,
@@ -421,6 +446,7 @@ internal object QuantPreTradeAdmission {
                 weekendGapBand = weekendGapBand,
                 slippageBudgetBand = slippageBudgetBand,
                 marginBufferBand = marginBufferBand,
+                signalFreshnessBand = signalFreshnessBand,
                 carryBand = null,
                 depthImpactBand = null,
                 finalOrderNotionalUsd = input.proposedNotionalUsd,
@@ -526,7 +552,8 @@ internal object QuantPreTradeAdmission {
                 lossStreakMult *
                 weekendGapMult *
                 slippageBudgetMult *
-                marginBufferMult
+                marginBufferMult *
+                signalFreshnessMult
         var effectiveRiskPerTradePct = if (
             input.macroEvents.isNotEmpty() ||
             rollInput != null ||
@@ -538,7 +565,8 @@ internal object QuantPreTradeAdmission {
             lsInput != null ||
             wgInput != null ||
             sbInput != null ||
-            mbInput != null
+            mbInput != null ||
+            sfInput != null
         ) {
             input.baseRiskPerTradePct * effectiveRiskMultiplier
         } else {
@@ -605,6 +633,7 @@ internal object QuantPreTradeAdmission {
             weekendGapBand = weekendGapBand,
             slippageBudgetBand = slippageBudgetBand,
             marginBufferBand = marginBufferBand,
+            signalFreshnessBand = signalFreshnessBand,
             carryBand = carryBand,
             depthImpactBand = depthImpactBand,
             finalOrderNotionalUsd = finalOrderNotionalUsd,
