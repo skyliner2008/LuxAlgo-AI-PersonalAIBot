@@ -5,6 +5,7 @@
 import {
   evaluateDirectionalBetaGuard,
   evaluatePreTradeAdmission,
+  evaluateSectorClusterGuard,
   evaluateVolumeParticipationGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
@@ -367,11 +368,72 @@ export async function runWave88ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe98Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 99: Correlation-Cluster & Sector-Concentration Guard Parity (TS == Kotlin)
+  let sc99Passed = false;
+  let sc99Detail = "";
+  try {
+    const clear40 = evaluateSectorClusterGuard({
+      equity: 100_000,
+      activeCluster: "crypto_major",
+      existingPositions: [
+        { cluster: "CRYPTO_MAJOR", notionalUsd: 20_000 },
+        { cluster: "FX_G10", notionalUsd: 50_000 },
+      ],
+      candidateNotionalUsd: 20_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const taper50 = evaluateSectorClusterGuard({
+      equity: 100_000,
+      activeCluster: "METALS",
+      existingPositions: [{ cluster: "metals", notionalUsd: 30_000 }],
+      candidateNotionalUsd: 20_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const block65 = evaluateSectorClusterGuard({
+      equity: 100_000,
+      activeCluster: "US_EQUITY",
+      existingPositions: [{ cluster: "US_EQUITY", notionalUsd: 45_000 }],
+      candidateNotionalUsd: 20_000,
+      baseRiskMultiplier: 0.8,
+    });
+    const capped = evaluateSectorClusterGuard({
+      equity: 100_000,
+      activeCluster: "FX_G10",
+      existingPositions: [{ cluster: "FX_G10", notionalUsd: 30_000 }],
+      candidateNotionalUsd: 20_000,
+      taperScale: 1.8,
+    });
+    const invCluster = evaluateSectorClusterGuard({ equity: 100_000, activeCluster: "   ", existingPositions: [], candidateNotionalUsd: 10_000 });
+    const invEq = evaluateSectorClusterGuard({ equity: 0, activeCluster: "CRYPTO_MAJOR", existingPositions: [], candidateNotionalUsd: 10_000 });
+    const invBounds = evaluateSectorClusterGuard({ equity: 100_000, activeCluster: "CRYPTO_MAJOR", existingPositions: [], candidateNotionalUsd: 10_000, taperClusterPct: 70, blockClusterPct: 60 });
+    const reduceEx = evaluateSectorClusterGuard({ equity: Number.NaN, activeCluster: "", existingPositions: [], candidateNotionalUsd: -1, isReduceOnly: true });
+    const stopEx = evaluateSectorClusterGuard({ equity: 100_000, activeCluster: "CRYPTO_MAJOR", existingPositions: [{ cluster: "CRYPTO_MAJOR", notionalUsd: 90_000 }], candidateNotionalUsd: 10_000, isStopExit: true });
+    if (
+      clear40.allowed && clear40.band === "CLEAR_CLUSTER_BALANCE" && clear40.reason === null && Math.abs(clear40.postClusterPct - 40) <= 1e-6 && Math.abs(clear40.riskMultiplier - 0.8) <= 1e-6 &&
+      taper50.allowed && taper50.band === "CLUSTER_CAP_TAPER_HALF" && taper50.reason === "CLUSTER_CAP_TAPER" && Math.abs(taper50.postClusterPct - 50) <= 1e-6 && Math.abs(taper50.riskMultiplier - 0.4) <= 1e-6 &&
+      !block65.allowed && block65.band === "CLUSTER_CAP_BLOCKED" && block65.reason === "CLUSTER_CAP_BLOCKED" && Math.abs(block65.postClusterPct - 65) <= 1e-6 && block65.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invCluster.allowed && invCluster.band === "INVALID_CLUSTER_INPUT" &&
+      !invEq.allowed && invEq.band === "INVALID_CLUSTER_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_CLUSTER_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      sc99Passed = true;
+      sc99Detail = "clear40%=0.8x taper50%=0.4x blk65%=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      sc99Detail = JSON.stringify({ clear40, taper50, block65 });
+    }
+  } catch (e) {
+    sc99Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     { id: "atr-shock-27-stage-admission-replay", name: "AtrShockGuard 27-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe94Passed, durationMs: 0, detail: pipe94Detail },
     { id: "directional-beta-guard-parity", name: "Exposure-Skew & Net-Directional Beta Cap Guard Parity (TS == Kotlin)", passed: beta95Passed, durationMs: 0, detail: beta95Detail },
     { id: "directional-beta-28-stage-admission-replay", name: "DirectionalBetaGuard 28-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe96Passed, durationMs: 0, detail: pipe96Detail },
     { id: "volume-participation-guard-parity", name: "Liquidity-Depth & Volume-Participation Cap Guard Parity (TS == Kotlin)", passed: vp97Passed, durationMs: 0, detail: vp97Detail },
     { id: "volume-participation-29-stage-admission-replay", name: "VolumeParticipationGuard 29-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe98Passed, durationMs: 0, detail: pipe98Detail },
+    { id: "sector-cluster-guard-parity", name: "Correlation-Cluster & Sector-Concentration Guard Parity (TS == Kotlin)", passed: sc99Passed, durationMs: 0, detail: sc99Detail },
   ];
 }

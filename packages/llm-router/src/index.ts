@@ -19,3 +19,4 @@ export * from "./position-hold-guard.js";
 export * from "./atr-shock-guard.js";
 export * from "./directional-beta-guard.js";
 export * from "./volume-participation-guard.js";
+export * from "./sector-cluster-guard.js";
