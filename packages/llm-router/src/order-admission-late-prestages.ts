@@ -58,6 +58,11 @@ import {
   type DrawdownVelocityBand,
   type DrawdownVelocityInput,
 } from "./drawdown-velocity-guard.js";
+import {
+  evaluateSessionLiquidityGuard,
+  type SessionLiquidityBand,
+  type SessionLiquidityInput,
+} from "./session-liquidity-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -70,7 +75,8 @@ export type LatePreStageName =
   | "VOLUME_PARTICIPATION"
   | "SECTOR_CLUSTER"
   | "TAIL_CVAR"
-  | "DRAWDOWN_VELOCITY";
+  | "DRAWDOWN_VELOCITY"
+  | "SESSION_LIQUIDITY";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -92,6 +98,7 @@ export interface LatePreStageInput {
   sectorCluster?: Omit<SectorClusterInput, "equity" | "candidateNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   tailCvar?: Omit<TailCvarInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   drawdownVelocity?: Omit<DrawdownVelocityInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  sessionLiquidity?: Omit<SessionLiquidityInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -106,6 +113,7 @@ export interface LatePreStageBands {
   sectorClusterBand: SectorClusterBand | null;
   tailCvarBand: TailCvarBand | null;
   drawdownVelocityBand: DrawdownVelocityBand | null;
+  sessionLiquidityBand: SessionLiquidityBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -156,6 +164,9 @@ export function evaluateLatePreStages(
   let drawdownVelocityBand: DrawdownVelocityBand | null = null;
   let drawdownVelocityMult = 1;
   let drawdownVelocityExempted = false;
+  let sessionLiquidityBand: SessionLiquidityBand | null = null;
+  let sessionLiquidityMult = 1;
+  let sessionLiquidityExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -171,7 +182,8 @@ export function evaluateLatePreStages(
       volumeParticipationMult *
       sectorClusterMult *
       tailCvarMult *
-      drawdownVelocityMult,
+      drawdownVelocityMult *
+      sessionLiquidityMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -183,7 +195,8 @@ export function evaluateLatePreStages(
       Boolean(input.volumeParticipation) ||
       Boolean(input.sectorCluster) ||
       Boolean(input.tailCvar) ||
-      Boolean(input.drawdownVelocity),
+      Boolean(input.drawdownVelocity) ||
+      Boolean(input.sessionLiquidity),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -195,7 +208,8 @@ export function evaluateLatePreStages(
       volumeParticipationExempted ||
       sectorClusterExempted ||
       tailCvarExempted ||
-      drawdownVelocityExempted,
+      drawdownVelocityExempted ||
+      sessionLiquidityExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -208,6 +222,7 @@ export function evaluateLatePreStages(
       sectorClusterBand,
       tailCvarBand,
       drawdownVelocityBand,
+      sessionLiquidityBand,
     },
   });
 
@@ -393,6 +408,22 @@ export function evaluateLatePreStages(
     drawdownVelocityMult = dvGuard.riskMultiplier;
     drawdownVelocityExempted = dvGuard.exemptedExit;
     if (!dvGuard.allowed) return reject("DRAWDOWN_VELOCITY", dvGuard.reason);
+  }
+
+  // 1w. Session-Liquidity & Off-Hours Rollover Guard
+  if (input.sessionLiquidity) {
+    evaluated.push("SESSION_LIQUIDITY");
+    const slGuard = evaluateSessionLiquidityGuard({
+      ...input.sessionLiquidity,
+      nowMs: input.nowMs,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    sessionLiquidityBand = slGuard.band;
+    sessionLiquidityMult = slGuard.riskMultiplier;
+    sessionLiquidityExempted = slGuard.exemptedExit;
+    if (!slGuard.allowed) return reject("SESSION_LIQUIDITY", slGuard.reason);
   }
 
   return makeOutcome(null, null);

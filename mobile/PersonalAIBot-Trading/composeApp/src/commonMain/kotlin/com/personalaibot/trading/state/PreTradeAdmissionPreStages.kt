@@ -28,6 +28,7 @@ internal data class OptionalPreStagesOutcome(
     val sectorClusterBand: String? = null,
     val tailCvarBand: String? = null,
     val drawdownVelocityBand: String? = null,
+    val sessionLiquidityBand: String? = null,
 )
 
 /**
@@ -104,6 +105,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var drawdownVelocityBand: String? = null
         var drawdownVelocityMult = 1.0
         var drawdownVelocityExempted = false
+        var sessionLiquidityBand: String? = null
+        var sessionLiquidityMult = 1.0
+        var sessionLiquidityExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -126,7 +130,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.volumeParticipation != null ||
                 input.sectorCluster != null ||
                 input.tailCvar != null ||
-                input.drawdownVelocity != null
+                input.drawdownVelocity != null ||
+                input.sessionLiquidity != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -153,7 +158,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         volumeParticipationMult *
                         sectorClusterMult *
                         tailCvarMult *
-                        drawdownVelocityMult,
+                        drawdownVelocityMult *
+                        sessionLiquidityMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -176,7 +182,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         volumeParticipationExempted ||
                         sectorClusterExempted ||
                         tailCvarExempted ||
-                        drawdownVelocityExempted,
+                        drawdownVelocityExempted ||
+                        sessionLiquidityExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -199,6 +206,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 sectorClusterBand = sectorClusterBand,
                 tailCvarBand = tailCvarBand,
                 drawdownVelocityBand = drawdownVelocityBand,
+                sessionLiquidityBand = sessionLiquidityBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -584,6 +592,24 @@ internal object QuantPreTradeAdmissionPreStages {
             drawdownVelocityMult = dvGuard.riskMultiplier
             drawdownVelocityExempted = dvGuard.exemptedExit
             if (!dvGuard.allowed) return reject("DRAWDOWN_VELOCITY", dvGuard.reason)
+        }
+
+        // 1w. Session-Liquidity & Off-Hours Rollover Guard (only when sessionLiquidity is supplied)
+        val slInput = input.sessionLiquidity
+        if (slInput != null) {
+            evaluated.add("SESSION_LIQUIDITY")
+            val slGuard = SessionLiquidityGuard.evaluate(
+                slInput.copy(
+                    nowMs = input.nowMs.toDouble(),
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            sessionLiquidityBand = slGuard.band
+            sessionLiquidityMult = slGuard.riskMultiplier
+            sessionLiquidityExempted = slGuard.exemptedExit
+            if (!slGuard.allowed) return reject("SESSION_LIQUIDITY", slGuard.reason)
         }
 
         return makeOutcome(null, null)

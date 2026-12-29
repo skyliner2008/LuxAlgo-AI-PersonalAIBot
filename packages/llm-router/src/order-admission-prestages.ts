@@ -127,6 +127,7 @@ const EMPTY_LATE_BANDS: LatePreStageBands = {
   sectorClusterBand: null,
   tailCvarBand: null,
   drawdownVelocityBand: null,
+  sessionLiquidityBand: null,
 };
 
 export function evaluateOptionalPreStages(
