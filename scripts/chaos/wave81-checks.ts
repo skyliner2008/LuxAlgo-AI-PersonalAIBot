@@ -5,6 +5,7 @@
 import {
   evaluateMarginBufferGuard,
   evaluatePreTradeAdmission,
+  evaluateProfitLockGuard,
   evaluateSignalFreshnessGuard,
 } from "../../packages/llm-router/src/index.js";
 import type { ChaosCheckEntry } from "./replay-checks.js";
@@ -474,6 +475,72 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe86Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 87: Intraday Profit-Lock & Daily-Target Ratchet Guard Parity (TS == Kotlin <= 1e-6)
+  let pl87Passed = false;
+  let pl87Detail = "";
+  try {
+    const belowTarget = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 101_500, intradayPeakEquity: 101_999, baseRiskMultiplier: 0.8,
+    });
+    const targetExact = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 101_200, intradayPeakEquity: 102_000, baseRiskMultiplier: 0.8,
+    });
+    const givebackLocked = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 101_199, intradayPeakEquity: 102_000, baseRiskMultiplier: 0.8,
+    });
+    const losingDay = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 98_500, intradayPeakEquity: 99_500,
+    });
+    const capNoUp = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 103_000, intradayPeakEquity: 103_000, taperScale: 1.8,
+    });
+    const invNan = evaluateProfitLockGuard({
+      dailyStartEquity: Number.NaN, currentEquity: 100_000, intradayPeakEquity: 100_000,
+    });
+    const invZero = evaluateProfitLockGuard({
+      dailyStartEquity: 0, currentEquity: 100_000, intradayPeakEquity: 100_000,
+    });
+    const invPeak = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 102_000, intradayPeakEquity: 101_000,
+    });
+    const reduceEx = evaluateProfitLockGuard({
+      dailyStartEquity: Number.NaN, currentEquity: -1, intradayPeakEquity: -1, isReduceOnly: true,
+    });
+    const stopEx = evaluateProfitLockGuard({
+      dailyStartEquity: 100_000, currentEquity: 99_000, intradayPeakEquity: 104_000, isStopExit: true,
+    });
+
+    if (
+      belowTarget.allowed && belowTarget.band === "CLEAR_BELOW_TARGET" && belowTarget.reason === null &&
+      Math.abs(belowTarget.peakProfitPct - 1.999) <= 1e-6 && Math.abs(belowTarget.riskMultiplier - 0.8) <= 1e-6 &&
+      targetExact.allowed && targetExact.band === "PROFIT_TARGET_TAPER_HALF" &&
+      targetExact.reason === "PROFIT_TARGET_REACHED_TAPER" &&
+      Math.abs(targetExact.peakProfitPct - 2.0) <= 1e-6 && Math.abs(targetExact.currentProfitPct - 1.2) <= 1e-6 &&
+      Math.abs(targetExact.givebackFraction - 0.40) <= 1e-6 && Math.abs(targetExact.riskMultiplier - 0.4) <= 1e-6 &&
+      !givebackLocked.allowed && givebackLocked.band === "PROFIT_GIVEBACK_LOCKED" &&
+      givebackLocked.reason === "PROFIT_GIVEBACK_LOCKED" &&
+      Math.abs(givebackLocked.givebackFraction - 0.4005) <= 1e-6 && givebackLocked.riskMultiplier === 0 &&
+      losingDay.allowed && losingDay.band === "CLEAR_BELOW_TARGET" && losingDay.peakProfitPct === 0 &&
+      capNoUp.allowed && capNoUp.scaleFactor === 1.0 &&
+      !invNan.allowed && invNan.band === "INVALID_PROFIT_LOCK_INPUT" && invNan.reason === "INVALID_PROFIT_LOCK_PARAMS" &&
+      !invZero.allowed && invZero.band === "INVALID_PROFIT_LOCK_INPUT" &&
+      !invPeak.allowed && invPeak.band === "INVALID_PROFIT_LOCK_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      pl87Passed = true;
+      pl87Detail = `below1.999%=0.8x tgt2.0%@gb40%=0.4x gb40.05%=blk lossDay=clear cap1.8->1.0x inv=3xblk exit=1.0x`;
+    } else {
+      pl87Detail = JSON.stringify({
+        belowTarget: [belowTarget.band, belowTarget.peakProfitPct],
+        targetExact: [targetExact.band, targetExact.givebackFraction, targetExact.riskMultiplier],
+        givebackLocked: [givebackLocked.band, givebackLocked.givebackFraction],
+      });
+    }
+  } catch (e) {
+    pl87Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "margin-buffer-liquidation-guard-parity",
@@ -502,6 +569,13 @@ export async function runWave81ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe86Passed,
       durationMs: 0,
       detail: pipe86Detail,
+    },
+    {
+      id: "profit-lock-giveback-ratchet-guard-parity",
+      name: "Intraday Profit-Lock & Daily-Target Ratchet Guard Parity (TS == Kotlin)",
+      passed: pl87Passed,
+      durationMs: 0,
+      detail: pl87Detail,
     },
   ];
 }
