@@ -63,6 +63,11 @@ import {
   type SessionLiquidityBand,
   type SessionLiquidityInput,
 } from "./session-liquidity-guard.js";
+import {
+  evaluateBasisDeviationGuard,
+  type BasisDeviationBand,
+  type BasisDeviationInput,
+} from "./basis-deviation-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -76,7 +81,8 @@ export type LatePreStageName =
   | "SECTOR_CLUSTER"
   | "TAIL_CVAR"
   | "DRAWDOWN_VELOCITY"
-  | "SESSION_LIQUIDITY";
+  | "SESSION_LIQUIDITY"
+  | "BASIS_DEVIATION";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -99,6 +105,7 @@ export interface LatePreStageInput {
   tailCvar?: Omit<TailCvarInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   drawdownVelocity?: Omit<DrawdownVelocityInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   sessionLiquidity?: Omit<SessionLiquidityInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  basisDeviation?: Omit<BasisDeviationInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -114,6 +121,7 @@ export interface LatePreStageBands {
   tailCvarBand: TailCvarBand | null;
   drawdownVelocityBand: DrawdownVelocityBand | null;
   sessionLiquidityBand: SessionLiquidityBand | null;
+  basisDeviationBand: BasisDeviationBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -167,6 +175,9 @@ export function evaluateLatePreStages(
   let sessionLiquidityBand: SessionLiquidityBand | null = null;
   let sessionLiquidityMult = 1;
   let sessionLiquidityExempted = false;
+  let basisDeviationBand: BasisDeviationBand | null = null;
+  let basisDeviationMult = 1;
+  let basisDeviationExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -183,7 +194,8 @@ export function evaluateLatePreStages(
       sectorClusterMult *
       tailCvarMult *
       drawdownVelocityMult *
-      sessionLiquidityMult,
+      sessionLiquidityMult *
+      basisDeviationMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -196,7 +208,8 @@ export function evaluateLatePreStages(
       Boolean(input.sectorCluster) ||
       Boolean(input.tailCvar) ||
       Boolean(input.drawdownVelocity) ||
-      Boolean(input.sessionLiquidity),
+      Boolean(input.sessionLiquidity) ||
+      Boolean(input.basisDeviation),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -209,7 +222,8 @@ export function evaluateLatePreStages(
       sectorClusterExempted ||
       tailCvarExempted ||
       drawdownVelocityExempted ||
-      sessionLiquidityExempted,
+      sessionLiquidityExempted ||
+      basisDeviationExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -223,6 +237,7 @@ export function evaluateLatePreStages(
       tailCvarBand,
       drawdownVelocityBand,
       sessionLiquidityBand,
+      basisDeviationBand,
     },
   });
 
@@ -424,6 +439,21 @@ export function evaluateLatePreStages(
     sessionLiquidityMult = slGuard.riskMultiplier;
     sessionLiquidityExempted = slGuard.exemptedExit;
     if (!slGuard.allowed) return reject("SESSION_LIQUIDITY", slGuard.reason);
+  }
+
+  // 1x. Basis-Deviation & Mark-vs-Last Dislocation Guard
+  if (input.basisDeviation) {
+    evaluated.push("BASIS_DEVIATION");
+    const bdGuard = evaluateBasisDeviationGuard({
+      ...input.basisDeviation,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    basisDeviationBand = bdGuard.band;
+    basisDeviationMult = bdGuard.riskMultiplier;
+    basisDeviationExempted = bdGuard.exemptedExit;
+    if (!bdGuard.allowed) return reject("BASIS_DEVIATION", bdGuard.reason);
   }
 
   return makeOutcome(null, null);

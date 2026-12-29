@@ -29,6 +29,7 @@ internal data class OptionalPreStagesOutcome(
     val tailCvarBand: String? = null,
     val drawdownVelocityBand: String? = null,
     val sessionLiquidityBand: String? = null,
+    val basisDeviationBand: String? = null,
 )
 
 /**
@@ -141,6 +142,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 tailCvarBand = late?.tailCvarBand,
                 drawdownVelocityBand = late?.drawdownVelocityBand,
                 sessionLiquidityBand = late?.sessionLiquidityBand,
+                basisDeviationBand = late?.basisDeviationBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)

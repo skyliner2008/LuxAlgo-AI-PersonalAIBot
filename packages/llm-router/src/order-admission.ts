@@ -140,6 +140,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   tailCvarBand: null,
   drawdownVelocityBand: null,
   sessionLiquidityBand: null,
+  basisDeviationBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {
