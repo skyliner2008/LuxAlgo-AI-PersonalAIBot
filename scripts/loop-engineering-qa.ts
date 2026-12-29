@@ -656,6 +656,36 @@ async function main() {
     return `aliases=ok dedup=4->3 top=${ranked[0].note.id} boost=${aliasScore.toFixed(3)}>${otherScore.toFixed(3)}`;
   });
 
+  await check("MarketStress", "Multi-Source History Stitch, Dedupe & Monotonic Validation Parity", async () => {
+    const { stitchOlderMarketBars } = await import("../packages/engines/market-feed/src/feed-utils.js");
+    const older = [
+      { time: 2_000, open: 101, high: 102, low: 99, close: 100, volume: 5 },
+      { time: 1_000, open: 100, high: 101, low: 99, close: 100.5, volume: -3 },
+      { time: 1_500, open: Number.NaN, high: 101, low: 99, close: 100, volume: 1 },
+      { time: 1_600, open: 100, high: 98, low: 99, close: 98.5, volume: 2 },
+      { time: 3_000, open: 105, high: 106, low: 104, close: 105.5, volume: 10 },
+    ];
+    const existing = [
+      { time: 4_000, open: 107, high: 107.5, low: 106.5, close: 109, volume: 8 },
+      { time: 3_000, open: 105, high: 108, low: 104, close: 107, volume: 12 },
+    ];
+    const stitched = stitchOlderMarketBars(existing, older);
+    if (
+      stitched.map((b) => b.time).join(",") !== "1000,2000,3000,4000" ||
+      stitched[0].volume !== 0 ||
+      stitched[2].close !== 107 ||
+      stitched[2].volume !== 12 ||
+      stitched[3].high !== 109
+    ) {
+      throw new Error(`Unexpected stitched bars: ${JSON.stringify(stitched)}`);
+    }
+    const capped = stitchOlderMarketBars(existing, older, 2);
+    if (capped.map((b) => b.time).join(",") !== "3000,4000") {
+      throw new Error(`Unexpected capped bars: ${JSON.stringify(capped)}`);
+    }
+    return `stitched=${stitched.length}(1000..4000) dedupe=existing clamp=ok cap2=3000,4000`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);

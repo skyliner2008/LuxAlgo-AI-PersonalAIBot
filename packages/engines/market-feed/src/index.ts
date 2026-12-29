@@ -44,6 +44,7 @@ export {
   MAX_LAST_PRICES_ENTRIES,
   MAX_TV_QUOTE_CACHE_ENTRIES,
   sanitizeMarketBars,
+  stitchOlderMarketBars,
 } from "./feed-utils.js";
 
 interface CachedBarSeries {

@@ -33,6 +33,7 @@ export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
       !Number.isFinite(b.high) ||
       !Number.isFinite(b.low) ||
       !Number.isFinite(b.close) ||
+      b.time <= 0 ||
       b.open <= 0 ||
       b.high <= 0 ||
       b.low <= 0 ||
@@ -51,6 +52,26 @@ export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
     });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Cross-source history stitch helper (exact parity with Mobile `MarketBarNormalizer.stitchOlderBars`):
+ * sanitizes both slices, deduplicates by timestamp preferring `existing` (live/newer) over `older`,
+ * returns strictly ascending monotonic order, and caps at `maxBars` keeping the newest candles.
+ */
+export function stitchOlderMarketBars(
+  existing: MarketBar[],
+  older: MarketBar[],
+  maxBars = MAX_BARS_CACHE,
+): MarketBar[] {
+  const cleanOlder = sanitizeMarketBars(older);
+  const cleanExisting = sanitizeMarketBars(existing);
+  if (cleanOlder.length === 0 && cleanExisting.length === 0) return [];
+  const merged = new Map<number, MarketBar>();
+  for (const bar of cleanOlder) merged.set(bar.time, bar);
+  for (const bar of cleanExisting) merged.set(bar.time, bar);
+  const sorted = [...merged.values()].sort((a, b) => a.time - b.time);
+  return maxBars > 0 && sorted.length > maxBars ? sorted.slice(-maxBars) : sorted;
 }
 
 export function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
