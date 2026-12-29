@@ -21,6 +21,7 @@ internal data class OptionalPreStagesOutcome(
     val signalFreshnessBand: String? = null,
     val profitLockBand: String? = null,
     val orderChurnBand: String? = null,
+    val positionHoldBand: String? = null,
 )
 
 /**
@@ -76,6 +77,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var orderChurnBand: String? = null
         var orderChurnMult = 1.0
         var orderChurnExempted = false
+        var positionHoldBand: String? = null
+        var positionHoldMult = 1.0
+        var positionHoldExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -91,7 +95,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.marginBuffer != null ||
                 input.signalFreshness != null ||
                 input.profitLock != null ||
-                input.orderChurn != null
+                input.orderChurn != null ||
+                input.positionHold != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -111,7 +116,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         marginBufferMult *
                         signalFreshnessMult *
                         profitLockMult *
-                        orderChurnMult,
+                        orderChurnMult *
+                        positionHoldMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -127,7 +133,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         marginBufferExempted ||
                         signalFreshnessExempted ||
                         profitLockExempted ||
-                        orderChurnExempted,
+                        orderChurnExempted ||
+                        positionHoldExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -143,6 +150,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 signalFreshnessBand = signalFreshnessBand,
                 profitLockBand = profitLockBand,
                 orderChurnBand = orderChurnBand,
+                positionHoldBand = positionHoldBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -402,6 +410,26 @@ internal object QuantPreTradeAdmissionPreStages {
             orderChurnMult = ocGuard.riskMultiplier
             orderChurnExempted = ocGuard.exemptedExit
             if (!ocGuard.allowed) return reject("ORDER_CHURN", ocGuard.reason)
+        }
+
+        // 1p. Max-Hold-Duration & Stale-Position Auto-Decay Guard (only when positionHold is supplied)
+        val phInput = input.positionHold
+        if (phInput != null) {
+            evaluated.add("POSITION_HOLD")
+            val phGuard = QuantPositionHoldGuard.evaluatePositionHoldGuard(
+                phInput.copy(
+                    symbol = input.symbol,
+                    side = input.side,
+                    nowMs = input.nowMs.toDouble(),
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            positionHoldBand = phGuard.band
+            positionHoldMult = phGuard.riskMultiplier
+            positionHoldExempted = phGuard.exemptedExit
+            if (!phGuard.allowed) return reject("POSITION_HOLD", phGuard.reason)
         }
 
         return makeOutcome(null, null)
