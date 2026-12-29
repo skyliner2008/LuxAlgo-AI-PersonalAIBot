@@ -25,6 +25,7 @@ internal data class LatePreStagesOutcome(
     val sessionLiquidityBand: String? = null,
     val basisDeviationBand: String? = null,
     val fundingCarryBand: String? = null,
+    val orderBookImbalanceBand: String? = null,
 )
 
 internal object QuantPreTradeAdmissionLatePreStages {
@@ -75,6 +76,9 @@ internal object QuantPreTradeAdmissionLatePreStages {
         var fundingCarryBand: String? = null
         var fundingCarryMult = 1.0
         var fundingCarryExempted = false
+        var orderBookImbalanceBand: String? = null
+        var orderBookImbalanceMult = 1.0
+        var orderBookImbalanceExempted = false
 
         val anySupplied =
             input.marginBuffer != null ||
@@ -90,7 +94,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                 input.drawdownVelocity != null ||
                 input.sessionLiquidity != null ||
                 input.basisDeviation != null ||
-                input.fundingCarry != null
+                input.fundingCarry != null ||
+                input.orderBookImbalance != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): LatePreStagesOutcome =
             LatePreStagesOutcome(
@@ -110,7 +115,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                         drawdownVelocityMult *
                         sessionLiquidityMult *
                         basisDeviationMult *
-                        fundingCarryMult,
+                        fundingCarryMult *
+                        orderBookImbalanceMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     marginBufferExempted ||
@@ -126,7 +132,8 @@ internal object QuantPreTradeAdmissionLatePreStages {
                         drawdownVelocityExempted ||
                         sessionLiquidityExempted ||
                         basisDeviationExempted ||
-                        fundingCarryExempted,
+                        fundingCarryExempted ||
+                        orderBookImbalanceExempted,
                 marginBufferBand = marginBufferBand,
                 signalFreshnessBand = signalFreshnessBand,
                 profitLockBand = profitLockBand,
@@ -141,6 +148,7 @@ internal object QuantPreTradeAdmissionLatePreStages {
                 sessionLiquidityBand = sessionLiquidityBand,
                 basisDeviationBand = basisDeviationBand,
                 fundingCarryBand = fundingCarryBand,
+                orderBookImbalanceBand = orderBookImbalanceBand,
             )
 
         fun reject(stage: String, reason: String?): LatePreStagesOutcome = makeOutcome(stage, reason)
@@ -399,6 +407,24 @@ internal object QuantPreTradeAdmissionLatePreStages {
             fundingCarryMult = fcGuard.riskMultiplier
             fundingCarryExempted = fcGuard.exemptedExit
             if (!fcGuard.allowed) return reject("FUNDING_CARRY", fcGuard.reason)
+        }
+
+        // 1z. Order-Book Depth & Bid/Ask Imbalance Guard
+        val obInput = input.orderBookImbalance
+        if (obInput != null) {
+            evaluated.add("ORDERBOOK_IMBALANCE")
+            val obGuard = OrderBookImbalanceGuard.evaluate(
+                obInput.copy(
+                    side = input.side,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            orderBookImbalanceBand = obGuard.band
+            orderBookImbalanceMult = obGuard.riskMultiplier
+            orderBookImbalanceExempted = obGuard.exemptedExit
+            if (!obGuard.allowed) return reject("ORDERBOOK_IMBALANCE", obGuard.reason)
         }
 
         return makeOutcome(null, null)

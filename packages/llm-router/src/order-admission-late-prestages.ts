@@ -73,6 +73,11 @@ import {
   type FundingCarryBand,
   type FundingCarryInput,
 } from "./funding-carry-guard.js";
+import {
+  evaluateOrderBookImbalanceGuard,
+  type OrderBookImbalanceBand,
+  type OrderBookImbalanceInput,
+} from "./orderbook-imbalance-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -88,7 +93,8 @@ export type LatePreStageName =
   | "DRAWDOWN_VELOCITY"
   | "SESSION_LIQUIDITY"
   | "BASIS_DEVIATION"
-  | "FUNDING_CARRY";
+  | "FUNDING_CARRY"
+  | "ORDERBOOK_IMBALANCE";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -113,6 +119,7 @@ export interface LatePreStageInput {
   sessionLiquidity?: Omit<SessionLiquidityInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   basisDeviation?: Omit<BasisDeviationInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   fundingCarry?: Omit<FundingCarryInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  orderBookImbalance?: Omit<OrderBookImbalanceInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -130,6 +137,7 @@ export interface LatePreStageBands {
   sessionLiquidityBand: SessionLiquidityBand | null;
   basisDeviationBand: BasisDeviationBand | null;
   fundingCarryBand: FundingCarryBand | null;
+  orderBookImbalanceBand: OrderBookImbalanceBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -189,6 +197,9 @@ export function evaluateLatePreStages(
   let fundingCarryBand: FundingCarryBand | null = null;
   let fundingCarryMult = 1;
   let fundingCarryExempted = false;
+  let orderBookImbalanceBand: OrderBookImbalanceBand | null = null;
+  let orderBookImbalanceMult = 1;
+  let orderBookImbalanceExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -207,7 +218,8 @@ export function evaluateLatePreStages(
       drawdownVelocityMult *
       sessionLiquidityMult *
       basisDeviationMult *
-      fundingCarryMult,
+      fundingCarryMult *
+      orderBookImbalanceMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -222,7 +234,8 @@ export function evaluateLatePreStages(
       Boolean(input.drawdownVelocity) ||
       Boolean(input.sessionLiquidity) ||
       Boolean(input.basisDeviation) ||
-      Boolean(input.fundingCarry),
+      Boolean(input.fundingCarry) ||
+      Boolean(input.orderBookImbalance),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -237,7 +250,8 @@ export function evaluateLatePreStages(
       drawdownVelocityExempted ||
       sessionLiquidityExempted ||
       basisDeviationExempted ||
-      fundingCarryExempted,
+      fundingCarryExempted ||
+      orderBookImbalanceExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -253,6 +267,7 @@ export function evaluateLatePreStages(
       sessionLiquidityBand,
       basisDeviationBand,
       fundingCarryBand,
+      orderBookImbalanceBand,
     },
   });
 
@@ -485,6 +500,22 @@ export function evaluateLatePreStages(
     fundingCarryMult = fcGuard.riskMultiplier;
     fundingCarryExempted = fcGuard.exemptedExit;
     if (!fcGuard.allowed) return reject("FUNDING_CARRY", fcGuard.reason);
+  }
+
+  // 1z. Order-Book Depth & Bid/Ask Imbalance Guard
+  if (input.orderBookImbalance) {
+    evaluated.push("ORDERBOOK_IMBALANCE");
+    const obGuard = evaluateOrderBookImbalanceGuard({
+      ...input.orderBookImbalance,
+      side: input.side,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    orderBookImbalanceBand = obGuard.band;
+    orderBookImbalanceMult = obGuard.riskMultiplier;
+    orderBookImbalanceExempted = obGuard.exemptedExit;
+    if (!obGuard.allowed) return reject("ORDERBOOK_IMBALANCE", obGuard.reason);
   }
 
   return makeOutcome(null, null);
