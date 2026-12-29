@@ -68,6 +68,11 @@ import {
   type BasisDeviationBand,
   type BasisDeviationInput,
 } from "./basis-deviation-guard.js";
+import {
+  evaluateFundingCarryGuard,
+  type FundingCarryBand,
+  type FundingCarryInput,
+} from "./funding-carry-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -82,7 +87,8 @@ export type LatePreStageName =
   | "TAIL_CVAR"
   | "DRAWDOWN_VELOCITY"
   | "SESSION_LIQUIDITY"
-  | "BASIS_DEVIATION";
+  | "BASIS_DEVIATION"
+  | "FUNDING_CARRY";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -106,6 +112,7 @@ export interface LatePreStageInput {
   drawdownVelocity?: Omit<DrawdownVelocityInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   sessionLiquidity?: Omit<SessionLiquidityInput, "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   basisDeviation?: Omit<BasisDeviationInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  fundingCarry?: Omit<FundingCarryInput, "side" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -122,6 +129,7 @@ export interface LatePreStageBands {
   drawdownVelocityBand: DrawdownVelocityBand | null;
   sessionLiquidityBand: SessionLiquidityBand | null;
   basisDeviationBand: BasisDeviationBand | null;
+  fundingCarryBand: FundingCarryBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -178,6 +186,9 @@ export function evaluateLatePreStages(
   let basisDeviationBand: BasisDeviationBand | null = null;
   let basisDeviationMult = 1;
   let basisDeviationExempted = false;
+  let fundingCarryBand: FundingCarryBand | null = null;
+  let fundingCarryMult = 1;
+  let fundingCarryExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -195,7 +206,8 @@ export function evaluateLatePreStages(
       tailCvarMult *
       drawdownVelocityMult *
       sessionLiquidityMult *
-      basisDeviationMult,
+      basisDeviationMult *
+      fundingCarryMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -209,7 +221,8 @@ export function evaluateLatePreStages(
       Boolean(input.tailCvar) ||
       Boolean(input.drawdownVelocity) ||
       Boolean(input.sessionLiquidity) ||
-      Boolean(input.basisDeviation),
+      Boolean(input.basisDeviation) ||
+      Boolean(input.fundingCarry),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -223,7 +236,8 @@ export function evaluateLatePreStages(
       tailCvarExempted ||
       drawdownVelocityExempted ||
       sessionLiquidityExempted ||
-      basisDeviationExempted,
+      basisDeviationExempted ||
+      fundingCarryExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -238,6 +252,7 @@ export function evaluateLatePreStages(
       drawdownVelocityBand,
       sessionLiquidityBand,
       basisDeviationBand,
+      fundingCarryBand,
     },
   });
 
@@ -454,6 +469,22 @@ export function evaluateLatePreStages(
     basisDeviationMult = bdGuard.riskMultiplier;
     basisDeviationExempted = bdGuard.exemptedExit;
     if (!bdGuard.allowed) return reject("BASIS_DEVIATION", bdGuard.reason);
+  }
+
+  // 1y. Funding-Rate Carry & Borrow-Cost Guard
+  if (input.fundingCarry) {
+    evaluated.push("FUNDING_CARRY");
+    const fcGuard = evaluateFundingCarryGuard({
+      ...input.fundingCarry,
+      side: input.side,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    fundingCarryBand = fcGuard.band;
+    fundingCarryMult = fcGuard.riskMultiplier;
+    fundingCarryExempted = fcGuard.exemptedExit;
+    if (!fcGuard.allowed) return reject("FUNDING_CARRY", fcGuard.reason);
   }
 
   return makeOutcome(null, null);

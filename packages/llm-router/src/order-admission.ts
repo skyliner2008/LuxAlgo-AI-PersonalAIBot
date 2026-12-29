@@ -141,6 +141,7 @@ const EMPTY_BANDS: OptionalPreStageBands = {
   drawdownVelocityBand: null,
   sessionLiquidityBand: null,
   basisDeviationBand: null,
+  fundingCarryBand: null,
 };
 
 export function evaluatePreTradeAdmission(input: PreTradeAdmissionInput): PreTradeAdmissionResult {

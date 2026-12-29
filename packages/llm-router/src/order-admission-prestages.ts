@@ -129,6 +129,7 @@ const EMPTY_LATE_BANDS: LatePreStageBands = {
   drawdownVelocityBand: null,
   sessionLiquidityBand: null,
   basisDeviationBand: null,
+  fundingCarryBand: null,
 };
 
 export function evaluateOptionalPreStages(
