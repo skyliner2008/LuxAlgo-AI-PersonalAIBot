@@ -428,6 +428,47 @@ export async function runWave88ParityChecks(): Promise<ChaosCheckEntry[]> {
     sc99Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 100: HISTORIC SectorClusterGuard 30-Stage Admission Pipeline Replay Audit (TS == Kotlin)
+  let pipe100Passed = false;
+  let pipe100Detail = "";
+  try {
+    const scTaper = { activeCluster: "CRYPTO_MAJOR", existingPositions: [{ cluster: "CRYPTO_MAJOR", notionalUsd: 30_000 }] }; // 30k+20k=50% -> TAPER
+    const scBlock = { activeCluster: "CRYPTO_MAJOR", existingPositions: [{ cluster: "CRYPTO_MAJOR", notionalUsd: 45_000 }] }; // 45k+20k=65% -> BLOCK
+    const scInvalid = { activeCluster: "   ", existingPositions: [] };
+    const full29 = { ...fx.full26, atrShock: fx.atrTaper, directionalBeta: fx.dbTaper, volumeParticipation: fx.vpTaper };
+    const expectedMult30 = fx.expectedMult29 * 0.5;
+    const combo30 = evaluatePreTradeAdmission({ ...full29, sectorCluster: scTaper });
+    const combo29NoSc = evaluatePreTradeAdmission(full29);
+    const scOnly = evaluatePreTradeAdmission({ ...fx.baseInput, sectorCluster: scTaper });
+    const scBlk = evaluatePreTradeAdmission({ ...fx.baseInput, sectorCluster: scBlock });
+    const scInvBlk = evaluatePreTradeAdmission({ ...fx.baseInput, sectorCluster: scInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...fx.baseInput, sectorCluster: scInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({ ...fx.reduceBase, atrShock: fx.atrInvalid, directionalBeta: fx.dbInvalid, volumeParticipation: fx.vpInvalid, sectorCluster: scInvalid });
+    const legacy9 = evaluatePreTradeAdmission(fx.baseInput);
+    if (
+      combo30.allowed && combo30.evaluatedStages.length === 30 && combo30.sectorClusterBand === "CLUSTER_CAP_TAPER_HALF" &&
+      Math.abs(combo30.finalOrderNotionalUsd - 20_000 * fx.expectedSStar) <= 1e-6 &&
+      Math.abs(combo30.effectiveRiskMultiplier - expectedMult30) <= 1e-6 &&
+      Math.abs(combo30.effectiveRiskPerTradePct - 2.0 * expectedMult30) <= 1e-6 &&
+      combo29NoSc.allowed && combo29NoSc.evaluatedStages.length === 29 && combo29NoSc.sectorClusterBand === null &&
+      Math.abs(combo29NoSc.effectiveRiskMultiplier - fx.expectedMult29) <= 1e-6 &&
+      scOnly.allowed && scOnly.evaluatedStages.length === 10 && scOnly.sectorClusterBand === "CLUSTER_CAP_TAPER_HALF" && Math.abs(scOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !scBlk.allowed && scBlk.rejectedStage === "SECTOR_CLUSTER" && scBlk.reason === "CLUSTER_CAP_BLOCKED" && scBlk.evaluatedStages.length === 2 && scBlk.finalOrderNotionalUsd === 0 &&
+      !scInvBlk.allowed && scInvBlk.rejectedStage === "SECTOR_CLUSTER" && scInvBlk.reason === "INVALID_CLUSTER_PARAMS" && scInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.sectorClusterBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.sectorClusterBand === "EXIT_EXEMPT" && reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 && reduceEx.evaluatedStages.length === 21 &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.sectorClusterBand === null
+    ) {
+      pipe100Passed = true;
+      pipe100Detail = `combo30=${expectedMult30.toFixed(6)}x($${(20_000 * fx.expectedSStar).toFixed(2)}) scOnly=1.0%@10 blk/inv=blk@2 stopEx=1.0x@10 reduceOnly=1.0x@21 compat=9/29`;
+    } else {
+      pipe100Detail = JSON.stringify({ combo30: combo30.evaluatedStages.length, scBlk: scBlk.reason, reduce: reduceEx.evaluatedStages.length });
+    }
+  } catch (e) {
+    pipe100Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     { id: "atr-shock-27-stage-admission-replay", name: "AtrShockGuard 27-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe94Passed, durationMs: 0, detail: pipe94Detail },
     { id: "directional-beta-guard-parity", name: "Exposure-Skew & Net-Directional Beta Cap Guard Parity (TS == Kotlin)", passed: beta95Passed, durationMs: 0, detail: beta95Detail },
@@ -435,5 +476,6 @@ export async function runWave88ParityChecks(): Promise<ChaosCheckEntry[]> {
     { id: "volume-participation-guard-parity", name: "Liquidity-Depth & Volume-Participation Cap Guard Parity (TS == Kotlin)", passed: vp97Passed, durationMs: 0, detail: vp97Detail },
     { id: "volume-participation-29-stage-admission-replay", name: "VolumeParticipationGuard 29-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe98Passed, durationMs: 0, detail: pipe98Detail },
     { id: "sector-cluster-guard-parity", name: "Correlation-Cluster & Sector-Concentration Guard Parity (TS == Kotlin)", passed: sc99Passed, durationMs: 0, detail: sc99Detail },
+    { id: "sector-cluster-30-stage-admission-replay", name: "SectorClusterGuard 30-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe100Passed, durationMs: 0, detail: pipe100Detail },
   ];
 }

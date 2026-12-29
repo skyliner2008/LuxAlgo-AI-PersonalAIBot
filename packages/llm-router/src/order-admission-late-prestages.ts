@@ -43,6 +43,11 @@ import {
   type VolumeParticipationBand,
   type VolumeParticipationInput,
 } from "./volume-participation-guard.js";
+import {
+  evaluateSectorClusterGuard,
+  type SectorClusterBand,
+  type SectorClusterInput,
+} from "./sector-cluster-guard.js";
 
 export type LatePreStageName =
   | "MARGIN_BUFFER"
@@ -52,7 +57,8 @@ export type LatePreStageName =
   | "POSITION_HOLD"
   | "ATR_SHOCK"
   | "DIRECTIONAL_BETA"
-  | "VOLUME_PARTICIPATION";
+  | "VOLUME_PARTICIPATION"
+  | "SECTOR_CLUSTER";
 
 export interface LatePreStageInput {
   symbol: string;
@@ -71,6 +77,7 @@ export interface LatePreStageInput {
   atrShock?: Omit<AtrShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   directionalBeta?: Omit<DirectionalBetaInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   volumeParticipation?: Omit<VolumeParticipationInput, "orderNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  sectorCluster?: Omit<SectorClusterInput, "equity" | "candidateNotionalUsd" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface LatePreStageBands {
@@ -82,6 +89,7 @@ export interface LatePreStageBands {
   atrShockBand: AtrShockBand | null;
   directionalBetaBand: DirectionalBetaBand | null;
   volumeParticipationBand: VolumeParticipationBand | null;
+  sectorClusterBand: SectorClusterBand | null;
 }
 
 export interface LatePreStageOutcome {
@@ -123,6 +131,9 @@ export function evaluateLatePreStages(
   let volumeParticipationBand: VolumeParticipationBand | null = null;
   let volumeParticipationMult = 1;
   let volumeParticipationExempted = false;
+  let sectorClusterBand: SectorClusterBand | null = null;
+  let sectorClusterMult = 1;
+  let sectorClusterExempted = false;
 
   const makeOutcome = (rejectedStage: LatePreStageName | null, reason: string | null): LatePreStageOutcome => ({
     rejectedStage,
@@ -135,7 +146,8 @@ export function evaluateLatePreStages(
       positionHoldMult *
       atrShockMult *
       directionalBetaMult *
-      volumeParticipationMult,
+      volumeParticipationMult *
+      sectorClusterMult,
     anySupplied:
       Boolean(input.marginBuffer) ||
       Boolean(input.signalFreshness) ||
@@ -144,7 +156,8 @@ export function evaluateLatePreStages(
       Boolean(input.positionHold) ||
       Boolean(input.atrShock) ||
       Boolean(input.directionalBeta) ||
-      Boolean(input.volumeParticipation),
+      Boolean(input.volumeParticipation) ||
+      Boolean(input.sectorCluster),
     anyExempted:
       marginBufferExempted ||
       signalFreshnessExempted ||
@@ -153,7 +166,8 @@ export function evaluateLatePreStages(
       positionHoldExempted ||
       atrShockExempted ||
       directionalBetaExempted ||
-      volumeParticipationExempted,
+      volumeParticipationExempted ||
+      sectorClusterExempted,
     bands: {
       marginBufferBand,
       signalFreshnessBand,
@@ -163,6 +177,7 @@ export function evaluateLatePreStages(
       atrShockBand,
       directionalBetaBand,
       volumeParticipationBand,
+      sectorClusterBand,
     },
   });
 
@@ -301,6 +316,23 @@ export function evaluateLatePreStages(
     volumeParticipationMult = vpGuard.riskMultiplier;
     volumeParticipationExempted = vpGuard.exemptedExit;
     if (!vpGuard.allowed) return reject("VOLUME_PARTICIPATION", vpGuard.reason);
+  }
+
+  // 1t. Correlation-Cluster & Sector-Concentration Guard
+  if (input.sectorCluster) {
+    evaluated.push("SECTOR_CLUSTER");
+    const scGuard = evaluateSectorClusterGuard({
+      ...input.sectorCluster,
+      equity: input.equity,
+      candidateNotionalUsd: input.proposedNotionalUsd,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    sectorClusterBand = scGuard.band;
+    sectorClusterMult = scGuard.riskMultiplier;
+    sectorClusterExempted = scGuard.exemptedExit;
+    if (!scGuard.allowed) return reject("SECTOR_CLUSTER", scGuard.reason);
   }
 
   return makeOutcome(null, null);
