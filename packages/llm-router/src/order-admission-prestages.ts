@@ -87,6 +87,11 @@ import {
   type AtrShockBand,
   type AtrShockInput,
 } from "./atr-shock-guard.js";
+import {
+  evaluateDirectionalBetaGuard,
+  type DirectionalBetaBand,
+  type DirectionalBetaInput,
+} from "./directional-beta-guard.js";
 
 export type PreStageName =
   | "MACRO_EVENT_BLACKOUT"
@@ -104,7 +109,8 @@ export type PreStageName =
   | "PROFIT_LOCK"
   | "ORDER_CHURN"
   | "POSITION_HOLD"
-  | "ATR_SHOCK";
+  | "ATR_SHOCK"
+  | "DIRECTIONAL_BETA";
 
 export interface OptionalPreStageInput {
   symbol: string;
@@ -131,6 +137,7 @@ export interface OptionalPreStageInput {
   orderChurn?: Omit<OrderChurnInput, "symbol" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   positionHold?: Omit<PositionHoldInput, "symbol" | "side" | "nowMs" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
   atrShock?: Omit<AtrShockInput, "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
+  directionalBeta?: Omit<DirectionalBetaInput, "equity" | "baseRiskMultiplier" | "isReduceOnly" | "isStopExit"> | null;
 }
 
 export interface OptionalPreStageBands {
@@ -150,6 +157,7 @@ export interface OptionalPreStageBands {
   orderChurnBand: OrderChurnBand | null;
   positionHoldBand: PositionHoldBand | null;
   atrShockBand: AtrShockBand | null;
+  directionalBetaBand: DirectionalBetaBand | null;
 }
 
 export interface OptionalPreStageOutcome {
@@ -218,6 +226,9 @@ export function evaluateOptionalPreStages(
   let atrShockBand: AtrShockBand | null = null;
   let atrShockMult = 1;
   let atrShockExempted = false;
+  let directionalBetaBand: DirectionalBetaBand | null = null;
+  let directionalBetaMult = 1;
+  let directionalBetaExempted = false;
 
   const makeOutcome = (rejectedStage: PreStageName | null, reason: string | null): OptionalPreStageOutcome => ({
     rejectedStage,
@@ -238,7 +249,8 @@ export function evaluateOptionalPreStages(
       profitLockMult *
       orderChurnMult *
       positionHoldMult *
-      atrShockMult,
+      atrShockMult *
+      directionalBetaMult,
     anySupplied:
       macroEvents.length > 0 ||
       Boolean(input.rolloverAuction) ||
@@ -255,7 +267,8 @@ export function evaluateOptionalPreStages(
       Boolean(input.profitLock) ||
       Boolean(input.orderChurn) ||
       Boolean(input.positionHold) ||
-      Boolean(input.atrShock),
+      Boolean(input.atrShock) ||
+      Boolean(input.directionalBeta),
     anyExempted:
       eventBlackoutExempted ||
       rolloverExempted ||
@@ -272,7 +285,8 @@ export function evaluateOptionalPreStages(
       profitLockExempted ||
       orderChurnExempted ||
       positionHoldExempted ||
-      atrShockExempted,
+      atrShockExempted ||
+      directionalBetaExempted,
     pvbFinalNotionalUsd,
     bands: {
       eventBlackoutBand,
@@ -291,6 +305,7 @@ export function evaluateOptionalPreStages(
       orderChurnBand,
       positionHoldBand,
       atrShockBand,
+      directionalBetaBand,
     },
   });
 
@@ -559,6 +574,22 @@ export function evaluateOptionalPreStages(
     atrShockMult = atrGuard.riskMultiplier;
     atrShockExempted = atrGuard.exemptedExit;
     if (!atrGuard.allowed) return reject("ATR_SHOCK", atrGuard.reason);
+  }
+
+  // 1r. Exposure-Skew & Net-Directional Beta Cap Guard (only when directionalBeta is supplied)
+  if (input.directionalBeta) {
+    evaluated.push("DIRECTIONAL_BETA");
+    const dbGuard = evaluateDirectionalBetaGuard({
+      ...input.directionalBeta,
+      equity: input.equity,
+      baseRiskMultiplier: 1,
+      isReduceOnly: reduceOnly,
+      isStopExit,
+    });
+    directionalBetaBand = dbGuard.band;
+    directionalBetaMult = dbGuard.riskMultiplier;
+    directionalBetaExempted = dbGuard.exemptedExit;
+    if (!dbGuard.allowed) return reject("DIRECTIONAL_BETA", dbGuard.reason);
   }
 
   return makeOutcome(null, null);

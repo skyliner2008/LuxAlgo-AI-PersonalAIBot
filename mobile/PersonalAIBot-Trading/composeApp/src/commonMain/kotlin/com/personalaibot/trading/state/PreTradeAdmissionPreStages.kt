@@ -23,6 +23,7 @@ internal data class OptionalPreStagesOutcome(
     val orderChurnBand: String? = null,
     val positionHoldBand: String? = null,
     val atrShockBand: String? = null,
+    val directionalBetaBand: String? = null,
 )
 
 /**
@@ -84,6 +85,9 @@ internal object QuantPreTradeAdmissionPreStages {
         var atrShockBand: String? = null
         var atrShockMult = 1.0
         var atrShockExempted = false
+        var directionalBetaBand: String? = null
+        var directionalBetaMult = 1.0
+        var directionalBetaExempted = false
 
         val anySupplied =
             input.macroEvents.isNotEmpty() ||
@@ -101,7 +105,8 @@ internal object QuantPreTradeAdmissionPreStages {
                 input.profitLock != null ||
                 input.orderChurn != null ||
                 input.positionHold != null ||
-                input.atrShock != null
+                input.atrShock != null ||
+                input.directionalBeta != null
 
         fun makeOutcome(rejectedStage: String?, reason: String?): OptionalPreStagesOutcome =
             OptionalPreStagesOutcome(
@@ -123,7 +128,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         profitLockMult *
                         orderChurnMult *
                         positionHoldMult *
-                        atrShockMult,
+                        atrShockMult *
+                        directionalBetaMult,
                 anySupplied = anySupplied,
                 anyExempted =
                     eventBlackoutExempted ||
@@ -141,7 +147,8 @@ internal object QuantPreTradeAdmissionPreStages {
                         profitLockExempted ||
                         orderChurnExempted ||
                         positionHoldExempted ||
-                        atrShockExempted,
+                        atrShockExempted ||
+                        directionalBetaExempted,
                 pvbFinalNotionalUsd = pvbFinalNotionalUsd,
                 eventBlackoutBand = eventBlackoutBand,
                 rolloverAuctionBand = rolloverAuctionBand,
@@ -159,6 +166,7 @@ internal object QuantPreTradeAdmissionPreStages {
                 orderChurnBand = orderChurnBand,
                 positionHoldBand = positionHoldBand,
                 atrShockBand = atrShockBand,
+                directionalBetaBand = directionalBetaBand,
             )
 
         fun reject(stage: String, reason: String?): OptionalPreStagesOutcome = makeOutcome(stage, reason)
@@ -455,6 +463,24 @@ internal object QuantPreTradeAdmissionPreStages {
             atrShockMult = atrGuard.riskMultiplier
             atrShockExempted = atrGuard.exemptedExit
             if (!atrGuard.allowed) return reject("ATR_SHOCK", atrGuard.reason)
+        }
+
+        // 1r. Exposure-Skew & Net-Directional Beta Cap Guard (only when directionalBeta is supplied)
+        val dbInput = input.directionalBeta
+        if (dbInput != null) {
+            evaluated.add("DIRECTIONAL_BETA")
+            val dbGuard = QuantDirectionalBetaGuard.evaluateDirectionalBetaGuard(
+                dbInput.copy(
+                    equity = input.equity,
+                    baseRiskMultiplier = 1.0,
+                    isReduceOnly = input.isReduceOnly,
+                    isStopExit = input.isStopExit,
+                ),
+            )
+            directionalBetaBand = dbGuard.band
+            directionalBetaMult = dbGuard.riskMultiplier
+            directionalBetaExempted = dbGuard.exemptedExit
+            if (!dbGuard.allowed) return reject("DIRECTIONAL_BETA", dbGuard.reason)
         }
 
         return makeOutcome(null, null)

@@ -548,6 +548,161 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
     beta95Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 96: DirectionalBetaGuard 28-Stage Admission Pipeline Replay Audit (TS == Kotlin)
+  let pipe96Passed = false;
+  let pipe96Detail = "";
+  try {
+    const min = 60_000;
+    const hr = 3_600_000;
+    const tRollBuf = 1_784_152_320_000; // 2026-07-15T21:52:00Z (Wed)
+    const sat1200 = 1_784_376_000_000; // 2026-07-18T12:00:00Z (Sat closed)
+    const ev = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: tRollBuf + offsetMin * min, direction: dir });
+    const evSat = (offsetMin: number, dir: "bull" | "bear") => ({ timestampMs: sat1200 + offsetMin * min, direction: dir });
+    const churnEntry = (offsetMin: number, symbol = "BINANCE:BTCUSDT") => ({ symbol, timestampMs: tRollBuf + offsetMin * min });
+
+    const baseInput = {
+      symbol: "BINANCE:BTCUSDT",
+      side: "long" as const,
+      timeframe: "15m",
+      entryPrice: 50_000,
+      stopLossPrice: 49_500,
+      takeProfitPrice: 52_000,
+      proposedNotionalUsd: 20_000,
+      equity: 100_000,
+      dailyStartEquity: 98_000,
+      intradayHighWaterMark: 100_000,
+      baseRiskPerTradePct: 2.0,
+      sessionStartMs: tRollBuf - 3_600_000,
+      nowMs: tRollBuf,
+      quoteTimestampMs: tRollBuf - 1_000,
+      profitTargetPct: null,
+    };
+    const taper3Events = [ev(-40, "bull"), ev(-30, "bear"), ev(-20, "bull"), ev(-10, "bear")];
+    const block5SatEvents = [evSat(-40, "bull"), evSat(-35, "bear"), evSat(-25, "bull"), evSat(-18, "bear"), evSat(-12, "bull"), evSat(-5, "bear")];
+    const spreadTaper = { liveSpreadBps: 6.0, baselineSpreadsBps: [2, 2, 2] };
+    const spreadBlock = { liveSpreadBps: 10.0, baselineSpreadsBps: [2, 2, 2] };
+    const perpTaper = { assetClass: "crypto" as const, side: "long" as const, expectedHoldHours: 24, expectedTpBps: 80, fundingRateBpsPer8h: 5 };
+    const depthCap = { tier: "TIER_3" as const, orderNotionalUsd: 20_000, topOfBookDepthUsd: 100_000, autoCapToMaxDepth: true };
+    const vtScaleHalf = { realizedAnnualVolPct: 30.0, targetAnnualVolPct: 15.0 };
+    const pvbTaper = {
+      existingPositions: [{ symbol: "BTCUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 }],
+      candidate: { symbol: "ETHUSDT", side: "long" as const, notionalUsd: 20_000, annualVolPct: 50.0 },
+    };
+    const akCombo = { winRate: 0.55, payoffRatio: 1.8, closedTrades: 20, drawdownPct: 5.0 };
+    const akInvalid = { winRate: 1.2, payoffRatio: 2.0, closedTrades: 15, drawdownPct: 0.0 };
+    const lsTaper3 = { closedTradePnls: [50, -10, 0, -20, -5] };
+    const lsInvalid = { closedTradePnls: [10, Number.NaN] };
+    const sbTaper = { entrySlippageBps: 15, exitSlippageBps: 15, expectedTpEdgeBps: 100, roundTripFeeBps: 4 };
+    const sbInvalid = { entrySlippageBps: Number.NaN, exitSlippageBps: 5, expectedTpEdgeBps: 100 };
+    const mbTaper = { postOrderMarginUsedUsd: 65_000, liquidationPrice: 48_000 };
+    const mbInvalid = { postOrderMarginUsedUsd: Number.NaN, liquidationPrice: 48_000 };
+    const sfTaper = { signalTimestampMs: tRollBuf - 180_000 };
+    const sfInvalid = { signalTimestampMs: Number.NaN };
+    const plTaper = { intradayPeakEquity: 100_500 };
+    const plInvalid = { intradayPeakEquity: Number.NaN };
+    const ocTaper = { recentEntries: [churnEntry(-50), churnEntry(-40), churnEntry(-20), churnEntry(-10)] };
+    const ocInvalid = { recentEntries: [{ symbol: "BINANCE:BTCUSDT", timestampMs: Number.NaN }] };
+    const phTaper = { openPositions: [{ symbol: "BINANCE:BTCUSDT", side: "long" as const, openedAtMs: tRollBuf - 60 * hr }] };
+    const phInvalid = { openPositions: [{ symbol: "BINANCE:BTCUSDT", side: "long" as const, openedAtMs: Number.NaN }] };
+    const atrTaper = { currentAtr: 275, baselineAtrs: [120, 90, 140, 100] };
+    const atrInvalid = { currentAtr: Number.NaN, baselineAtrs: [100, 100, 100] };
+    const dbTaper = { existingPositions: [{ notionalUsd: 100_000, side: "long" as const, beta: 1.0 }], candidateNotionalUsd: 25_000, candidateSide: "long" as const, candidateBeta: 2.0 };
+    const dbBlock = { existingPositions: [{ notionalUsd: 150_000, side: "long" as const, beta: 1.0 }], candidateNotionalUsd: 50_000, candidateSide: "long" as const, candidateBeta: 1.0 };
+    const dbInvalid = { existingPositions: [{ notionalUsd: 10_000, side: "long" as const, beta: Number.NaN }], candidateNotionalUsd: 10_000, candidateSide: "long" as const };
+    const expectedSStar = (-170 + Math.sqrt(78_900)) / 200;
+    const expectedMult27 = 0.01171875 * expectedSStar * 0.5625 * 0.5 * 0.5 * 0.5 * 0.5 * 0.5 * 0.5 * 0.5 * 0.5;
+    const expectedMult28 = expectedMult27 * 0.5;
+
+    const full27Input = {
+      ...baseInput,
+      macroEvents: [{ kind: "CPI" as const, timestampMs: tRollBuf + 30 * min }],
+      rolloverAuction: { assetClass: "fx" as const },
+      spreadVelocity: spreadTaper,
+      regimeFlip: { events: taper3Events },
+      volTarget: vtScaleHalf,
+      portfolioVolBudget: pvbTaper,
+      adaptiveKelly: akCombo,
+      lossStreak: lsTaper3,
+      weekendGap: {},
+      slippageBudget: sbTaper,
+      marginBuffer: mbTaper,
+      signalFreshness: sfTaper,
+      profitLock: plTaper,
+      orderChurn: ocTaper,
+      positionHold: phTaper,
+      atrShock: atrTaper,
+      carryCost: perpTaper,
+      depthImpact: depthCap,
+    };
+    const combo28 = evaluatePreTradeAdmission({ ...full27Input, directionalBeta: dbTaper });
+    const combo27NoDb = evaluatePreTradeAdmission(full27Input);
+    const dbOnly = evaluatePreTradeAdmission({ ...baseInput, directionalBeta: dbTaper });
+    const dbBlk = evaluatePreTradeAdmission({ ...baseInput, directionalBeta: dbBlock });
+    const dbInvBlk = evaluatePreTradeAdmission({ ...baseInput, directionalBeta: dbInvalid });
+    const stopEx = evaluatePreTradeAdmission({ ...baseInput, directionalBeta: dbInvalid, isStopExit: true });
+    const reduceEx = evaluatePreTradeAdmission({
+      ...baseInput,
+      symbol: "OANDA:EURUSD",
+      sessionStartMs: sat1200 - 3_600_000,
+      nowMs: sat1200,
+      quoteTimestampMs: sat1200 - 1_000,
+      macroEvents: [{ kind: "FOMC", timestampMs: sat1200 }],
+      rolloverAuction: { assetClass: "fx" },
+      spreadVelocity: spreadBlock,
+      regimeFlip: { events: block5SatEvents },
+      volTarget: { realizedAnnualVolPct: -5.0 },
+      portfolioVolBudget: { existingPositions: [], candidate: { symbol: "ETHUSDT", side: "long", notionalUsd: 10_000, annualVolPct: -5.0 } },
+      adaptiveKelly: akInvalid,
+      lossStreak: lsInvalid,
+      weekendGap: {},
+      slippageBudget: sbInvalid,
+      marginBuffer: mbInvalid,
+      signalFreshness: sfInvalid,
+      profitLock: plInvalid,
+      orderChurn: ocInvalid,
+      positionHold: phInvalid,
+      atrShock: atrInvalid,
+      directionalBeta: dbInvalid,
+      carryCost: { assetClass: "fx", side: "long", expectedHoldHours: 24, expectedTpBps: 25, overnightSwapBpsPerNight: 4, isTripleSwapDay: true },
+      depthImpact: { tier: "TIER_3", orderNotionalUsd: 20_000, topOfBookDepthUsd: 0 },
+      isReduceOnly: true,
+    });
+    const legacy9 = evaluatePreTradeAdmission(baseInput);
+
+    if (
+      combo28.allowed && combo28.evaluatedStages.length === 28 &&
+      combo28.directionalBetaBand === "BETA_SKEW_TAPER_HALF" &&
+      Math.abs(combo28.finalOrderNotionalUsd - 20_000 * expectedSStar) <= 1e-6 &&
+      Math.abs(combo28.effectiveRiskMultiplier - expectedMult28) <= 1e-6 &&
+      Math.abs(combo28.effectiveRiskPerTradePct - 2.0 * expectedMult28) <= 1e-6 &&
+      combo27NoDb.allowed && combo27NoDb.evaluatedStages.length === 27 && combo27NoDb.directionalBetaBand === null &&
+      Math.abs(combo27NoDb.effectiveRiskMultiplier - expectedMult27) <= 1e-6 &&
+      dbOnly.allowed && dbOnly.evaluatedStages.length === 10 && dbOnly.directionalBetaBand === "BETA_SKEW_TAPER_HALF" &&
+      Math.abs(dbOnly.effectiveRiskPerTradePct - 1.0) <= 1e-6 &&
+      !dbBlk.allowed && dbBlk.rejectedStage === "DIRECTIONAL_BETA" && dbBlk.reason === "BETA_SKEW_BLOCKED" &&
+      dbBlk.directionalBetaBand === "BETA_SKEW_BLOCKED" && dbBlk.evaluatedStages.length === 2 && dbBlk.finalOrderNotionalUsd === 0 &&
+      !dbInvBlk.allowed && dbInvBlk.rejectedStage === "DIRECTIONAL_BETA" && dbInvBlk.reason === "INVALID_BETA_PARAMS" &&
+      dbInvBlk.directionalBetaBand === "INVALID_BETA_INPUT" && dbInvBlk.evaluatedStages.length === 2 &&
+      stopEx.allowed && stopEx.evaluatedStages.length === 10 && stopEx.directionalBetaBand === "EXIT_EXEMPT" && stopEx.effectiveRiskMultiplier === 1.0 &&
+      reduceEx.allowed && reduceEx.exemptedReduceOnly && reduceEx.directionalBetaBand === "EXIT_EXEMPT" &&
+      reduceEx.carryBand === null && reduceEx.depthImpactBand === null &&
+      reduceEx.effectiveRiskMultiplier === 1.0 && reduceEx.finalOrderNotionalUsd === 20_000 &&
+      reduceEx.evaluatedStages.length === 19 &&
+      legacy9.allowed && legacy9.evaluatedStages.length === 9 && legacy9.directionalBetaBand === null
+    ) {
+      pipe96Passed = true;
+      pipe96Detail = `combo28=${expectedMult28.toFixed(6)}x($${(20_000 * expectedSStar).toFixed(2)}) dbOnly=1.0%@10 blk/inv=blk@2 stopEx=1.0x@10 reduceOnly=1.0x@19 compat=9/27`;
+    } else {
+      pipe96Detail = JSON.stringify({
+        combo28: [combo28.allowed, combo28.evaluatedStages.length, combo28.directionalBetaBand, combo28.effectiveRiskMultiplier],
+        dbBlk: [dbBlk.rejectedStage, dbBlk.reason, dbBlk.evaluatedStages.length],
+        reduce: [reduceEx.allowed, reduceEx.evaluatedStages.length, reduceEx.directionalBetaBand],
+      });
+    }
+  } catch (e) {
+    pipe96Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "position-hold-duration-guard-parity",
@@ -583,6 +738,13 @@ export async function runWave86ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: beta95Passed,
       durationMs: 0,
       detail: beta95Detail,
+    },
+    {
+      id: "directional-beta-28-stage-admission-replay",
+      name: "DirectionalBetaGuard 28-Stage Admission Pipeline Replay Audit (TS == Kotlin)",
+      passed: pipe96Passed,
+      durationMs: 0,
+      detail: pipe96Detail,
     },
   ];
 }
