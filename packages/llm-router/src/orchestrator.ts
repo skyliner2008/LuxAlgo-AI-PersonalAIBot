@@ -1,24 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { openSqlite, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
 import { GeminiLiveSessionManager } from "./live-engine.js";
-import { runLlmWithTools } from "./router.js";
 import { findSupersededMemoryIds, rankAgentMemories } from "./memory-policy.js";
 import {
   initAgentSchema,
   loadInitialAgentSettings,
   mergeAgentSettingsPatch,
-  runStage1MarketAnalyst,
 } from "./orchestrator-cycle.js";
-import {
-  buildLiveSystemInstructionText,
-  buildLocalQuantChatReply,
-} from "./orchestrator-prompts.js";
+import { buildLiveSystemInstructionText } from "./orchestrator-prompts.js";
 import { executeRealtimePulse, generateCoachReflectionText, invokeOrchestratorTool } from "./orchestrator-pulse.js";
-import { evaluateStage2RiskOfficer, executeStage3Order } from "./orchestrator-risk.js";
+import { executeAutonomousCycle, executeChatTurn } from "./orchestrator-runners.js";
 import type {
   AgentMemoryNote,
   AgentRunRecord,
-  AgentStageTrace,
   ChatMessageRecord,
   LiveInsightRecord,
   LiveSessionStatus,
@@ -226,19 +220,12 @@ export class MultiAgentOrchestrator {
 
     try {
       const insight = await executeRealtimePulse({
-        symbol,
-        trigger: params?.trigger,
-        lang: params?.lang,
-        chartImageBase64: params?.chartImageBase64,
-        includeAudioOutput: params?.includeAudioOutput,
-        settings: this.settings,
-        live: this.live,
-        getTools: () => this.ctx.getTools(),
-        getAutonomyMode: () => this.ctx.getAutonomyMode(),
-        isKillSwitchOn: () => this.ctx.isKillSwitchOn(),
+        symbol, trigger: params?.trigger, lang: params?.lang,
+        chartImageBase64: params?.chartImageBase64, includeAudioOutput: params?.includeAudioOutput,
+        settings: this.settings, live: this.live, getTools: () => this.ctx.getTools(),
+        getAutonomyMode: () => this.ctx.getAutonomyMode(), isKillSwitchOn: () => this.ctx.isKillSwitchOn(),
         buildLiveSystemInstruction: (l) => this.buildLiveSystemInstruction(l),
-        invokeTool: (name, args) => this.invokeTool(name, args),
-        runCycle: (p) => this.runCycle(p),
+        invokeTool: (name, args) => this.invokeTool(name, args), runCycle: (p) => this.runCycle(p),
       });
       this.pulseCount += 1;
       this.lastPulseAt = insight.at;
@@ -326,100 +313,15 @@ export class MultiAgentOrchestrator {
     chartImageBase64?: string;
     htfBias?: "long" | "short" | "neutral" | null;
   }): Promise<AgentRunRecord> {
-    const startedAt = new Date().toISOString();
     const symbol = (params?.symbol ?? this.ctx.getActiveSymbol()).toUpperCase();
-    const trigger = params?.trigger ?? "manual-cycle";
-    const stages: AgentStageTrace[] = [];
-
-    // ── STAGE 1: MARKET ANALYST AGENT ──────────────────────────────────────────
-    const analystOut = await runStage1MarketAnalyst({
-      symbol,
-      settings: this.settings,
-      liveManager: this.live,
-      getTools: () => this.ctx.getTools(),
-      memoryNotes: this.recallMemoryForPrompt(symbol, 6),
-      invokeTool: (name, args) => this.invokeTool(name, args),
-      chartImageBase64: params?.chartImageBase64,
-      htfBias: params?.htfBias,
+    const record = await executeAutonomousCycle({
+      symbol, trigger: params?.trigger ?? "manual-cycle",
+      forceExecuteInCoPilot: params?.forceExecuteInCoPilot, chartImageBase64: params?.chartImageBase64,
+      htfBias: params?.htfBias, settings: this.settings, liveManager: this.live,
+      getTools: () => this.ctx.getTools(), memoryNotes: this.recallMemoryForPrompt(symbol, 6),
+      autonomy: this.ctx.getAutonomyMode(), killSwitchOn: this.ctx.isKillSwitchOn(),
+      invokeTool: (name, args) => this.invokeTool(name, args), onDecisionMark: this.ctx.onDecisionMark,
     });
-    const {
-      bias,
-      confidence,
-      currentPrice,
-      stopLoss,
-      takeProfit,
-      atrValue,
-      trailingPlan,
-      providerUsed,
-      modelUsed,
-      tokensUsed,
-      analystSummary,
-    } = analystOut;
-    stages.push(analystOut.stage);
-
-    // ── STAGE 2: RISK OFFICER AGENT ────────────────────────────────────────────
-    const riskOut = await evaluateStage2RiskOfficer({
-      symbol,
-      bias,
-      confidence,
-      currentPrice,
-      stopLoss,
-      takeProfit,
-      atrValue,
-      trailingPlan,
-      minConfidenceToTrade: this.settings.minConfidenceToTrade,
-      killSwitchOn: this.ctx.isKillSwitchOn(),
-      invokeTool: (name, args) => this.invokeTool(name, args),
-    });
-    stages.push(riskOut.stage);
-
-    // ── STAGE 3: EXECUTION AGENT ───────────────────────────────────────────────
-    const execOut = await executeStage3Order({
-      symbol,
-      bias,
-      currentPrice,
-      stopLoss,
-      takeProfit,
-      proposedQty: riskOut.proposedQty,
-      riskApproved: riskOut.riskApproved,
-      riskReasons: riskOut.riskReasons,
-      analystSummary,
-      providerUsed,
-      autonomy: this.ctx.getAutonomyMode(),
-      forceExecuteInCoPilot: params?.forceExecuteInCoPilot,
-      invokeTool: (name, args) => this.invokeTool(name, args),
-      onDecisionMark: this.ctx.onDecisionMark,
-    });
-    stages.push(execOut.stage);
-    const { finalAction, orderSummary } = execOut;
-
-    // ── STAGE 4: REFLECTION COACH AGENT ────────────────────────────────────────
-    const closedCount = riskOut.journalData?.metrics?.closedTrades ?? 0;
-    stages.push({
-      role: "reflection-coach",
-      title: "4. Reflection Coach Agent (Journal Memory)",
-      status: "ok",
-      summary:
-        closedCount > 0
-          ? `Journal tracks ${closedCount} closed trade(s), Net P&L $${(riskOut.journalData?.metrics?.netPnl ?? 0).toFixed(2)}, Edge Score v2: ${riskOut.journalData?.edgeScore?.score ?? "unlocking at 5 trades"}.`
-          : "No closed trades yet — Coach standing by to critique and update Playbook Memory on trade close.",
-      thoughts: ["Synced latest Journal Edge Score v2 & closed round-trip metrics."],
-      toolCalls: [riskOut.journalTrace],
-    });
-
-    const record: AgentRunRecord = {
-      id: randomUUID(),
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      trigger,
-      symbol,
-      providerUsed,
-      modelUsed,
-      stages,
-      finalAction,
-      ...(orderSummary ? { orderSummary } : {}),
-      ...(tokensUsed > 0 ? { tokensUsed } : {}),
-    };
     this.saveRun(record);
     return record;
   }
@@ -456,62 +358,13 @@ export class MultiAgentOrchestrator {
   }
 
   async chat(userMessage: string, lang?: "en" | "th", multimodal?: MultimodalTurnInput): Promise<ChatMessageRecord> {
-    const cleanText =
-      (userMessage || "").trim() ||
-      (multimodal?.audioBase64 ? "[Voice Query]" : multimodal?.images?.length ? "[Analyze attached chart/image]" : multimodal?.videoFrameBase64 ? "[Analyze live video frame]" : "");
-    const isThai = lang === "th" || /[\u0E00-\u0E7F]/.test(cleanText);
-
-    const attachments: Array<"image" | "audio" | "video" | "chart"> = [];
-    if (multimodal?.images?.length) {
-      for (const img of multimodal.images) attachments.push(img.label === "vela-chart" ? "chart" : "image");
-    }
-    if (multimodal?.audioBase64) attachments.push("audio");
-    if (multimodal?.videoFrameBase64) attachments.push("video");
-
-    this.chatHistory.push({
-      id: randomUUID(),
-      role: "user",
-      content: cleanText,
-      createdAt: new Date().toISOString(),
-      ...(attachments.length > 0 ? { attachments } : {}),
+    const { userRec, assistantRec } = await executeChatTurn({
+      userMessage, lang, multimodal, settings: this.settings, liveManager: this.live,
+      getTools: () => this.ctx.getTools(), activeSymbol: this.ctx.getActiveSymbol(),
+      buildLiveSystemInstruction: (l) => this.buildLiveSystemInstruction(l),
+      invokeTool: (name, args) => this.invokeTool(name, args), getLiveStatus: () => this.getLiveStatus(),
     });
-
-    const turn = await runLlmWithTools({
-      settings: this.settings,
-      systemInstruction: this.buildLiveSystemInstruction(isThai ? "th" : "en"),
-      prompt: cleanText,
-      tools: this.ctx.getTools(),
-      liveManager: this.live,
-      multimodal: { ...multimodal, text: cleanText, lang: isThai ? "th" : "en" },
-    });
-
-    const toolCalls = [...turn.toolCalls];
-    const replyText =
-      turn.text ||
-      (await buildLocalQuantChatReply({
-        cleanText,
-        symbol: this.ctx.getActiveSymbol(),
-        isThai,
-        attachments,
-        fallbackReason: turn.fallbackReason,
-        invokeTool: (name, args) => this.invokeTool(name, args),
-        getLiveStatus: () => this.getLiveStatus(),
-        toolCalls,
-      }));
-
-    const assistantRec: ChatMessageRecord = {
-      id: randomUUID(),
-      role: "assistant",
-      content: replyText,
-      createdAt: new Date().toISOString(),
-      providerUsed: turn.providerUsed,
-      modelUsed: turn.modelUsed,
-      thoughts: [...turn.thoughts],
-      toolCalls,
-      ...(turn.audioWavBase64 ? { audioWavBase64: turn.audioWavBase64 } : {}),
-      ...(turn.tokensUsed ? { tokensUsed: turn.tokensUsed } : {}),
-    };
-    this.chatHistory.push(assistantRec);
+    this.chatHistory.push(userRec, assistantRec);
     return assistantRec;
   }
 
