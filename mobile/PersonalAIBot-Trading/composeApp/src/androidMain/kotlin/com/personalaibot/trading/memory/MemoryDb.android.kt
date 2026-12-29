@@ -346,188 +346,44 @@ actual object PlatformMemoryDb {
         }
     }
 
-    actual fun upsertKnowledgeNode(name: String, nodeType: String, weightDelta: Double, now: Long): Long {
-        val database = db() ?: return -1L
-        val clean = name.trim().lowercase()
-        if (clean.length < 2) return -1L
-        val existing = getNodeByName(clean)
-        return if (existing != null) {
-            database.execSQL(
-                "UPDATE knowledge_nodes SET weight = weight + ?, updated_at = ? WHERE id = ?",
-                arrayOf<Any>(weightDelta, now, existing.id),
-            )
-            existing.id
-        } else {
-            val cv = ContentValues().apply {
-                put("name", clean)
-                put("node_type", nodeType)
-                put("weight", 1.0 + weightDelta.coerceAtLeast(0.0))
-                put("created_at", now)
-                put("updated_at", now)
-            }
-            database.insertWithOnConflict("knowledge_nodes", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-            getNodeByName(clean)?.id ?: -1L
-        }
-    }
+    actual fun upsertKnowledgeNode(name: String, nodeType: String, weightDelta: Double, now: Long): Long =
+        MemoryDbGraphAndMeta.upsertKnowledgeNode(db(), name, nodeType, weightDelta, now)
 
-    actual fun getNodeByName(name: String): GraphNodeRow? {
-        val database = db() ?: return null
-        val clean = name.trim().lowercase()
-        database.rawQuery(
-            "SELECT id, name, node_type, weight FROM knowledge_nodes WHERE name = ? LIMIT 1",
-            arrayOf(clean),
-        ).use { c ->
-            return if (c.moveToFirst()) {
-                GraphNodeRow(c.getLong(0), c.getString(1), c.getString(2), c.getDouble(3))
-            } else null
-        }
-    }
+    actual fun getNodeByName(name: String): GraphNodeRow? =
+        MemoryDbGraphAndMeta.getNodeByName(db(), name)
 
-    actual fun upsertKnowledgeEdge(sourceId: Long, targetId: Long, relation: String, weightDelta: Double, now: Long) {
-        val database = db() ?: return
-        if (sourceId <= 0L || targetId <= 0L || sourceId == targetId) return
-        val cleanRel = relation.trim().lowercase().ifEmpty { "related_to" }
-        val cv = ContentValues().apply {
-            put("source_id", sourceId)
-            put("target_id", targetId)
-            put("relation", cleanRel)
-            put("weight", 0.5)
-            put("created_at", now)
-        }
-        val inserted = database.insertWithOnConflict("knowledge_edges", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-        if (inserted == -1L) {
-            database.execSQL(
-                "UPDATE knowledge_edges SET weight = weight + ? WHERE source_id = ? AND target_id = ? AND relation = ?",
-                arrayOf<Any>(weightDelta, sourceId, targetId, cleanRel),
-            )
-        }
-    }
+    actual fun upsertKnowledgeEdge(sourceId: Long, targetId: Long, relation: String, weightDelta: Double, now: Long) =
+        MemoryDbGraphAndMeta.upsertKnowledgeEdge(db(), sourceId, targetId, relation, weightDelta, now)
 
-    actual fun getEdgesForNode(nodeId: Long, limit: Int): List<GraphEdgeView> {
-        val database = db() ?: return emptyList()
-        val out = mutableListOf<GraphEdgeView>()
-        database.rawQuery(
-            """
-            SELECT s.name, t.name, e.relation, e.weight
-            FROM knowledge_edges e
-            JOIN knowledge_nodes s ON s.id = e.source_id
-            JOIN knowledge_nodes t ON t.id = e.target_id
-            WHERE e.source_id = ? OR e.target_id = ?
-            ORDER BY e.weight DESC
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(nodeId.toString(), nodeId.toString(), limit.toString()),
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(GraphEdgeView(c.getString(0), c.getString(1), c.getString(2), c.getDouble(3)))
-            }
-        }
-        return out
-    }
+    actual fun getEdgesForNode(nodeId: Long, limit: Int): List<GraphEdgeView> =
+        MemoryDbGraphAndMeta.getEdgesForNode(db(), nodeId, limit)
 
-    actual fun listGraphEdges(limit: Int): List<GraphEdgeRecord> {
-        val database = db() ?: return emptyList()
-        val out = mutableListOf<GraphEdgeRecord>()
-        database.rawQuery(
-            """
-            SELECT e.id, s.name, t.name, e.relation, e.weight
-            FROM knowledge_edges e
-            JOIN knowledge_nodes s ON s.id = e.source_id
-            JOIN knowledge_nodes t ON t.id = e.target_id
-            ORDER BY e.weight DESC, e.id DESC
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(limit.toString()),
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(GraphEdgeRecord(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getDouble(4)))
-            }
-        }
-        return out
-    }
+    actual fun listGraphEdges(limit: Int): List<GraphEdgeRecord> =
+        MemoryDbGraphAndMeta.listGraphEdges(db(), limit)
 
-    actual fun deleteGraphEdge(id: Long): Boolean {
-        val database = db() ?: return false
-        return database.delete("knowledge_edges", "id = ?", arrayOf(id.toString())) > 0
-    }
+    actual fun deleteGraphEdge(id: Long): Boolean =
+        MemoryDbGraphAndMeta.deleteGraphEdge(db(), id)
 
-    /** Deletes self-loop edges and invisible INNER-JOIN orphans whose node IDs no longer exist. */
-    actual fun cleanupOrphanGraphEdges(): Int {
-        val database = db() ?: return 0
-        return runCatching {
-            database.delete(
-                "knowledge_edges",
-                "source_id = target_id OR source_id NOT IN (SELECT id FROM knowledge_nodes) OR target_id NOT IN (SELECT id FROM knowledge_nodes)",
-                null,
-            )
-        }.getOrDefault(0)
-    }
+    actual fun cleanupOrphanGraphEdges(): Int =
+        MemoryDbGraphAndMeta.cleanupOrphanGraphEdges(db())
 
-    /** Retains only the newest [maxKeep] pre-sleep raw transcript backups so SQLite stays bounded. */
-    actual fun pruneOldRawBackups(rawPrefix: String, maxKeep: Int): Int {
-        val database = db() ?: return 0
-        val keep = maxKeep.coerceAtLeast(0)
-        val staleIds = mutableListOf<Long>()
-        database.rawQuery(
-            """
-            SELECT id FROM archival_facts
-            WHERE content LIKE ?
-            ORDER BY timestamp DESC, id DESC
-            LIMIT -1 OFFSET ?
-            """.trimIndent(),
-            arrayOf("$rawPrefix%", keep.toString()),
-        ).use { c ->
-            while (c.moveToNext()) staleIds.add(c.getLong(0))
-        }
-        if (staleIds.isEmpty()) return 0
-        var deleted = 0
-        staleIds.chunked(200).forEach { chunk ->
-            val placeholders = chunk.joinToString(",") { "?" }
-            deleted += database.delete("archival_facts", "id IN ($placeholders)", chunk.map { it.toString() }.toTypedArray())
-        }
-        return deleted
-    }
+    actual fun pruneOldRawBackups(rawPrefix: String, maxKeep: Int): Int =
+        MemoryDbGraphAndMeta.pruneOldRawBackups(db(), rawPrefix, maxKeep)
 
-    /** Runs SQLite VACUUM only when enough rows were deleted to reclaim meaningful flash space. */
-    actual fun compactDatabaseIfNeeded(minDeletedRows: Int): Boolean {
-        if (minDeletedRows < 10) return false
-        val database = db() ?: return false
-        if (database.inTransaction()) return false
-        return runCatching {
-            database.execSQL("VACUUM")
-            true
-        }.getOrDefault(false)
-    }
+    actual fun compactDatabaseIfNeeded(minDeletedRows: Int): Boolean =
+        MemoryDbGraphAndMeta.compactDatabaseIfNeeded(db(), minDeletedRows)
 
-    actual fun countGraphNodes(): Int {
-        val database = db() ?: return 0
-        database.rawQuery("SELECT COUNT(*) FROM knowledge_nodes", null).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
-        }
-    }
+    actual fun countGraphNodes(): Int =
+        MemoryDbGraphAndMeta.countGraphNodes(db())
 
-    actual fun countGraphEdges(): Int {
-        val database = db() ?: return 0
-        database.rawQuery("SELECT COUNT(*) FROM knowledge_edges", null).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
-        }
-    }
+    actual fun countGraphEdges(): Int =
+        MemoryDbGraphAndMeta.countGraphEdges(db())
 
-    actual fun putMeta(key: String, value: String) {
-        val database = db() ?: return
-        val cv = ContentValues().apply {
-            put("key", key)
-            put("value", value)
-        }
-        database.insertWithOnConflict("memory_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-    }
+    actual fun putMeta(key: String, value: String) =
+        MemoryDbGraphAndMeta.putMeta(db(), key, value)
 
-    actual fun getMeta(key: String): String? {
-        val database = db() ?: return null
-        database.rawQuery("SELECT value FROM memory_meta WHERE key = ?", arrayOf(key)).use { c ->
-            return if (c.moveToFirst()) c.getString(0) else null
-        }
-    }
+    actual fun getMeta(key: String): String? =
+        MemoryDbGraphAndMeta.getMeta(db(), key)
 
     private fun readArchivalRow(c: android.database.Cursor): ArchivalFactRow = ArchivalFactRow(
         id = c.getLong(0),
