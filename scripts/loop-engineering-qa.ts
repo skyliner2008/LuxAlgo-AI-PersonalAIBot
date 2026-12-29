@@ -442,6 +442,68 @@ async function main() {
 
   await check("PineStrategyRotate", "PineTS 4-Strategy Rotation & Cache Eviction Heap Audit", runPineTsStrategyRotationAudit);
 
+  await check("AgentsE2E", "Stage 2 Risk Officer Live Market Telemetry Admission Wiring", async () => {
+    const { evaluateStage2RiskOfficer } = await import("../packages/llm-router/src/orchestrator-risk.js");
+    const fixedNow = 1_784_152_320_000; // 2026-07-15T21:52:00Z (Wed liquid)
+    const mockInvoke = async (name: string) => {
+      if (name === "execution_get_snapshot") {
+        return {
+          trace: { name, args: {}, ok: true, durationMs: 0, resultPreview: "ok" },
+          data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } },
+        };
+      }
+      if (name === "risk_check_pretrade") {
+        return {
+          trace: { name, args: {}, ok: true, durationMs: 0, resultPreview: "ok" },
+          data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 },
+        };
+      }
+      return {
+        trace: { name, args: {}, ok: true, durationMs: 0, resultPreview: "ok" },
+        data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] },
+      };
+    };
+    const common = {
+      symbol: "BINANCE:BTCUSDT",
+      bias: "long" as const,
+      confidence: 80,
+      currentPrice: 50_000,
+      stopLoss: 49_500,
+      takeProfit: 52_000,
+      atrValue: 200,
+      trailingPlan: null,
+      minConfidenceToTrade: 60,
+      killSwitchOn: false,
+      nowMs: fixedNow,
+      invokeTool: mockInvoke,
+    };
+    const clear = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000 },
+    });
+    const gapBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 51_000, prevClose: 50_000 },
+    });
+    const staleTaper = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 4_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000 },
+    });
+    const clearData = clear.stage.data as Record<string, unknown>;
+    const gapData = gapBlk.stage.data as Record<string, unknown>;
+    const staleData = staleTaper.stage.data as Record<string, unknown>;
+    if (!clear.riskApproved || clearData.admissionAllowed !== true) {
+      throw new Error(`Expected clear admission approved, got ${JSON.stringify(clearData)}`);
+    }
+    if (gapBlk.riskApproved || gapData.admissionRejectedStage !== "GAP_SHOCK") {
+      throw new Error(`Expected GAP_SHOCK block, got ${JSON.stringify(gapData)}`);
+    }
+    if (!staleTaper.riskApproved || staleData.quoteStalenessBand !== "STALE_QUOTE_TAPER_HALF" || staleTaper.proposedQty >= clear.proposedQty) {
+      throw new Error(`Expected stale quote taper qty reduction, got clear=${clear.proposedQty} stale=${staleTaper.proposedQty}`);
+    }
+    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty}(${staleData.admissionMultiplier}x)`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);

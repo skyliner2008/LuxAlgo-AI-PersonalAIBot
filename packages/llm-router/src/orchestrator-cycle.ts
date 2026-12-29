@@ -120,6 +120,16 @@ export function mergeAgentSettingsPatch(prev: LlmSettings, patch: Partial<LlmSet
   return next;
 }
 
+export interface LiveRiskMarketContext {
+  timeframe?: string;
+  quoteTimestampMs?: number | null;
+  bid?: number | null;
+  ask?: number | null;
+  spreadBps?: number | null;
+  openPrice?: number | null;
+  prevClose?: number | null;
+}
+
 export interface Stage1MarketAnalystOutput {
   stage: AgentStageTrace;
   bias: "long" | "short" | "neutral";
@@ -133,6 +143,7 @@ export interface Stage1MarketAnalystOutput {
   modelUsed: string;
   tokensUsed: number;
   analystSummary: string;
+  marketContext: LiveRiskMarketContext;
 }
 
 export async function runStage1MarketAnalyst(params: {
@@ -157,7 +168,17 @@ export async function runStage1MarketAnalyst(params: {
   ]);
   analystTools.push(mktRes.trace, pineRes.trace, edgeRes.trace, whaleRes.trace, trkRes.trace, tvRes.trace);
 
-  const mkt = mktRes.data as { price?: number; change24hPct?: number } | null;
+  const mkt = mktRes.data as {
+    price?: number;
+    change24hPct?: number;
+    timeframe?: string;
+    bid?: number | null;
+    ask?: number | null;
+    spreadBps?: number | null;
+    quoteTimestampMs?: number | null;
+    latestBar?: { open?: number; close?: number; time?: number } | null;
+    previousBar?: { close?: number } | null;
+  } | null;
   const pine = pineRes.data as {
     strategyId?: string;
     latestSignal?: { action: "buy" | "sell"; price: number; message: string } | null;
@@ -276,6 +297,21 @@ export async function runStage1MarketAnalyst(params: {
   const takeProfit = Number((bias === "long" ? currentPrice * (1 + 0.03) : currentPrice * (1 - 0.03)).toFixed(2));
   const atrValue = typeof tv?.atr === "number" && Number.isFinite(tv.atr) && tv.atr > 0 ? tv.atr : currentPrice * 0.01;
   const trailingPlan = buildTrailingStopPlan({ bias, currentPrice, stopLoss, atrValue });
+  const rawBarTs = typeof mkt?.latestBar?.time === "number" && Number.isFinite(mkt.latestBar.time) && mkt.latestBar.time > 0
+    ? (mkt.latestBar.time < 1e12 ? mkt.latestBar.time * 1000 : mkt.latestBar.time)
+    : null;
+  const marketContext: LiveRiskMarketContext = {
+    timeframe: mkt?.timeframe ?? "15m",
+    quoteTimestampMs:
+      typeof mkt?.quoteTimestampMs === "number" && Number.isFinite(mkt.quoteTimestampMs) && mkt.quoteTimestampMs > 0
+        ? mkt.quoteTimestampMs
+        : rawBarTs,
+    bid: typeof mkt?.bid === "number" && Number.isFinite(mkt.bid) && mkt.bid > 0 ? mkt.bid : null,
+    ask: typeof mkt?.ask === "number" && Number.isFinite(mkt.ask) && mkt.ask > 0 ? mkt.ask : null,
+    spreadBps: typeof mkt?.spreadBps === "number" && Number.isFinite(mkt.spreadBps) && mkt.spreadBps >= 0 ? mkt.spreadBps : null,
+    openPrice: typeof mkt?.latestBar?.open === "number" && Number.isFinite(mkt.latestBar.open) && mkt.latestBar.open > 0 ? mkt.latestBar.open : null,
+    prevClose: typeof mkt?.previousBar?.close === "number" && Number.isFinite(mkt.previousBar.close) && mkt.previousBar.close > 0 ? mkt.previousBar.close : null,
+  };
 
   return {
     stage: {
@@ -298,5 +334,6 @@ export async function runStage1MarketAnalyst(params: {
     modelUsed,
     tokensUsed,
     analystSummary,
+    marketContext,
   };
 }

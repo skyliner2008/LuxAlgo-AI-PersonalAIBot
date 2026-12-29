@@ -81,6 +81,7 @@ export async function executeAutonomousCycle(args: {
     trailingPlan,
     minConfidenceToTrade: args.settings.minConfidenceToTrade,
     killSwitchOn: args.killSwitchOn,
+    marketContext: analystOut.marketContext,
     invokeTool: args.invokeTool,
   });
   stages.push(riskOut.stage);

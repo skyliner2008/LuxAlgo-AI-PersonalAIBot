@@ -30,7 +30,14 @@ export function buildUnifiedTools(kernel: LuxAlgoKernel): ToolSpec[] {
         const symbol = typeof args.symbol === "string" && args.symbol ? args.symbol.toUpperCase() : mkt.activeSymbol;
         const bars = await kernel.market.getBars(symbol, mkt.activeTimeframe, 50);
         const last = bars[bars.length - 1];
+        const prev = bars.length >= 2 ? bars[bars.length - 2] : null;
         const tick = kernel.market.getAllTicks().find((t) => t.symbol === symbol);
+        const tickRec = tick as { bid?: number; ask?: number; time?: number; timestamp?: number } | undefined;
+        const rawQuoteTs = tickRec?.time ?? tickRec?.timestamp ?? last?.time ?? null;
+        const quoteTimestampMs =
+          typeof rawQuoteTs === "number" && Number.isFinite(rawQuoteTs) && rawQuoteTs > 0
+            ? rawQuoteTs < 1e12 ? rawQuoteTs * 1000 : rawQuoteTs
+            : null;
         return {
           symbol,
           timeframe: mkt.activeTimeframe,
@@ -38,7 +45,11 @@ export function buildUnifiedTools(kernel: LuxAlgoKernel): ToolSpec[] {
           source: tick?.source ?? mkt.source,
           price: tick?.price ?? last?.close ?? 0,
           change24hPct: tick?.change24hPct ?? 0,
+          bid: typeof tickRec?.bid === "number" && Number.isFinite(tickRec.bid) ? tickRec.bid : null,
+          ask: typeof tickRec?.ask === "number" && Number.isFinite(tickRec.ask) ? tickRec.ask : null,
+          quoteTimestampMs,
           latestBar: last ?? null,
+          previousBar: prev ?? null,
         };
       },
     },

@@ -4,6 +4,7 @@
  * Extracted from `orchestrator.ts` (Cycle 354).
  */
 
+import { evaluatePreTradeAdmission } from "./order-admission.js";
 import {
   computeDynamicStopUpdate,
   computeVolatilityScaleFactor,
@@ -13,6 +14,7 @@ import {
   resolveAssetSlippageBps,
   resolveBaselineAtrPct,
 } from "./regime-scoring.js";
+import type { LiveRiskMarketContext } from "./orchestrator-cycle.js";
 import type { AgentRunRecord, AgentStageTrace, ToolCallTrace } from "./types.js";
 import type { InvokeToolFn } from "./orchestrator-prompts.js";
 
@@ -84,6 +86,8 @@ export async function evaluateStage2RiskOfficer(params: {
   trailingPlan: TrailingStopPlan | null;
   minConfidenceToTrade: number;
   killSwitchOn: boolean;
+  marketContext?: LiveRiskMarketContext;
+  nowMs?: number;
   invokeTool: InvokeToolFn;
 }): Promise<{
   stage: AgentStageTrace;
@@ -147,18 +151,20 @@ export async function evaluateStage2RiskOfficer(params: {
   let riskApproved = Boolean(gate?.approved);
   const riskReasons: string[] = [...(gate?.reasons ?? [])];
 
+  const nowMs = params.nowMs ?? Date.now();
+  const dailyStartEquity = equity + Math.max(0, 5_000 - (gate?.dailyHeadroom ?? 5_000));
   const closedRecent = (j?.recentTrades ?? []).filter((t) => t.status !== "open" && typeof t.netPnl === "number");
   const consecLosses = countConsecutiveLosses(closedRecent.map((t) => t.netPnl as number));
   const latestLossClosedAt = closedRecent.find((t) => (t.netPnl ?? 0) < -1e-9)?.closedAt;
   const latestLossMs = latestLossClosedAt ? Date.parse(latestLossClosedAt) : 0;
   const breaker = evaluateCircuitBreaker({
     equity,
-    dailyStartEquity: equity + Math.max(0, 5_000 - (gate?.dailyHeadroom ?? 5_000)),
+    dailyStartEquity,
     dailyLossLimitUsd: 5_000,
     consecutiveLosses: consecLosses,
     maxConsecutiveLosses: 3,
     lastLossAtMs: Number.isFinite(latestLossMs) ? latestLossMs : 0,
-    nowMs: Date.now(),
+    nowMs,
     cooldownMs: 30 * 60_000,
   });
   if (breaker.blocked && breaker.reason === "CONSECUTIVE_LOSS_COOLDOWN") {
@@ -166,6 +172,88 @@ export async function evaluateStage2RiskOfficer(params: {
     riskReasons.unshift(
       `Consecutive-loss circuit breaker active (${consecLosses} losses, cooldown ${Math.ceil(breaker.cooldownRemainingMs / 60_000)}m remaining).`,
     );
+  }
+
+  // Wire live market & portfolio telemetry into the frozen 39-stage admission pipeline
+  const mc = params.marketContext;
+  const upperSym = symbol.toUpperCase();
+  const assetClass =
+    upperSym.endsWith("USDT") || upperSym.includes("BTC") || upperSym.includes("ETH")
+      ? "crypto"
+      : upperSym.includes("XAU") || upperSym.includes("XAG")
+        ? "metals"
+        : upperSym.includes("EUR") || upperSym.includes("GBP") || upperSym.includes("JPY") || upperSym.startsWith("FX:")
+          ? "fx"
+          : "equity";
+  const hasBidAsk =
+    typeof mc?.bid === "number" && mc.bid > 0 && typeof mc?.ask === "number" && mc.ask >= mc.bid;
+  const derivedSpreadBps =
+    typeof mc?.spreadBps === "number" && Number.isFinite(mc.spreadBps) && mc.spreadBps >= 0
+      ? mc.spreadBps
+      : hasBidAsk
+        ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
+        : null;
+  const quoteTs =
+    typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0
+      ? mc.quoteTimestampMs
+      : nowMs;
+  const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+  const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
+  const admission =
+    bias === "neutral" || proposedQty <= 0
+      ? null
+      : evaluatePreTradeAdmission({
+          symbol,
+          side: bias,
+          timeframe: mc?.timeframe ?? "15m",
+          entryPrice: currentPrice,
+          stopLossPrice: stopLoss,
+          takeProfitPrice: takeProfit,
+          proposedNotionalUsd,
+          equity,
+          dailyStartEquity,
+          intradayHighWaterMark: Math.max(equity, dailyStartEquity),
+          dailyLossLimitUsd: 5_000,
+          baseRiskPerTradePct: 0.75,
+          sessionStartMs: utcDayStart,
+          nowMs,
+          quoteTimestampMs: quoteTs,
+          bid: hasBidAsk ? mc!.bid! : null,
+          ask: hasBidAsk ? mc!.ask! : null,
+          spreadBps: derivedSpreadBps,
+          openPrice: mc?.openPrice ?? null,
+          prevClose: mc?.prevClose ?? null,
+          atrValue,
+          roundTripSlippageBps: assetSlippageBps,
+          sessionLiquidity: { assetClass },
+          drawdownVelocity: { peakEquity: Math.max(equity, dailyStartEquity), currentEquity: equity, elapsedHours },
+          lossStreak: closedRecent.length > 0 ? { closedTradePnls: closedRecent.map((t) => t.netPnl as number) } : null,
+          gapShock:
+            typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
+              ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }
+              : null,
+          quoteStaleness:
+            typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0 && mc.quoteTimestampMs <= nowMs
+              ? { quoteMs: mc.quoteTimestampMs }
+              : null,
+          profitTargetPct: null,
+        });
+
+  let effectiveProposedQty = proposedQty;
+  let effectiveNotionalUsd = proposedNotionalUsd;
+  let effectiveStopLossUsd = estimatedStopLossUsd;
+  if (admission) {
+    if (!admission.allowed) {
+      riskApproved = false;
+      riskReasons.unshift(`Admission ${admission.rejectedStage}: ${admission.reason ?? "blocked"}`);
+    } else if (admission.effectiveRiskMultiplier > 0 && admission.effectiveRiskMultiplier < 0.999) {
+      const scaled = Math.floor(proposedQty * admission.effectiveRiskMultiplier * qtyScale + 1e-12) / qtyScale;
+      if (scaled > 0) {
+        effectiveProposedQty = scaled;
+        effectiveNotionalUsd = Number((effectiveProposedQty * currentPrice).toFixed(2));
+        effectiveStopLossUsd = Number((effectiveProposedQty * stopDist).toFixed(2));
+      }
+    }
   }
 
   const existingPos = (execSnap?.positions ?? []).find(
@@ -236,30 +324,48 @@ export async function evaluateStage2RiskOfficer(params: {
     riskReasons.unshift("Master Kill Switch is ACTIVE.");
   }
 
+  const admissionTaperNote =
+    admission && admission.allowed && admission.effectiveRiskMultiplier < 0.999
+      ? ` [admit=${admission.effectiveRiskMultiplier.toFixed(2)}x/${admission.evaluatedStages.length}s]`
+      : "";
   const stage: AgentStageTrace = {
     role: "risk-officer",
     title: "2. Risk Officer Agent (RuleState Gate)",
     status: riskApproved ? "ok" : "blocked",
     summary: riskApproved
-      ? `APPROVED ${bias.toUpperCase()} ${proposedQty} ${symbol} (Notional $${proposedNotionalUsd.toLocaleString()}, Est. Risk $${estimatedStopLossUsd.toFixed(2)}, Daily Headroom $${(gate?.dailyHeadroom ?? 0).toLocaleString()}).`
+      ? `APPROVED ${bias.toUpperCase()} ${effectiveProposedQty} ${symbol} (Notional $${effectiveNotionalUsd.toLocaleString()}, Est. Risk $${effectiveStopLossUsd.toFixed(2)}, Daily Headroom $${(gate?.dailyHeadroom ?? 0).toLocaleString()})${admissionTaperNote}.`
       : `BLOCKED: ${riskReasons.join(" | ")}`,
     thoughts: [
       `Proposed bracket: Entry ~$${currentPrice.toFixed(2)} | SL $${stopLoss} | TP $${takeProfit} (2:1 R:R)${trailingPlan ? ` | ATR BE@${trailingPlan.breakevenTriggerPrice} Trail@${trailingPlan.trailTriggerPrice}` : ""}.`,
-      `Checked deterministic prop-firm-sim-core RuleState floors (cap: ${Number.isFinite(maxPosNotional) ? `$${maxPosNotional.toLocaleString()}` : "unlimited"}).`,
+      `Checked deterministic prop-firm-sim-core RuleState floors (cap: ${Number.isFinite(maxPosNotional) ? `$${maxPosNotional.toLocaleString()}` : "unlimited"})${admission ? ` + live admission (${admission.evaluatedStages.length} stages, ${admission.effectiveRiskMultiplier.toFixed(2)}x)` : ""}.`,
     ],
     toolCalls: riskTools,
     data: {
       riskApproved,
-      proposedQty,
-      proposedNotionalUsd,
+      proposedQty: effectiveProposedQty,
+      proposedNotionalUsd: effectiveNotionalUsd,
       equity,
       riskBudgetUsd,
       maxPosNotional: Number.isFinite(maxPosNotional) ? maxPosNotional : null,
-      estimatedStopLossUsd,
+      estimatedStopLossUsd: effectiveStopLossUsd,
       stopLoss,
       takeProfit,
       volScale: Number(volScale.toFixed(4)),
       assetSlippageBps,
+      ...(admission
+        ? {
+            admissionAllowed: admission.allowed,
+            admissionRejectedStage: admission.rejectedStage,
+            admissionReason: admission.reason,
+            admissionStagesEvaluated: admission.evaluatedStages.length,
+            admissionMultiplier: Number(admission.effectiveRiskMultiplier.toFixed(4)),
+            gapShockBand: admission.gapShockBand,
+            quoteStalenessBand: admission.quoteStalenessBand,
+            sessionLiquidityBand: admission.sessionLiquidityBand,
+            drawdownVelocityBand: admission.drawdownVelocityBand,
+            lossStreakBand: admission.lossStreakBand,
+          }
+        : {}),
       ...(corrGuard
         ? {
             correlationCluster: corrGuard.targetCluster,
@@ -282,7 +388,7 @@ export async function evaluateStage2RiskOfficer(params: {
     stage,
     riskApproved,
     riskReasons,
-    proposedQty,
+    proposedQty: effectiveProposedQty,
     journalTrace: coachRes.trace,
     journalData: j,
   };
