@@ -14,19 +14,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,7 +35,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.personalaibot.trading.i18n.AppLang
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
@@ -55,9 +46,12 @@ import com.personalaibot.trading.ui.alerts.AlertEditorDialog
 import com.personalaibot.trading.ui.alerts.AlertFormattedRow
 import com.personalaibot.trading.ui.alerts.AlertInsightLogCard
 import com.personalaibot.trading.ui.alerts.AlertsActiveFilterBar
+import com.personalaibot.trading.ui.alerts.AlertsCounterAndActionsRow
+import com.personalaibot.trading.ui.alerts.AlertsHeaderBar
 import com.personalaibot.trading.ui.alerts.AlertsHealthBannerCard
 import com.personalaibot.trading.ui.alerts.AlertsPulseStatusCard
 import com.personalaibot.trading.ui.alerts.AlertsSearchBar
+import com.personalaibot.trading.ui.alerts.AlertsSearchEmptyCard
 import com.personalaibot.trading.ui.alerts.AlertsSymbolGroupStrip
 import com.personalaibot.trading.ui.alerts.ClearTriggeredAlertsDialog
 import com.personalaibot.trading.ui.alerts.EmptyAlertsCard
@@ -208,80 +202,23 @@ fun AlertsScreen(
             .statusBarsPadding(),
     ) {
         // Header: title + export/create icon buttons
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = strings.alertsTitle,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                color = VelaColors.TextPrimary,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (state.alerts.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(VelaColors.SurfaceElevated)
-                            .border(1.dp, VelaColors.BorderSubtle, CircleShape)
-                            .clickable {
-                                clipboard.setText(AnnotatedString(AlertsHelper.formatAlertsTextReport(state.alerts)))
-                                onAlertsCopied()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.ContentCopy,
-                            contentDescription = strings.alertsExportCopy,
-                            tint = VelaColors.TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(VelaColors.SurfaceElevated)
-                            .border(1.dp, VelaColors.BorderSubtle, CircleShape)
-                            .clickable {
-                                val csv = AlertsHelper.formatAlertsCsv(state.alerts)
-                                val shared = PlatformShare.shareText("LuxAlgo-AI Alerts CSV", csv)
-                                if (!shared) {
-                                    clipboard.setText(AnnotatedString(csv))
-                                    onAlertsCopied()
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Share,
-                            contentDescription = strings.alertsExportShare,
-                            tint = VelaColors.AccentCyan,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+        AlertsHeaderBar(
+            hasAlerts = state.alerts.isNotEmpty(),
+            strings = strings,
+            onCopyAlerts = {
+                clipboard.setText(AnnotatedString(AlertsHelper.formatAlertsTextReport(state.alerts)))
+                onAlertsCopied()
+            },
+            onShareCsv = {
+                val csv = AlertsHelper.formatAlertsCsv(state.alerts)
+                val shared = PlatformShare.shareText("LuxAlgo-AI Alerts CSV", csv)
+                if (!shared) {
+                    clipboard.setText(AnnotatedString(csv))
+                    onAlertsCopied()
                 }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(VelaColors.SurfaceElevated)
-                        .border(1.dp, VelaColors.BorderSubtle, CircleShape)
-                        .clickable { showCreateDialog = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = strings.alertsNewBtn, tint = VelaColors.TextPrimary)
-                }
-            }
-        }
+            },
+            onCreateClick = { showCreateDialog = true },
+        )
 
         // Segmented Filter Pill Strip (All | Active | Triggered | Paused | AI)
         Row(
@@ -333,111 +270,19 @@ fun AlertsScreen(
 
             // Counter Row + White Pill CTA Button
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "${strings.alertsTabActive}: ${counts.active}  ·  ${strings.alertsTabTriggered}: ${counts.triggered}",
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = VelaColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Gemini Live Free-Tier: ${state.liveSession.tpm.limitTpm / 1000}K TPM · Pulse ${state.liveSession.pulseIntervalSec}s",
-                            fontSize = 12.sp,
-                            color = VelaColors.TextSecondary,
-                        )
-                        if (counts.triggered > 0 || counts.active > 0 || counts.paused > 0) {
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (counts.active > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(VelaColors.SurfaceElevated)
-                                            .border(0.8.dp, VelaColors.WarnAmber.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                                            .clickable { onPauseAllActive() }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = when (state.lang) {
-                                                AppLang.TH -> "พักทั้งหมด (${counts.active})"
-                                                AppLang.EN -> "Pause All (${counts.active})"
-                                                AppLang.ZH -> "全部暂停 (${counts.active})"
-                                                AppLang.VI -> "Tạm dừng (${counts.active})"
-                                                AppLang.ID -> "Jeda (${counts.active})"
-                                            },
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = VelaColors.WarnAmber,
-                                        )
-                                    }
-                                } else if (counts.paused > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(VelaColors.BullPillBg)
-                                            .border(0.8.dp, VelaColors.BullBright.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                                            .clickable { onResumeAllPaused() }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = when (state.lang) {
-                                                AppLang.TH -> "เปิดทั้งหมด (${counts.paused})"
-                                                AppLang.EN -> "Resume All (${counts.paused})"
-                                                AppLang.ZH -> "全部恢复 (${counts.paused})"
-                                                AppLang.VI -> "Bật lại (${counts.paused})"
-                                                AppLang.ID -> "Lanjutkan (${counts.paused})"
-                                            },
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = VelaColors.BullBright,
-                                        )
-                                    }
-                                }
-                                if (counts.triggered > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(VelaColors.BearPillBg)
-                                            .border(0.8.dp, VelaColors.BearRed.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                            .clickable { showClearConfirm = true }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = "${strings.alertsClearTriggered} (${counts.triggered})",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = VelaColors.BearBright,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Color.White)
-                            .clickable { showCreateDialog = true }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = strings.alertsNewBtn,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0B0E12),
-                        )
-                    }
-                }
+                AlertsCounterAndActionsRow(
+                    activeCount = counts.active,
+                    triggeredCount = counts.triggered,
+                    pausedCount = counts.paused,
+                    limitTpmK = state.liveSession.tpm.limitTpm / 1000,
+                    pulseIntervalSec = state.liveSession.pulseIntervalSec,
+                    lang = state.lang,
+                    strings = strings,
+                    onPauseAllActive = onPauseAllActive,
+                    onResumeAllPaused = onResumeAllPaused,
+                    onClearTriggeredClick = { showClearConfirm = true },
+                    onCreateClick = { showCreateDialog = true },
+                )
             }
 
             if (selectedSegment in 0..3) {
@@ -497,48 +342,10 @@ fun AlertsScreen(
                 if (filteredAlerts.isEmpty()) {
                     if (searchQuery.isNotBlank()) {
                         item(key = "alerts-search-empty") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(VelaColors.SurfaceCard)
-                                    .border(0.8.dp, VelaColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                    .padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = when (state.lang) {
-                                        AppLang.TH -> "ไม่พบแจ้งเตือนที่ตรงกับคำค้นหา"
-                                        AppLang.EN -> "No alerts match this search."
-                                        AppLang.ZH -> "未找到匹配的提醒。"
-                                        AppLang.VI -> "Không tìm thấy cảnh báo phù hợp."
-                                        AppLang.ID -> "Tidak ada alert yang cocok."
-                                    },
-                                    fontSize = 12.5.sp,
-                                    color = VelaColors.TextSecondary,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(VelaColors.AccentCyan.copy(alpha = 0.16f))
-                                        .clickable { searchQuery = "" }
-                                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = when (state.lang) {
-                                            AppLang.TH -> "ล้างคำค้น"
-                                            AppLang.EN -> "Clear Search"
-                                            AppLang.ZH -> "清除搜索"
-                                            AppLang.VI -> "Xóa tìm kiếm"
-                                            AppLang.ID -> "Hapus Pencarian"
-                                        },
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = VelaColors.AccentCyan,
-                                    )
-                                }
-                            }
+                            AlertsSearchEmptyCard(
+                                lang = state.lang,
+                                onClearSearch = { searchQuery = "" },
+                            )
                         }
                     } else {
                         item { EmptyAlertsCard(strings = strings) }
