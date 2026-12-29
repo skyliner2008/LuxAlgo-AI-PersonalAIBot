@@ -19,64 +19,6 @@ import kotlinx.serialization.json.Json
 import kotlin.math.ceil
 
 /**
- * Pure bar sanitization & timeframe aggregation helpers shared by Binance/Yahoo feeds
- * and unit-tested directly in `commonTest`.
- */
-object MarketBarNormalizer {
-    fun sanitize(bars: List<MarketBar>): List<MarketBar> {
-        if (bars.isEmpty()) return emptyList()
-        val byTime = linkedMapOf<Long, MarketBar>()
-        for (b in bars) {
-            if (
-                b.time <= 0L ||
-                !b.open.isFinite() ||
-                !b.high.isFinite() ||
-                !b.low.isFinite() ||
-                !b.close.isFinite() ||
-                b.open <= 0.0 ||
-                b.high <= 0.0 ||
-                b.low <= 0.0 ||
-                b.close <= 0.0 ||
-                b.high < b.low
-            ) {
-                continue
-            }
-            byTime[b.time] = MarketBar(
-                time = b.time,
-                open = b.open,
-                high = maxOf(b.high, b.open, b.close),
-                low = minOf(b.low, b.open, b.close),
-                close = b.close,
-                volume = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0,
-            )
-        }
-        return byTime.values.sortedBy { it.time }
-    }
-
-    fun aggregateToTimeframe(bars: List<MarketBar>, bucketMs: Long): List<MarketBar> {
-        val clean = sanitize(bars)
-        if (clean.isEmpty() || bucketMs <= 0L) return clean
-        val grouped = linkedMapOf<Long, MutableList<MarketBar>>()
-        for (b in clean) {
-            val bucketTime = (b.time / bucketMs) * bucketMs
-            grouped.getOrPut(bucketTime) { mutableListOf() }.add(b)
-        }
-        return grouped.entries
-            .sortedBy { it.key }
-            .map { (bucketTime, group) ->
-                MarketBar(
-                    time = bucketTime,
-                    open = group.first().open,
-                    high = group.maxOf { it.high },
-                    low = group.minOf { it.low },
-                    close = group.last().close,
-                    volume = group.sumOf { it.volume },
-                )
-            }
-    }
-}
-
-/**
  * 100% Standalone On-Device Network Client (ZERO PC / LuxAlgo-AI server required!).
  * Connects directly from the phone to:
  *  1. Binance Public REST API (Crypto live OHLCV candles across all timeframes + 24h prices)
@@ -164,25 +106,9 @@ class StandaloneMarketClient {
         }
     }
 
-    fun sanitizeLiveModel(raw: String): String {
-        val m = raw.trim()
-        return when (m) {
-            // Free-Tier Live API models
-            "gemini-4-live" -> "gemini-4-live"         // Unlimited RPM · 65K TPM · Unlimited RPD
-            "gemini-live-1" -> "gemini-live-1"         // 5 RPM · 65K TPM · 20 RPD
-            // Free-Tier Text/Quant models (Interactions API)
-            "gemini-3.5-flash-lite" -> "gemini-3.5-flash-lite" // 15 RPM · 250K TPM · 500 RPD
-            "gemini-3.1-flash-lite" -> "gemini-3.1-flash-lite" // 15 RPM · 250K TPM · 500 RPD
-            "gemini-helium" -> "gemini-helium"                 // 5 RPM · 250K TPM · 20 RPD
-            "gemini-4-hydrogen" -> "gemini-4-hydrogen"         // 5 RPM · 250K TPM · 20 RPD
-            "gemma-4-31b-it" -> "gemma-4-31b-it"               // 30 RPM · 16K TPM · 14.4K RPD
-            "gemma-4-26b-a4b-it" -> "gemma-4-26b-a4b-it"       // 30 RPM · 16K TPM · 14.4K RPD
-            // Legacy (3.8-live/2.5/2.0) or paid-only (4-neon/4-carbon) -> default to Unlimited Free-Tier Live model!
-            else -> "gemini-4-live"
-        }
-    }
+    fun sanitizeLiveModel(raw: String): String = GeminiRoutingConfig.sanitizeLiveModel(raw)
 
-    private fun isLiveWsModel(model: String): Boolean = model == "gemini-4-live" || model == "gemini-live-1"
+    private fun isLiveWsModel(model: String): Boolean = GeminiRoutingConfig.isLiveWsModel(model)
 
     private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
         try {
@@ -200,11 +126,8 @@ class StandaloneMarketClient {
     ): List<String> {
         val upper = symbol.uppercase().trim()
         val bare = upper.substringAfter(":")
-        val isCrypto = upper.startsWith("BINANCE:") ||
-            bare.endsWith("USDT") ||
-            bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
         val out = mutableListOf<String>()
-        if (isCrypto && !breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE, nowMs)) {
+        if (GeminiRoutingConfig.isCryptoSymbol(upper, bare) && !breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE, nowMs)) {
             out += MarketProviderCircuitBreaker.PROVIDER_BINANCE
         }
         if (!breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_YAHOO, nowMs)) {
@@ -221,13 +144,8 @@ class StandaloneMarketClient {
         AppLog.d(LogTags.MARKET, "fetchLiveBars start | symbol=$upper tf=$timeframe limit=$limit")
 
         // 1. Crypto via Binance Public API (skipped immediately while circuit breaker is OPEN)
-        val isCrypto = upper.startsWith("BINANCE:") ||
-            bare.endsWith("USDT") ||
-            bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
-        if (isCrypto && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
-            val binanceSym = bare.replace("-", "").let {
-                if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
-            }
+        if (GeminiRoutingConfig.isCryptoSymbol(upper, bare) && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
+            val binanceSym = GeminiRoutingConfig.toBinanceSymbol(bare)
             val bars = runCatchingCancellable { binanceProvider.fetchKlines(binanceSym, timeframe, limit) }
                 .onFailure {
                     val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
@@ -282,13 +200,8 @@ class StandaloneMarketClient {
         val t0 = currentTimeMillis()
         val upper = symbol.uppercase().trim()
         val bare = upper.substringAfter(":")
-        val isCrypto = upper.startsWith("BINANCE:") ||
-            bare.endsWith("USDT") ||
-            bare in setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
-        if (isCrypto && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
-            val binanceSym = bare.replace("-", "").let {
-                if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
-            }
+        if (GeminiRoutingConfig.isCryptoSymbol(upper, bare) && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
+            val binanceSym = GeminiRoutingConfig.toBinanceSymbol(bare)
             val older = runCatchingCancellable {
                 binanceProvider.fetchKlines(binanceSym, timeframe, limit, endTimeMs = beforeTimeMs - 1L)
             }.onFailure {
@@ -385,57 +298,8 @@ class StandaloneMarketClient {
         DEEP_QUANT("Deep Quant/SMC"),
     }
 
-    fun classifyTaskTier(prompt: String, isPulse: Boolean = false, isConsolidation: Boolean = false): GeminiTaskTier {
-        if (isPulse) return GeminiTaskTier.PULSE_SIMPLE
-        if (isConsolidation) return GeminiTaskTier.DEEP_QUANT
-        val p = prompt.trim()
-        val lower = p.lowercase()
-        val deepKeywords = listOf(
-            "360", "smc", "order block", "fvg", "liquidity", "แผนเทรด", "กลยุทธ์", "วิเคราะห์เชิงปริมาณ",
-            "ict", "entry", "stop loss", "take profit", "4-agent", "โครงสร้าง", "สภาพคล่อง", "sleep",
-        )
-        if (deepKeywords.any { lower.contains(it) } || p.length >= 140) return GeminiTaskTier.DEEP_QUANT
-        if (p.length <= 24) return GeminiTaskTier.PULSE_SIMPLE
-        return GeminiTaskTier.LIVE_STANDARD
-    }
-
-    companion object {
-        /**
-         * 100% Automatic Complexity-Based Free-Tier Routing Cascades (Zero Manual Model Picker!):
-         *  - Spreads load across all Free-Tier quota buckets (∞ RPD Live + 500 RPD Flash-Lite + 20 RPD Flagship + 14.4K RPD Gemma 4)
-         *  - Keeps `gemini-live-1` (20 RPD) strictly as LAST resort!
-         *  - Excludes legacy/deprecated models (3.8-live / 2.5 / 2.0) and paid-only models (4-neon / 4-carbon).
-         */
-        private val CASCADE_PULSE_SIMPLE = listOf(
-            "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD
-            "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
-            "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD
-            "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
-            "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
-        )
-
-        private val CASCADE_LIVE_STANDARD = listOf(
-            "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD (Primary Unlimited Live)
-            "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD
-            "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
-            "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
-            "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
-            "gemini-helium",         //  5 RPM · 250K TPM ·  20 RPD
-            "gemini-4-hydrogen",     //  5 RPM · 250K TPM ·  20 RPD
-            "gemini-live-1",         //  5 RPM ·  65K TPM ·  20 RPD (Last Resort Live)
-        )
-
-        private val CASCADE_DEEP_QUANT = listOf(
-            "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD (Fast & zero 503 congestion — ~6s for 2,600+ chars!)
-            "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
-            "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD
-            "gemini-helium",         //  5 RPM · 250K TPM ·  20 RPD
-            "gemini-4-hydrogen",     //  5 RPM · 250K TPM ·  20 RPD
-            "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
-            "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
-            "gemini-live-1",         //  5 RPM ·  65K TPM ·  20 RPD (Last Resort Live)
-        )
-    }
+    fun classifyTaskTier(prompt: String, isPulse: Boolean = false, isConsolidation: Boolean = false): GeminiTaskTier =
+        GeminiRoutingConfig.classifyTaskTier(prompt, isPulse, isConsolidation)
 
     private fun isFatalAuthError(message: String?): Boolean = GeminiAutoRouterHelper.isFatalAuthError(message)
 
@@ -467,9 +331,9 @@ class StandaloneMarketClient {
         }
 
         val cascade = when (tier) {
-            GeminiTaskTier.PULSE_SIMPLE -> CASCADE_PULSE_SIMPLE
-            GeminiTaskTier.LIVE_STANDARD -> CASCADE_LIVE_STANDARD
-            GeminiTaskTier.DEEP_QUANT -> CASCADE_DEEP_QUANT
+            GeminiTaskTier.PULSE_SIMPLE -> GeminiRoutingConfig.CASCADE_PULSE_SIMPLE
+            GeminiTaskTier.LIVE_STANDARD -> GeminiRoutingConfig.CASCADE_LIVE_STANDARD
+            GeminiTaskTier.DEEP_QUANT -> GeminiRoutingConfig.CASCADE_DEEP_QUANT
         }
         val estTokens = ceil((systemInstruction.length + prompt.length) / 3.0).toInt() + 450
         val status = getTpmStatus()

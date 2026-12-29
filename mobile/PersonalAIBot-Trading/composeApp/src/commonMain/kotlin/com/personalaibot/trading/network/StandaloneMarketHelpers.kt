@@ -1,0 +1,141 @@
+package com.personalaibot.trading.network
+
+import com.personalaibot.trading.model.MarketBar
+
+/**
+ * Pure bar sanitization & timeframe aggregation helpers shared by Binance/Yahoo feeds
+ * and unit-tested directly in `commonTest`.
+ * Extracted from [StandaloneMarketClient] (Wave 88, Cycle 503).
+ */
+object MarketBarNormalizer {
+    fun sanitize(bars: List<MarketBar>): List<MarketBar> {
+        if (bars.isEmpty()) return emptyList()
+        val byTime = linkedMapOf<Long, MarketBar>()
+        for (b in bars) {
+            if (
+                b.time <= 0L ||
+                !b.open.isFinite() ||
+                !b.high.isFinite() ||
+                !b.low.isFinite() ||
+                !b.close.isFinite() ||
+                b.open <= 0.0 ||
+                b.high <= 0.0 ||
+                b.low <= 0.0 ||
+                b.close <= 0.0 ||
+                b.high < b.low
+            ) {
+                continue
+            }
+            byTime[b.time] = MarketBar(
+                time = b.time,
+                open = b.open,
+                high = maxOf(b.high, b.open, b.close),
+                low = minOf(b.low, b.open, b.close),
+                close = b.close,
+                volume = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0,
+            )
+        }
+        return byTime.values.sortedBy { it.time }
+    }
+
+    fun aggregateToTimeframe(bars: List<MarketBar>, bucketMs: Long): List<MarketBar> {
+        val clean = sanitize(bars)
+        if (clean.isEmpty() || bucketMs <= 0L) return clean
+        val grouped = linkedMapOf<Long, MutableList<MarketBar>>()
+        for (b in clean) {
+            val bucketTime = (b.time / bucketMs) * bucketMs
+            grouped.getOrPut(bucketTime) { mutableListOf() }.add(b)
+        }
+        return grouped.entries
+            .sortedBy { it.key }
+            .map { (bucketTime, group) ->
+                MarketBar(
+                    time = bucketTime,
+                    open = group.first().open,
+                    high = group.maxOf { it.high },
+                    low = group.minOf { it.low },
+                    close = group.last().close,
+                    volume = group.sumOf { it.volume },
+                )
+            }
+    }
+}
+
+/**
+ * Pure Gemini Free-Tier model sanitization, task-tier classification, and routing cascades
+ * extracted from [StandaloneMarketClient] (Wave 88, Cycle 503).
+ */
+internal object GeminiRoutingConfig {
+    val CASCADE_PULSE_SIMPLE = listOf(
+        "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD
+        "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
+        "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD
+        "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
+        "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
+    )
+
+    val CASCADE_LIVE_STANDARD = listOf(
+        "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD (Primary Unlimited Live)
+        "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD
+        "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
+        "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
+        "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
+        "gemini-helium",         //  5 RPM · 250K TPM ·  20 RPD
+        "gemini-4-hydrogen",     //  5 RPM · 250K TPM ·  20 RPD
+        "gemini-live-1",         //  5 RPM ·  65K TPM ·  20 RPD (Last Resort Live)
+    )
+
+    val CASCADE_DEEP_QUANT = listOf(
+        "gemini-3.5-flash-lite", // 15 RPM · 250K TPM · 500 RPD (Fast & zero 503 congestion)
+        "gemini-3.1-flash-lite", // 15 RPM · 250K TPM · 500 RPD
+        "gemini-4-live",         //  ∞ RPM ·  65K TPM ·   ∞ RPD
+        "gemini-helium",         //  5 RPM · 250K TPM ·  20 RPD
+        "gemini-4-hydrogen",     //  5 RPM · 250K TPM ·  20 RPD
+        "gemma-4-31b-it",        // 30 RPM ·  16K TPM · 14.4K RPD
+        "gemma-4-26b-a4b-it",    // 30 RPM ·  16K TPM · 14.4K RPD
+        "gemini-live-1",         //  5 RPM ·  65K TPM ·  20 RPD (Last Resort Live)
+    )
+
+    fun sanitizeLiveModel(raw: String): String = when (raw.trim()) {
+        "gemini-4-live" -> "gemini-4-live"
+        "gemini-live-1" -> "gemini-live-1"
+        "gemini-3.5-flash-lite" -> "gemini-3.5-flash-lite"
+        "gemini-3.1-flash-lite" -> "gemini-3.1-flash-lite"
+        "gemini-helium" -> "gemini-helium"
+        "gemini-4-hydrogen" -> "gemini-4-hydrogen"
+        "gemma-4-31b-it" -> "gemma-4-31b-it"
+        "gemma-4-26b-a4b-it" -> "gemma-4-26b-a4b-it"
+        else -> "gemini-4-live"
+    }
+
+    fun isLiveWsModel(model: String): Boolean = model == "gemini-4-live" || model == "gemini-live-1"
+
+    fun classifyTaskTier(
+        prompt: String,
+        isPulse: Boolean = false,
+        isConsolidation: Boolean = false,
+    ): StandaloneMarketClient.GeminiTaskTier {
+        if (isPulse) return StandaloneMarketClient.GeminiTaskTier.PULSE_SIMPLE
+        if (isConsolidation) return StandaloneMarketClient.GeminiTaskTier.DEEP_QUANT
+        val p = prompt.trim()
+        val lower = p.lowercase()
+        val deepKeywords = listOf(
+            "360", "smc", "order block", "fvg", "liquidity", "แผนเทรด", "กลยุทธ์", "วิเคราะห์เชิงปริมาณ",
+            "ict", "entry", "stop loss", "take profit", "4-agent", "โครงสร้าง", "สภาพคล่อง", "sleep",
+        )
+        if (deepKeywords.any { lower.contains(it) } || p.length >= 140) {
+            return StandaloneMarketClient.GeminiTaskTier.DEEP_QUANT
+        }
+        if (p.length <= 24) return StandaloneMarketClient.GeminiTaskTier.PULSE_SIMPLE
+        return StandaloneMarketClient.GeminiTaskTier.LIVE_STANDARD
+    }
+
+    private val CRYPTO_USD_SET = setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
+
+    fun isCryptoSymbol(upper: String, bare: String = upper.substringAfter(":")): Boolean =
+        upper.startsWith("BINANCE:") || bare.endsWith("USDT") || bare in CRYPTO_USD_SET
+
+    fun toBinanceSymbol(bare: String): String = bare.replace("-", "").let {
+        if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
+    }
+}
