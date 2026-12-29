@@ -64,6 +64,46 @@ class AutoBotLiveAdmissionTest {
         assertTrue(clear.allowed)
         assertEquals("GAP_CLEAR", clear.gapShockBand)
         assertEquals("QUOTE_FRESH_CLEAR", clear.quoteStalenessBand)
+        assertEquals("CLEAR_FRESH", clear.signalFreshnessBand)
+        assertEquals("CLEAR_VOLUME_PARTICIPATION", clear.volumeParticipationBand)
+
+        val lowVolBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                bars = listOf(
+                    MarketBar(time = fixedNow - 900_000L, open = 49_950.0, high = 50_020.0, low = 49_920.0, close = 50_000.0, volume = 100.0),
+                    MarketBar(time = fixedNow, open = 50_050.0, high = 50_100.0, low = 50_000.0, close = 50_000.0, volume = 2.0),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(lowVolBlocked)
+        assertFalse(lowVolBlocked.allowed)
+        assertEquals("VOLUME_PARTICIPATION", lowVolBlocked.rejectedStage)
+        assertEquals("VOLUME_IMPACT_BLOCKED", lowVolBlocked.volumeParticipationBand)
+
+        val agingSignal = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                bars = listOf(
+                    MarketBar(time = fixedNow - 900_000L, open = 49_950.0, high = 50_020.0, low = 49_920.0, close = 50_000.0, volume = 100.0),
+                    MarketBar(time = fixedNow - 180_000L, open = 50_050.0, high = 50_100.0, low = 50_000.0, close = 50_000.0, volume = 120.0),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(agingSignal)
+        assertTrue(agingSignal.allowed)
+        assertEquals("SIGNAL_AGING_TAPER_HALF", agingSignal.signalFreshnessBand)
+        assertTrue(agingSignal.adjustedNotionalUsd < clear.adjustedNotionalUsd)
 
         val gapBlocked = AutoBotLiveAdmissionHelper.evaluate(
             cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 51_000.0),

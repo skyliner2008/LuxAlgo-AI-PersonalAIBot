@@ -20,6 +20,8 @@ internal object AutoBotLiveAdmissionHelper {
         val adjustedRiskUsd: Double,
         val gapShockBand: String?,
         val quoteStalenessBand: String?,
+        val signalFreshnessBand: String?,
+        val volumeParticipationBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -61,6 +63,17 @@ internal object AutoBotLiveAdmissionHelper {
         val atrValue = if (atrPct.isFinite() && atrPct > 0.0) cur.activePrice * (atrPct / 100.0) else cur.activePrice * 0.01
         val openPx = lastBar?.open?.takeIf { it.isFinite() && it > 0.0 }
         val prevClosePx = prevBar?.close?.takeIf { it.isFinite() && it > 0.0 }
+        val barDollarVol = lastBar?.let { bar ->
+            if (bar.close.isFinite() && bar.close > 0.0 && bar.volume.isFinite() && bar.volume > 0.0) {
+                bar.close * bar.volume
+            } else {
+                null
+            }
+        }
+        val signalTsMs = lastBar?.time?.let { raw ->
+            val ms = if (raw in 1L..999_999_999_999L) raw * 1_000L else raw
+            ms.takeIf { it > 0L && it <= nowMs }
+        }
 
         val dailyLimit = cur.riskGuardrails.maxDailyLossUsd.takeIf { it.isFinite() && it > 0.0 }
             ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
@@ -118,6 +131,12 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
+                signalFreshness = signalTsMs?.let {
+                    SignalFreshnessInput(signalTimestampMs = it.toDouble(), nowMs = nowMs.toDouble())
+                },
+                volumeParticipation = barDollarVol?.let {
+                    VolumeParticipationInput(orderNotionalUsd = notionalUsd, rollingBarDollarVolumeUsd = it)
+                },
             ),
         )
 
@@ -139,6 +158,8 @@ internal object AutoBotLiveAdmissionHelper {
             adjustedRiskUsd = adjustedRisk,
             gapShockBand = res.gapShockBand,
             quoteStalenessBand = res.quoteStalenessBand,
+            signalFreshnessBand = res.signalFreshnessBand,
+            volumeParticipationBand = res.volumeParticipationBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

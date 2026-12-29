@@ -479,20 +479,30 @@ async function main() {
     };
     const clear = await evaluateStage2RiskOfficer({
       ...common,
-      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000 },
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
     });
     const gapBlk = await evaluateStage2RiskOfficer({
       ...common,
-      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 51_000, prevClose: 50_000 },
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 51_000, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
     });
     const staleTaper = await evaluateStage2RiskOfficer({
       ...common,
-      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 4_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000 },
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 4_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    });
+    const volBlk = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 100_000 },
+    });
+    const sigTaper = await evaluateStage2RiskOfficer({
+      ...common,
+      marketContext: { timeframe: "15m", quoteTimestampMs: fixedNow - 1_000, signalTimestampMs: fixedNow - 180_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
     });
     const clearData = clear.stage.data as Record<string, unknown>;
     const gapData = gapBlk.stage.data as Record<string, unknown>;
     const staleData = staleTaper.stage.data as Record<string, unknown>;
-    if (!clear.riskApproved || clearData.admissionAllowed !== true) {
+    const volData = volBlk.stage.data as Record<string, unknown>;
+    const sigData = sigTaper.stage.data as Record<string, unknown>;
+    if (!clear.riskApproved || clearData.admissionAllowed !== true || clearData.signalFreshnessBand !== "CLEAR_FRESH" || clearData.volumeParticipationBand !== "CLEAR_VOLUME_PARTICIPATION") {
       throw new Error(`Expected clear admission approved, got ${JSON.stringify(clearData)}`);
     }
     if (gapBlk.riskApproved || gapData.admissionRejectedStage !== "GAP_SHOCK") {
@@ -501,7 +511,13 @@ async function main() {
     if (!staleTaper.riskApproved || staleData.quoteStalenessBand !== "STALE_QUOTE_TAPER_HALF" || staleTaper.proposedQty >= clear.proposedQty) {
       throw new Error(`Expected stale quote taper qty reduction, got clear=${clear.proposedQty} stale=${staleTaper.proposedQty}`);
     }
-    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty}(${staleData.admissionMultiplier}x)`;
+    if (volBlk.riskApproved || volData.admissionRejectedStage !== "VOLUME_PARTICIPATION") {
+      throw new Error(`Expected VOLUME_PARTICIPATION block, got ${JSON.stringify(volData)}`);
+    }
+    if (!sigTaper.riskApproved || sigData.signalFreshnessBand !== "SIGNAL_AGING_TAPER_HALF" || sigTaper.proposedQty >= clear.proposedQty) {
+      throw new Error(`Expected signal freshness taper qty reduction, got clear=${clear.proposedQty} sig=${sigTaper.proposedQty}`);
+    }
+    return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
   });
 
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));

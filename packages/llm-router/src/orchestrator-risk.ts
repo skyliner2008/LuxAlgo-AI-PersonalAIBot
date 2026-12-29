@@ -236,6 +236,14 @@ export async function evaluateStage2RiskOfficer(params: {
             typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0 && mc.quoteTimestampMs <= nowMs
               ? { quoteMs: mc.quoteTimestampMs }
               : null,
+          signalFreshness:
+            typeof mc?.signalTimestampMs === "number" && Number.isFinite(mc.signalTimestampMs) && mc.signalTimestampMs > 0 && mc.signalTimestampMs <= nowMs
+              ? { signalTimestampMs: mc.signalTimestampMs }
+              : null,
+          volumeParticipation:
+            typeof mc?.rollingBarDollarVolumeUsd === "number" && Number.isFinite(mc.rollingBarDollarVolumeUsd) && mc.rollingBarDollarVolumeUsd > 0
+              ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }
+              : null,
           profitTargetPct: null,
         });
 
@@ -361,6 +369,8 @@ export async function evaluateStage2RiskOfficer(params: {
             admissionMultiplier: Number(admission.effectiveRiskMultiplier.toFixed(4)),
             gapShockBand: admission.gapShockBand,
             quoteStalenessBand: admission.quoteStalenessBand,
+            signalFreshnessBand: admission.signalFreshnessBand,
+            volumeParticipationBand: admission.volumeParticipationBand,
             sessionLiquidityBand: admission.sessionLiquidityBand,
             drawdownVelocityBand: admission.drawdownVelocityBand,
             lossStreakBand: admission.lossStreakBand,

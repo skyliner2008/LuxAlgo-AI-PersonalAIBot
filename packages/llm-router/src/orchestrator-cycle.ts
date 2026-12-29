@@ -123,11 +123,13 @@ export function mergeAgentSettingsPatch(prev: LlmSettings, patch: Partial<LlmSet
 export interface LiveRiskMarketContext {
   timeframe?: string;
   quoteTimestampMs?: number | null;
+  signalTimestampMs?: number | null;
   bid?: number | null;
   ask?: number | null;
   spreadBps?: number | null;
   openPrice?: number | null;
   prevClose?: number | null;
+  rollingBarDollarVolumeUsd?: number | null;
 }
 
 export interface Stage1MarketAnalystOutput {
@@ -176,7 +178,7 @@ export async function runStage1MarketAnalyst(params: {
     ask?: number | null;
     spreadBps?: number | null;
     quoteTimestampMs?: number | null;
-    latestBar?: { open?: number; close?: number; time?: number } | null;
+    latestBar?: { open?: number; close?: number; volume?: number; time?: number } | null;
     previousBar?: { close?: number } | null;
   } | null;
   const pine = pineRes.data as {
@@ -300,17 +302,25 @@ export async function runStage1MarketAnalyst(params: {
   const rawBarTs = typeof mkt?.latestBar?.time === "number" && Number.isFinite(mkt.latestBar.time) && mkt.latestBar.time > 0
     ? (mkt.latestBar.time < 1e12 ? mkt.latestBar.time * 1000 : mkt.latestBar.time)
     : null;
+  const barDollarVol =
+    typeof mkt?.latestBar?.close === "number" && Number.isFinite(mkt.latestBar.close) && mkt.latestBar.close > 0 &&
+    typeof mkt?.latestBar?.volume === "number" && Number.isFinite(mkt.latestBar.volume) && mkt.latestBar.volume > 0
+      ? mkt.latestBar.close * mkt.latestBar.volume
+      : null;
+  const resolvedQuoteTs =
+    typeof mkt?.quoteTimestampMs === "number" && Number.isFinite(mkt.quoteTimestampMs) && mkt.quoteTimestampMs > 0
+      ? mkt.quoteTimestampMs
+      : rawBarTs;
   const marketContext: LiveRiskMarketContext = {
     timeframe: mkt?.timeframe ?? "15m",
-    quoteTimestampMs:
-      typeof mkt?.quoteTimestampMs === "number" && Number.isFinite(mkt.quoteTimestampMs) && mkt.quoteTimestampMs > 0
-        ? mkt.quoteTimestampMs
-        : rawBarTs,
+    quoteTimestampMs: resolvedQuoteTs,
+    signalTimestampMs: resolvedQuoteTs,
     bid: typeof mkt?.bid === "number" && Number.isFinite(mkt.bid) && mkt.bid > 0 ? mkt.bid : null,
     ask: typeof mkt?.ask === "number" && Number.isFinite(mkt.ask) && mkt.ask > 0 ? mkt.ask : null,
     spreadBps: typeof mkt?.spreadBps === "number" && Number.isFinite(mkt.spreadBps) && mkt.spreadBps >= 0 ? mkt.spreadBps : null,
     openPrice: typeof mkt?.latestBar?.open === "number" && Number.isFinite(mkt.latestBar.open) && mkt.latestBar.open > 0 ? mkt.latestBar.open : null,
     prevClose: typeof mkt?.previousBar?.close === "number" && Number.isFinite(mkt.previousBar.close) && mkt.previousBar.close > 0 ? mkt.previousBar.close : null,
+    rollingBarDollarVolumeUsd: barDollarVol,
   };
 
   return {
