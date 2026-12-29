@@ -74,6 +74,78 @@ export function stitchOlderMarketBars(
   return maxBars > 0 && sorted.length > maxBars ? sorted.slice(-maxBars) : sorted;
 }
 
+export interface BarContinuityGap {
+  fromTime: number;
+  toTime: number;
+  missingBars: number;
+  deltaMs: number;
+}
+
+export interface BarContinuityReport {
+  totalBars: number;
+  expectedIntervalMs: number;
+  gapCount: number;
+  totalMissingBars: number;
+  maxGapBars: number;
+  continuityRatio: number;
+  gaps: BarContinuityGap[];
+}
+
+/**
+ * Pure non-mutating Multi-TF bar continuity & gap-detection audit helper
+ * (exact parity with Mobile `MarketBarNormalizer.detectBarGaps`).
+ */
+export function detectMarketBarGaps(
+  bars: MarketBar[],
+  timeframe: Timeframe,
+  maxGapMultiplier = 1.5,
+  maxGapsReturned = 20,
+): BarContinuityReport {
+  const clean = sanitizeMarketBars(bars);
+  const expectedIntervalMs = timeframeToMs(timeframe);
+  if (clean.length <= 1 || !Number.isFinite(expectedIntervalMs) || expectedIntervalMs <= 0) {
+    return {
+      totalBars: clean.length,
+      expectedIntervalMs: Math.max(0, expectedIntervalMs),
+      gapCount: 0,
+      totalMissingBars: 0,
+      maxGapBars: 0,
+      continuityRatio: 1,
+      gaps: [],
+    };
+  }
+  const threshold = expectedIntervalMs * Math.max(1.01, maxGapMultiplier);
+  let gapCount = 0;
+  let totalMissingBars = 0;
+  let maxGapBars = 0;
+  const gaps: BarContinuityGap[] = [];
+  for (let i = 1; i < clean.length; i++) {
+    const prev = clean[i - 1]!;
+    const curr = clean[i]!;
+    const deltaMs = curr.time - prev.time;
+    if (deltaMs > threshold) {
+      const missingBars = Math.max(1, Math.round(deltaMs / expectedIntervalMs) - 1);
+      gapCount++;
+      totalMissingBars += missingBars;
+      if (missingBars > maxGapBars) maxGapBars = missingBars;
+      if (gaps.length < maxGapsReturned) {
+        gaps.push({ fromTime: prev.time, toTime: curr.time, missingBars, deltaMs });
+      }
+    }
+  }
+  const denom = clean.length + totalMissingBars;
+  const continuityRatio = denom > 0 ? Number((clean.length / denom).toFixed(4)) : 1;
+  return {
+    totalBars: clean.length,
+    expectedIntervalMs,
+    gapCount,
+    totalMissingBars,
+    maxGapBars,
+    continuityRatio,
+    gaps,
+  };
+}
+
 export function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
   if (map.has(key)) {
     map.delete(key);

@@ -1,12 +1,30 @@
 package com.personalaibot.trading.network
 
 import com.personalaibot.trading.model.MarketBar
+import kotlin.math.roundToInt
 
 /**
  * Pure bar sanitization & timeframe aggregation helpers shared by Binance/Yahoo feeds
  * and unit-tested directly in `commonTest`.
  * Extracted from [StandaloneMarketClient] (Wave 88, Cycle 503).
  */
+data class BarContinuityGap(
+    val fromTime: Long,
+    val toTime: Long,
+    val missingBars: Int,
+    val deltaMs: Long,
+)
+
+data class BarContinuityReport(
+    val totalBars: Int,
+    val expectedIntervalMs: Long,
+    val gapCount: Int,
+    val totalMissingBars: Int,
+    val maxGapBars: Int,
+    val continuityRatio: Double,
+    val gaps: List<BarContinuityGap>,
+)
+
 object MarketBarNormalizer {
     fun sanitize(bars: List<MarketBar>): List<MarketBar> {
         if (bars.isEmpty()) return emptyList()
@@ -79,6 +97,65 @@ object MarketBarNormalizer {
         for (bar in cleanExisting) merged[bar.time] = bar // prefer newer/existing on collision
         val sorted = merged.values.sortedBy { it.time }
         return if (maxBars > 0 && sorted.size > maxBars) sorted.takeLast(maxBars) else sorted
+    }
+
+    /**
+     * Pure non-mutating Multi-TF bar continuity & gap-detection audit helper
+     * (exact parity with Web `detectMarketBarGaps`).
+     */
+    fun detectBarGaps(
+        bars: List<MarketBar>,
+        expectedIntervalMs: Long,
+        maxGapMultiplier: Double = 1.5,
+        maxGapsReturned: Int = 20,
+    ): BarContinuityReport {
+        val clean = sanitize(bars)
+        if (clean.size <= 1 || expectedIntervalMs <= 0L) {
+            return BarContinuityReport(
+                totalBars = clean.size,
+                expectedIntervalMs = maxOf(0L, expectedIntervalMs),
+                gapCount = 0,
+                totalMissingBars = 0,
+                maxGapBars = 0,
+                continuityRatio = 1.0,
+                gaps = emptyList(),
+            )
+        }
+        val threshold = expectedIntervalMs * maxOf(1.01, maxGapMultiplier)
+        var gapCount = 0
+        var totalMissingBars = 0
+        var maxGapBars = 0
+        val gaps = mutableListOf<BarContinuityGap>()
+        for (i in 1 until clean.size) {
+            val prev = clean[i - 1]
+            val curr = clean[i]
+            val deltaMs = curr.time - prev.time
+            if (deltaMs.toDouble() > threshold) {
+                val missingBars = maxOf(1, (deltaMs.toDouble() / expectedIntervalMs.toDouble()).roundToInt() - 1)
+                gapCount++
+                totalMissingBars += missingBars
+                if (missingBars > maxGapBars) maxGapBars = missingBars
+                if (gaps.size < maxGapsReturned) {
+                    gaps += BarContinuityGap(
+                        fromTime = prev.time,
+                        toTime = curr.time,
+                        missingBars = missingBars,
+                        deltaMs = deltaMs,
+                    )
+                }
+            }
+        }
+        val denom = clean.size + totalMissingBars
+        val ratio = if (denom > 0) ((clean.size.toDouble() / denom.toDouble()) * 10_000.0).roundToInt() / 10_000.0 else 1.0
+        return BarContinuityReport(
+            totalBars = clean.size,
+            expectedIntervalMs = expectedIntervalMs,
+            gapCount = gapCount,
+            totalMissingBars = totalMissingBars,
+            maxGapBars = maxGapBars,
+            continuityRatio = ratio,
+            gaps = gaps,
+        )
     }
 }
 

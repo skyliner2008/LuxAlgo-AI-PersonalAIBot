@@ -776,6 +776,31 @@ async function main() {
     return `stitched=${stitched.length}(1000..4000) dedupe=existing clamp=ok cap2=3000,4000`;
   });
 
+  await check("MarketStress", "Multi-TF Bar Continuity & Gap-Detection Audit Parity", async () => {
+    const { detectMarketBarGaps } = await import("../packages/engines/market-feed/src/feed-utils.js");
+    const tfMs = 15 * 60_000;
+    const base = 1_784_150_400_000;
+    const bar = (idx: number) => ({ time: base + idx * tfMs, open: 100, high: 102, low: 99, close: 101, volume: 10 });
+    const continuous = [bar(0), bar(1), bar(2), bar(3)];
+    const cleanReport = detectMarketBarGaps(continuous, "15m");
+    if (cleanReport.gapCount !== 0 || cleanReport.totalMissingBars !== 0 || cleanReport.continuityRatio !== 1) {
+      throw new Error(`Expected zero gaps for continuous bars, got ${JSON.stringify(cleanReport)}`);
+    }
+    const gapped = [bar(0), bar(1), bar(4), bar(5), bar(7)];
+    const gapReport = detectMarketBarGaps(gapped, "15m");
+    if (
+      gapReport.totalBars !== 5 ||
+      gapReport.gapCount !== 2 ||
+      gapReport.totalMissingBars !== 3 ||
+      gapReport.maxGapBars !== 2 ||
+      gapReport.continuityRatio !== 0.625 ||
+      gapReport.gaps.length !== 2
+    ) {
+      throw new Error(`Unexpected gap report: ${JSON.stringify(gapReport)}`);
+    }
+    return `clean=0gaps gapped=${gapReport.gapCount}gaps/${gapReport.totalMissingBars}miss max=${gapReport.maxGapBars} ratio=${gapReport.continuityRatio}`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);

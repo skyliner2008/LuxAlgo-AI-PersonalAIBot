@@ -43,8 +43,11 @@ export {
   MAX_CUSTOM_SYMBOLS_ENTRIES,
   MAX_LAST_PRICES_ENTRIES,
   MAX_TV_QUOTE_CACHE_ENTRIES,
+  detectMarketBarGaps,
   sanitizeMarketBars,
   stitchOlderMarketBars,
+  type BarContinuityGap,
+  type BarContinuityReport,
 } from "./feed-utils.js";
 
 interface CachedBarSeries {

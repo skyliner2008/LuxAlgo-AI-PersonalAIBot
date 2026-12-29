@@ -47,4 +47,27 @@ class MarketBarStitchTest {
         val capped = MarketBarNormalizer.stitchOlderBars(existing = existing, older = older, maxBars = 4)
         assertEquals(listOf(5_000L, 6_000L, 7_000L, 8_000L), capped.map { it.time })
     }
+
+    @Test
+    fun detectBarGapsFlagsMissingIntervalsWithoutMutatingBars() {
+        val tfMs = 15 * 60_000L
+        val base = 1_784_150_400_000L
+        fun bar(idx: Int) = MarketBar(time = base + idx * tfMs, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 10.0)
+
+        val clean = MarketBarNormalizer.detectBarGaps(listOf(bar(0), bar(1), bar(2), bar(3)), expectedIntervalMs = tfMs)
+        assertEquals(0, clean.gapCount)
+        assertEquals(0, clean.totalMissingBars)
+        assertEquals(1.0, clean.continuityRatio)
+
+        val gappedInput = listOf(bar(0), bar(1), bar(4), bar(5), bar(7))
+        val report = MarketBarNormalizer.detectBarGaps(gappedInput, expectedIntervalMs = tfMs)
+        assertEquals(5, report.totalBars)
+        assertEquals(2, report.gapCount)
+        assertEquals(3, report.totalMissingBars)
+        assertEquals(2, report.maxGapBars)
+        assertEquals(0.625, report.continuityRatio)
+        assertEquals(2, report.gaps.size)
+        // Original list preserved untouched
+        assertEquals(5, gappedInput.size)
+    }
 }
