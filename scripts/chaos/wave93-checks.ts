@@ -4,6 +4,7 @@
  */
 import {
   evaluateBasisDeviationGuard,
+  evaluateFundingCarryGuard,
   evaluatePreTradeAdmission,
   evaluateSessionLiquidityGuard,
 } from "../../packages/llm-router/src/index.js";
@@ -293,6 +294,41 @@ export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe108Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 109: Funding-Rate Carry & Borrow-Cost Guard Parity (TS == Kotlin)
+  let fc109Passed = false;
+  let fc109Detail = "";
+  try {
+    const longClear = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: 5, baseRiskMultiplier: 0.8 });
+    const shortEarned = evaluateFundingCarryGuard({ side: "short", signedRateBpsPer8h: 25, baseRiskMultiplier: 0.8 });
+    const longTaper = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: 15, baseRiskMultiplier: 0.8 });
+    const shortBlocked = evaluateFundingCarryGuard({ side: "short", signedRateBpsPer8h: -35, baseRiskMultiplier: 0.8 });
+    const capped = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: 20, taperScale: 1.8 });
+    const invSide = evaluateFundingCarryGuard({ side: "flat" as "long", signedRateBpsPer8h: 5 });
+    const invRate = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: Number.NaN });
+    const invBounds = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: 5, taperBps: 40, blockBps: 20 });
+    const reduceEx = evaluateFundingCarryGuard({ side: "" as "long", signedRateBpsPer8h: Number.NaN, isReduceOnly: true });
+    const stopEx = evaluateFundingCarryGuard({ side: "long", signedRateBpsPer8h: 50, isStopExit: true });
+    if (
+      longClear.allowed && longClear.band === "CARRY_CLEAR" && longClear.reason === null && Math.abs(longClear.riskMultiplier - 0.8) <= 1e-6 &&
+      shortEarned.allowed && shortEarned.band === "CARRY_CLEAR" && Math.abs(shortEarned.adverseCarryBps - (-25)) <= 1e-6 && Math.abs(shortEarned.riskMultiplier - 0.8) <= 1e-6 &&
+      longTaper.allowed && longTaper.band === "ADVERSE_CARRY_TAPER_HALF" && longTaper.reason === "ADVERSE_CARRY_TAPER" && Math.abs(longTaper.riskMultiplier - 0.4) <= 1e-6 &&
+      !shortBlocked.allowed && shortBlocked.band === "EXTREME_CARRY_BLOCKED" && shortBlocked.reason === "EXTREME_CARRY_BLOCKED" && shortBlocked.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invSide.allowed && invSide.band === "INVALID_FUNDING_CARRY_INPUT" && invSide.reason === "INVALID_FUNDING_CARRY_PARAMS" &&
+      !invRate.allowed && invRate.band === "INVALID_FUNDING_CARRY_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_FUNDING_CARRY_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      fc109Passed = true;
+      fc109Detail = "L5=0.8x S+25=0.8x(earn) L15=0.4x S-35=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      fc109Detail = JSON.stringify({ longClear, shortEarned, longTaper, shortBlocked });
+    }
+  } catch (e) {
+    fc109Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     {
       id: "session-liquidity-guard-parity",
@@ -321,6 +357,13 @@ export async function runWave93ParityChecks(): Promise<ChaosCheckEntry[]> {
       passed: pipe108Passed,
       durationMs: 0,
       detail: pipe108Detail,
+    },
+    {
+      id: "funding-carry-guard-parity",
+      name: "Funding-Rate Carry & Borrow-Cost Guard Parity (TS == Kotlin)",
+      passed: fc109Passed,
+      durationMs: 0,
+      detail: fc109Detail,
     },
   ];
 }
