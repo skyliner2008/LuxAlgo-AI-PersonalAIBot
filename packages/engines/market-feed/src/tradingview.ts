@@ -1,201 +1,31 @@
 import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
 import type { MarketBar, Timeframe } from "@luxalgo-ai/shared";
+import {
+  TV_KNOWN_SHORTHANDS,
+  TV_SCAN_COLUMNS,
+  TV_SCREENER_PRESETS,
+  inferTradingViewMarket,
+  inferTradingViewSymbol,
+  packTvMessage,
+  parseTvScannerRow,
+  toTvResolution,
+  type TradingViewMarket,
+  type TradingViewQuote,
+} from "./tradingview-types.js";
 
-export type TradingViewMarket = "america" | "thailand" | "crypto" | "forex" | "cfd" | "global";
-
-export type TradingViewRating = "STRONG_BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG_SELL";
-
-export interface TradingViewQuote {
-  symbol: string;
-  ticker: string;
-  exchange: string;
-  description: string;
-  market: TradingViewMarket;
-  close: number;
-  open: number | null;
-  high: number | null;
-  low: number | null;
-  volume: number | null;
-  changePct: number | null;
-  rsi: number | null;
-  macd: number | null;
-  macdSignal: number | null;
-  ema20: number | null;
-  ema50: number | null;
-  ema200: number | null;
-  adx: number | null;
-  atr: number | null;
-  recommendAll: number | null;
-  recommendMa: number | null;
-  recommendOsc: number | null;
-  rating: TradingViewRating;
-  maRating: TradingViewRating;
-  oscRating: TradingViewRating;
-  fetchedAt: string;
-}
+export {
+  resolveKnownTradingViewShorthand,
+  inferTradingViewSymbol,
+  inferTradingViewMarket,
+  scoreToRating,
+  type TradingViewMarket,
+  type TradingViewRating,
+  type TradingViewQuote,
+} from "./tradingview-types.js";
 
 const TV_WS_URL = "wss://data.tradingview.com/socket.io/websocket";
 const TV_SCANNER_BASE = "https://scanner.tradingview.com";
-
-const SCAN_COLUMNS = [
-  "name",
-  "description",
-  "exchange",
-  "close",
-  "open",
-  "high",
-  "low",
-  "volume",
-  "change",
-  "RSI",
-  "MACD.macd",
-  "MACD.signal",
-  "EMA20",
-  "EMA50",
-  "EMA200",
-  "ADX",
-  "ATR",
-  "Recommend.All",
-  "Recommend.MA",
-  "Recommend.Other",
-] as const;
-
-const KNOWN_SHORTHANDS: Record<string, string> = {
-  BTCUSDT: "BINANCE:BTCUSDT",
-  ETHUSDT: "BINANCE:ETHUSDT",
-  SOLUSDT: "BINANCE:SOLUSDT",
-  BNBUSDT: "BINANCE:BNBUSDT",
-  NVDA: "NASDAQ:NVDA",
-  AAPL: "NASDAQ:AAPL",
-  TSLA: "NASDAQ:TSLA",
-  MSFT: "NASDAQ:MSFT",
-  AMZN: "NASDAQ:AMZN",
-  META: "NASDAQ:META",
-  GOOGL: "NASDAQ:GOOGL",
-  QQQ: "NASDAQ:QQQ",
-  SPY: "AMEX:SPY",
-  XAUUSD: "OANDA:XAUUSD",
-  GOLD: "OANDA:XAUUSD",
-  USOIL: "TVC:USOIL",
-  SPX: "SP:SPX",
-  EURUSD: "FX:EURUSD",
-  USDJPY: "FX:USDJPY",
-  GBPUSD: "FX:GBPUSD",
-  USDTHB: "FX:USDTHB",
-  PTT: "SET:PTT",
-  DELTA: "SET:DELTA",
-  AOT: "SET:AOT",
-  KBANK: "SET:KBANK",
-  SCB: "SET:SCB",
-  ADVANC: "SET:ADVANC",
-  BDMS: "SET:BDMS",
-  CPALL: "SET:CPALL",
-};
-
-export function resolveKnownTradingViewShorthand(raw: string): string | null {
-  const upper = raw.trim().toUpperCase();
-  return KNOWN_SHORTHANDS[upper] ?? null;
-}
-
-export function inferTradingViewSymbol(raw: string): string {
-  const upper = raw.trim().toUpperCase();
-  if (upper.includes(":")) return upper;
-  if (KNOWN_SHORTHANDS[upper]) return KNOWN_SHORTHANDS[upper]!;
-  if (upper.endsWith("USDT") || upper.endsWith("USDC")) return `BINANCE:${upper}`;
-  return `NASDAQ:${upper}`;
-}
-
-export function inferTradingViewMarket(tvSymbol: string): TradingViewMarket {
-  const upper = tvSymbol.toUpperCase();
-  const exchange = upper.includes(":") ? upper.split(":")[0]! : "";
-  if (exchange === "SET" || exchange === "MAI") return "thailand";
-  if (["BINANCE", "BYBIT", "COINBASE", "OKX", "KRAKEN", "BITSTAMP", "KUCOIN", "CRYPTO"].includes(exchange)) {
-    return "crypto";
-  }
-  if (exchange === "FX" || exchange === "FX_IDC" || exchange === "SAXO") return "forex";
-  if (["OANDA", "TVC", "SP", "DJ", "COMEX", "NYMEX", "FOREXCOM", "CAPITALCOM"].includes(exchange)) {
-    return "cfd";
-  }
-  if (["NASDAQ", "NYSE", "AMEX", "ARCA", "CBOE", "BATS"].includes(exchange)) return "america";
-  return "global";
-}
-
-export function scoreToRating(score: number | null): TradingViewRating {
-  if (score === null || !Number.isFinite(score)) return "NEUTRAL";
-  if (score >= 0.5) return "STRONG_BUY";
-  if (score >= 0.1) return "BUY";
-  if (score <= -0.5) return "STRONG_SELL";
-  if (score <= -0.1) return "SELL";
-  return "NEUTRAL";
-}
-
-function asNum(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function toTvResolution(tf: Timeframe): string {
-  switch (tf) {
-    case "1m":
-      return "1";
-    case "5m":
-      return "5";
-    case "15m":
-      return "15";
-    case "1h":
-      return "60";
-    case "4h":
-      return "240";
-    case "1d":
-      return "1D";
-  }
-}
-
-function packTvMessage(payload: Record<string, unknown>): string {
-  const json = JSON.stringify(payload);
-  return `~m~${json.length}~m~${json}`;
-}
-
-function parseScannerRow(row: { s?: string; d?: unknown[] }, market: TradingViewMarket): TradingViewQuote | null {
-  if (!row.s || !Array.isArray(row.d)) return null;
-  const d = row.d;
-  const close = asNum(d[3]);
-  if (close === null) return null;
-  const recommendAll = asNum(d[17]);
-  const recommendMa = asNum(d[18]);
-  const recommendOsc = asNum(d[19]);
-  const symbol = row.s.toUpperCase();
-  const [exFromSym, tkFromSym] = symbol.includes(":") ? symbol.split(":") : ["", symbol];
-
-  return {
-    symbol,
-    ticker: typeof d[0] === "string" && d[0] ? d[0] : (tkFromSym ?? symbol),
-    description: typeof d[1] === "string" && d[1] ? d[1] : symbol,
-    exchange: typeof d[2] === "string" && d[2] ? d[2] : (exFromSym ?? ""),
-    market,
-    close,
-    open: asNum(d[4]),
-    high: asNum(d[5]),
-    low: asNum(d[6]),
-    volume: asNum(d[7]),
-    changePct: asNum(d[8]) !== null ? Number((asNum(d[8]) as number).toFixed(2)) : null,
-    rsi: asNum(d[9]) !== null ? Number((asNum(d[9]) as number).toFixed(2)) : null,
-    macd: asNum(d[10]) !== null ? Number((asNum(d[10]) as number).toFixed(4)) : null,
-    macdSignal: asNum(d[11]) !== null ? Number((asNum(d[11]) as number).toFixed(4)) : null,
-    ema20: asNum(d[12]) !== null ? Number((asNum(d[12]) as number).toFixed(2)) : null,
-    ema50: asNum(d[13]) !== null ? Number((asNum(d[13]) as number).toFixed(2)) : null,
-    ema200: asNum(d[14]) !== null ? Number((asNum(d[14]) as number).toFixed(2)) : null,
-    adx: asNum(d[15]) !== null ? Number((asNum(d[15]) as number).toFixed(2)) : null,
-    atr: asNum(d[16]) !== null ? Number((asNum(d[16]) as number).toFixed(4)) : null,
-    recommendAll: recommendAll !== null ? Number(recommendAll.toFixed(3)) : null,
-    recommendMa: recommendMa !== null ? Number(recommendMa.toFixed(3)) : null,
-    recommendOsc: recommendOsc !== null ? Number(recommendOsc.toFixed(3)) : null,
-    rating: scoreToRating(recommendAll),
-    maRating: scoreToRating(recommendMa),
-    oscRating: scoreToRating(recommendOsc),
-    fetchedAt: new Date().toISOString(),
-  };
-}
 
 /**
  * Fetch real historical OHLCV candlesticks directly from TradingView's public
@@ -360,7 +190,7 @@ export async function fetchTradingViewQuotes(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             symbols: { tickers, query: { types: [] } },
-            columns: [...SCAN_COLUMNS],
+            columns: [...TV_SCAN_COLUMNS],
           }),
           signal: controller.signal,
         });
@@ -368,7 +198,7 @@ export async function fetchTradingViewQuotes(
         if (!res.ok) return;
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
         for (const row of json.data ?? []) {
-          const parsed = parseScannerRow(row, market);
+          const parsed = parseTvScannerRow(row, market);
           if (parsed) results.push(parsed);
         }
       } catch {
@@ -389,7 +219,7 @@ export async function fetchTradingViewQuotes(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           symbols: { tickers: missing, query: { types: [] } },
-          columns: [...SCAN_COLUMNS],
+          columns: [...TV_SCAN_COLUMNS],
         }),
         signal: controller.signal,
       });
@@ -397,7 +227,7 @@ export async function fetchTradingViewQuotes(
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
         for (const row of json.data ?? []) {
-          const parsed = parseScannerRow(row, "global");
+          const parsed = parseTvScannerRow(row, "global");
           if (parsed) results.push(parsed);
         }
       }
@@ -409,73 +239,10 @@ export async function fetchTradingViewQuotes(
   return results;
 }
 
-const SCREENER_PRESETS: Record<Exclude<TradingViewMarket, "global">, string[]> = {
-  america: [
-    "NASDAQ:NVDA",
-    "NASDAQ:AAPL",
-    "NASDAQ:MSFT",
-    "NASDAQ:TSLA",
-    "NASDAQ:AMZN",
-    "NASDAQ:META",
-    "NASDAQ:GOOGL",
-    "AMEX:SPY",
-    "NASDAQ:QQQ",
-    "NASDAQ:AMD",
-    "NYSE:PLTR",
-    "NASDAQ:COIN",
-  ],
-  thailand: [
-    "SET:PTT",
-    "SET:DELTA",
-    "SET:AOT",
-    "SET:KBANK",
-    "SET:SCB",
-    "SET:ADVANC",
-    "SET:BDMS",
-    "SET:CPALL",
-    "SET:PTTEP",
-    "SET:GULF",
-    "SET:BBL",
-    "SET:TRUE",
-  ],
-  crypto: [
-    "BINANCE:BTCUSDT",
-    "BINANCE:ETHUSDT",
-    "BINANCE:SOLUSDT",
-    "BINANCE:BNBUSDT",
-    "BINANCE:XRPUSDT",
-    "BINANCE:DOGEUSDT",
-    "BINANCE:ADAUSDT",
-    "BINANCE:AVAXUSDT",
-    "BINANCE:LINKUSDT",
-    "BINANCE:SUIUSDT",
-  ],
-  forex: [
-    "FX:EURUSD",
-    "FX:USDJPY",
-    "FX:GBPUSD",
-    "FX:USDTHB",
-    "FX:AUDUSD",
-    "FX:USDCHF",
-    "FX:USDCAD",
-    "FX:EURJPY",
-  ],
-  cfd: [
-    "OANDA:XAUUSD",
-    "OANDA:XAGUSD",
-    "TVC:USOIL",
-    "SP:SPX",
-    "TVC:NDX",
-    "TVC:DJI",
-    "TVC:DXY",
-    "TVC:VIX",
-  ],
-};
-
 export async function fetchTradingViewScreener(
   market: Exclude<TradingViewMarket, "global"> = "america",
 ): Promise<TradingViewQuote[]> {
-  const tickers = SCREENER_PRESETS[market] ?? SCREENER_PRESETS.america;
+  const tickers = TV_SCREENER_PRESETS[market] ?? TV_SCREENER_PRESETS.america;
   const rows = await fetchTradingViewQuotes(tickers, market);
   // Keep curated order
   const order = new Map(tickers.map((t, i) => [t, i]));
@@ -512,7 +279,7 @@ export async function searchTradingViewSymbols(
   if (upper.includes(":")) {
     exactCandidates.push(upper);
   } else {
-    if (KNOWN_SHORTHANDS[upper]) exactCandidates.push(KNOWN_SHORTHANDS[upper]!);
+    if (TV_KNOWN_SHORTHANDS[upper]) exactCandidates.push(TV_KNOWN_SHORTHANDS[upper]!);
     if (market === "thailand") exactCandidates.push(`SET:${upper}`);
     else if (market === "crypto") exactCandidates.push(`BINANCE:${upper.endsWith("USDT") ? upper : `${upper}USDT`}`);
     else if (market === "forex") exactCandidates.push(`FX:${upper}`);
@@ -538,7 +305,7 @@ export async function searchTradingViewSymbols(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             filter: [{ left: "name,description", operation: "match", right: q }],
-            columns: [...SCAN_COLUMNS],
+            columns: [...TV_SCAN_COLUMNS],
             sort: { sortBy: "volume", sortOrder: "desc" },
             range: [0, Math.min(limit, 10)],
           }),
@@ -548,7 +315,7 @@ export async function searchTradingViewSymbols(
         if (!res.ok) return;
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
         const parsed = (json.data ?? [])
-          .map((row) => parseScannerRow(row, mkt))
+          .map((row) => parseTvScannerRow(row, mkt))
           .filter((x): x is TradingViewQuote => x !== null);
         addUnique(parsed);
       } catch {
