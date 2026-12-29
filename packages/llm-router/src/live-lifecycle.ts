@@ -135,6 +135,48 @@ export function flushAudioBufferOnBargeIn(audioChunksB64: string[]): number {
   return dropped;
 }
 
+/**
+ * Full turn-continuity barge-in flush: drops queued PCM chunks, clears stale partial
+ * text/transcript buffers, and cancels any pending drain/idle/hard timers.
+ */
+export function flushPendingTurnOnBargeIn(p: PendingTurn): {
+  droppedAudioChunks: number;
+  droppedTextChunks: number;
+  droppedTranscriptEntries: number;
+} {
+  const droppedAudioChunks = flushAudioBufferOnBargeIn(p.audioChunksB64);
+  const droppedTextChunks = p.textChunks.length;
+  const droppedTranscriptEntries = p.transcriptMap.size;
+  p.textChunks.length = 0;
+  p.transcriptMap.clear();
+  clearPendingTurnTimers(p);
+  return { droppedAudioChunks, droppedTextChunks, droppedTranscriptEntries };
+}
+
+/**
+ * Bounded reconnect decision helper preventing infinite retry loops and blocking
+ * non-transient auth/quota errors (400/401/403/404/429).
+ */
+export function computeLiveReconnectPlan(
+  attempt: number,
+  errorMessage: string | null | undefined,
+  options?: { maxAttempts?: number; baseMs?: number; maxMs?: number; jitterFraction?: number; randomValue?: number },
+): { shouldReconnect: boolean; delayMs: number; attemptsRemaining: number } {
+  const maxAttempts =
+    Number.isFinite(options?.maxAttempts) && (options?.maxAttempts ?? 0) >= 0
+      ? Math.floor(options!.maxAttempts!)
+      : LIVE_RECONNECT_MAX_ATTEMPTS;
+  const safeAttempt = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0));
+  if (safeAttempt >= maxAttempts || !isTransientLiveNetworkDrop(errorMessage)) {
+    return { shouldReconnect: false, delayMs: 0, attemptsRemaining: Math.max(0, maxAttempts - safeAttempt) };
+  }
+  return {
+    shouldReconnect: true,
+    delayMs: computeLiveReconnectDelayMs(safeAttempt, options),
+    attemptsRemaining: Math.max(0, maxAttempts - safeAttempt - 1),
+  };
+}
+
 export function sanitizeGeminiLiveModel(requested: string): {
   model: "gemini-live-1" | "gemini-4-live" | "gemini-live-duplex-1";
   substituted: boolean;
@@ -268,11 +310,14 @@ export function buildReconnectSystemInstruction(
   maxCharsPerTurn = 300,
 ): string {
   const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn > 0 ? Math.floor(maxCharsPerTurn) : 300;
+  const marker = "[Session Reconnect Context";
+  const markerIdx = baseInstruction.indexOf(marker);
+  const cleanBase = (markerIdx >= 0 ? baseInstruction.slice(0, markerIdx) : baseInstruction).trimEnd();
   const u = lastUserTurn.trim().replace(/\s+/g, " ").slice(0, cap);
   const a = lastAiTurn.trim().replace(/\s+/g, " ").slice(0, cap);
-  if (!u && !a) return baseInstruction;
+  if (!u && !a) return cleanBase;
   const lines = [
-    baseInstruction.trimEnd(),
+    cleanBase,
     "",
     "[Session Reconnect Context — resume naturally without repeating the greeting]",
   ];

@@ -1,0 +1,68 @@
+/**
+ * Gemini Live Voice reconnect plan, idempotent recap deduplication & barge-in flush QA check
+ * (Wave 105, Cycle 589).
+ */
+import {
+  LIVE_RECONNECT_MAX_ATTEMPTS,
+  LIVE_RECONNECT_MAX_MS,
+  buildReconnectSystemInstruction,
+  computeLiveReconnectPlan,
+  flushPendingTurnOnBargeIn,
+  type PendingTurn,
+} from "../../packages/llm-router/src/live-lifecycle.js";
+
+export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
+  const p0 = computeLiveReconnectPlan(0, "Socket closed unexpectedly", { randomValue: 0.5 });
+  const pCap = computeLiveReconnectPlan(10, "ECONNRESET", { maxAttempts: 12, randomValue: 1.0 });
+  const pExhaust = computeLiveReconnectPlan(LIVE_RECONNECT_MAX_ATTEMPTS, "ECONNRESET");
+  const p429 = computeLiveReconnectPlan(0, "HTTP 429 quota exceeded");
+  if (
+    !p0.shouldReconnect || p0.delayMs !== 1_000 || p0.attemptsRemaining !== LIVE_RECONNECT_MAX_ATTEMPTS - 1 ||
+    !pCap.shouldReconnect || pCap.delayMs !== LIVE_RECONNECT_MAX_MS ||
+    pExhaust.shouldReconnect || pExhaust.delayMs !== 0 ||
+    p429.shouldReconnect || p429.delayMs !== 0
+  ) {
+    throw new Error(`Unexpected reconnect plan: ${JSON.stringify({ p0, pCap, pExhaust, p429 })}`);
+  }
+
+  // Idempotent reconnect recap (must NOT stack duplicate [Session Reconnect Context] blocks)
+  const first = buildReconnectSystemInstruction("You are LuxAlgo Quant.", "check BTC", "BTC is bullish", 120);
+  const second = buildReconnectSystemInstruction(first, "check XAU", "XAU is ranging", 120);
+  const markerCount = second.split("[Session Reconnect Context").length - 1;
+  if (markerCount !== 1 || !second.includes("check XAU") || second.includes("check BTC")) {
+    throw new Error(`Reconnect recap stacked or lost context: count=${markerCount} text=${second}`);
+  }
+
+  // Full turn-continuity barge-in flush
+  const fakeTurn: PendingTurn = {
+    resolve: () => {},
+    reject: () => {},
+    textChunks: ["stale", "partial"],
+    transcriptMap: new Map([["s1", "old transcript"]]),
+    thoughts: [],
+    toolCalls: [],
+    audioChunksB64: ["a", "b", "c"],
+    baseUsageTokens: 0,
+    latestUsageTokens: 0,
+    startedAtMs: Date.now(),
+    idleTimeoutMs: 5_000,
+    idleTimer: null,
+    hardTimer: null,
+    drainTimer: null,
+    toolMap: new Map(),
+    compactMode: false,
+  };
+  const flushed = flushPendingTurnOnBargeIn(fakeTurn);
+  if (
+    flushed.droppedAudioChunks !== 3 ||
+    flushed.droppedTextChunks !== 2 ||
+    flushed.droppedTranscriptEntries !== 1 ||
+    fakeTurn.audioChunksB64.length !== 0 ||
+    fakeTurn.textChunks.length !== 0 ||
+    fakeTurn.transcriptMap.size !== 0
+  ) {
+    throw new Error(`Incomplete barge-in flush: ${JSON.stringify(flushed)}`);
+  }
+
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 bargeFlush=3a/2t/1tr`;
+}

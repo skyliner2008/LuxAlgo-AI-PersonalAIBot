@@ -23,6 +23,7 @@ import { createApiApp } from "../apps/terminal/server/api.js";
 import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { runAgentsE2eAuditSuite, runLiveGuardrailZeroDustAudit } from "./qa/agents-audit.js";
 import { runConcurrentWalBurstAudit, runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
+import { runLiveReconnectAndBargeInAudit } from "./qa/live-lifecycle-qa.js";
 import { runEdgeStatsPresetAudit, runIntelPartialOutageAudit, runIntelSummaryAudit } from "./qa/intel-audit.js";
 import { runKernelRestartIntegrityAudit } from "./qa/kernel-restart-audit.js";
 import { runMarketCircuitBreakerAudit, runMarketStressMatrixAudit, runWsBackpressureAudit } from "./qa/market-audit.js";
@@ -890,6 +891,8 @@ async function main() {
   });
 
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
+
+  await check("AgentsE2E", "Gemini Live Reconnect Plan, Idempotent Recap & Barge-In Flush", runLiveReconnectAndBargeInAudit);
 
   await check("KernelRestart", "LuxAlgoKernel SQLite WAL Restart, Persistence & Idempotent Shutdown Audit", runKernelRestartIntegrityAudit);
 
