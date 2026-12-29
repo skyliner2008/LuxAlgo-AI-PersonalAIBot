@@ -5,7 +5,6 @@ import { computeFillLatencyAudit } from "../fillLatencyAudit";
 import { computeEndpointAudit } from "../execEndpointAudit";
 import { buildVenueCapabilityMatrix } from "../venueMatrix";
 import { computeExecutionAudit } from "../executionAudit";
-import { filterWorkingOrders } from "../ordersFilter";
 import { type PositionSideFilter, type PositionSortMode } from "../executionFilter";
 import {
   draftFromGuardrails,
@@ -14,11 +13,9 @@ import {
 } from "../guardrailValidation";
 import { useI18n } from "../i18n";
 import type {
-  ChaosSuiteReportView,
   ExecutionVenueId,
   ExecutionVenueView,
   GlobalAppState,
-  OrderView,
 } from "../types";
 import { BrokerConnectPanel } from "./BrokerConnectPanel";
 import { GuardrailsFormPanel } from "./execution/GuardrailsFormPanel";
@@ -27,6 +24,8 @@ import { ExecutionFeeAuditCard } from "./execution/ExecutionFeeAuditCard";
 import { OcoBracketManager } from "./execution/OcoBracketManager";
 import { VenuesGraduationPanel } from "./execution/VenuesGraduationPanel";
 import { FlightRecorderPanel } from "./execution/FlightRecorderPanel";
+import { useExecutionOrderActions } from "./execution/useExecutionOrderActions";
+import { useExecutionVenues } from "./execution/useExecutionVenues";
 
 interface ExecutionTabProps {
   state: GlobalAppState;
@@ -69,136 +68,57 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
     [guardrailDraft, baselineGuardrails],
   );
 
-  // Broker Graduation config drawer state
-  const [configVenue, setConfigVenue] = useState<"alpaca" | "binance-testnet" | "tradier-sandbox" | null>(null);
-  const [venueKey, setVenueKey] = useState("");
-  const [venueSecret, setVenueSecret] = useState("");
-  const [venueAccountId, setVenueAccountId] = useState("");
-  const [liveAck, setLiveAck] = useState("");
-  const [venueBusy, setVenueBusy] = useState(false);
-
-  // Watch-Only 22-Broker Connect Modal
-  const [watchModalOpen, setWatchModalOpen] = useState(false);
-  const [watchPreselect, setWatchPreselect] = useState<string | null>(null);
-  const [watchSyncing, setWatchSyncing] = useState(false);
-
-  // Hardening: Chaos Suite + TradingView Webhook test
-  const [chaosRunning, setChaosRunning] = useState(false);
-  const [chaosReport, setChaosReport] = useState<ChaosSuiteReportView | null>(null);
   const [tvWebhookBusy, setTvWebhookBusy] = useState(false);
-  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
-  const [editPriceText, setEditPriceText] = useState("");
-  const [editQtyText, setEditQtyText] = useState("");
-  const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
-  const [orphanBusy, setOrphanBusy] = useState(false);
-  const [orderSymFilter, setOrderSymFilter] = useState<string | null>(null);
-  const [confirmBulkCancelSym, setConfirmBulkCancelSym] = useState<string | null>(null);
-  const [bulkCanceling, setBulkCanceling] = useState(false);
-
-  const openEditOrder = (ord: OrderView) => {
-    setEditingOrderId(ord.id);
-    const price = ord.limitPrice ?? ord.stopPrice ?? 0;
-    setEditPriceText(price > 0 ? String(price) : "");
-    setEditQtyText(ord.quantity !== undefined ? String(ord.quantity) : "");
-  };
-
-  const handleSaveOrderEdit = async (ord: OrderView) => {
-    const parsedPrice = Number(editPriceText);
-    const parsedQty = editQtyText.trim() ? Number(editQtyText) : undefined;
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      onToast("err", "Price must be a positive number");
-      return;
-    }
-    if (parsedQty !== undefined && (!Number.isFinite(parsedQty) || parsedQty <= 0)) {
-      onToast("err", "Quantity must be a positive number");
-      return;
-    }
-    const patch: { limitPrice?: number; stopPrice?: number; quantity?: number } = {};
-    if (ord.type === "limit" || ord.type === "stop_limit") patch.limitPrice = parsedPrice;
-    else patch.stopPrice = parsedPrice;
-    if (parsedQty !== undefined) patch.quantity = parsedQty;
-    setOrderBusyId(ord.id);
-    try {
-      const res = await api.modifyOrder(ord.id, patch);
-      if (!res.ok) {
-        onToast("err", res.error ?? "Failed to modify order");
-        return;
-      }
-      onToast("ok", `Updated ${ord.symbol} ${ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase()} -> $${parsedPrice}`);
-      setEditingOrderId(null);
-      await onRefresh();
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setOrderBusyId(null);
-    }
-  };
-
-  const handleCancelLeg = async (ord: OrderView) => {
-    setOrderBusyId(ord.id);
-    try {
-      await api.cancelOrder(ord.id);
-      onToast("warn", `Canceled ${ord.symbol} ${ord.clientOrderId?.endsWith(":tp") ? "TP" : ord.clientOrderId?.endsWith(":sl") ? "SL" : ord.type.toUpperCase()} leg`);
-      if (editingOrderId === ord.id) setEditingOrderId(null);
-      await onRefresh();
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setOrderBusyId(null);
-    }
-  };
-
-  const handleCancelOrphanedLegs = async (orphans: readonly OrderView[]) => {
-    if (orphans.length === 0 || orphanBusy) return;
-    setOrphanBusy(true);
-    let canceled = 0;
-    try {
-      for (const ord of orphans) {
-        try {
-          await api.cancelOrder(ord.id);
-          canceled += 1;
-        } catch {
-          // continue canceling remaining orphan legs
-        }
-      }
-      if (canceled > 0) {
-        onToast("warn", `${t("exec.brk.canceledOrphans")} (${canceled}/${orphans.length})`);
-      } else {
-        onToast("err", t("exec.brk.cancelErr"));
-      }
-      await onRefresh();
-    } finally {
-      setOrphanBusy(false);
-    }
-  };
-
-  const handleBulkCancelSymbol = async (symbol: string) => {
-    const targets = filterWorkingOrders(state.execution.openOrders, symbol);
-    if (targets.length === 0) {
-      setConfirmBulkCancelSym(null);
-      return;
-    }
-    setBulkCanceling(true);
-    let okCount = 0;
-    let failCount = 0;
-    for (const ord of targets) {
-      try {
-        await api.cancelOrder(ord.id);
-        okCount += 1;
-      } catch {
-        failCount += 1;
-      }
-    }
-    setBulkCanceling(false);
-    setConfirmBulkCancelSym(null);
-    setOrderSymFilter(null);
-    if (failCount > 0) {
-      onToast("err", `${t("exec.ord.cancelPartialErr")}: ${okCount}/${targets.length} (${symbol})`);
-    } else {
-      onToast("warn", `${t("exec.ord.canceledToast")}: ${okCount} (${symbol})`);
-    }
-    await onRefresh();
-  };
+  const {
+    configVenue,
+    setConfigVenue,
+    venueKey,
+    setVenueKey,
+    venueSecret,
+    setVenueSecret,
+    venueAccountId,
+    setVenueAccountId,
+    liveAck,
+    setLiveAck,
+    venueBusy,
+    watchModalOpen,
+    setWatchModalOpen,
+    watchPreselect,
+    setWatchPreselect,
+    watchSyncing,
+    setWatchSyncing,
+    chaosRunning,
+    chaosReport,
+    openVenueConfig,
+    handleSaveVenue,
+    handleSwitchVenue,
+    handleTestVenue,
+    handleRunChaos,
+  } = useExecutionVenues({ onRefresh, onToast });
+  const {
+    editingOrderId,
+    setEditingOrderId,
+    editPriceText,
+    setEditPriceText,
+    editQtyText,
+    setEditQtyText,
+    orderBusyId,
+    orphanBusy,
+    orderSymFilter,
+    setOrderSymFilter,
+    confirmBulkCancelSym,
+    setConfirmBulkCancelSym,
+    bulkCanceling,
+    openEditOrder,
+    handleSaveOrderEdit,
+    handleCancelLeg,
+    handleCancelOrphanedLegs,
+    handleBulkCancelSymbol,
+  } = useExecutionOrderActions({
+    openOrders: state.execution.openOrders,
+    onRefresh,
+    onToast,
+  });
 
   const tvWebhookUrl = `${window.location.origin}/api/webhooks/tradingview`;
   const tvSamplePayload = JSON.stringify(
@@ -305,103 +225,6 @@ export function ExecutionTab({ state, onRefresh, onToast, onOpenBackup }: Execut
       onToast("err", `${t("exec.railsSaveErr")}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSavingRails(false);
-    }
-  };
-
-  const openVenueConfig = (id: "alpaca" | "binance-testnet" | "tradier-sandbox") => {
-    setConfigVenue(id);
-    setVenueKey("");
-    setVenueSecret("");
-    setVenueAccountId("");
-    setLiveAck("");
-  };
-
-  const handleSaveVenue = async (activate: boolean) => {
-    if (!configVenue) return;
-    setVenueBusy(true);
-    try {
-      const credentials: Record<string, string> =
-        configVenue === "tradier-sandbox"
-          ? { accessToken: venueKey.trim(), ...(venueAccountId.trim() ? { accountId: venueAccountId.trim() } : {}) }
-          : { apiKey: venueKey.trim(), apiSecret: venueSecret.trim() };
-
-      const res = await api.configureExecutionVenue({
-        venueId: configVenue,
-        credentials,
-        ...(liveAck.trim() ? { acknowledgeLiveTrading: liveAck.trim() } : {}),
-        activate,
-      });
-      if (!res.ok) {
-        onToast("err", res.error ?? "Failed to configure broker venue");
-        return;
-      }
-      onToast(
-        "ok",
-        activate
-          ? `Graduated active execution to ${configVenue} (all 9 guardrails remain active)`
-          : `Saved encrypted credentials for ${configVenue}`,
-      );
-      setConfigVenue(null);
-      await onRefresh();
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setVenueBusy(false);
-    }
-  };
-
-  const handleSwitchVenue = async (venueId: ExecutionVenueId) => {
-    setVenueBusy(true);
-    try {
-      const res = await api.setActiveExecutionVenue(venueId);
-      if (!res.ok) {
-        onToast("err", res.error ?? "Failed to switch execution venue");
-        return;
-      }
-      onToast("ok", `Active execution venue switched to ${venueId}`);
-      await onRefresh();
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setVenueBusy(false);
-    }
-  };
-
-  const handleTestVenue = async (venueId: ExecutionVenueId) => {
-    setVenueBusy(true);
-    try {
-      const res = await api.testExecutionVenue(venueId);
-      if (res.ok) {
-        onToast(
-          "ok",
-          `${venueId} (${res.environment}) reachable in ${res.latencyMs}ms${
-            res.equity ? ` • Equity $${res.equity.equity.toLocaleString()} ${res.equity.currency}` : ""
-          }`,
-        );
-      } else {
-        onToast("err", `${venueId} test failed: ${res.error ?? "unknown error"}`);
-      }
-      await onRefresh();
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setVenueBusy(false);
-    }
-  };
-
-  const handleRunChaos = async () => {
-    setChaosRunning(true);
-    try {
-      const report = await api.runChaosTests();
-      setChaosReport(report);
-      onToast(
-        report.ok ? "ok" : "err",
-        `Safety & Chaos Suite: ${report.passedCount}/${report.totalCount} passed in ${report.totalDurationMs}ms`,
-      );
-    } catch (e) {
-      onToast("err", e instanceof Error ? e.message : String(e));
-    } finally {
-      setChaosRunning(false);
     }
   };
 
