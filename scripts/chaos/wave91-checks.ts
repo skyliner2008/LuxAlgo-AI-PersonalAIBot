@@ -3,6 +3,7 @@
  * Wired via `runWave88ParityChecks()` (Wave 91, Cycle 516–517).
  */
 import {
+  evaluateDrawdownVelocityGuard,
   evaluatePreTradeAdmission,
   evaluateTailCvarGuard,
 } from "../../packages/llm-router/src/index.js";
@@ -149,8 +150,44 @@ export async function runWave91ParityChecks(): Promise<ChaosCheckEntry[]> {
     pipe102Detail = e instanceof Error ? e.message : String(e);
   }
 
+  // Check 103: Intraday Drawdown-Velocity & Equity-Slope Shock Guard Parity (TS == Kotlin)
+  let dv103Passed = false;
+  let dv103Detail = "";
+  try {
+    const clear = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 97_000, elapsedHours: 2.0, baseRiskMultiplier: 0.8 });
+    const profit = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 102_500, elapsedHours: 1.0 });
+    const taper = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 96_000, elapsedHours: 2.0, baseRiskMultiplier: 0.8 });
+    const blocked = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 93_000, elapsedHours: 2.0, baseRiskMultiplier: 0.8 });
+    const capped = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 96_000, elapsedHours: 2.0, taperScale: 1.8 });
+    const invPeak = evaluateDrawdownVelocityGuard({ peakEquity: 0, currentEquity: 90_000, elapsedHours: 1.0 });
+    const invWin = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 98_000, elapsedHours: 0 });
+    const invBounds = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 98_000, elapsedHours: 1.0, taperPctPerHour: 4.0, blockPctPerHour: 3.0 });
+    const reduceEx = evaluateDrawdownVelocityGuard({ peakEquity: Number.NaN, currentEquity: -1, elapsedHours: 0, isReduceOnly: true });
+    const stopEx = evaluateDrawdownVelocityGuard({ peakEquity: 100_000, currentEquity: 80_000, elapsedHours: 0.5, isStopExit: true });
+    if (
+      clear.allowed && clear.band === "CLEAR_DD_VELOCITY" && clear.reason === null && Math.abs(clear.drawdownPct - 3.0) <= 1e-6 && Math.abs(clear.velocityPctPerHour - 1.5) <= 1e-6 && Math.abs(clear.riskMultiplier - 0.8) <= 1e-6 &&
+      profit.allowed && profit.band === "CLEAR_DD_VELOCITY" && profit.drawdownPct === 0 && profit.velocityPctPerHour === 0 &&
+      taper.allowed && taper.band === "DD_VELOCITY_TAPER_HALF" && taper.reason === "DD_VELOCITY_TAPER" && Math.abs(taper.velocityPctPerHour - 2.0) <= 1e-6 && Math.abs(taper.riskMultiplier - 0.4) <= 1e-6 &&
+      !blocked.allowed && blocked.band === "DD_VELOCITY_BLOCKED" && blocked.reason === "DD_VELOCITY_BLOCKED" && Math.abs(blocked.velocityPctPerHour - 3.5) <= 1e-6 && blocked.riskMultiplier === 0 &&
+      capped.allowed && capped.scaleFactor === 1.0 &&
+      !invPeak.allowed && invPeak.band === "INVALID_DD_VELOCITY_INPUT" &&
+      !invWin.allowed && invWin.band === "INVALID_DD_VELOCITY_INPUT" &&
+      !invBounds.allowed && invBounds.band === "INVALID_DD_VELOCITY_INPUT" &&
+      reduceEx.allowed && reduceEx.exemptedExit && reduceEx.band === "EXIT_EXEMPT" && reduceEx.riskMultiplier === 1.0 &&
+      stopEx.allowed && stopEx.exemptedExit && stopEx.band === "EXIT_EXEMPT" && stopEx.riskMultiplier === 1.0
+    ) {
+      dv103Passed = true;
+      dv103Detail = "clear1.5%/h=0.8x profit=0% taper2%/h=0.4x blk3.5%/h=0x cap1.8->1.0x inv=3xblk exit=1.0x";
+    } else {
+      dv103Detail = JSON.stringify({ clear, taper, blocked });
+    }
+  } catch (e) {
+    dv103Detail = e instanceof Error ? e.message : String(e);
+  }
+
   return [
     { id: "tail-cvar-guard-parity", name: "Tail-Risk CVaR / Expected-Shortfall Sizing Guard Parity (TS == Kotlin)", passed: tc101Passed, durationMs: 0, detail: tc101Detail },
     { id: "tail-cvar-31-stage-admission-replay", name: "TailCvarGuard 31-Stage Admission Pipeline Replay Audit (TS == Kotlin)", passed: pipe102Passed, durationMs: 0, detail: pipe102Detail },
+    { id: "drawdown-velocity-guard-parity", name: "Intraday Drawdown-Velocity & Equity-Slope Shock Guard Parity (TS == Kotlin)", passed: dv103Passed, durationMs: 0, detail: dv103Detail },
   ];
 }
