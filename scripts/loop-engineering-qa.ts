@@ -872,6 +872,20 @@ async function main() {
     return `goldTh=${goldTh.length} btcTh=${btcTh.length} ethTh=${ethTh.length} blank=0`;
   });
 
+  await check("MarketStress", "Quote Fallback Guard Rejects Zero, NaN & Inverted Bid/Ask Quotes", async () => {
+    const { isUsableFallbackQuote } = await import("../packages/engines/market-feed/src/feed-loader.js");
+    const ok = isUsableFallbackQuote({ close: 2650.5, bid: 2650.0, ask: 2651.0 });
+    const okNoBook = isUsableFallbackQuote({ close: 50000 });
+    const badZero = isUsableFallbackQuote({ close: 0 });
+    const badNan = isUsableFallbackQuote({ close: Number.NaN });
+    const badInverted = isUsableFallbackQuote({ close: 2650.5, bid: 2652.0, ask: 2651.0 });
+    const badHalf = isUsableFallbackQuote({ close: 2650.5, bid: 2650.0 });
+    if (!ok || !okNoBook || badZero || badNan || badInverted || badHalf) {
+      throw new Error(`Quote guard mismatch: ${JSON.stringify({ ok, okNoBook, badZero, badNan, badInverted, badHalf })}`);
+    }
+    return `ok=2 rejected=4(zero/nan/inverted/half)`;
+  });
+
   const passed = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
   console.log(`\n=== Loop Engineering Web QA Summary: ${passed}/${results.length} passed ===`);

@@ -50,6 +50,8 @@ internal object MarketBarFetchHelper {
                     }
                     AppLog.i(LogTags.MARKET, "fetchLiveBars OK [BINANCE] | $binanceSym $timeframe bars=${bounded.size} last=${bounded.last().close} (${currentTimeMillis() - t0}ms)")
                     return bounded to "BINANCE"
+                } else {
+                    breaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
                 }
             }
         }
@@ -72,12 +74,23 @@ internal object MarketBarFetchHelper {
                     }
                     AppLog.i(LogTags.MARKET, "fetchLiveBars OK [Yahoo->$exchange] | $yahooTicker $timeframe bars=${bounded.size} last=${bounded.last().close} (${currentTimeMillis() - t0}ms)")
                     return bounded to exchange
+                } else {
+                    breaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
                 }
             }
         }
 
         AppLog.w(LogTags.MARKET, "fetchLiveBars EMPTY | symbol=$upper tf=$timeframe (${currentTimeMillis() - t0}ms)")
         return null
+    }
+
+    fun isUsableFallbackQuote(close: Double, bid: Double? = null, ask: Double? = null): Boolean {
+        if (!close.isFinite() || close <= 0.0) return false
+        if (bid != null || ask != null) {
+            if (bid == null || ask == null) return false
+            if (!bid.isFinite() || !ask.isFinite() || bid <= 0.0 || ask < bid) return false
+        }
+        return true
     }
 
     suspend fun fetchOlderLiveBars(

@@ -132,4 +132,14 @@ class MarketBarStitchTest {
         assertTrue(GeminiRoutingConfig.isCryptoSymbol(" btc-usd "))
         assertTrue(GeminiRoutingConfig.isCryptoSymbol("eth/usd"))
     }
+
+    @Test
+    fun fallbackQuoteGuardRejectsZeroNonFiniteAndInvertedSpreadQuotes() {
+        assertTrue(MarketBarFetchHelper.isUsableFallbackQuote(close = 2650.5, bid = 2650.0, ask = 2651.0))
+        assertTrue(MarketBarFetchHelper.isUsableFallbackQuote(close = 50_000.0))
+        assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = 0.0))
+        assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = Double.NaN))
+        assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = 2650.5, bid = 2652.0, ask = 2651.0))
+        assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = 2650.5, bid = 2650.0))
+    }
 }

@@ -42,8 +42,25 @@ export function auditLoadedBarContinuity(params: {
 
 export interface LoadProviderBarsOverrides {
   fetchTradingViewBars?: (symbol: string, timeframe: Timeframe, limit: number) => Promise<MarketBar[]>;
-  fetchTradingViewQuotes?: (symbols: string[]) => Promise<Array<{ close: number }>>;
+  fetchTradingViewQuotes?: (symbols: string[]) => Promise<Array<{ close: number; bid?: number; ask?: number }>>;
   fetchBinanceKlinesRest?: (symbol: string, timeframe: Timeframe, limit: number) => Promise<MarketBar[]>;
+}
+
+export function isUsableFallbackQuote(
+  q: { close?: number; bid?: number; ask?: number } | null | undefined,
+): q is { close: number; bid?: number; ask?: number } {
+  if (!q || typeof q.close !== "number" || !Number.isFinite(q.close) || q.close <= 0) {
+    return false;
+  }
+  const hasBid = typeof q.bid === "number";
+  const hasAsk = typeof q.ask === "number";
+  if (hasBid || hasAsk) {
+    if (!hasBid || !hasAsk) return false;
+    if (!Number.isFinite(q.bid!) || !Number.isFinite(q.ask!) || q.bid! <= 0 || q.ask! < q.bid!) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface FailoverEvent {
@@ -110,20 +127,15 @@ export async function loadProviderBars(params: {
         const quotes = !circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)
           ? await tvQuotesFn([spec.symbol]).catch(() => [])
           : [];
-        if (quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0) {
+        const usableQuote = isUsableFallbackQuote(quotes[0]) ? quotes[0] : null;
+        if (usableQuote) {
           circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
         } else if (!circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
           circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
         }
-        const seededSpec =
-          quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0
-            ? { ...spec, basePrice: quotes[0].close }
-            : spec;
+        const seededSpec = usableQuote ? { ...spec, basePrice: usableQuote.close } : spec;
         bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
-        source =
-          quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0
-            ? "tradingview-quote-fallback"
-            : "tradingview-offline-sim";
+        source = usableQuote ? "tradingview-quote-fallback" : "tradingview-offline-sim";
         emitFailover(PROVIDER_TRADINGVIEW_BARS, source, failureReason);
       }
     }
