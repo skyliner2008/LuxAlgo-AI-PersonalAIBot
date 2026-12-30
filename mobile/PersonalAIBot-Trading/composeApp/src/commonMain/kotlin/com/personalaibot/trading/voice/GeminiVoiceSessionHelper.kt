@@ -1,0 +1,238 @@
+package com.personalaibot.trading.voice
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Pure KMP reliability helpers for `GeminiLiveVoiceSession` (transcript dedup,
+ * graceful reconnect eligibility, and tiny zero-padding PCM filtering).
+ * Extracted from `GeminiLiveProtocol.kt` (Wave 111, Cycle 621) — zero caller/behavior drift.
+ */
+object GeminiVoiceSessionHelper {
+    const val MAX_RECONNECT_ATTEMPTS = 2
+    const val PLAYBACK_DRAIN_MAX_MS = 6_000L
+    const val TOOL_CALL_TIMEOUT_MS = 10_000L
+
+    data class ToolTimeoutOutcome(
+        val ok: Boolean,
+        val timedOut: Boolean,
+        val payloadJson: String,
+    )
+
+    data class BargeInFlushResult(
+        val droppedChunks: Int,
+        val remainingChunks: Int,
+        val nextStatus: VoiceLiveStatus,
+        val clearedAiTranscript: String,
+    )
+
+    /**
+     * Executes a live voice tool call under a bounded timeout (`10s` default) returning a
+     * structured JSON error payload on timeout or failure (exact parity with Web `executeToolWithTimeout`).
+     */
+    suspend fun runToolWithTimeout(
+        toolName: String,
+        timeoutMs: Long = TOOL_CALL_TIMEOUT_MS,
+        block: suspend () -> String,
+    ): ToolTimeoutOutcome {
+        val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else TOOL_CALL_TIMEOUT_MS
+        val escapedTool = toolName.replace("\"", "\\\"")
+        return try {
+            val res = withTimeoutOrNull(safeTimeoutMs) { block() }
+            if (res == null) {
+                ToolTimeoutOutcome(
+                    ok = false,
+                    timedOut = true,
+                    payloadJson = """{"ok":false,"error":"tool_timeout","tool":"$escapedTool","timeoutMs":$safeTimeoutMs}""",
+                )
+            } else {
+                ToolTimeoutOutcome(ok = true, timedOut = false, payloadJson = res)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val msg = (e.message ?: e::class.simpleName ?: "error").replace("\"", "\\\"")
+            ToolTimeoutOutcome(
+                ok = false,
+                timedOut = false,
+                payloadJson = """{"ok":false,"error":"tool_error","tool":"$escapedTool","message":"$msg"}""",
+            )
+        }
+    }
+
+    /** Deterministically drains buffered 24kHz PCM chunks on user barge-in and resets speaking state. */
+    fun flushBargeInBuffer(queue: MutableList<ByteArray>): BargeInFlushResult {
+        val dropped = queue.size
+        queue.clear()
+        return BargeInFlushResult(
+            droppedChunks = dropped,
+            remainingChunks = queue.size,
+            nextStatus = VoiceLiveStatus.LISTENING,
+            clearedAiTranscript = "",
+        )
+    }
+
+    /** Filter leading tiny <=4-byte all-zero PCM padding chunks (Gemini Live API best practice). */
+    fun isSilentTinyChunk(pcm: ByteArray): Boolean {
+        if (pcm.isEmpty()) return true
+        if (pcm.size <= 4 && pcm.all { it == 0.toByte() }) return true
+        return false
+    }
+
+    /**
+     * Merges cumulative or overlapping transcript chunks without duplicating
+     * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
+     */
+    fun mergeTranscriptChunk(current: String, chunk: String): String {
+        if (chunk.isEmpty()) return current
+        if (current.isEmpty()) return chunk
+        if (chunk.startsWith(current)) return chunk
+        if (current.endsWith(chunk)) return current
+        val maxOverlap = minOf(current.length, chunk.length)
+        for (len in maxOverlap downTo 4) {
+            if (current.regionMatches(current.length - len, chunk, 0, len)) {
+                return current + chunk.substring(len)
+            }
+        }
+        return current + chunk
+    }
+
+    /** Determines whether a closed live socket should gracefully reconnect before falling back. */
+    fun shouldReconnect(
+        reconnectRequested: Boolean,
+        stopping: Boolean,
+        attemptsUsed: Int,
+        closeCode: Short?,
+        maxAttempts: Int = MAX_RECONNECT_ATTEMPTS,
+    ): Boolean {
+        if (stopping || attemptsUsed >= maxAttempts) return false
+        if (reconnectRequested) return true
+        // 1001 Going Away, 1006 Abnormal Closure, 1011 Internal Error, 1012 Service Restart
+        return closeCode == 1001.toShort() ||
+            closeCode == 1006.toShort() ||
+            closeCode == 1011.toShort() ||
+            closeCode == 1012.toShort()
+    }
+
+    fun reconnectBackoffMs(attemptIndex: Int): Long = when {
+        attemptIndex <= 0 -> 400L
+        attemptIndex == 1 -> 900L
+        else -> 1_600L
+    }
+
+    /** Prevents a cancelled earlier voice/reader job from tearing down a newer session's audio hardware. */
+    fun isCurrentEpoch(activeEpoch: Long, ownerEpoch: Long): Boolean = activeEpoch == ownerEpoch
+
+    /**
+     * Detects transient mid-session network/socket drops eligible for bounded auto-reconnect,
+     * while returning `false` for deterministic auth/quota/config failures (400/401/403/404/429).
+     */
+    fun isTransientNetworkDrop(message: String?): Boolean {
+        val m = message?.lowercase()?.trim() ?: return false
+        if (m.isEmpty()) return false
+        if (
+            m.contains("400") || m.contains("401") || m.contains("403") ||
+            m.contains("404") || m.contains("429") || m.contains("quota") ||
+            m.contains("api key") || m.contains("audiorecord") || m.contains("audiotrack")
+        ) {
+            return false
+        }
+        return m.contains("connection reset") ||
+            m.contains("econnreset") ||
+            m.contains("etimedout") ||
+            m.contains("broken pipe") ||
+            m.contains("eofexception") ||
+            m.contains("socket") ||
+            m.contains("network is unreachable") ||
+            m.contains("software caused connection abort") ||
+            m.contains("closed unexpectedly") ||
+            m.contains("timed out")
+    }
+
+    const val LIVE_RECONNECT_BASE_MS = 1_000L
+    const val LIVE_RECONNECT_MAX_MS = 30_000L
+    const val LIVE_RECONNECT_MAX_ATTEMPTS = 5
+
+    data class LiveReconnectPlan(
+        val shouldReconnect: Boolean,
+        val delayMs: Long,
+        val attemptsRemaining: Int,
+    )
+
+    /**
+     * Exact parity with Web `computeLiveReconnectDelayMs`: bounded exponential backoff
+     * with symmetric jitter (`1s -> 30s`).
+     */
+    fun computeLiveReconnectDelayMs(
+        attempt: Int,
+        baseMs: Long = LIVE_RECONNECT_BASE_MS,
+        maxMs: Long = LIVE_RECONNECT_MAX_MS,
+        jitterFraction: Double = 0.2,
+        randomValue: Double = 0.5,
+    ): Long {
+        val safeBase = if (baseMs > 0L) baseMs else LIVE_RECONNECT_BASE_MS
+        val safeMax = if (maxMs >= safeBase) maxMs else LIVE_RECONNECT_MAX_MS
+        val safeJitter = if (jitterFraction.isFinite() && jitterFraction >= 0.0) minOf(0.5, jitterFraction) else 0.2
+        val safeRand = if (randomValue.isFinite()) randomValue.coerceIn(0.0, 1.0) else 0.5
+        val safeAttempt = attempt.coerceIn(0, 10)
+        val rawExp = minOf(safeMax.toDouble(), safeBase.toDouble() * (1L shl safeAttempt).toDouble())
+        val jittered = rawExp * (1.0 + (safeRand * 2.0 - 1.0) * safeJitter)
+        return kotlin.math.round(jittered.coerceIn(safeBase.toDouble(), safeMax.toDouble())).toLong()
+    }
+
+    /**
+     * Exact parity with Web `computeLiveReconnectPlan`: blocks non-transient
+     * auth/quota errors (400/401/403/404/429) and prevents infinite retry loops.
+     */
+    fun computeLiveReconnectPlan(
+        attempt: Int,
+        errorMessage: String?,
+        maxAttempts: Int = LIVE_RECONNECT_MAX_ATTEMPTS,
+        baseMs: Long = LIVE_RECONNECT_BASE_MS,
+        maxMs: Long = LIVE_RECONNECT_MAX_MS,
+        jitterFraction: Double = 0.2,
+        randomValue: Double = 0.5,
+    ): LiveReconnectPlan {
+        val safeMaxAttempts = maxOf(0, maxAttempts)
+        val safeAttempt = maxOf(0, attempt)
+        if (safeAttempt >= safeMaxAttempts || !isTransientNetworkDrop(errorMessage)) {
+            return LiveReconnectPlan(
+                shouldReconnect = false,
+                delayMs = 0L,
+                attemptsRemaining = maxOf(0, safeMaxAttempts - safeAttempt),
+            )
+        }
+        return LiveReconnectPlan(
+            shouldReconnect = true,
+            delayMs = computeLiveReconnectDelayMs(safeAttempt, baseMs, maxMs, jitterFraction, randomValue),
+            attemptsRemaining = maxOf(0, safeMaxAttempts - safeAttempt - 1),
+        )
+    }
+
+    /**
+     * Appends a compact, bounded, **idempotent** continuity recap of the previous turn so a
+     * reconnected Gemini Live Voice session resumes seamlessly without stacking duplicate blocks.
+     */
+    fun buildReconnectSystemInstruction(
+        baseInstruction: String,
+        lastUserTurn: String,
+        lastAiTurn: String,
+        maxCharsPerTurn: Int = 300,
+    ): String {
+        val cap = if (maxCharsPerTurn > 0) maxCharsPerTurn else 300
+        val marker = "[Session Reconnect Context"
+        val markerIdx = baseInstruction.indexOf(marker)
+        val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
+        fun sanitize(raw: String): String =
+            raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), " ").replace(Regex("\\s+"), " ").trim().take(cap)
+        val u = sanitize(lastUserTurn)
+        val a = sanitize(lastAiTurn)
+        if (u.isEmpty() && a.isEmpty()) return cleanBase
+        return buildString {
+            append(cleanBase)
+            append("\n\n[Session Reconnect Context — resume naturally without repeating the greeting]")
+            if (u.isNotEmpty()) append("\n- Previous user turn: $u")
+            if (a.isNotEmpty()) append("\n- Previous assistant turn: $a")
+        }
+    }
+}
