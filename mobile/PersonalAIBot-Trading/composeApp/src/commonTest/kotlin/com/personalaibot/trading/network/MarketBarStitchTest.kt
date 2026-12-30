@@ -90,4 +90,31 @@ class MarketBarStitchTest {
         assertEquals(raw.last().time, minOne.first().time)
         assertEquals(0, minReport.gapCount)
     }
+
+    @Test
+    fun aggregateToTimeframeHandlesPartialUnsortedDupAndNanVolume() {
+        val h1 = 3_600_000L
+        val h4 = 4L * h1
+        val b0 = 400_000L * h4
+        val raw = listOf(
+            MarketBar(time = b0 + 2 * h1, open = 102.0, high = 110.0, low = 101.0, close = 108.0, volume = Double.NaN),
+            MarketBar(time = b0, open = 100.0, high = 103.0, low = 98.0, close = 101.0, volume = 10.0),
+            MarketBar(time = b0 + h1, open = 101.0, high = 104.0, low = 99.0, close = 102.0, volume = -5.0),
+            MarketBar(time = b0 + h1, open = 101.5, high = 105.0, low = 99.5, close = 103.0, volume = 20.0),
+            MarketBar(time = b0 + h4, open = 109.0, high = 112.0, low = 107.0, close = 111.0, volume = 7.0),
+        )
+        val agg = MarketBarNormalizer.aggregateToTimeframe(raw, h4)
+        assertEquals(2, agg.size)
+        assertEquals(b0, agg[0].time)
+        assertEquals(100.0, agg[0].open)
+        assertEquals(110.0, agg[0].high)
+        assertEquals(98.0, agg[0].low)
+        assertEquals(108.0, agg[0].close)
+        assertEquals(30.0, agg[0].volume)
+        assertEquals(b0 + h4, agg[1].time)
+        assertEquals(111.0, agg[1].close)
+        assertEquals(7.0, agg[1].volume)
+        // Non-positive bucketMs returns sanitized base bars unchanged
+        assertEquals(4, MarketBarNormalizer.aggregateToTimeframe(raw, 0L).size)
+    }
 }

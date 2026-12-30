@@ -663,6 +663,31 @@ async function main() {
     return `corrupt=failover cacheClean=2(1000..2000) timeout=failover events=${events.length}`;
   });
 
+  await check("MarketStress", "Multi-TF aggregateToTimeframe Edge-Case Parity (Partial/Unsorted/Dup/NaNVol)", async () => {
+    const { aggregateMarketBarsToTimeframe } = await import("../packages/engines/market-feed/src/feed-utils.js");
+    const h1 = 3_600_000;
+    const h4 = 4 * h1;
+    const b0 = 400_000 * h4;
+    const raw = [
+      { time: b0 + 2 * h1, open: 102, high: 110, low: 101, close: 108, volume: Number.NaN },
+      { time: b0, open: 100, high: 103, low: 98, close: 101, volume: 10 },
+      { time: b0 + h1, open: 101, high: 104, low: 99, close: 102, volume: -5 },
+      { time: b0 + h1, open: 101.5, high: 105, low: 99.5, close: 103, volume: 20 }, // dup prefers latest
+      { time: b0 + h4, open: 109, high: 112, low: 107, close: 111, volume: 7 }, // partial trailing bucket
+    ];
+    const agg = aggregateMarketBarsToTimeframe(raw, h4);
+    const badBucket = aggregateMarketBarsToTimeframe(raw, Number.NaN);
+    if (
+      agg.length !== 2 ||
+      agg[0]?.time !== b0 || agg[0]?.open !== 100 || agg[0]?.high !== 110 || agg[0]?.low !== 98 || agg[0]?.close !== 108 || agg[0]?.volume !== 30 ||
+      agg[1]?.time !== b0 + h4 || agg[1]?.close !== 111 || agg[1]?.volume !== 7 ||
+      badBucket.length !== 4
+    ) {
+      throw new Error(`Unexpected aggregateToTimeframe output: ${JSON.stringify({ agg, badLen: badBucket.length })}`);
+    }
+    return `buckets=2(partial=1) vol=30/7 dup=latest nanVol=0 badBucket=${badBucket.length}`;
+  });
+
   await check("AgentsE2E", "5-Layer Memory Layer 1 Guard & Prompt-Injection Sanitization Parity", async () => {
     const {
       findSupersededMemoryIds,

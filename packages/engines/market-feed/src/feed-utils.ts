@@ -42,8 +42,9 @@ export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
     ) {
       continue;
     }
-    byTime.set(b.time, {
-      time: b.time,
+    const t = Math.floor(b.time);
+    byTime.set(t, {
+      time: t,
       open: b.open,
       high: Math.max(b.high, b.open, b.close),
       low: Math.min(b.low, b.open, b.close),
@@ -52,6 +53,35 @@ export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
     });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Aggregates sanitized bars into fixed `bucketMs` candles (exact parity with Mobile
+ * `MarketBarNormalizer.aggregateToTimeframe`). Handles unsorted inputs, duplicate epoch ms,
+ * NaN/negative volumes, and partial trailing buckets without mutating input bars.
+ */
+export function aggregateMarketBarsToTimeframe(bars: MarketBar[], bucketMs: number): MarketBar[] {
+  const clean = sanitizeMarketBars(bars);
+  if (clean.length === 0 || !Number.isFinite(bucketMs) || bucketMs <= 0) return clean;
+  const safeBucket = Math.floor(bucketMs);
+  if (safeBucket <= 0) return clean;
+  const grouped = new Map<number, MarketBar[]>();
+  for (const b of clean) {
+    const bucketTime = Math.floor(b.time / safeBucket) * safeBucket;
+    const arr = grouped.get(bucketTime);
+    if (arr) arr.push(b);
+    else grouped.set(bucketTime, [b]);
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucketTime, group]) => ({
+      time: bucketTime,
+      open: group[0]!.open,
+      high: Math.max(...group.map((g) => g.high)),
+      low: Math.min(...group.map((g) => g.low)),
+      close: group[group.length - 1]!.close,
+      volume: group.reduce((acc, g) => acc + g.volume, 0),
+    }));
 }
 
 /**
