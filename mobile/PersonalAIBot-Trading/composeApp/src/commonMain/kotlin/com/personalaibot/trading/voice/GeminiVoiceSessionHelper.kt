@@ -84,17 +84,18 @@ object GeminiVoiceSessionHelper {
      * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
      */
     fun mergeTranscriptChunk(current: String, chunk: String): String {
-        if (chunk.isEmpty()) return current
-        if (current.isEmpty()) return chunk
-        if (chunk.startsWith(current)) return chunk
-        if (current.endsWith(chunk)) return current
-        val maxOverlap = minOf(current.length, chunk.length)
+        val cleanChunk = chunk.replace(Regex("[\\u0000-\\u001F\\u007F\\uFEFF]"), "")
+        if (cleanChunk.isEmpty() || cleanChunk.isBlank()) return current
+        if (current.isEmpty()) return cleanChunk
+        if (cleanChunk.startsWith(current)) return cleanChunk
+        if (current.endsWith(cleanChunk)) return current
+        val maxOverlap = minOf(current.length, cleanChunk.length)
         for (len in maxOverlap downTo 4) {
-            if (current.regionMatches(current.length - len, chunk, 0, len)) {
-                return current + chunk.substring(len)
+            if (current.regionMatches(current.length - len, cleanChunk, 0, len)) {
+                return current + cleanChunk.substring(len)
             }
         }
-        return current + chunk
+        return current + cleanChunk
     }
 
     /** Determines whether a closed live socket should gracefully reconnect before falling back. */
@@ -223,8 +224,20 @@ object GeminiVoiceSessionHelper {
         val marker = "[Session Reconnect Context"
         val markerIdx = baseInstruction.indexOf(marker)
         val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
-        fun sanitize(raw: String): String =
-            raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), " ").replace(Regex("\\s+"), " ").trim().take(cap)
+        fun sanitize(raw: String): String {
+            val cleaned = raw
+                .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), " ")
+                .replace(Regex("\\[Session Reconnect Context[^\\]]*]?", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("-\\s*Previous\\s+(?:user|assistant)\\s+turn\\s*:", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.length <= cap) return cleaned
+            var cut = cleaned.substring(0, cap)
+            if (cut.isNotEmpty() && cut.last().isHighSurrogate()) {
+                cut = cut.dropLast(1)
+            }
+            return cut.trimEnd()
+        }
         val u = sanitize(lastUserTurn)
         val a = sanitize(lastAiTurn)
         if (u.isEmpty() && a.isEmpty()) return cleanBase

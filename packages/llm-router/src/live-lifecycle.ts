@@ -313,7 +313,21 @@ export function buildReconnectSystemInstruction(
   const marker = "[Session Reconnect Context";
   const markerIdx = baseInstruction.indexOf(marker);
   const cleanBase = (markerIdx >= 0 ? baseInstruction.slice(0, markerIdx) : baseInstruction).trimEnd();
-  const sanitize = (s: string) => s.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap);
+  const sanitize = (s: string) => {
+    const cleaned = s
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ")
+      .replace(/\[Session Reconnect Context[^\]]*\]?/gi, " ")
+      .replace(/-\s*Previous\s+(?:user|assistant)\s+turn\s*:/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length <= cap) return cleaned;
+    let cut = cleaned.slice(0, cap);
+    const lastCode = cut.charCodeAt(cut.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      cut = cut.slice(0, -1);
+    }
+    return cut.trimEnd();
+  };
   const u = sanitize(lastUserTurn);
   const a = sanitize(lastAiTurn);
   if (!u && !a) return cleanBase;
