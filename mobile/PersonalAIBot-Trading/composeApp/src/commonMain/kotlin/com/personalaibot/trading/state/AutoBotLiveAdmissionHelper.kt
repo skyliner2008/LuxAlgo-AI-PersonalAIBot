@@ -97,9 +97,11 @@ internal object AutoBotLiveAdmissionHelper {
             ms.takeIf { it > 0L && it <= nowMs }
         }
 
+        val safeEquity = cur.equity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val dailyLimit = cur.riskGuardrails.maxDailyLossUsd.takeIf { it.isFinite() && it > 0.0 }
             ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
-        val dailyStartEquity = cur.equity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
+        val rawDailyStart = safeEquity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
+        val safeDailyStartEquity = rawDailyStart.takeIf { it.isFinite() && it > 0.0 } ?: safeEquity
         val utcDayStart = (nowMs / 86_400_000L) * 86_400_000L
         val elapsedHours = maxOf(0.25, (nowMs - utcDayStart) / 3_600_000.0)
 
@@ -191,9 +193,9 @@ internal object AutoBotLiveAdmissionHelper {
                 stopLossPrice = slPrice,
                 takeProfitPrice = tpPrice,
                 proposedNotionalUsd = notionalUsd,
-                equity = cur.equity,
-                dailyStartEquity = dailyStartEquity,
-                intradayHighWaterMark = maxOf(cur.equity, dailyStartEquity),
+                equity = safeEquity,
+                dailyStartEquity = safeDailyStartEquity,
+                intradayHighWaterMark = maxOf(safeEquity, safeDailyStartEquity),
                 dailyLossLimitUsd = dailyLimit,
                 baseRiskPerTradePct = cur.riskGuardrails.riskPerTradePct,
                 sessionStartMs = utcDayStart,
@@ -211,8 +213,8 @@ internal object AutoBotLiveAdmissionHelper {
                 profitTargetPct = null,
                 sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = nowMs.toDouble()),
                 drawdownVelocity = DrawdownVelocityGuard.Input(
-                    peakEquity = maxOf(cur.equity, dailyStartEquity),
-                    currentEquity = cur.equity,
+                    peakEquity = maxOf(safeEquity, safeDailyStartEquity),
+                    currentEquity = safeEquity,
                     elapsedHours = elapsedHours,
                 ),
                 lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,

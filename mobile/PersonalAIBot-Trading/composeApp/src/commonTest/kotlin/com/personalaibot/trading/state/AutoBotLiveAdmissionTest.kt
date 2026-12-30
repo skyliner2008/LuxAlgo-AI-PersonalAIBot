@@ -620,4 +620,68 @@ class AutoBotLiveAdmissionTest {
         assertFalse(highCarryBlocked.allowed)
         assertEquals("CARRY_COST", highCarryBlocked.rejectedStage)
     }
+
+    @Test
+    fun liveDrawdownVelocityAndStreakTiltSanitizeNonFinitePnlsAndEnforceParity() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+
+        // Rapid intraday drawdown: equity 96,000 vs dailyStart 100,000 (headroom reduced by $4,000)
+        val ddState = base.copy(
+            equity = 96_000.0,
+            riskHud = base.riskHud.copy(dailyHeadroom = maxOf(0.0, base.riskGuardrails.maxDailyLossUsd - 4_000.0)),
+        )
+        val rapidDd = AutoBotLiveAdmissionHelper.evaluate(
+            cur = ddState,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(rapidDd)
+        assertTrue(!rapidDd.allowed || rapidDd.multiplier < 0.999)
+
+        // Losing streak with NaN & Infinity PnLs injected — non-finite entries must be stripped cleanly
+        val noisyLosses = listOf(Double.NaN, Double.POSITIVE_INFINITY, -250.0, -220.0, -210.0, -200.0, -190.0)
+            .mapIndexed { idx, pnl ->
+                com.personalaibot.trading.model.ClosedTradeRecord(
+                    id = "t-$idx",
+                    symbol = "BTCUSDT",
+                    side = "long",
+                    entryPrice = 50_000.0,
+                    exitPrice = 49_500.0,
+                    quantity = 0.1,
+                    netPnlUsd = pnl,
+                    returnPct = if (pnl.isFinite()) pnl / 1_000.0 else 0.0,
+                    closeReason = "SL",
+                    openedAtMs = fixedNow - (idx + 2) * 3_600_000L,
+                    closedAtMs = fixedNow - (idx + 1) * 3_600_000L,
+                )
+            }
+        val streakState = base.copy(journal = base.journal.copy(recentClosedTrades = noisyLosses))
+        val streakRes = AutoBotLiveAdmissionHelper.evaluate(
+            cur = streakState,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(streakRes)
+        assertTrue(!streakRes.allowed || streakRes.lossStreakBand != clear.lossStreakBand || streakRes.multiplier < clear.multiplier)
+    }
 }

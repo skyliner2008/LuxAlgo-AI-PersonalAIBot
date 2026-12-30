@@ -25,6 +25,7 @@ import { runAgentsE2eAuditSuite, runLiveGuardrailZeroDustAudit } from "./qa/agen
 import { runConcurrentWalBurstAudit, runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
 import {
   runStage2LiveDepthCarryAudit,
+  runStage2LiveDrawdownStreakAudit,
   runStage2LiveMarginCvarAudit,
   runStage2LiveSessionFundingAudit,
   runStage2LiveSlippageVolAudit,
@@ -465,6 +466,7 @@ async function main() {
   await check("AgentsE2E", "Stage 2 Live Session Liquidity & Funding Carry Telemetry", runStage2LiveSessionFundingAudit);
 
   await check("AgentsE2E", "Stage 2 Live Depth Impact & Carry Cost Telemetry", runStage2LiveDepthCarryAudit);
+  await check("AgentsE2E", "Stage 2 Live Drawdown Velocity & Streak Tilt Stress", runStage2LiveDrawdownStreakAudit);
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");

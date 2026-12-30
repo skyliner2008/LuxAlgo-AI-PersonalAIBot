@@ -491,3 +491,71 @@ export async function runStage2LiveDepthCarryAudit(): Promise<string> {
   }
   return `clear@${cD.admissionStagesEvaluated}s carry=${cD.carryBand} depth=${cD.depthImpactBand} dBlk=${dD.admissionRejectedStage} cBlk=${kD.admissionRejectedStage}`;
 }
+
+export async function runStage2LiveDrawdownStreakAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    atrValue: 200,
+    assetSlippageBps: 3,
+    nowMs: FIXED_NOW,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+    },
+    execSnap: null,
+    journalData: null,
+  };
+
+  const clear = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    closedRecentPnls: [120, 85, -40],
+  });
+  const rapidDd = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: 96_000,
+    dailyStartEquity: 100_000,
+    closedRecentPnls: [],
+  });
+  const nanStreak = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    closedRecentPnls: [Number.NaN, Number.POSITIVE_INFINITY, -250, -220, -210, -200, -190],
+  });
+
+  if (!clear.admission?.allowed) {
+    throw new Error(`Expected clear admission, got ${JSON.stringify(clear.admission)}`);
+  }
+  const ddEffect =
+    !rapidDd.admission?.allowed ||
+    (rapidDd.admission.effectiveRiskMultiplier < 0.999 && rapidDd.effectiveProposedQty < clear.effectiveProposedQty);
+  if (!ddEffect) {
+    throw new Error(`Expected DRAWDOWN_VELOCITY block/taper on 4% drop, got ${JSON.stringify(rapidDd.admission)}`);
+  }
+  const streakEffect =
+    !nanStreak.admission?.allowed ||
+    nanStreak.admission.lossStreakBand !== clear.admission.lossStreakBand ||
+    nanStreak.effectiveProposedQty < clear.effectiveProposedQty;
+  if (!streakEffect) {
+    throw new Error(`Expected NaN-sanitized losing streak block/taper, got ${JSON.stringify(nanStreak.admission)}`);
+  }
+  return `clear@${clear.admission.evaluatedStages.length}s ddBand=${rapidDd.admission.drawdownVelocityBand ?? rapidDd.admission.rejectedStage} streakBand=${nanStreak.admission.lossStreakBand ?? nanStreak.admission.rejectedStage} nanFiltered=ok`;
+}

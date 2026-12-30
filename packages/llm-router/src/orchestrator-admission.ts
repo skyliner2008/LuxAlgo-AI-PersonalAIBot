@@ -164,8 +164,12 @@ export function evaluateStage2LiveAdmission(params: {
   const postOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
   const derivedLiqPrice =
     bias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;
+  const safeEquity = Number.isFinite(equity) && equity > 0 ? equity : 0;
+  const safeDailyStartEquity =
+    Number.isFinite(dailyStartEquity) && dailyStartEquity > 0 ? dailyStartEquity : safeEquity;
+  const cleanClosedPnls = closedRecentPnls.filter((v) => Number.isFinite(v));
   const closedReturnsPct =
-    equity > 0 ? closedRecentPnls.filter((v) => Number.isFinite(v)).map((pnl) => (pnl / equity) * 100) : [];
+    safeEquity > 0 ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100) : [];
 
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
@@ -178,9 +182,9 @@ export function evaluateStage2LiveAdmission(params: {
     stopLossPrice: stopLoss,
     takeProfitPrice: takeProfit,
     proposedNotionalUsd,
-    equity,
-    dailyStartEquity,
-    intradayHighWaterMark: Math.max(equity, dailyStartEquity),
+    equity: safeEquity,
+    dailyStartEquity: safeDailyStartEquity,
+    intradayHighWaterMark: Math.max(safeEquity, safeDailyStartEquity),
     dailyLossLimitUsd: 5_000,
     baseRiskPerTradePct: 0.75,
     sessionStartMs: utcDayStart,
@@ -194,8 +198,12 @@ export function evaluateStage2LiveAdmission(params: {
     atrValue,
     roundTripSlippageBps: assetSlippageBps,
     sessionLiquidity: { assetClass },
-    drawdownVelocity: { peakEquity: Math.max(equity, dailyStartEquity), currentEquity: equity, elapsedHours },
-    lossStreak: closedRecentPnls.length > 0 ? { closedTradePnls: closedRecentPnls } : null,
+    drawdownVelocity: {
+      peakEquity: Math.max(safeEquity, safeDailyStartEquity),
+      currentEquity: safeEquity,
+      elapsedHours,
+    },
+    lossStreak: cleanClosedPnls.length > 0 ? { closedTradePnls: cleanClosedPnls } : null,
     orderChurn: churnEntries.length > 0 ? { recentEntries: churnEntries } : null,
     positionHold: openHoldRecords.length > 0 ? { openPositions: openHoldRecords } : null,
     sectorCluster: { activeCluster, existingPositions: sectorPositions },
