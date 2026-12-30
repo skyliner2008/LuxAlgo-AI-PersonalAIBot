@@ -40,63 +40,120 @@ export function auditLoadedBarContinuity(params: {
   return audited;
 }
 
+export interface LoadProviderBarsOverrides {
+  fetchTradingViewBars?: (symbol: string, timeframe: Timeframe, limit: number) => Promise<MarketBar[]>;
+  fetchTradingViewQuotes?: (symbols: string[]) => Promise<Array<{ close: number }>>;
+  fetchBinanceKlinesRest?: (symbol: string, timeframe: Timeframe, limit: number) => Promise<MarketBar[]>;
+}
+
+export interface FailoverEvent {
+  symbol: string;
+  timeframe: Timeframe;
+  provider: string;
+  fallbackSource: string;
+  reason: "error_or_timeout" | "empty_or_corrupt" | "circuit_open";
+}
+
 export async function loadProviderBars(params: {
   spec: SymbolSpec;
   timeframe: Timeframe;
   cachedBars: MarketBar[] | undefined;
   circuitBreaker: MarketProviderCircuitBreaker;
   onGap?: (report: BarContinuityReport) => void;
+  onFailover?: (event: FailoverEvent) => void;
+  providers?: LoadProviderBarsOverrides;
 }): Promise<{ bars: MarketBar[]; source: string }> {
-  const { spec, timeframe, cachedBars, circuitBreaker, onGap } = params;
+  const { spec, timeframe, cachedBars, circuitBreaker, onGap, onFailover, providers } = params;
+  const tvBarsFn = providers?.fetchTradingViewBars ?? fetchTradingViewBars;
+  const tvQuotesFn = providers?.fetchTradingViewQuotes ?? fetchTradingViewQuotes;
+  const binanceFn = providers?.fetchBinanceKlinesRest ?? fetchBinanceKlinesRest;
+
+  const emitFailover = (provider: string, fallbackSource: string, reason: FailoverEvent["reason"]) => {
+    const evt: FailoverEvent = { symbol: spec.symbol, timeframe, provider, fallbackSource, reason };
+    if (onFailover) {
+      onFailover(evt);
+    } else {
+      console.warn(
+        `[MarketFeed] Failover [${provider} -> ${fallbackSource}] | ${spec.symbol} ${timeframe} reason=${reason}`,
+      );
+    }
+  };
+
   let bars: MarketBar[] | null = null;
   let source = "synthetic-us";
+  let failureReason: FailoverEvent["reason"] = "empty_or_corrupt";
 
   if (spec.feedMode === "tradingview") {
     if (!circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_BARS)) {
-      bars = await fetchTradingViewBars(spec.symbol, timeframe, MAX_BARS_CACHE).catch(() => null);
-      if (bars && bars.length > 0) {
+      const raw = await tvBarsFn(spec.symbol, timeframe, MAX_BARS_CACHE).catch(() => {
+        failureReason = "error_or_timeout";
+        return null;
+      });
+      const sanitized = raw && raw.length > 0 ? sanitizeMarketBars(raw) : [];
+      if (sanitized.length > 0) {
         circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_BARS);
-        bars = sanitizeMarketBars(bars);
+        bars = sanitized;
         source = "tradingview-live";
       } else {
         circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_BARS);
       }
+    } else {
+      failureReason = "circuit_open";
     }
     if (!bars || bars.length === 0) {
-      if (cachedBars && cachedBars.length > 0) {
-        bars = cachedBars;
+      const sanitizedCache = cachedBars && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
+      if (sanitizedCache.length > 0) {
+        bars = sanitizedCache;
         source = "tradingview-stale-cache";
+        emitFailover(PROVIDER_TRADINGVIEW_BARS, source, failureReason);
       } else {
         const quotes = !circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)
-          ? await fetchTradingViewQuotes([spec.symbol]).catch(() => [])
+          ? await tvQuotesFn([spec.symbol]).catch(() => [])
           : [];
-        if (quotes[0]) circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
-        else if (!circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
+        if (quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0) {
+          circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
+        } else if (!circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
           circuitBreaker.recordFailure(PROVIDER_TRADINGVIEW_SCAN);
         }
-        const seededSpec = quotes[0] ? { ...spec, basePrice: quotes[0].close } : spec;
+        const seededSpec =
+          quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0
+            ? { ...spec, basePrice: quotes[0].close }
+            : spec;
         bars = sanitizeMarketBars(generateSyntheticBars(seededSpec, timeframe, MAX_BARS_CACHE));
-        source = quotes[0] ? "tradingview-quote-fallback" : "tradingview-offline-sim";
+        source =
+          quotes[0] && Number.isFinite(quotes[0].close) && quotes[0].close > 0
+            ? "tradingview-quote-fallback"
+            : "tradingview-offline-sim";
+        emitFailover(PROVIDER_TRADINGVIEW_BARS, source, failureReason);
       }
     }
   } else if (spec.feedMode === "crypto-live") {
     if (!circuitBreaker.isOpen(PROVIDER_BINANCE)) {
-      bars = await fetchBinanceKlinesRest(spec.symbol, timeframe, MAX_BARS_CACHE);
-      if (bars && bars.length > 0) {
+      const raw = await binanceFn(spec.symbol, timeframe, MAX_BARS_CACHE).catch(() => {
+        failureReason = "error_or_timeout";
+        return null;
+      });
+      const sanitized = raw && raw.length > 0 ? sanitizeMarketBars(raw) : [];
+      if (sanitized.length > 0) {
         circuitBreaker.recordSuccess(PROVIDER_BINANCE);
-        bars = sanitizeMarketBars(bars);
+        bars = sanitized;
         source = "binance-live";
       } else {
         circuitBreaker.recordFailure(PROVIDER_BINANCE);
       }
+    } else {
+      failureReason = "circuit_open";
     }
     if (!bars || bars.length === 0) {
-      if (cachedBars && cachedBars.length > 0) {
-        bars = cachedBars;
+      const sanitizedCache = cachedBars && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
+      if (sanitizedCache.length > 0) {
+        bars = sanitizedCache;
         source = "binance-stale-cache";
+        emitFailover(PROVIDER_BINANCE, source, failureReason);
       } else {
         bars = sanitizeMarketBars(generateSyntheticBars(spec, timeframe, MAX_BARS_CACHE));
         source = "crypto-fallback-sim";
+        emitFailover(PROVIDER_BINANCE, source, failureReason);
       }
     }
   } else {

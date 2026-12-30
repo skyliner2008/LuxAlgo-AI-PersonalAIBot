@@ -610,6 +610,56 @@ async function main() {
     return `bounded=${bounded.length} last=${bounded[bounded.length - 1]?.close} gaps=${report.gapCount}/${report.totalMissingBars}miss onGap=${capturedGaps}`;
   });
 
+  await check("MarketStress", "Multi-Source Failover Timeout, Corrupt-Bar & Stale-Cache Preservation", async () => {
+    const { loadProviderBars } = await import("../packages/engines/market-feed/src/feed-loader.js");
+    const { MarketProviderCircuitBreaker, PROVIDER_BINANCE } = await import("../packages/engines/market-feed/src/circuit-breaker.js");
+    const cb = new MarketProviderCircuitBreaker();
+    const spec = { symbol: "BTCUSDT", displayName: "BTC/USDT", assetClass: "crypto" as const, feedMode: "crypto-live" as const, basePrice: 50_000, volatility: 0.02, tickSize: 0.01 };
+    const cached = [
+      { time: 2_000, open: 101, high: 103, low: 100, close: 102, volume: 10 },
+      { time: 0, open: Number.NaN, high: 0, low: 0, close: 0, volume: 1 },
+      { time: 1_000, open: 100, high: 101, low: 99, close: 100, volume: 5 },
+    ];
+    const events: string[] = [];
+    // 1. Corrupt provider response must NOT record success; must sanitize stale cache monotonically
+    const rCorrupt = await loadProviderBars({
+      spec,
+      timeframe: "15m",
+      cachedBars: cached,
+      circuitBreaker: cb,
+      onFailover: (e) => events.push(`${e.provider}:${e.fallbackSource}:${e.reason}`),
+      providers: {
+        fetchBinanceKlinesRest: async () => [{ time: 0, open: Number.NaN, high: 0, low: 0, close: 0, volume: 0 }],
+      },
+    });
+    // 2. Simulated timeout/429 rejection falls back cleanly to stale cache
+    const rTimeout = await loadProviderBars({
+      spec,
+      timeframe: "15m",
+      cachedBars: cached,
+      circuitBreaker: cb,
+      onFailover: (e) => events.push(`${e.provider}:${e.fallbackSource}:${e.reason}`),
+      providers: {
+        fetchBinanceKlinesRest: async () => {
+          throw new Error("HTTP 429 timeout");
+        },
+      },
+    });
+    if (
+      rCorrupt.source !== "binance-stale-cache" ||
+      rCorrupt.bars.length !== 2 ||
+      rCorrupt.bars[0]?.time !== 1_000 ||
+      rCorrupt.bars[1]?.time !== 2_000 ||
+      rTimeout.source !== "binance-stale-cache" ||
+      !events.some((e) => e.endsWith(":empty_or_corrupt")) ||
+      !events.some((e) => e.endsWith(":error_or_timeout")) ||
+      cb.consecutiveFailures(PROVIDER_BINANCE) !== 2
+    ) {
+      throw new Error(`Unexpected failover result: ${JSON.stringify({ rCorruptSrc: rCorrupt.source, len: rCorrupt.bars.length, rTimeoutSrc: rTimeout.source, events, fails: cb.consecutiveFailures(PROVIDER_BINANCE) })}`);
+    }
+    return `corrupt=failover cacheClean=2(1000..2000) timeout=failover events=${events.length}`;
+  });
+
   await check("AgentsE2E", "5-Layer Memory Layer 1 Guard & Prompt-Injection Sanitization Parity", async () => {
     const {
       findSupersededMemoryIds,
