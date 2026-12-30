@@ -35,9 +35,9 @@ export default defineConfig({
             return "vendor-icons";
           }
           if (norm.includes("/repos/Vela/dist/")) {
-            if (norm.includes("chunk-QOSGU2XS.js")) return "vendor-vela-ui";
+            if (norm.includes("chunk-HGTBHRGW.js")) return "vendor-vela-ui";
             if (norm.includes("chunk-QFAGOXE7.js")) return "vendor-vela-ext";
-            if (norm.includes("chunk-PZKX7B7D.js") || norm.includes("chunk-EFUJPMAV.js")) return "vendor-vela-core";
+            if (norm.includes("chunk-SFARBMIW.js") || norm.includes("chunk-HO4ED2IS.js")) return "vendor-vela-core";
             return undefined;
           }
           return undefined;
