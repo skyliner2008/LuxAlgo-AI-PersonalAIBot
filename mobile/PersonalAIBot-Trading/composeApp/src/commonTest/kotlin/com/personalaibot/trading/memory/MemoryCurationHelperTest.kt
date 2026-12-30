@@ -117,4 +117,15 @@ class MemoryCurationHelperTest {
             ).isEmpty(),
         )
     }
+
+    @Test
+    fun extractBiasSignatureAndSupersedeStripZeroWidthChars() {
+        val sig = MemoryCurationHelper.extractBiasSignature("ท\u200Bองคำ b\u200Bullish 4\u202Eh")
+        assertEquals("XAUUSD|4h", sig?.key)
+        assertEquals("LONG", sig?.bias)
+        assertEquals(null, MemoryCurationHelper.extractBiasSignature("ห\u200B้าม long XAUUSD 4h"))
+        assertEquals(null, MemoryCurationHelper.extractBiasSignature("XAUUSD bullish and bearish 4h"))
+        val existing = listOf(ArchivalFactRow(20L, "BTCUSD bearish 4h", null, null, "assistant", 0.8, 0, 1000L))
+        assertEquals(listOf(20L), MemoryCurationHelper.findSupersededFactIds("BTCUSDT b\u200Bullish 4h", existing))
+    }
 }

@@ -273,4 +273,19 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `nonArr=0 fracTf=60s closeTime=60999 envelope=fixed negZeroVol=+0`;
   });
+
+  await check("AgentsE2E", "extractBiasSignature & findSupersededMemoryIds Zero-Width Parity", async () => {
+    const { extractBiasSignature, findSupersededMemoryIds } = await import("../../packages/llm-router/src/memory-policy.js");
+    const zwBull = extractBiasSignature("ท\u200Bองคำ b\u200Bullish 4\u202Eh");
+    const zwNeg = extractBiasSignature("ห\u200B้าม long XAUUSD 4h");
+    const mixed = extractBiasSignature("XAUUSD bullish and bearish 4h");
+    const sup = findSupersededMemoryIds(
+      { category: "regime", content: "BTCUSDT b\u200Bullish 4h" },
+      [{ id: "m-old", createdAt: "2026-12-30T00:00:00Z", category: "regime", symbol: "BTCUSD", content: "BTCUSD bearish 4h", source: "agent" }],
+    );
+    if (zwBull?.key !== "XAUUSD|4h" || zwBull.bias !== "LONG" || zwNeg !== null || mixed !== null || sup.join(",") !== "m-old") {
+      throw new Error(`Bias/supersede zero-width mismatch: ${JSON.stringify({ zwBull, zwNeg, mixed, sup })}`);
+    }
+    return `zwBull=XAUUSD|4h zwNeg=null mixed=null sup=m-old`;
+  });
 }

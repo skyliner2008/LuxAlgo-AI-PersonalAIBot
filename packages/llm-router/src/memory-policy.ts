@@ -188,7 +188,7 @@ function extractTimeframeFromText(text: string): string {
  * Returns null for ambiguous, mixed (both bull & bear), negated meta-rules, or symbol-less notes.
  */
 export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryBiasSignature | null {
-  const clean = text.trim();
+  const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean || META_NEGATION_PATTERN.test(clean)) return null;
 
   const isBull = BULLISH_EN_PATTERN.test(clean) || BULLISH_TH_PATTERN.test(clean);
@@ -196,7 +196,8 @@ export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryB
   if (isBull === isBear) return null;
 
   const explicitSymbol = extractSymbolFromText(clean);
-  const fallback = fallbackSymbol.trim() ? normalizeMemorySymbol(fallbackSymbol) : "";
+  const cleanFallback = fallbackSymbol.replace(ZERO_WIDTH_BIDI_RE, "").trim();
+  const fallback = cleanFallback ? normalizeMemorySymbol(cleanFallback) : "";
   const symbol = explicitSymbol ?? fallback;
   if (!symbol) return null;
 
@@ -222,7 +223,10 @@ export function findSupersededMemoryIds(
   if (candidate.category !== "regime" && candidate.category !== "reflection") {
     return [];
   }
-  if (!candidate.content.trim() || isPromptInjectionMemory(candidate.content)) {
+  if (!Array.isArray(existing) || existing.length === 0) {
+    return [];
+  }
+  if (!candidate.content.replace(ZERO_WIDTH_BIDI_RE, "").trim() || isPromptInjectionMemory(candidate.content)) {
     return [];
   }
   const candSig = extractBiasSignature(candidate.content, candidate.symbol ?? "");

@@ -164,7 +164,7 @@ object MemoryCurationHelper {
      * Returns null for mixed, ambiguous, negated meta-rules, or symbol-less statements.
      */
     fun extractBiasSignature(text: String, fallbackSymbol: String = ""): BiasSignature? {
-        val clean = text.trim()
+        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
         if (clean.isEmpty() || META_NEGATION_REGEX.containsMatchIn(clean)) return null
         val isBull = BULLISH_EN_REGEX.containsMatchIn(clean) || BULLISH_TH_REGEX.containsMatchIn(clean)
         val isBear = BEARISH_EN_REGEX.containsMatchIn(clean) || BEARISH_TH_REGEX.containsMatchIn(clean)
@@ -179,7 +179,8 @@ object MemoryCurationHelper {
                 clean.contains("อีเธอเรียม") -> "ETHUSDT"
                 else -> null
             }
-        val symbol = explicitSymbol ?: fallbackSymbol.trim().takeIf { it.isNotEmpty() }?.let { normalizeSymbol(it) } ?: return null
+        val cleanFallback = fallbackSymbol.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
+        val symbol = explicitSymbol ?: cleanFallback.takeIf { it.isNotEmpty() }?.let { normalizeSymbol(it) } ?: return null
 
         val tfRaw = TIMEFRAME_REGEX.find(clean)?.groupValues?.getOrNull(1)?.lowercase()
         val tf = tfRaw?.let { TIMEFRAME_ALIASES[it] ?: it } ?: "ANY"
