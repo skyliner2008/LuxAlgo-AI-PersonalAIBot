@@ -223,12 +223,13 @@ object IndicatorEngine {
             lines += OverlayLineSeries("psar", "PSAR", sar, 0xFFF59E0B, isDots = true, perBarColors = cols)
             legend += "PSAR" to 0xFFF59E0B
         }
+        fun safeMid(a: Double, b: Double): Double? = (a * 0.5 + b * 0.5).takeIf { it.isFinite() }
         if ("donchian" in activeIds) {
             val up = IndicatorMath.highest(highs, 20)
             val lo = IndicatorMath.lowest(lows, 20)
             val mid = List(bars.size) { i ->
                 val u = up[i]; val l = lo[i]
-                if (u != null && l != null) (u + l) / 2.0 else null
+                if (u != null && l != null) safeMid(u, l) else null
             }
             lines += OverlayLineSeries("dc-up", "DC Upper", up, 0xFFFF5252, 1.3f)
             lines += OverlayLineSeries("dc-mid", "DC Mid", mid, 0xFF94A3B8, 1.0f, dashed = true)
@@ -241,11 +242,11 @@ object IndicatorEngine {
             val a = IndicatorMath.atr(bars, 10)
             val up = List(bars.size) { i ->
                 val b = basis[i]; val r = a[i]
-                if (b != null && r != null) b + 2.0 * r else null
+                if (b != null && r != null) (b + 2.0 * r).takeIf { it.isFinite() } else null
             }
             val lo = List(bars.size) { i ->
                 val b = basis[i]; val r = a[i]
-                if (b != null && r != null) b - 2.0 * r else null
+                if (b != null && r != null) (b - 2.0 * r).takeIf { it.isFinite() } else null
             }
             lines += OverlayLineSeries("kc-basis", "KC Basis", basis, 0xFFA855F7, 1.2f, dashed = true)
             lines += OverlayLineSeries("kc-up", "KC Upper", up, 0xFFC084FC, 1.3f)
@@ -256,14 +257,14 @@ object IndicatorEngine {
         if ("ichimoku" in activeIds) {
             val h9 = IndicatorMath.highest(highs, 9)
             val l9 = IndicatorMath.lowest(lows, 9)
-            val tenkan = List(bars.size) { i -> if (h9[i] != null && l9[i] != null) (h9[i]!! + l9[i]!!) / 2.0 else null }
+            val tenkan = List(bars.size) { i -> if (h9[i] != null && l9[i] != null) safeMid(h9[i]!!, l9[i]!!) else null }
             val h26 = IndicatorMath.highest(highs, 26)
             val l26 = IndicatorMath.lowest(lows, 26)
-            val kijun = List(bars.size) { i -> if (h26[i] != null && l26[i] != null) (h26[i]!! + l26[i]!!) / 2.0 else null }
+            val kijun = List(bars.size) { i -> if (h26[i] != null && l26[i] != null) safeMid(h26[i]!!, l26[i]!!) else null }
             val h52 = IndicatorMath.highest(highs, 52)
             val l52 = IndicatorMath.lowest(lows, 52)
-            val spanA = List(bars.size) { i -> if (tenkan[i] != null && kijun[i] != null) (tenkan[i]!! + kijun[i]!!) / 2.0 else null }
-            val spanB = List(bars.size) { i -> if (h52[i] != null && l52[i] != null) (h52[i]!! + l52[i]!!) / 2.0 else null }
+            val spanA = List(bars.size) { i -> if (tenkan[i] != null && kijun[i] != null) safeMid(tenkan[i]!!, kijun[i]!!) else null }
+            val spanB = List(bars.size) { i -> if (h52[i] != null && l52[i] != null) safeMid(h52[i]!!, l52[i]!!) else null }
             lines += OverlayLineSeries("ichi-tenkan", "Tenkan", tenkan, 0xFF38BDF8, 1.3f)
             lines += OverlayLineSeries("ichi-kijun", "Kijun", kijun, 0xFFF43F5E, 1.4f)
             lines += OverlayLineSeries("ichi-a", "Span A", spanA, 0x9910B981, 1.0f)

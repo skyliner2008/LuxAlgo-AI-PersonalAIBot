@@ -521,4 +521,35 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `tf1h=3600s unknown=900s tf3m=180s aggNan/Frac=2 volOverflow=0`;
   });
+
+  await check("PineTS", "buildPineCacheKeys, Bar-Fingerprint & ResultCache Boundary Parity", async () => {
+    const { buildPineCacheKeys, fingerprintBars, PineResultCache } = await import("../../packages/engines/pine/src/pine-cache.js");
+    const posZero = [{ time: 1_784_150_400_000, open: 100, high: 102, low: 99, close: 101, volume: 0 }];
+    const negZero = [{ time: 1_784_150_400_000, open: 100, high: 102, low: 99, close: 101, volume: -0 }];
+    const nfBars = [{ time: 1_784_150_400_000, open: Number.NaN, high: Number.POSITIVE_INFINITY, low: 99, close: 101, volume: 0 }];
+    const fpPos = fingerprintBars(posZero);
+    const fpNeg = fingerprintBars(negZero);
+    const fpNf = fingerprintBars(nfBars);
+    const kUpper = buildPineCacheKeys({ strategyId: " s1 ", sourceHash: "abc", symbol: " btcusdt ", timeframe: " 15M ", alertMode: " CLOSE ", bars: posZero });
+    const kLower = buildPineCacheKeys({ strategyId: "s1", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "close", bars: negZero });
+    const cache = new PineResultCache();
+    const now = Date.now();
+    const dummyResult = { strategyId: "s1", symbol: "BTCUSDT", timeframe: "15m", bars: 1, plots: {}, alerts: [], executedAt: new Date(now).toISOString() } as never;
+    cache.set("   ", kUpper.slotKey, dummyResult, now);
+    cache.set(kUpper.cacheKey, kUpper.slotKey, dummyResult, now);
+    const hitOnNanNow = cache.get(kUpper.cacheKey, Number.NaN);
+    const missOnBlank = cache.get("   ", now);
+    if (
+      fpPos !== fpNeg ||
+      fpNf === fpPos ||
+      kUpper.slotKey !== kLower.slotKey ||
+      kUpper.cacheKey !== kLower.cacheKey ||
+      hitOnNanNow === null ||
+      missOnBlank !== null ||
+      cache.getStats().resultCacheSize !== 1
+    ) {
+      throw new Error(`Pine cache boundary mismatch: ${JSON.stringify({ sameZero: fpPos === fpNeg, diffNf: fpNf !== fpPos, sameSlot: kUpper.slotKey === kLower.slotKey, sameKey: kUpper.cacheKey === kLower.cacheKey, hitOnNanNow: hitOnNanNow !== null, missOnBlank, size: cache.getStats().resultCacheSize })}`);
+    }
+    return `negZero=eq nf=isolated tfAlert=lower nanNow=hit blankKey=ignored`;
+  });
 }

@@ -47,6 +47,7 @@ export function getCompactedPineSource(source: string): { prepared: string; sour
 
 export function fingerprintBars(bars: MarketBar[]): string {
   const h = createHash("sha256");
+  if (!Array.isArray(bars)) return h.digest("hex");
   const fmt = (v: number): string => (Number.isFinite(v) ? String(v === 0 ? 0 : v) : "NF");
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i]!;
@@ -63,8 +64,9 @@ export function buildPineCacheKeys(params: {
   alertMode: string;
   bars: MarketBar[];
 }): { slotKey: string; cacheKey: string } {
-  const slotKey = `${params.strategyId.trim()}|${params.sourceHash}|${params.symbol.trim().toUpperCase()}|${params.timeframe.trim()}|${params.alertMode.trim()}`;
-  const cacheKey = sha256Hex(`${slotKey}|${params.bars.length}|${fingerprintBars(params.bars)}`);
+  const safeBars = Array.isArray(params.bars) ? params.bars : [];
+  const slotKey = `${params.strategyId.trim()}|${params.sourceHash}|${params.symbol.trim().toUpperCase()}|${params.timeframe.trim().toLowerCase()}|${params.alertMode.trim().toLowerCase()}`;
+  const cacheKey = sha256Hex(`${slotKey}|${safeBars.length}|${fingerprintBars(safeBars)}`);
   return { slotKey, cacheKey };
 }
 
@@ -84,10 +86,11 @@ export class PineResultCache {
   private slotSupersedes = 0;
 
   get(cacheKey: string, now = Date.now()): PineRunResult | null {
-    if (!cacheKey) return null;
+    if (!cacheKey || !cacheKey.trim()) return null;
     const hit = this.resultCache.get(cacheKey);
     if (!hit) return null;
-    if (hit.expiresAt > now) {
+    const safeNow = Number.isFinite(now) ? now : Date.now();
+    if (hit.expiresAt > safeNow) {
       // Promote hit to MRU position for true O(1) LRU eviction
       this.resultCache.delete(cacheKey);
       this.resultCache.set(cacheKey, hit);
@@ -108,8 +111,9 @@ export class PineResultCache {
   }
 
   set(cacheKey: string, slotKey: string, result: PineRunResult, now = Date.now()): void {
-    if (!cacheKey || !slotKey) return;
-    this.pruneExpired(now);
+    if (!cacheKey || !cacheKey.trim() || !slotKey || !slotKey.trim()) return;
+    const safeNow = Number.isFinite(now) ? now : Date.now();
+    this.pruneExpired(safeNow);
     // Supersede stale bar-fingerprint entries for the same (strategy, sourceHash, symbol, tf, alertMode)
     // so live 1m tick updates never evict unrelated warm symbols from the bounded LRU cache.
     for (const [k, v] of this.resultCache) {
@@ -128,7 +132,7 @@ export class PineResultCache {
         this.cacheEvictions++;
       }
     }
-    this.resultCache.set(cacheKey, { expiresAt: now + RESULT_CACHE_TTL_MS, slotKey, result });
+    this.resultCache.set(cacheKey, { expiresAt: safeNow + RESULT_CACHE_TTL_MS, slotKey, result });
   }
 
   trackInFlight(cacheKey: string, promise: Promise<PineRunResult>): void {

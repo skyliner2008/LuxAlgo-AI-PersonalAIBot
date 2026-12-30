@@ -153,4 +153,40 @@ class IndicatorBundleCacheTest {
         IndicatorEngine.computeBundleCached("SYM17", "15m", bars, setOf("ema-20-50"))
         assertEquals(1L, IndicatorEngine.bundleCacheStats().hits)
     }
+
+    @Test
+    fun cacheNormalizesNonFiniteOhlcvAndGuardsMidpointOverflow() {
+        val base = makeBars(60)
+        val kNan = IndicatorEngine.buildCacheKey(
+            " btcusdt ",
+            " 15M ",
+            base.dropLast(1) + base.last().copy(close = Double.NaN, high = Double.POSITIVE_INFINITY, volume = -0.0),
+            setOf("ema-20-50"),
+        )
+        val kZero = IndicatorEngine.buildCacheKey(
+            "BTCUSDT",
+            "15m",
+            base.dropLast(1) + base.last().copy(close = 0.0, high = 0.0, volume = 0.0),
+            setOf("ema-20-50"),
+        )
+        assertEquals(kZero, kNan, "NaN/Infinity/-0.0 OHLCV must normalize cleanly to 0.0 in cache key")
+
+        val hugeBars = List(60) { i ->
+            MarketBar(
+                time = 1_704_067_200_000L + i * 900_000L,
+                open = 1e308,
+                high = 1e308,
+                low = 1e308,
+                close = 1e308,
+                volume = 1_000.0,
+            )
+        }
+        val bundle = IndicatorEngine.computeBundle(hugeBars, setOf("donchian", "ichimoku"))
+        val dcMid = bundle.lines.first { it.id == "dc-mid" }.values.filterNotNull()
+        val tenkan = bundle.lines.first { it.id == "ichi-tenkan" }.values.filterNotNull()
+        val spanA = bundle.lines.first { it.id == "ichi-a" }.values.filterNotNull()
+        assertTrue(dcMid.isNotEmpty() && dcMid.all { it.isFinite() }, "Donchian midpoint must not overflow on 1e308 bars")
+        assertTrue(tenkan.isNotEmpty() && tenkan.all { it.isFinite() }, "Ichimoku tenkan must not overflow on 1e308 bars")
+        assertTrue(spanA.isNotEmpty() && spanA.all { it.isFinite() }, "Ichimoku spanA must not overflow on 1e308 bars")
+    }
 }
