@@ -16,12 +16,14 @@ import {
   validatePineSourceSecurity,
 } from "./pine-sandbox.js";
 import {
+  buildPineCacheKeys,
   fingerprintBars,
   getCompactedPineSource,
   PineResultCache,
-  sha256Hex,
   type PineCacheStats,
 } from "./pine-cache.js";
+
+export { buildPineCacheKeys, fingerprintBars };
 import { mapPineRunOutput, type RawPineContext } from "./pine-output-mapper.js";
 
 export { disposePineContext };
@@ -162,10 +164,14 @@ export class PineEngineService {
 
     const alertMode = params.alertMode ?? "all";
     const { prepared: preparedSource, sourceHash } = getCompactedPineSource(source);
-    const slotKey = `${strategyId}|${sourceHash}|${params.symbol.toUpperCase()}|${params.timeframe}|${alertMode}`;
-    const cacheKey = sha256Hex(
-      `${slotKey}|${params.bars.length}|${fingerprintBars(params.bars)}`,
-    );
+    const { slotKey, cacheKey } = buildPineCacheKeys({
+      strategyId,
+      sourceHash,
+      symbol: params.symbol,
+      timeframe: params.timeframe,
+      alertMode,
+      bars: params.bars,
+    });
 
     if (!params.skipCache) {
       const hit = this.cache.get(cacheKey);

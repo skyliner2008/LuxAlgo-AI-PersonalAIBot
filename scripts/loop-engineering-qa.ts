@@ -800,6 +800,38 @@ async function main() {
     return `core=${tight.coreIncluded} len=${tight.text.length}/110 dropped=${tight.droppedForBudget} injBlocked=true`;
   });
 
+  await check("PineTS", "Cache-Key & Bar-Fingerprint Determinism / Collision Resistance", async () => {
+    const { buildPineCacheKeys, fingerprintBars } = await import("../packages/engines/pine/src/pine-cache.js");
+    const b1 = [
+      { time: 1000, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+      { time: 2000, open: 11, high: 13, low: 10, close: 12, volume: 150 },
+    ];
+    const b2 = [
+      { time: 1000, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+      { time: 2000, open: 11, high: 13, low: 10, close: 12.01, volume: 150 },
+    ];
+    const bReversed = [...b1].reverse();
+    const kBase = buildPineCacheKeys({ strategyId: "smc", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "all", bars: b1 });
+    const kNorm = buildPineCacheKeys({ strategyId: " smc ", sourceHash: "abc", symbol: " btcusdt ", timeframe: "15m", alertMode: "all", bars: b1 });
+    const kTick = buildPineCacheKeys({ strategyId: "smc", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "all", bars: b2 });
+    const kTf = buildPineCacheKeys({ strategyId: "smc", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "1h", alertMode: "all", bars: b1 });
+    const kOrder = buildPineCacheKeys({ strategyId: "smc", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "all", bars: bReversed });
+    const fpNan = fingerprintBars([{ time: 1000, open: Number.NaN, high: 12, low: 9, close: 11, volume: -0 }]);
+    if (kBase.slotKey !== kNorm.slotKey || kBase.cacheKey !== kNorm.cacheKey) {
+      throw new Error(`Expected trimmed/uppercased key parity: ${JSON.stringify({ kBase, kNorm })}`);
+    }
+    if (kBase.cacheKey === kTick.cacheKey || kBase.cacheKey === kTf.cacheKey || kBase.cacheKey === kOrder.cacheKey) {
+      throw new Error("Expected distinct cache keys for tick, timeframe, and bar-order changes");
+    }
+    if (kBase.slotKey !== kTick.slotKey || kBase.slotKey === kTf.slotKey) {
+      throw new Error("Expected same slotKey on live tick and distinct slotKey on timeframe switch");
+    }
+    if (fpNan.length !== 64) {
+      throw new Error(`Expected 64-char sha256 fingerprint for NaN/-0 bar, got ${fpNan}`);
+    }
+    return `norm=ok tickDiff=ok tfDiff=ok orderDiff=ok nanFp=64`;
+  });
+
   const passed = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
   console.log(`\n=== Loop Engineering Web QA Summary: ${passed}/${results.length} passed ===`);

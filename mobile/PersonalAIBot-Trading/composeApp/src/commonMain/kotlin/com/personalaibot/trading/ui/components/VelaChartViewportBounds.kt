@@ -114,7 +114,7 @@ object ChartViewportBoundsHelper {
             val values = s.values
             if (values.isEmpty() || safeCount <= 0) continue
             val from = safeStart.coerceAtMost(values.size)
-            val until = (safeStart + safeCount).coerceAtMost(values.size)
+            val until = (safeStart.toLong() + safeCount.toLong()).coerceAtMost(values.size.toLong()).toInt()
             for (idx in from until until) {
                 val v = values[idx] ?: continue
                 if (!v.isFinite()) continue

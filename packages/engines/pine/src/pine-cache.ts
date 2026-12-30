@@ -47,11 +47,25 @@ export function getCompactedPineSource(source: string): { prepared: string; sour
 
 export function fingerprintBars(bars: MarketBar[]): string {
   const h = createHash("sha256");
+  const fmt = (v: number): string => (Number.isFinite(v) ? String(v === 0 ? 0 : v) : "NF");
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i]!;
-    h.update(`${b.time},${b.open},${b.high},${b.low},${b.close},${b.volume};`);
+    h.update(`${fmt(b.time)},${fmt(b.open)},${fmt(b.high)},${fmt(b.low)},${fmt(b.close)},${fmt(b.volume)};`);
   }
   return h.digest("hex");
+}
+
+export function buildPineCacheKeys(params: {
+  strategyId: string;
+  sourceHash: string;
+  symbol: string;
+  timeframe: string;
+  alertMode: string;
+  bars: MarketBar[];
+}): { slotKey: string; cacheKey: string } {
+  const slotKey = `${params.strategyId.trim()}|${params.sourceHash}|${params.symbol.trim().toUpperCase()}|${params.timeframe.trim()}|${params.alertMode.trim()}`;
+  const cacheKey = sha256Hex(`${slotKey}|${params.bars.length}|${fingerprintBars(params.bars)}`);
+  return { slotKey, cacheKey };
 }
 
 /**

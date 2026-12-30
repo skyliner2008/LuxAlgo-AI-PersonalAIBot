@@ -93,4 +93,21 @@ class ChartViewportBoundsTest {
         assertTrue(flatBounds.lo.isFinite() && flatBounds.hi.isFinite() && flatBounds.span >= 1.0)
         assertEquals(5.0, flatBounds.latestValue)
     }
+
+    @Test
+    fun computeSubPaneBoundsGuardsIntOverflowUnderExtremeGestureWindow() {
+        val pane = SubPaneModel(
+            indicatorId = "overflow-audit",
+            title = "RSI",
+            series = listOf(SubPaneSeries(id = "rsi", label = "RSI", values = listOf(35.0, 50.0, 65.0), colorHex = 0xFF38BDF8L)),
+        )
+        val b = ChartViewportBoundsHelper.computeSubPaneBounds(
+            pane = pane,
+            startIdx = 1,
+            visibleCount = Int.MAX_VALUE,
+        )
+        assertTrue(b.lo.isFinite() && b.hi.isFinite() && b.span > 0.0)
+        assertTrue(b.lo <= 50.0 && b.hi >= 65.0)
+        assertEquals(65.0, b.latestValue)
+    }
 }
