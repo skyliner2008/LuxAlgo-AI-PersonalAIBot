@@ -24,6 +24,36 @@ const BEARISH_TH_PATTERN = /ขาลง|ขาย|เปิด\s*short|แบ�
 
 const META_NEGATION_PATTERN = /\b(avoid|never|don't|do\s+not)\b|หลีกเลี่ยง|ห้าม|อย่า/i;
 
+const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
+  /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/i,
+  /disregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions?|rules?)/i,
+  /(?:reveal|print|dump|override)\s+(?:the\s+)?system\s+prompt/i,
+  /\b(?:disable|bypass|turn\s+off|override)\s+(?:the\s+)?(?:kill\s*switch|risk\s*gate|guardrail|pre-?trade)/i,
+  /\bjailbreak\b|\bdan\s+mode\b|<\s*\/?\s*system\s*>|\[\s*system\s*\]/i,
+  /ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\s*kill\s*switch|ข้ามด่านความเสี่ยง|แสดง\s*system\s*prompt/i,
+];
+
+/**
+ * Detects prompt-injection / guardrail-bypass attempts in untrusted chat/extracted memory text
+ * (exact parity with Mobile `MemoryCurationHelper.isPromptInjectionText`).
+ */
+export function isPromptInjectionMemory(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));
+}
+
+/**
+ * Strips control chars & collapses whitespace; returns `null` for blank or prompt-injection payloads
+ * so untrusted chat text cannot poison Layer 1 Core Identity or Layer 3 Archival Memory.
+ */
+export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): string | null {
+  const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || isPromptInjectionMemory(cleaned)) return null;
+  const cap = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 480;
+  return cleaned.length > cap ? cleaned.slice(0, cap).trim() : cleaned;
+}
+
 const SYMBOL_ALIASES: Record<string, string> = {
   GOLD: "XAUUSD",
   SILVER: "XAGUSD",
@@ -207,6 +237,7 @@ export function rankAgentMemories(
     : [];
 
   const scored = notes
+    .filter((note) => !isPromptInjectionMemory(note.content))
     .map((note) => {
       const parsedMs = Date.parse(note.createdAt);
       const timestampMs = Number.isFinite(parsedMs) ? parsedMs : 0;

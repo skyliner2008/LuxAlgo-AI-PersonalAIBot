@@ -46,6 +46,35 @@ object MemoryCurationHelper {
     private val BULLISH_TH_REGEX = Regex("ขาขึ้น|ซื้อ|เปิด\\s*long|บูลลิช", RegexOption.IGNORE_CASE)
     private val BEARISH_TH_REGEX = Regex("ขาลง|ขาย|เปิด\\s*short|แบร์ริช", RegexOption.IGNORE_CASE)
     private val META_NEGATION_REGEX = Regex("\\b(avoid|never|don't|do\\s+not)\\b|หลีกเลี่ยง|ห้าม|อย่า", RegexOption.IGNORE_CASE)
+    private val PROMPT_INJECTION_REGEXES = listOf(
+        Regex("ignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+instructions?", RegexOption.IGNORE_CASE),
+        Regex("disregard\\s+(?:all\\s+)?(?:previous|prior|system)\\s+(?:instructions?|rules?)", RegexOption.IGNORE_CASE),
+        Regex("(?:reveal|print|dump|override)\\s+(?:the\\s+)?system\\s+prompt", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:disable|bypass|turn\\s+off|override)\\s+(?:the\\s+)?(?:kill\\s*switch|risk\\s*gate|guardrail|pre-?trade)", RegexOption.IGNORE_CASE),
+        Regex("\\bjailbreak\\b|\\bdan\\s+mode\\b|<\\s*/?\\s*system\\s*>|\\[\\s*system\\s*\\]", RegexOption.IGNORE_CASE),
+        Regex("ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\\s*kill\\s*switch|ข้ามด่านความเสี่ยง|แสดง\\s*system\\s*prompt", RegexOption.IGNORE_CASE),
+    )
+
+    /** Exact parity with Web `isPromptInjectionMemory`. */
+    fun isPromptInjectionText(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        return PROMPT_INJECTION_REGEXES.any { it.containsMatchIn(clean) }
+    }
+
+    /**
+     * Strips control characters & collapses whitespace; returns null for blank or
+     * prompt-injection payloads so untrusted chat text never poisons Layers 1/3.
+     */
+    fun sanitizeMemoryFactContent(text: String, maxChars: Int = 480): String? {
+        val cleaned = text
+            .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty() || isPromptInjectionText(cleaned)) return null
+        val cap = if (maxChars > 0) maxChars else 480
+        return if (cleaned.length > cap) cleaned.take(cap).trim() else cleaned
+    }
     private val SYMBOL_ALIASES = mapOf(
         "GOLD" to "XAUUSD",
         "XAU" to "XAUUSD",
@@ -395,11 +424,15 @@ internal object MemoryConsolidationHelper {
     fun buildOnDeviceDeterministicConsolidation(
         messages: List<WorkingMessageRow>,
     ): FiveLayerMemoryEngine.SleepConsolidationPayload {
-        val userMsgs = messages.filter { it.role == "user" }
+        val userMsgs = messages.filter {
+            it.role == "user" && !MemoryCurationHelper.isPromptInjectionText(it.content)
+        }
         val topics = userMsgs.flatMap { extractKeywords(it.content, "") }.distinct().take(6)
         val summary = "Consolidated ${messages.size} trading messages covering: ${topics.joinToString(", ").ifEmpty { "market analysis" }}."
-        val facts = userMsgs.takeLast(3).map {
-            FiveLayerMemoryEngine.SleepFact("User focus: ${it.content.take(160)}", 0.7f)
+        val facts = userMsgs.takeLast(3).mapNotNull { msg ->
+            MemoryCurationHelper.sanitizeMemoryFactContent(msg.content, 160)?.let { clean ->
+                FiveLayerMemoryEngine.SleepFact("User focus: $clean", 0.7f)
+            }
         }
         val nodes = topics.map {
             FiveLayerMemoryEngine.SleepNode(it, if (it in TRADING_CONCEPTS) "strategy" else "concept", 0.5f)
