@@ -196,8 +196,17 @@ internal object AutoBotLiveAdmissionHelper {
             "fx" -> 1.0
             else -> 2.0
         }
-        val estSideSlippageBps = maxOf(baseSlippageBps, if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0) spreadBps / 2.0 else 0.0)
-        val expectedTpEdgeBps = if (tpPct.isFinite() && tpPct > 0.0) tpPct * 100.0 else 0.0
+        val halfSpreadBps = if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0) {
+            (spreadBps / 2.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        } else {
+            0.0
+        }
+        val estSideSlippageBps = maxOf(baseSlippageBps, halfSpreadBps)
+        val expectedTpEdgeBps = if (tpPct.isFinite() && tpPct > 0.0) {
+            (tpPct * 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        } else {
+            0.0
+        }
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
         val existingGrossNotionalUsd = cur.positions.sumOf { p ->

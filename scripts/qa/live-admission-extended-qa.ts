@@ -508,3 +508,60 @@ export async function runStage2LiveBaselineSanitizationAudit(): Promise<string> 
   }
   return `dirty=skipped mixed=${mixedValid.admission.atrShockBand}/${mixedValid.admission.spreadVelocityBand}`;
 }
+
+export async function runStage2LiveSlippageVolEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const sanitizedSlip = evaluateStage2LiveAdmission({
+    ...baseParams,
+    assetSlippageBps: Number.NaN,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      realizedAnnualVolPct: Number.POSITIVE_INFINITY,
+    },
+  });
+  if (
+    !sanitizedSlip.admission?.allowed ||
+    sanitizedSlip.admission.slippageBudgetBand !== "CLEAR_FULL" ||
+    sanitizedSlip.admission.volTargetBand !== null
+  ) {
+    throw new Error(`Expected NaN slippage/Inf vol sanitized cleanly, got ${JSON.stringify(sanitizedSlip.admission)}`);
+  }
+
+  const badTp = evaluateStage2LiveAdmission({
+    ...baseParams,
+    takeProfit: Number.NEGATIVE_INFINITY,
+    assetSlippageBps: -10,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      realizedAnnualVolPct: -5,
+    },
+  });
+  if (badTp.admission?.slippageBudgetBand !== null || badTp.admission?.volTargetBand !== null) {
+    throw new Error(`Expected non-finite TP / negative vol skipped cleanly, got ${JSON.stringify(badTp.admission)}`);
+  }
+  return `nanSlip=${sanitizedSlip.admission.slippageBudgetBand} infVol=skipped badTp=skipped`;
+}

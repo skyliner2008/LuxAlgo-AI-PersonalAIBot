@@ -179,14 +179,18 @@ export function evaluateStage2LiveAdmission(params: {
     ? mc.baselineSpreadsBps.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
     : [];
 
-  const expectedTpEdgeBps =
-    currentPrice > 0 && Number.isFinite(takeProfit) && takeProfit > 0
+  const rawTpEdgeBps =
+    Number.isFinite(currentPrice) && currentPrice > 0 && Number.isFinite(takeProfit) && takeProfit > 0
       ? (Math.abs(takeProfit - currentPrice) / currentPrice) * 10_000
       : 0;
-  const estSideSlippageBps = Math.max(
-    assetSlippageBps,
-    derivedSpreadBps !== null && Number.isFinite(derivedSpreadBps) && derivedSpreadBps > 0 ? derivedSpreadBps / 2 : 0,
-  );
+  const expectedTpEdgeBps = Number.isFinite(rawTpEdgeBps) && rawTpEdgeBps > 0 ? rawTpEdgeBps : 0;
+  const safeAssetSlippageBps =
+    Number.isFinite(assetSlippageBps) && assetSlippageBps >= 0 ? assetSlippageBps : 0;
+  const rawHalfSpreadBps =
+    derivedSpreadBps !== null && Number.isFinite(derivedSpreadBps) && derivedSpreadBps > 0
+      ? derivedSpreadBps / 2
+      : 0;
+  const estSideSlippageBps = Math.max(safeAssetSlippageBps, Number.isFinite(rawHalfSpreadBps) ? rawHalfSpreadBps : 0);
   const cleanRealizedVolPct =
     typeof mc?.realizedAnnualVolPct === "number" && Number.isFinite(mc.realizedAnnualVolPct) && mc.realizedAnnualVolPct > 0
       ? mc.realizedAnnualVolPct
@@ -226,8 +230,8 @@ export function evaluateStage2LiveAdmission(params: {
     spreadBps: derivedSpreadBps,
     openPrice: mc?.openPrice ?? null,
     prevClose: mc?.prevClose ?? null,
-    atrValue,
-    roundTripSlippageBps: assetSlippageBps,
+    atrValue: safeAtrValue,
+    roundTripSlippageBps: safeAssetSlippageBps,
     sessionLiquidity: { assetClass },
     drawdownVelocity: {
       peakEquity: Math.max(safeEquity, safeDailyStartEquity),

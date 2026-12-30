@@ -423,4 +423,23 @@ class AutoBotLiveAdmissionExtendedTest {
         assertEquals(null, res.atrShockBand)
         assertEquals(null, res.spreadVelocityBand)
     }
+
+    @Test
+    fun liveSlippageBudgetAndVolTargetSanitizeOverflowAndNonFiniteInputs() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 1e307, // tpPct * 100.0 overflows to Infinity
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            realizedAnnualVolPct = Double.POSITIVE_INFINITY,
+        )
+        assertNotNull(res)
+        assertEquals(null, res.slippageBudgetBand)
+        assertEquals(null, res.volTargetBand)
+    }
 }
