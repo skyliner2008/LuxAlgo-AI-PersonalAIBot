@@ -365,3 +365,65 @@ export async function runStage2LiveWeekendLatencyAudit(): Promise<string> {
   }
   return `clear@${clearD.admissionStagesEvaluated}s wk=${clearD.weekendGapBand} lat=${clearD.fillLatencyBand} wkBlk=${wD.admissionRejectedStage} latBlk=${lD.admissionRejectedStage}`;
 }
+
+export async function runStage2LiveSessionFundingAudit(): Promise<string> {
+  const clear = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      baselineAtrs: [180, 195, 205, 210],
+      baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+      realizedAnnualVolPct: 12.0,
+      fillLatencyMs: 120,
+      fundingRateBpsPer8h: 2.0,
+    },
+  });
+  const taper = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fundingRateBpsPer8h: 18.0,
+    },
+  });
+  const blocked = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fundingRateBpsPer8h: 35.0,
+    },
+  });
+  const cD = clear.stage.data as Record<string, unknown>;
+  const tD = taper.stage.data as Record<string, unknown>;
+  const bD = blocked.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || cD.fundingCarryBand !== "CARRY_CLEAR" || !cD.sessionLiquidityBand) {
+    throw new Error(`Expected clear funding/session, got ${JSON.stringify(cD)}`);
+  }
+  if (!taper.riskApproved || tD.fundingCarryBand !== "ADVERSE_CARRY_TAPER_HALF" || !(taper.proposedQty < clear.proposedQty)) {
+    throw new Error(`Expected ADVERSE_CARRY_TAPER_HALF qty taper, got ${JSON.stringify(tD)}`);
+  }
+  if (blocked.riskApproved || bD.admissionRejectedStage !== "FUNDING_CARRY" || bD.fundingCarryBand !== "EXTREME_CARRY_BLOCKED") {
+    throw new Error(`Expected FUNDING_CARRY block at +35bps/8h, got ${JSON.stringify(bD)}`);
+  }
+  return `clear@${cD.admissionStagesEvaluated}s sess=${cD.sessionLiquidityBand} fc=${cD.fundingCarryBand} taper=${taper.proposedQty}<${clear.proposedQty} blk=${bD.admissionRejectedStage}`;
+}

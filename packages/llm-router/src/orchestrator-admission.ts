@@ -255,6 +255,10 @@ export function evaluateStage2LiveAdmission(params: {
       typeof mc?.fillLatencyMs === "number" && Number.isFinite(mc.fillLatencyMs) && mc.fillLatencyMs >= 0
         ? { fillLatencyMs: mc.fillLatencyMs, realizedSlippageBps: estSideSlippageBps }
         : null,
+    fundingCarry:
+      typeof mc?.fundingRateBpsPer8h === "number" && Number.isFinite(mc.fundingRateBpsPer8h)
+        ? { signedRateBpsPer8h: mc.fundingRateBpsPer8h }
+        : null,
     profitTargetPct: null,
   });
 

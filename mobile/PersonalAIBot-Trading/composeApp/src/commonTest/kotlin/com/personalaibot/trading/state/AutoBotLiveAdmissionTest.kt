@@ -518,4 +518,53 @@ class AutoBotLiveAdmissionTest {
         assertEquals("FILL_LATENCY", slowFillBlocked.rejectedStage)
         assertEquals("FILL_LATENCY_BLOCKED", slowFillBlocked.fillLatencyBand)
     }
+
+    @Test
+    fun liveFundingCarryAndSessionLiquidityTaperAndBlockAdverseCarry() {
+        val fixedNow = 1_700_000_000_000L
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 2.0,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("CARRY_CLEAR", clear.fundingCarryBand)
+        assertNotNull(clear.sessionLiquidityBand)
+
+        val taper = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 18.0,
+        )
+        assertNotNull(taper)
+        assertTrue(taper.allowed)
+        assertEquals("ADVERSE_CARRY_TAPER_HALF", taper.fundingCarryBand)
+        assertTrue(taper.adjustedNotionalUsd < clear.adjustedNotionalUsd)
+
+        val blocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 35.0,
+        )
+        assertNotNull(blocked)
+        assertFalse(blocked.allowed)
+        assertEquals("FUNDING_CARRY", blocked.rejectedStage)
+        assertEquals("EXTREME_CARRY_BLOCKED", blocked.fundingCarryBand)
+    }
 }

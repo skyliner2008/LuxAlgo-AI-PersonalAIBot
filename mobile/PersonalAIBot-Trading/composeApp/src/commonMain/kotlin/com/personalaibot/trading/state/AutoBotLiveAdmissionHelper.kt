@@ -34,6 +34,7 @@ internal object AutoBotLiveAdmissionHelper {
         val tailCvarBand: String?,
         val weekendGapBand: String?,
         val fillLatencyBand: String?,
+        val fundingCarryBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -51,6 +52,7 @@ internal object AutoBotLiveAdmissionHelper {
         realizedAnnualVolPct: Double? = null,
         marginLeverage: Double = 1.0,
         lastFillLatencyMs: Double? = null,
+        fundingRateBpsPer8h: Double? = null,
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -297,6 +299,9 @@ internal object AutoBotLiveAdmissionHelper {
                 fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
                     FillLatencyGuard.Input(fillLatencyMs = it, realizedSlippageBps = baseSlippageBps)
                 },
+                fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let {
+                    FundingCarryGuard.Input(side = bias, signedRateBpsPer8h = it)
+                },
             ),
         )
 
@@ -332,6 +337,7 @@ internal object AutoBotLiveAdmissionHelper {
             tailCvarBand = res.tailCvarBand,
             weekendGapBand = res.weekendGapBand,
             fillLatencyBand = res.fillLatencyBand,
+            fundingCarryBand = res.fundingCarryBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,
