@@ -245,29 +245,16 @@ internal fun SubPaneStrip(
     priceAxisWidth: Dp,
     heightDp: Int,
 ) {
-    // Compute Y bounds over visible window
-    var minV = Double.POSITIVE_INFINITY
-    var maxV = Double.NEGATIVE_INFINITY
-    for (s in pane.series) {
-        for (i in 0 until visibleCount) {
-            val v = s.values.getOrNull(startIdx + i) ?: continue
-            if (v < minV) minV = v
-            if (v > maxV) maxV = v
-        }
-    }
-    for (ref in pane.refLevels) {
-        if (ref < minV) minV = ref
-        if (ref > maxV) maxV = ref
-    }
-    if (!minV.isFinite() || !maxV.isFinite()) {
-        minV = 0.0
-        maxV = 100.0
-    }
-    val lo = pane.fixedMin ?: (minV - abs(maxV - minV) * 0.12)
-    val hi = pane.fixedMax ?: (maxV + abs(maxV - minV) * 0.12)
-    val span = max(1e-6, hi - lo)
-
-    val latestVal = pane.series.lastOrNull()?.values?.lastOrNull { it != null }
+    // Compute Y bounds over visible window (guards non-finite values, sparse <5 bars, flat series, & 3,000-bar slices)
+    val bounds = ChartViewportBoundsHelper.computeSubPaneBounds(
+        pane = pane,
+        startIdx = startIdx,
+        visibleCount = visibleCount,
+    )
+    val lo = bounds.lo
+    val hi = bounds.hi
+    val span = bounds.span
+    val latestVal = bounds.latestValue
     val scratchPath = remember { Path() }
     val fmtLatest = latestVal?.let {
         when {
@@ -325,7 +312,8 @@ internal fun SubPaneStrip(
                     if (s.isHistogram) {
                         for (i in 0 until visibleCount) {
                             val g = startIdx + i
-                            val v = s.values.getOrNull(g) ?: continue
+                            val v = s.values.getOrNull(g)
+                            if (v == null || !v.isFinite()) continue
                             val cx = i * stepX + stepX * 0.5f
                             val y = valToY(v)
                             val baseY = if (lo >= 0.0) h else zeroY
@@ -343,7 +331,7 @@ internal fun SubPaneStrip(
                         var started = false
                         for (i in 0 until visibleCount) {
                             val v = s.values.getOrNull(startIdx + i)
-                            if (v == null) {
+                            if (v == null || !v.isFinite()) {
                                 started = false
                                 continue
                             }

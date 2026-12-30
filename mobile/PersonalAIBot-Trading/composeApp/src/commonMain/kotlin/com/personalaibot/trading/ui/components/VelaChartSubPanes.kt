@@ -119,7 +119,7 @@ internal fun DrawScope.drawVelaMainPlot(
                     val g = startIdx + i
                     val u = band.upper.getOrNull(g)
                     val l = band.lower.getOrNull(g)
-                    if (u == null || l == null) continue
+                    if (u == null || l == null || !u.isFinite() || !l.isFinite()) continue
                     val x = i * stepX + stepX * 0.5f
                     if (!started) {
                         scratchFillPath.moveTo(x, priceToY(u))
@@ -149,6 +149,7 @@ internal fun DrawScope.drawVelaMainPlot(
                     val l0 = band.lower.getOrNull(g0) ?: continue
                     val u1 = band.upper.getOrNull(g1) ?: continue
                     val l1 = band.lower.getOrNull(g1) ?: continue
+                    if (!u0.isFinite() || !l0.isFinite() || !u1.isFinite() || !l1.isFinite()) continue
                     val x0 = i * stepX + stepX * 0.5f
                     val x1 = (i + 1) * stepX + stepX * 0.5f
                     scratchPath.reset()
@@ -218,7 +219,8 @@ internal fun DrawScope.drawVelaMainPlot(
             if (series.isDots) {
                 for (i in visibleBars.indices) {
                     val g = startIdx + i
-                    val v = series.values.getOrNull(g) ?: continue
+                    val v = series.values.getOrNull(g)
+                    if (v == null || !v.isFinite()) continue
                     val x = i * stepX + stepX * 0.5f
                     val y = priceToY(v)
                     val col = Color(series.perBarColors?.getOrNull(g) ?: series.colorHex)
@@ -229,7 +231,7 @@ internal fun DrawScope.drawVelaMainPlot(
                 var started = false
                 for (i in visibleBars.indices) {
                     val v = series.values.getOrNull(startIdx + i)
-                    if (v == null) {
+                    if (v == null || !v.isFinite()) {
                         started = false
                         continue
                     }

@@ -51,7 +51,6 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 
 /**
@@ -128,12 +127,16 @@ fun VelaCandlestickChart(
 
     val total = renderBars.size
     val latestTotal by rememberUpdatedState(total)
-    val safeVisible = visibleCount.roundToInt().coerceIn(12, max(12, min(240, total)))
-    val maxRightOffset = max(0, total - safeVisible)
-    val clampedRightOffset = rightOffsetBars.roundToInt().coerceIn(0, maxRightOffset)
-    val endIdx = (total - clampedRightOffset).coerceIn(0, total)
-    val startIdx = (endIdx - safeVisible).coerceAtLeast(0)
-    val visibleBars = if (startIdx < endIdx) renderBars.subList(startIdx, endIdx) else renderBars
+    val slice = ChartViewportBoundsHelper.computeSlice(
+        totalBars = total,
+        visibleCount = visibleCount,
+        rightOffsetBars = rightOffsetBars,
+    )
+    val maxRightOffset = slice.maxRightOffset
+    val clampedRightOffset = slice.clampedRightOffset
+    val endIdx = slice.endIdx
+    val startIdx = slice.startIdx
+    val visibleBars = if (startIdx < endIdx) renderBars.subList(startIdx, endIdx) else emptyList()
 
     val nearLeftEdge = ChartHistoryPaginationHelper.shouldPrefetchOlder(total, clampedRightOffset, maxRightOffset)
     LaunchedEffect(displaySymbol, timeframe, total, nearLeftEdge) {
@@ -142,14 +145,14 @@ fun VelaCandlestickChart(
         }
     }
 
-    val rawMax = visibleBars.maxOfOrNull { it.high } ?: 100.0
-    val rawMin = visibleBars.minOfOrNull { it.low } ?: 90.0
-    val baseSpan = max((rawMax - rawMin) * 1.28, rawMax * 0.004)
-    val midPrice = (rawMax + rawMin) / 2.0 + (baseSpan * pricePanRatio.toDouble())
-    val scaledSpan = max(1e-6, baseSpan * priceZoomScale.toDouble())
-    val priceHigh = midPrice + scaledSpan / 2.0
-    val priceLow = midPrice - scaledSpan / 2.0
-    val priceRange = max(1e-6, priceHigh - priceLow)
+    val priceBounds = ChartViewportBoundsHelper.computePriceBounds(
+        visibleBars = visibleBars,
+        priceZoomScale = priceZoomScale,
+        pricePanRatio = pricePanRatio,
+    )
+    val priceHigh = priceBounds.priceHigh
+    val priceLow = priceBounds.priceLow
+    val priceRange = priceBounds.priceRange
 
     // Latest viewport metrics for unified gesture state machine (never stale across recompositions)
     val latestStartIdx by rememberUpdatedState(startIdx)
