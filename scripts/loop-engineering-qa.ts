@@ -569,6 +569,41 @@ async function main() {
     return `clean=0gaps gapped=${gapReport.gapCount}gaps/${gapReport.totalMissingBars}miss max=${gapReport.maxGapBars} ratio=${gapReport.continuityRatio}`;
   });
 
+  await check("MarketStress", "Web Failover Bar Continuity Audit & Depth Guard Parity", async () => {
+    const { auditLoadedBarContinuity } = await import("../packages/engines/market-feed/src/feed-loader.js");
+    const tfMs = 4 * 60 * 60_000;
+    const base = 1_784_150_400_000;
+    const raw = [0, 1, 2, 5, 6, 7].map((idx) => ({
+      time: base + idx * tfMs,
+      open: 100 + idx,
+      high: 102 + idx,
+      low: 99 + idx,
+      close: 101 + idx,
+      volume: 10,
+    }));
+    let capturedGaps = 0;
+    const { bars: bounded, report } = auditLoadedBarContinuity({
+      bars: raw,
+      timeframe: "4h",
+      source: "tradingview-live",
+      symbol: "OANDA:XAUUSD",
+      maxDepth: 4,
+      onGap: (r) => {
+        capturedGaps = r.gapCount;
+      },
+    });
+    if (
+      bounded.length !== 4 ||
+      bounded[bounded.length - 1]?.close !== raw[raw.length - 1]?.close ||
+      report.gapCount !== 1 ||
+      report.totalMissingBars !== 2 ||
+      capturedGaps !== 1
+    ) {
+      throw new Error(`Unexpected failover bar audit: ${JSON.stringify({ len: bounded.length, report, capturedGaps })}`);
+    }
+    return `bounded=${bounded.length} last=${bounded[bounded.length - 1]?.close} gaps=${report.gapCount}/${report.totalMissingBars}miss onGap=${capturedGaps}`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("AgentsE2E", "Gemini Live Reconnect Plan, Idempotent Recap & Barge-In Flush", runLiveReconnectAndBargeInAudit);

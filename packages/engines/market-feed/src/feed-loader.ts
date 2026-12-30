@@ -9,17 +9,45 @@ import {
   PROVIDER_TRADINGVIEW_BARS,
   PROVIDER_TRADINGVIEW_SCAN,
 } from "./circuit-breaker.js";
-import { MAX_BARS_CACHE, fetchBinanceKlinesRest, sanitizeMarketBars } from "./feed-utils.js";
+import {
+  MAX_BARS_CACHE,
+  auditMarketBarSeries,
+  fetchBinanceKlinesRest,
+  sanitizeMarketBars,
+  type BarContinuityReport,
+} from "./feed-utils.js";
 import { generateSyntheticBars } from "./synthetic.js";
 import { fetchTradingViewBars, fetchTradingViewQuotes } from "./tradingview.js";
+
+export function auditLoadedBarContinuity(params: {
+  bars: MarketBar[];
+  timeframe: Timeframe;
+  source: string;
+  symbol: string;
+  maxDepth?: number;
+  onGap?: (report: BarContinuityReport) => void;
+}): { bars: MarketBar[]; report: BarContinuityReport } {
+  const audited = auditMarketBarSeries(params.bars, params.timeframe, params.maxDepth ?? MAX_BARS_CACHE);
+  if (audited.report.gapCount > 0) {
+    if (params.onGap) {
+      params.onGap(audited.report);
+    } else if (params.source !== "synthetic-us") {
+      console.warn(
+        `[MarketFeed] Bar gaps detected [${params.source}] | ${params.symbol} ${params.timeframe} gaps=${audited.report.gapCount} missing=${audited.report.totalMissingBars} ratio=${audited.report.continuityRatio}`,
+      );
+    }
+  }
+  return audited;
+}
 
 export async function loadProviderBars(params: {
   spec: SymbolSpec;
   timeframe: Timeframe;
   cachedBars: MarketBar[] | undefined;
   circuitBreaker: MarketProviderCircuitBreaker;
+  onGap?: (report: BarContinuityReport) => void;
 }): Promise<{ bars: MarketBar[]; source: string }> {
-  const { spec, timeframe, cachedBars, circuitBreaker } = params;
+  const { spec, timeframe, cachedBars, circuitBreaker, onGap } = params;
   let bars: MarketBar[] | null = null;
   let source = "synthetic-us";
 
@@ -76,5 +104,13 @@ export async function loadProviderBars(params: {
     source = "synthetic-us";
   }
 
-  return { bars, source };
+  const audited = auditLoadedBarContinuity({
+    bars,
+    timeframe,
+    source,
+    symbol: spec.symbol,
+    maxDepth: MAX_BARS_CACHE,
+    onGap,
+  });
+  return { bars: audited.bars, source };
 }

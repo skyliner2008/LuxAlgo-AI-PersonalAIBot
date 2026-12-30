@@ -146,6 +146,22 @@ export function detectMarketBarGaps(
   };
 }
 
+/**
+ * Non-mutating depth guard + Multi-TF continuity audit for live provider failover
+ * (exact parity with Mobile `MarketBarNormalizer.auditBarSeries`).
+ */
+export function auditMarketBarSeries(
+  bars: MarketBar[],
+  timeframe: Timeframe,
+  maxDepth = MAX_BARS_CACHE,
+): { bars: MarketBar[]; report: BarContinuityReport } {
+  const safeCap = Number.isFinite(maxDepth) && maxDepth > 0 ? Math.min(MAX_BARS_CACHE, Math.floor(maxDepth)) : 1;
+  const clean = sanitizeMarketBars(bars);
+  const bounded = clean.length > safeCap ? clean.slice(-safeCap) : clean;
+  const report = detectMarketBarGaps(bounded, timeframe);
+  return { bars: bounded, report };
+}
+
 export function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
   if (map.has(key)) {
     map.delete(key);
