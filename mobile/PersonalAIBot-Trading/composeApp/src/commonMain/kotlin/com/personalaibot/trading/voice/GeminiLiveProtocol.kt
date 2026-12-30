@@ -238,8 +238,10 @@ object GeminiVoiceSessionHelper {
         val marker = "[Session Reconnect Context"
         val markerIdx = baseInstruction.indexOf(marker)
         val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
-        val u = lastUserTurn.trim().replace(Regex("\\s+"), " ").take(cap)
-        val a = lastAiTurn.trim().replace(Regex("\\s+"), " ").take(cap)
+        fun sanitize(raw: String): String =
+            raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), " ").replace(Regex("\\s+"), " ").trim().take(cap)
+        val u = sanitize(lastUserTurn)
+        val a = sanitize(lastAiTurn)
         if (u.isEmpty() && a.isEmpty()) return cleanBase
         return buildString {
             append(cleanBase)
@@ -424,8 +426,10 @@ internal object GeminiLiveProtocol {
     }
 
     fun decodeLiveAudioChunk(event: JsonObject): ByteArray? {
-        val b64 = (event["data"] as? JsonPrimitive)?.contentOrNull
-        if (b64.isNullOrEmpty()) return null
+        val raw = (event["data"] as? JsonPrimitive)?.contentOrNull
+        if (raw.isNullOrEmpty()) return null
+        val b64 = if (raw.contains(",")) raw.substringAfter(",") else raw
+        if (b64.isEmpty()) return null
         val pcm24k = runCatching { Base64.decode(b64) }.getOrNull() ?: return null
         return pcm24k.takeUnless { GeminiVoiceSessionHelper.isSilentTinyChunk(it) }
     }

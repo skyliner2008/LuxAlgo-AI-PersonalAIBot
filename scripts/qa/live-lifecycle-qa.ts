@@ -55,15 +55,23 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     compactMode: false,
   };
   const flushed = flushPendingTurnOnBargeIn(fakeTurn);
+  const doubleFlushed = flushPendingTurnOnBargeIn(fakeTurn);
   if (
     flushed.droppedAudioChunks !== 3 ||
     flushed.droppedTextChunks !== 2 ||
     flushed.droppedTranscriptEntries !== 1 ||
+    doubleFlushed.droppedAudioChunks !== 0 ||
+    doubleFlushed.droppedTextChunks !== 0 ||
+    doubleFlushed.droppedTranscriptEntries !== 0 ||
     fakeTurn.audioChunksB64.length !== 0 ||
     fakeTurn.textChunks.length !== 0 ||
     fakeTurn.transcriptMap.size !== 0
   ) {
-    throw new Error(`Incomplete barge-in flush: ${JSON.stringify(flushed)}`);
+    throw new Error(`Incomplete barge-in flush: ${JSON.stringify({ flushed, doubleFlushed })}`);
+  }
+  const ctrlClean = buildReconnectSystemInstruction("Base", "hello\u0000\u0007world", "ok\u001fready", 120);
+  if (ctrlClean.includes("\u0000") || ctrlClean.includes("\u0007") || ctrlClean.includes("\u001f") || !ctrlClean.includes("hello world")) {
+    throw new Error(`Control chars leaked into reconnect recap: ${JSON.stringify(ctrlClean)}`);
   }
 
   // Tool-call timeout / non-JSON error recovery & buffer release
@@ -88,5 +96,5 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     throw new Error(`Tool error recovery failed: ${JSON.stringify({ nullRelease, released, timeoutErr, emptyErr })}`);
   }
 
-  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 bargeFlush=3a/2t/1tr toolErr=ok(to=true)`;
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
 }

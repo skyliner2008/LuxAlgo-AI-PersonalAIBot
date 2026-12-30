@@ -86,4 +86,26 @@ class GeminiVoiceSessionHelperTest {
         assertEquals("Tool execution failed", blankPayload["error"])
         assertEquals("false", blankPayload["timedOut"])
     }
+
+    @Test
+    fun reconnectRecapStripsControlCharsAndAudioDecoderStripsDataUrlPrefix() {
+        val recap = GeminiVoiceSessionHelper.buildReconnectSystemInstruction(
+            baseInstruction = "Base",
+            lastUserTurn = "hello\u0000\u0007world",
+            lastAiTurn = "ok\u001fready",
+            maxCharsPerTurn = 120,
+        )
+        assertFalse(recap.contains('\u0000'))
+        assertFalse(recap.contains('\u0007'))
+        assertFalse(recap.contains('\u001f'))
+        assertTrue(recap.contains("hello world"))
+        assertTrue(recap.contains("ok ready"))
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val prefixed = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"data":"data:audio/pcm;base64,AAEAAQ=="}""")!!
+        val decoded = GeminiLiveProtocol.decodeLiveAudioChunk(prefixed)
+        assertTrue(decoded != null && decoded.size == 4)
+        val tinySilent = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"data":"data:audio/pcm;base64,AAAAAA=="}""")!!
+        assertTrue(GeminiLiveProtocol.decodeLiveAudioChunk(tinySilent) == null)
+    }
 }

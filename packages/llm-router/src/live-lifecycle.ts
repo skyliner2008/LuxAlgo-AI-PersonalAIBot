@@ -313,8 +313,9 @@ export function buildReconnectSystemInstruction(
   const marker = "[Session Reconnect Context";
   const markerIdx = baseInstruction.indexOf(marker);
   const cleanBase = (markerIdx >= 0 ? baseInstruction.slice(0, markerIdx) : baseInstruction).trimEnd();
-  const u = lastUserTurn.trim().replace(/\s+/g, " ").slice(0, cap);
-  const a = lastAiTurn.trim().replace(/\s+/g, " ").slice(0, cap);
+  const sanitize = (s: string) => s.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap);
+  const u = sanitize(lastUserTurn);
+  const a = sanitize(lastAiTurn);
   if (!u && !a) return cleanBase;
   const lines = [
     cleanBase,
