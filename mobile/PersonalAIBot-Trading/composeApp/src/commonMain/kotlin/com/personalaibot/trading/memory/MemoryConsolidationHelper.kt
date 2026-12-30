@@ -116,9 +116,18 @@ object MemoryCurationHelper {
         halfLifeDays: Double = MARKET_VIEW_HALF_LIFE_DAYS,
         exemptFromDecay: Boolean = false,
     ): Double {
-        if (exemptFromDecay || timestampMs <= 0L || nowMs <= timestampMs || halfLifeDays <= 0.0) return 1.0
+        if (
+            exemptFromDecay ||
+            timestampMs <= 0L ||
+            nowMs <= timestampMs ||
+            !halfLifeDays.isFinite() ||
+            halfLifeDays <= 0.0
+        ) {
+            return 1.0
+        }
         val ageDays = (nowMs - timestampMs).toDouble() / MS_PER_DAY
-        return 0.5.pow(ageDays / halfLifeDays).coerceIn(0.0, 1.0)
+        val weight = 0.5.pow(ageDays / halfLifeDays)
+        return if (weight.isFinite()) weight.coerceIn(0.0, 1.0) else 1.0
     }
 
     fun applyRecencyWeighting(
@@ -128,13 +137,15 @@ object MemoryCurationHelper {
         sourceRole: String = "",
         halfLifeDays: Double = MARKET_VIEW_HALF_LIFE_DAYS,
     ): Float {
+        val safeBase = if (baseScore.isFinite()) baseScore else 0f
         val weight = computeRecencyWeight(
             timestampMs = timestampMs,
             nowMs = nowMs,
             halfLifeDays = halfLifeDays,
             exemptFromDecay = isCoreExemptRole(sourceRole),
         )
-        return (baseScore * weight.toFloat()).coerceIn(0f, 1f)
+        val weighted = safeBase * weight.toFloat()
+        return if (weighted.isFinite()) weighted.coerceIn(0f, 1f) else 0f
     }
 
     /**

@@ -392,4 +392,33 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `sup=${stats.slotSupersedes} lru=${stats.resultCacheSize}/${stats.maxResultCacheEntries} evict=${stats.cacheEvictions} ttl=expired`;
   });
+
+  await check("AgentsE2E", "5-Layer Memory Recency-Decay & Half-Life Boundary Parity", async () => {
+    const { computeRecencyWeight, isCoreExemptMemoryCategory } = await import("../../packages/llm-router/src/memory-policy.js");
+    const day = 86_400_000;
+    const now = 1_784_152_320_000;
+    const half = computeRecencyWeight(now - 7 * day, now, 7);
+    const future = computeRecencyWeight(now + day, now, 7);
+    const zeroTs = computeRecencyWeight(0, now, 7);
+    const negTs = computeRecencyWeight(-1_000, now, 7);
+    const zeroHl = computeRecencyWeight(now - 7 * day, now, 0);
+    const negHl = computeRecencyWeight(now - 7 * day, now, -3);
+    const nanHl = computeRecencyWeight(now - 7 * day, now, Number.NaN);
+    const infHl = computeRecencyWeight(now - 7 * day, now, Number.POSITIVE_INFINITY);
+    const exempt = computeRecencyWeight(now - 90 * day, now, 7, isCoreExemptMemoryCategory("playbook"));
+    if (
+      Math.abs(half - 0.5) > 1e-6 ||
+      future !== 1 ||
+      zeroTs !== 1 ||
+      negTs !== 1 ||
+      zeroHl !== 1 ||
+      negHl !== 1 ||
+      nanHl !== 1 ||
+      infHl !== 1 ||
+      exempt !== 1
+    ) {
+      throw new Error(`Recency boundary mismatch: ${JSON.stringify({ half, future, zeroTs, negTs, zeroHl, negHl, nanHl, infHl, exempt })}`);
+    }
+    return `half=0.5 future/zero/neg/nanHl/infHl/exempt=1.0`;
+  });
 }

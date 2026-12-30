@@ -57,4 +57,31 @@ class MemoryCurationHelperTest {
         )
         assertTrue(MemoryCurationHelper.findSupersededFactIds("   ", existing).isEmpty())
     }
+
+    @Test
+    fun recencyWeightGuardsFutureZeroNegTimestampsAndNonFiniteHalfLife() {
+        val day = 86_400_000L
+        val now = 1_784_152_320_000L
+        assertTrue(kotlin.math.abs(MemoryCurationHelper.computeRecencyWeight(now - 7 * day, now, 7.0) - 0.5) < 1e-6)
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(now + day, now, 7.0))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(0L, now, 7.0))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(-1_000L, now, 7.0))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(now - 7 * day, now, 0.0))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(now - 7 * day, now, -3.0))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(now - 7 * day, now, Double.NaN))
+        assertEquals(1.0, MemoryCurationHelper.computeRecencyWeight(now - 7 * day, now, Double.POSITIVE_INFINITY))
+        assertEquals(
+            1.0,
+            MemoryCurationHelper.computeRecencyWeight(
+                timestampMs = now - 90 * day,
+                nowMs = now,
+                halfLifeDays = 7.0,
+                exemptFromDecay = MemoryCurationHelper.isCoreExemptRole("playbook"),
+            ),
+        )
+        assertEquals(
+            0f,
+            MemoryCurationHelper.applyRecencyWeighting(Float.NaN, now - day, now, "assistant", 7.0),
+        )
+    }
 }

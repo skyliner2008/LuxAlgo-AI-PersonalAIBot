@@ -134,11 +134,18 @@ export function computeRecencyWeight(
   halfLifeDays = MARKET_VIEW_HALF_LIFE_DAYS,
   exemptFromDecay = false,
 ): number {
-  if (exemptFromDecay || !Number.isFinite(timestampMs) || !Number.isFinite(nowMs)) return 1.0;
+  if (
+    exemptFromDecay ||
+    !Number.isFinite(timestampMs) ||
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(halfLifeDays)
+  ) {
+    return 1.0;
+  }
   if (timestampMs <= 0 || nowMs <= timestampMs || halfLifeDays <= 0) return 1.0;
   const ageDays = (nowMs - timestampMs) / MS_PER_DAY;
   const weight = Math.pow(0.5, ageDays / halfLifeDays);
-  return Math.max(0.0, Math.min(1.0, weight));
+  return Number.isFinite(weight) ? Math.max(0.0, Math.min(1.0, weight)) : 1.0;
 }
 
 function extractSymbolFromText(text: string): string | null {
