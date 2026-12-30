@@ -144,7 +144,8 @@ export function detectMarketBarGaps(
       gaps: [],
     };
   }
-  const threshold = expectedIntervalMs * Math.max(1.01, maxGapMultiplier);
+  const safeMult = Number.isFinite(maxGapMultiplier) ? Math.max(1.01, maxGapMultiplier) : 1.5;
+  const threshold = expectedIntervalMs * safeMult;
   let gapCount = 0;
   let totalMissingBars = 0;
   let maxGapBars = 0;
@@ -243,7 +244,7 @@ export async function fetchBinanceKlinesRest(
 
 export function computeFeedChangePct(bars: MarketBar[], currentPrice: number): number {
   const ref = bars[0]?.open;
-  if (!ref || ref <= 0) return 0;
+  if (typeof ref !== "number" || !Number.isFinite(ref) || ref <= 0 || !Number.isFinite(currentPrice)) return 0;
   return Number((((currentPrice - ref) / ref) * 100).toFixed(2));
 }
 
@@ -326,7 +327,8 @@ export function applyTradingViewQuotePulse(params: {
 
 export function mergeIncomingBinanceBars(bars: MarketBar[], latest: MarketBar[]): MarketBar | undefined {
   let closedBar: MarketBar | undefined;
-  for (const incoming of latest) {
+  const cleanLatest = sanitizeMarketBars(latest);
+  for (const incoming of cleanLatest) {
     const prevLast = bars[bars.length - 1];
     if (!prevLast) {
       bars.push(incoming);

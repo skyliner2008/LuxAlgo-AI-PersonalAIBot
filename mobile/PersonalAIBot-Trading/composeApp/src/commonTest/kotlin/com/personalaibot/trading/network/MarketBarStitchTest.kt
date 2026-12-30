@@ -142,4 +142,18 @@ class MarketBarStitchTest {
         assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = 2650.5, bid = 2652.0, ask = 2651.0))
         assertTrue(!MarketBarFetchHelper.isUsableFallbackQuote(close = 2650.5, bid = 2650.0))
     }
+
+    @Test
+    fun gapDetectionHandlesDuplicateUnsortedBarsAndWeekendTolerance() {
+        val tfMs = 15 * 60_000L
+        val base = 1_784_150_400_000L
+        fun bar(idx: Int, close: Double = 101.0) = MarketBar(time = base + idx * tfMs, open = 100.0, high = 102.0, low = 99.0, close = close, volume = 10.0)
+        val raw = listOf(bar(4, 104.0), bar(0, 100.0), bar(1, 101.0), bar(1, 101.5))
+        val clean = MarketBarNormalizer.sanitize(raw)
+        assertEquals(listOf(base, base + tfMs, base + 4 * tfMs), clean.map { it.time })
+        assertEquals(101.5, clean[1].close)
+        val report = MarketBarNormalizer.detectBarGaps(clean, expectedIntervalMs = tfMs)
+        assertEquals(1, report.gapCount)
+        assertEquals(2, report.totalMissingBars)
+    }
 }

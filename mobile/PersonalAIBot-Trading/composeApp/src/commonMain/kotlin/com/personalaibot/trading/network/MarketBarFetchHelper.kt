@@ -116,8 +116,12 @@ internal object MarketBarFetchHelper {
                 AppLog.w(LogTags.MARKET, "Binance older klines failed ($binanceSym $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}")
             }.getOrNull()
             if (older != null) {
-                breaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
                 val filtered = MarketBarNormalizer.sanitize(older).filter { it.time < beforeTimeMs }
+                if (older.isNotEmpty() && filtered.isEmpty()) {
+                    breaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                } else {
+                    breaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                }
                 AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [BINANCE] | $binanceSym $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
                 return filtered
             }
@@ -136,8 +140,12 @@ internal object MarketBarFetchHelper {
             val tripped = breaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
             AppLog.w(LogTags.MARKET, "Yahoo older bars failed ($yahooTicker $timeframe): ${it.message}${if (tripped) " [CIRCUIT OPEN 45s]" else ""}")
         }.getOrNull() ?: return emptyList()
-        breaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
         val filtered = MarketBarNormalizer.sanitize(older).filter { it.time < beforeTimeMs }
+        if (older.isNotEmpty() && filtered.isEmpty()) {
+            breaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+        } else {
+            breaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+        }
         AppLog.i(LogTags.MARKET, "fetchOlderLiveBars [Yahoo] | $yahooTicker $timeframe added=${filtered.size} (${currentTimeMillis() - t0}ms)")
         return filtered.takeLast(safeLimit)
     }

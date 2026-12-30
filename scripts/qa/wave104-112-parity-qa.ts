@@ -348,4 +348,23 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `selfSkip=ok thBtc=m-btc-short thXag=m-xag-long injBlocked=ok blank=0`;
   });
+
+  await check("MarketStress", "Gap-Multiplier NaN Guard & Out-of-Order Binance Bar Merge Parity", async () => {
+    const { computeFeedChangePct, detectMarketBarGaps, mergeIncomingBinanceBars } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const tfMs = 15 * 60_000;
+    const base = 1_784_150_400_000;
+    const mk = (idx: number, close = 101) => ({ time: base + idx * tfMs, open: 100, high: 102, low: 99, close, volume: 10 });
+    const gapReport = detectMarketBarGaps([mk(0), mk(1), mk(4)], "15m", Number.NaN);
+    const live = [mk(0, 100), mk(1, 101)];
+    const closed = mergeIncomingBinanceBars(live, [
+      { time: base + 2 * tfMs, open: 102, high: 103, low: 101, close: 102.5, volume: 5 },
+      { time: base + 2 * tfMs, open: Number.NaN, high: 103, low: 101, close: 102.5, volume: 5 },
+      { time: base + 2 * tfMs, open: 102, high: 104, low: 101, close: 103, volume: 7 },
+    ]);
+    const nanPct = computeFeedChangePct(live, Number.NaN);
+    if (gapReport.gapCount !== 1 || gapReport.totalMissingBars !== 2 || live.length !== 3 || live[2]!.close !== 103 || !closed || nanPct !== 0) {
+      throw new Error(`Gap/merge parity failed: ${JSON.stringify({ gapReport, len: live.length, last: live[2], nanPct })}`);
+    }
+    return `nanGap=1/2miss mergeClean=3(close=103) nanPct=0`;
+  });
 }
