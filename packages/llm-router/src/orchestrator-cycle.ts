@@ -135,6 +135,8 @@ export interface LiveRiskMarketContext {
   realizedAnnualVolPct?: number | null;
   fillLatencyMs?: number | null;
   fundingRateBpsPer8h?: number | null;
+  topOfBookDepthUsd?: number | null;
+  expectedHoldHours?: number | null;
 }
 
 export interface Stage1MarketAnalystOutput {

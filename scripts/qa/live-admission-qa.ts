@@ -427,3 +427,67 @@ export async function runStage2LiveSessionFundingAudit(): Promise<string> {
   }
   return `clear@${cD.admissionStagesEvaluated}s sess=${cD.sessionLiquidityBand} fc=${cD.fundingCarryBand} taper=${taper.proposedQty}<${clear.proposedQty} blk=${bD.admissionRejectedStage}`;
 }
+
+export async function runStage2LiveDepthCarryAudit(): Promise<string> {
+  const clear = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fundingRateBpsPer8h: 1.0,
+      expectedHoldHours: 24,
+      topOfBookDepthUsd: 500_000,
+    },
+  });
+  const thinDepth = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fundingRateBpsPer8h: 1.0,
+      expectedHoldHours: 24,
+      topOfBookDepthUsd: 5_000,
+    },
+  });
+  const highCarry = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fundingRateBpsPer8h: 12.0,
+      expectedHoldHours: 96,
+      topOfBookDepthUsd: 500_000,
+    },
+  });
+  const cD = clear.stage.data as Record<string, unknown>;
+  const dD = thinDepth.stage.data as Record<string, unknown>;
+  const kD = highCarry.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || cD.carryBand !== "CARRY_ACCEPTABLE" || cD.depthImpactBand !== "DEPTH_ACCEPTABLE") {
+    throw new Error(`Expected CARRY_ACCEPTABLE/DEPTH_ACCEPTABLE, got ${JSON.stringify(cD)}`);
+  }
+  if (thinDepth.riskApproved || dD.admissionRejectedStage !== "DEPTH_IMPACT") {
+    throw new Error(`Expected DEPTH_IMPACT block on thin book, got ${JSON.stringify(dD)}`);
+  }
+  if (highCarry.riskApproved || kD.admissionRejectedStage !== "CARRY_COST") {
+    throw new Error(`Expected CARRY_COST block on high multi-day carry, got ${JSON.stringify(kD)}`);
+  }
+  return `clear@${cD.admissionStagesEvaluated}s carry=${cD.carryBand} depth=${cD.depthImpactBand} dBlk=${dD.admissionRejectedStage} cBlk=${kD.admissionRejectedStage}`;
+}

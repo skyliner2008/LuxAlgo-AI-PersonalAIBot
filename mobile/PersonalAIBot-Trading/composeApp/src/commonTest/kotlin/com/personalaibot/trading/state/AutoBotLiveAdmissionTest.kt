@@ -567,4 +567,57 @@ class AutoBotLiveAdmissionTest {
         assertEquals("FUNDING_CARRY", blocked.rejectedStage)
         assertEquals("EXTREME_CARRY_BLOCKED", blocked.fundingCarryBand)
     }
+
+    @Test
+    fun liveDepthImpactAndCarryCostBlockThinBookAndHighCarry() {
+        val fixedNow = 1_700_000_000_000L
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 1.0,
+            topOfBookDepthUsd = 500_000.0,
+            expectedHoldHours = 24.0,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("CARRY_ACCEPTABLE", clear.carryBand)
+        assertEquals("DEPTH_ACCEPTABLE", clear.depthImpactBand)
+
+        val thinBookBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 1.0,
+            topOfBookDepthUsd = 5_000.0,
+            expectedHoldHours = 24.0,
+        )
+        assertNotNull(thinBookBlocked)
+        assertFalse(thinBookBlocked.allowed)
+        assertEquals("DEPTH_IMPACT", thinBookBlocked.rejectedStage)
+
+        val highCarryBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = 12.0,
+            topOfBookDepthUsd = 500_000.0,
+            expectedHoldHours = 96.0,
+        )
+        assertNotNull(highCarryBlocked)
+        assertFalse(highCarryBlocked.allowed)
+        assertEquals("CARRY_COST", highCarryBlocked.rejectedStage)
+    }
 }

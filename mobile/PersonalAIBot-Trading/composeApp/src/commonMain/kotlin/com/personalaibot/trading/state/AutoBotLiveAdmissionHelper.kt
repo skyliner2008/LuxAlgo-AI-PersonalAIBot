@@ -35,6 +35,8 @@ internal object AutoBotLiveAdmissionHelper {
         val weekendGapBand: String?,
         val fillLatencyBand: String?,
         val fundingCarryBand: String?,
+        val carryBand: String?,
+        val depthImpactBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -53,6 +55,8 @@ internal object AutoBotLiveAdmissionHelper {
         marginLeverage: Double = 1.0,
         lastFillLatencyMs: Double? = null,
         fundingRateBpsPer8h: Double? = null,
+        topOfBookDepthUsd: Double? = null,
+        expectedHoldHours: Double = 24.0,
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -302,6 +306,26 @@ internal object AutoBotLiveAdmissionHelper {
                 fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let {
                     FundingCarryGuard.Input(side = bias, signedRateBpsPer8h = it)
                 },
+                carryCost = if (fundingRateBpsPer8h != null && fundingRateBpsPer8h.isFinite() && expectedTpEdgeBps > 0.0) {
+                    CarryCostGuardInput(
+                        assetClass = assetClass,
+                        side = bias,
+                        expectedHoldHours = if (expectedHoldHours.isFinite() && expectedHoldHours >= 0.0) expectedHoldHours else 24.0,
+                        expectedTpBps = expectedTpEdgeBps,
+                        fundingRateBpsPer8h = fundingRateBpsPer8h,
+                    )
+                } else {
+                    null
+                },
+                depthImpact = topOfBookDepthUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { depthUsd ->
+                    DepthImpactGuardInput(
+                        tier = if (activeCluster == "CRYPTO_MAJOR" || activeCluster == "FX_G10") "TIER_1" else "TIER_2",
+                        orderNotionalUsd = notionalUsd,
+                        topOfBookDepthUsd = depthUsd,
+                        orderType = "market",
+                        halfSpreadBps = estSideSlippageBps,
+                    )
+                },
             ),
         )
 
@@ -338,6 +362,8 @@ internal object AutoBotLiveAdmissionHelper {
             weekendGapBand = res.weekendGapBand,
             fillLatencyBand = res.fillLatencyBand,
             fundingCarryBand = res.fundingCarryBand,
+            carryBand = res.carryBand,
+            depthImpactBand = res.depthImpactBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

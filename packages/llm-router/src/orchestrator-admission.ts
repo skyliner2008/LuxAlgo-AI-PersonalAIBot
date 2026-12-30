@@ -259,6 +259,31 @@ export function evaluateStage2LiveAdmission(params: {
       typeof mc?.fundingRateBpsPer8h === "number" && Number.isFinite(mc.fundingRateBpsPer8h)
         ? { signedRateBpsPer8h: mc.fundingRateBpsPer8h }
         : null,
+    carryCost:
+      typeof mc?.fundingRateBpsPer8h === "number" &&
+      Number.isFinite(mc.fundingRateBpsPer8h) &&
+      expectedTpEdgeBps > 0
+        ? {
+            assetClass,
+            side: bias,
+            expectedHoldHours:
+              typeof mc?.expectedHoldHours === "number" && Number.isFinite(mc.expectedHoldHours) && mc.expectedHoldHours >= 0
+                ? mc.expectedHoldHours
+                : 24,
+            expectedTpBps: expectedTpEdgeBps,
+            fundingRateBpsPer8h: mc.fundingRateBpsPer8h,
+          }
+        : null,
+    depthImpact:
+      typeof mc?.topOfBookDepthUsd === "number" && Number.isFinite(mc.topOfBookDepthUsd) && mc.topOfBookDepthUsd > 0
+        ? {
+            tier: activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2",
+            orderNotionalUsd: proposedNotionalUsd,
+            topOfBookDepthUsd: mc.topOfBookDepthUsd,
+            orderType: "market",
+            halfSpreadBps: estSideSlippageBps,
+          }
+        : null,
     profitTargetPct: null,
   });
 

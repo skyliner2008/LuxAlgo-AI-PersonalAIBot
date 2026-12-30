@@ -322,6 +322,8 @@ export async function evaluateStage2RiskOfficer(params: {
             weekendGapBand: admission.weekendGapBand,
             fillLatencyBand: admission.fillLatencyBand,
             fundingCarryBand: admission.fundingCarryBand,
+            carryBand: admission.carryBand,
+            depthImpactBand: admission.depthImpactBand,
             sessionLiquidityBand: admission.sessionLiquidityBand,
             drawdownVelocityBand: admission.drawdownVelocityBand,
             lossStreakBand: admission.lossStreakBand,
