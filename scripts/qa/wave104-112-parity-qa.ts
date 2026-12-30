@@ -367,4 +367,29 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `nanGap=1/2miss mergeClean=3(close=103) nanPct=0`;
   });
+
+  await check("PineTS", "PineResultCache TTL Expiry, Slot Superseding & LRU Eviction Bounds", async () => {
+    const { PineResultCache } = await import("../../packages/engines/pine/src/pine-cache.js");
+    const cache = new PineResultCache();
+    const dummy = { strategyId: "s", symbol: "BTCUSDT", timeframe: "15m" as const, barsEvaluated: 10, durationMs: 1, plots: [], markers: [], boxes: [], lines: [], labels: [], tables: [], alerts: [] };
+    cache.set("", "slot", dummy, 1_000);
+    cache.set("k1", "slotA", dummy, 1_000);
+    cache.set("k2", "slotA", dummy, 1_001); // supersedes k1
+    const afterSup = cache.get("k1", 1_002);
+    for (let i = 0; i < 8; i++) {
+      cache.set(`sym-${i}`, `slot-${i}`, dummy, 2_000 + i);
+    }
+    const stats = cache.getStats();
+    const expired = cache.get("sym-7", 30_000); // > 20s TTL
+    if (
+      afterSup !== null ||
+      expired !== null ||
+      stats.slotSupersedes !== 1 ||
+      stats.resultCacheSize > stats.maxResultCacheEntries ||
+      stats.cacheEvictions < 3
+    ) {
+      throw new Error(`PineResultCache boundary mismatch: ${JSON.stringify({ afterSup, expired, stats })}`);
+    }
+    return `sup=${stats.slotSupersedes} lru=${stats.resultCacheSize}/${stats.maxResultCacheEntries} evict=${stats.cacheEvictions} ttl=expired`;
+  });
 }

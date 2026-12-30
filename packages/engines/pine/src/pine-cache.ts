@@ -83,10 +83,11 @@ export class PineResultCache {
   private cacheEvictions = 0;
   private slotSupersedes = 0;
 
-  get(cacheKey: string): PineRunResult | null {
+  get(cacheKey: string, now = Date.now()): PineRunResult | null {
+    if (!cacheKey) return null;
     const hit = this.resultCache.get(cacheKey);
     if (!hit) return null;
-    if (hit.expiresAt > Date.now()) {
+    if (hit.expiresAt > now) {
       // Promote hit to MRU position for true O(1) LRU eviction
       this.resultCache.delete(cacheKey);
       this.resultCache.set(cacheKey, hit);
@@ -106,8 +107,8 @@ export class PineResultCache {
     this.cacheMisses++;
   }
 
-  set(cacheKey: string, slotKey: string, result: PineRunResult): void {
-    const now = Date.now();
+  set(cacheKey: string, slotKey: string, result: PineRunResult, now = Date.now()): void {
+    if (!cacheKey || !slotKey) return;
     this.pruneExpired(now);
     // Supersede stale bar-fingerprint entries for the same (strategy, sourceHash, symbol, tf, alertMode)
     // so live 1m tick updates never evict unrelated warm symbols from the bounded LRU cache.

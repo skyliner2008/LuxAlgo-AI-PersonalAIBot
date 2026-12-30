@@ -119,6 +119,26 @@ class IndicatorBundleCacheTest {
     }
 
     @Test
+    fun cacheEnforcesLruBoundNormalizesSignedZeroAndSkipsSparseBars() {
+        IndicatorEngine.clearBundleCache()
+        val sparse = makeBars(4)
+        val sparseRes = IndicatorEngine.computeBundleCached("BTCUSDT", "15m", sparse, setOf("ema-20-50"))
+        assertTrue(sparseRes.lines.isEmpty())
+        assertEquals(0, IndicatorEngine.bundleCacheStats().size)
+
+        val barsPosZero = makeBars(20).let { list -> list.dropLast(1) + list.last().copy(volume = 0.0) }
+        val barsNegZero = makeBars(20).let { list -> list.dropLast(1) + list.last().copy(volume = -0.0) }
+        val k1 = IndicatorEngine.buildCacheKey("BTCUSDT", "15m", barsPosZero, setOf("ema-20-50"))
+        val k2 = IndicatorEngine.buildCacheKey("BTCUSDT", "15m", barsNegZero, setOf("ema-20-50"))
+        assertEquals(k1, k2, "Signed -0.0 and +0.0 volume must normalize to identical cache key")
+
+        repeat(16) { idx ->
+            IndicatorEngine.computeBundleCached("SYM$idx", "15m", barsPosZero, setOf("ema-20-50"))
+        }
+        assertTrue(IndicatorEngine.bundleCacheStats().size <= 12, "LRU cache must stay bounded at <= 12 entries")
+    }
+
+    @Test
     fun cacheStaysStrictlyBoundedUnderLruEviction() {
         IndicatorEngine.clearBundleCache()
         val bars = makeBars(60)

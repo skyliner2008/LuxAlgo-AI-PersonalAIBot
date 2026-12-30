@@ -53,16 +53,17 @@ object IndicatorEngine {
             scriptsHash = 31 * scriptsHash + s.source.hashCode()
             scriptsHash = 31 * scriptsHash + s.overlay.hashCode()
         }
+        fun normKeyDouble(v: Double?): Double = if (v != null && v.isFinite()) (if (v == 0.0) 0.0 else v) else 0.0
         return IndicatorCacheKey(
             symbol = symbol.trim().uppercase(),
             timeframe = timeframe.trim().lowercase(),
             barCount = bars.size,
             firstBarTime = first?.time ?: 0L,
             lastBarTime = last?.time ?: 0L,
-            lastBarClose = last?.close ?: 0.0,
-            lastBarHigh = last?.high ?: 0.0,
-            lastBarLow = last?.low ?: 0.0,
-            lastBarVolume = last?.volume ?: 0.0,
+            lastBarClose = normKeyDouble(last?.close),
+            lastBarHigh = normKeyDouble(last?.high),
+            lastBarLow = normKeyDouble(last?.low),
+            lastBarVolume = normKeyDouble(last?.volume),
             activeIdsKey = sortedIds,
             customScriptsHash = scriptsHash,
         )
