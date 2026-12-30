@@ -493,4 +493,32 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `stitchNan=3 stitchFrac=3 cap2=ok auditFrac/Nan=1`;
   });
+
+  await check("MarketStress", "aggregateToTimeframe & timeframeToMs Boundary Parity", async () => {
+    const { timeframeToMs } = await import("../../packages/shared/src/types.js");
+    const { aggregateMarketBarsToTimeframe } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const tf1h = timeframeToMs(" 1H " as "1h");
+    const tfUnknown = timeframeToMs("bogus" as "15m");
+    const tf3m = timeframeToMs("3m" as "1m");
+    const base = 1_784_150_400_000;
+    const bars = [
+      { time: base, open: 100, high: 102, low: 99, close: 101, volume: 1e308 },
+      { time: base + 60_000, open: 101, high: 103, low: 100, close: 102, volume: 1e308 },
+    ];
+    const aggNan = aggregateMarketBarsToTimeframe(bars, Number.NaN);
+    const aggFrac = aggregateMarketBarsToTimeframe(bars, 0.5);
+    const aggOverflow = aggregateMarketBarsToTimeframe(bars, 3_600_000);
+    if (
+      tf1h !== 3_600_000 ||
+      tfUnknown !== 900_000 ||
+      tf3m !== 180_000 ||
+      aggNan.length !== 2 ||
+      aggFrac.length !== 2 ||
+      aggOverflow.length !== 1 ||
+      aggOverflow[0]!.volume !== 0
+    ) {
+      throw new Error(`aggregate/timeframeToMs mismatch: ${JSON.stringify({ tf1h, tfUnknown, tf3m, aggOverflow })}`);
+    }
+    return `tf1h=3600s unknown=900s tf3m=180s aggNan/Frac=2 volOverflow=0`;
+  });
 }

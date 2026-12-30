@@ -74,14 +74,17 @@ export function aggregateMarketBarsToTimeframe(bars: MarketBar[], bucketMs: numb
   }
   return [...grouped.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([bucketTime, group]) => ({
-      time: bucketTime,
-      open: group[0]!.open,
-      high: Math.max(...group.map((g) => g.high)),
-      low: Math.min(...group.map((g) => g.low)),
-      close: group[group.length - 1]!.close,
-      volume: group.reduce((acc, g) => acc + g.volume, 0),
-    }));
+    .map(([bucketTime, group]) => {
+      const vol = group.reduce((acc, g) => acc + g.volume, 0);
+      return {
+        time: bucketTime,
+        open: group[0]!.open,
+        high: Math.max(...group.map((g) => g.high)),
+        low: Math.min(...group.map((g) => g.low)),
+        close: group[group.length - 1]!.close,
+        volume: Number.isFinite(vol) && vol >= 0 ? vol : 0,
+      };
+    });
 }
 
 /**

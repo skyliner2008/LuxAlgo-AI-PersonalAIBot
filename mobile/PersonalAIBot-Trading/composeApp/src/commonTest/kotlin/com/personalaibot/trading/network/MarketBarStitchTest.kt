@@ -182,4 +182,18 @@ class MarketBarStitchTest {
         assertEquals(1, boundedNeg.size)
         assertEquals(bar(4).time, boundedNeg.first().time)
     }
+
+    @Test
+    fun aggregateToTimeframeGuardsVolumeOverflowAndUnknownTimeframeFallback() {
+        val base = 1_784_150_400_000L
+        val overflowBars = listOf(
+            MarketBar(time = base, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 1e308),
+            MarketBar(time = base + 60_000L, open = 101.0, high = 103.0, low = 100.0, close = 102.0, volume = 1e308),
+        )
+        val agg = MarketBarNormalizer.aggregateToTimeframe(overflowBars, 3_600_000L)
+        assertEquals(1, agg.size)
+        assertEquals(0.0, agg.first().volume)
+        assertEquals(900_000L, MarketBarNormalizer.timeframeToIntervalMs("unknown_tf"))
+        assertEquals(3_600_000L, MarketBarNormalizer.timeframeToIntervalMs(" 1H "))
+    }
 }
