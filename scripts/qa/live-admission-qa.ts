@@ -313,6 +313,7 @@ import {
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
   runStage2LiveFundingCarryEdgeAudit,
+  runStage2LiveDepthWeekendEdgeAudit,
 } from "./live-admission-edge-qa.js";
 
 export async function runAllStage2LiveAdmissionAudits(
@@ -333,6 +334,7 @@ export async function runAllStage2LiveAdmissionAudits(
   await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol Target Non-Finite Edge Parity", runStage2LiveSlippageVolEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Non-Finite Edge Parity", runStage2LiveMarginCvarEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Funding Carry & Carry Cost Non-Finite Edge Parity", runStage2LiveFundingCarryEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Depth Impact & Weekend Gap Non-Finite Edge Parity", runStage2LiveDepthWeekendEdgeAudit);
 }
 
 export {
@@ -347,4 +349,5 @@ export {
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
   runStage2LiveFundingCarryEdgeAudit,
+  runStage2LiveDepthWeekendEdgeAudit,
 };

@@ -533,4 +533,37 @@ class AutoBotLiveAdmissionExtendedTest {
         assertTrue(negHold.fundingCarryBand != null)
         assertTrue(negHold.carryBand != null)
     }
+
+    @Test
+    fun liveDepthImpactAndWeekendGapSanitizeNonFiniteInputs() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val nanDepth = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            topOfBookDepthUsd = Double.NaN,
+        )
+        assertNotNull(nanDepth)
+        assertTrue(nanDepth.allowed)
+        assertEquals(null, nanDepth.depthImpactBand)
+        assertEquals("CRYPTO_24_7_CLEAR", nanDepth.weekendGapBand)
+
+        val zeroDepth = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            topOfBookDepthUsd = 0.0,
+        )
+        assertNotNull(zeroDepth)
+        assertEquals(null, zeroDepth.depthImpactBand)
+    }
 }

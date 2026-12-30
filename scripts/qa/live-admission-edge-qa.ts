@@ -341,3 +341,54 @@ export async function runStage2LiveFundingCarryEdgeAudit(): Promise<string> {
   }
   return `nanFunding=skipped negZero=${badHold.admission.fundingCarryBand} badTp=skipped negHold=fallback24h`;
 }
+
+export async function runStage2LiveDepthWeekendEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: Number.NaN,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const dirtyDepth = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      topOfBookDepthUsd: Number.NaN,
+    },
+  });
+  if (!dirtyDepth.admission?.allowed || dirtyDepth.admission.depthImpactBand !== null || dirtyDepth.admission.weekendGapBand !== "CRYPTO_24_7_CLEAR") {
+    throw new Error(`Expected NaN depth skipped & crypto weekend clear, got ${JSON.stringify(dirtyDepth.admission)}`);
+  }
+
+  const zeroDepth = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      topOfBookDepthUsd: 0,
+    },
+  });
+  if (zeroDepth.admission?.depthImpactBand !== null) {
+    throw new Error(`Expected 0 depth skipped, got ${JSON.stringify(zeroDepth.admission)}`);
+  }
+  return `nanDepth=skipped zeroDepth=skipped weekend=${dirtyDepth.admission.weekendGapBand}`;
+}

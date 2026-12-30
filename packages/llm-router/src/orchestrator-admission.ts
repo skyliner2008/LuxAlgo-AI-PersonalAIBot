@@ -222,6 +222,11 @@ export function evaluateStage2LiveAdmission(params: {
       ? Math.min(mc.expectedHoldHours, 24 * 365)
       : 24;
 
+  const safeHalfSpreadBps =
+    Number.isFinite(estSideSlippageBps) && estSideSlippageBps >= 0 ? estSideSlippageBps : 0;
+  const depthTier =
+    activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2";
+
   const admission = evaluatePreTradeAdmission({
     symbol,
     side: bias,
@@ -329,13 +334,17 @@ export function evaluateStage2LiveAdmission(params: {
           }
         : null,
     depthImpact:
-      typeof mc?.topOfBookDepthUsd === "number" && Number.isFinite(mc.topOfBookDepthUsd) && mc.topOfBookDepthUsd > 0
+      typeof mc?.topOfBookDepthUsd === "number" &&
+      Number.isFinite(mc.topOfBookDepthUsd) &&
+      mc.topOfBookDepthUsd > 0 &&
+      Number.isFinite(proposedNotionalUsd) &&
+      proposedNotionalUsd > 0
         ? {
-            tier: activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2",
+            tier: depthTier,
             orderNotionalUsd: proposedNotionalUsd,
             topOfBookDepthUsd: mc.topOfBookDepthUsd,
             orderType: "market",
-            halfSpreadBps: estSideSlippageBps,
+            halfSpreadBps: safeHalfSpreadBps,
           }
         : null,
     profitTargetPct: null,

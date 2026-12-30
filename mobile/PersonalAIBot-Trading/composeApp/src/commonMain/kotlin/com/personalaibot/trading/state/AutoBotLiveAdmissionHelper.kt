@@ -348,7 +348,10 @@ internal object AutoBotLiveAdmissionHelper {
                     assetClass = assetClass,
                 ),
                 fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
-                    FillLatencyGuard.Input(fillLatencyMs = it, realizedSlippageBps = baseSlippageBps)
+                    FillLatencyGuard.Input(
+                        fillLatencyMs = it,
+                        realizedSlippageBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps >= 0.0) estSideSlippageBps else 0.0,
+                    )
                 },
                 fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let { raw ->
                     val rate = if (raw == 0.0) 0.0 else raw
@@ -371,13 +374,13 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
-                depthImpact = topOfBookDepthUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { depthUsd ->
+                depthImpact = topOfBookDepthUsd?.takeIf { it.isFinite() && it > 0.0 && notionalUsd.isFinite() && notionalUsd > 0.0 }?.let { depthUsd ->
                     DepthImpactGuardInput(
                         tier = if (activeCluster == "CRYPTO_MAJOR" || activeCluster == "FX_G10") "TIER_1" else "TIER_2",
                         orderNotionalUsd = notionalUsd,
                         topOfBookDepthUsd = depthUsd,
                         orderType = "market",
-                        halfSpreadBps = estSideSlippageBps,
+                        halfSpreadBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps >= 0.0) estSideSlippageBps else 0.0,
                     )
                 },
             ),
