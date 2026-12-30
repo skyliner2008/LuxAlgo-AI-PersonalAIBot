@@ -32,6 +32,7 @@ import {
   applyTradingViewQuotePulse,
   computeFeedChangePct,
   feedCacheKey,
+  normalizeFeedSymbol,
   feedCacheTtlMs,
   fetchBinanceKlinesRest,
   mergeIncomingBinanceBars,

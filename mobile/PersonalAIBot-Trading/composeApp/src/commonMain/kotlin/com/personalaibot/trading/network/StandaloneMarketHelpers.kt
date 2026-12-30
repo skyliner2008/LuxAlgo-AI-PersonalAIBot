@@ -263,10 +263,25 @@ internal object GeminiRoutingConfig {
 
     private val CRYPTO_USD_SET = setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
 
-    fun isCryptoSymbol(upper: String, bare: String = upper.substringAfter(":")): Boolean =
-        upper.startsWith("BINANCE:") || bare.endsWith("USDT") || bare in CRYPTO_USD_SET
-
-    fun toBinanceSymbol(bare: String): String = bare.replace("-", "").let {
-        if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
+    fun normalizeCanonicalSymbol(raw: String): String {
+        val clean = raw.trim().uppercase().replace(Regex("\\s+"), "")
+        if (clean.isEmpty()) return ""
+        val colonIdx = clean.indexOf(':')
+        return if (colonIdx > 0) {
+            "${clean.substring(0, colonIdx)}:${clean.substring(colonIdx + 1).replace("/", "")}"
+        } else {
+            clean.replace("/", "")
+        }
     }
+
+    fun isCryptoSymbol(upper: String, bare: String = upper.substringAfter(":")): Boolean {
+        val normUpper = normalizeCanonicalSymbol(upper)
+        val normBare = normalizeCanonicalSymbol(bare).replace("-", "")
+        return normUpper.startsWith("BINANCE:") || normBare.endsWith("USDT") || normBare in CRYPTO_USD_SET
+    }
+
+    fun toBinanceSymbol(bare: String): String =
+        normalizeCanonicalSymbol(bare).replace("-", "").let {
+            if (it.isEmpty()) "" else if (it.endsWith("USDT")) it else if (it.endsWith("USD")) "${it}T" else "${it}USDT"
+        }
 }

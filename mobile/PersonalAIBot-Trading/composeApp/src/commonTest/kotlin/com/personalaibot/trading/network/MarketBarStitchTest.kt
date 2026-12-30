@@ -117,4 +117,19 @@ class MarketBarStitchTest {
         // Non-positive bucketMs returns sanitized base bars unchanged
         assertEquals(4, MarketBarNormalizer.aggregateToTimeframe(raw, 0L).size)
     }
+
+    @Test
+    fun symbolNormalizationHandlesSlashesWhitespaceAndShorthands() {
+        assertEquals("BTCUSD", GeminiRoutingConfig.normalizeCanonicalSymbol(" btc/usd "))
+        assertEquals("OANDA:XAUUSD", GeminiRoutingConfig.normalizeCanonicalSymbol("oanda:xau/usd"))
+        assertEquals("FX:EURUSD", GeminiRoutingConfig.normalizeCanonicalSymbol(" fx:eur/usd "))
+        assertEquals("SET:PTT", GeminiRoutingConfig.normalizeCanonicalSymbol("set:ptt"))
+        assertEquals("", GeminiRoutingConfig.normalizeCanonicalSymbol("   "))
+        assertEquals("BTCUSDT", GeminiRoutingConfig.toBinanceSymbol(" btc/usd "))
+        assertEquals("SOLUSDT", GeminiRoutingConfig.toBinanceSymbol("SOL-USD"))
+        assertEquals("ETHUSDT", GeminiRoutingConfig.toBinanceSymbol("eth/usdt"))
+        assertEquals("", GeminiRoutingConfig.toBinanceSymbol("   "))
+        assertTrue(GeminiRoutingConfig.isCryptoSymbol(" btc-usd "))
+        assertTrue(GeminiRoutingConfig.isCryptoSymbol("eth/usd"))
+    }
 }

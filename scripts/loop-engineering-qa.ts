@@ -834,6 +834,26 @@ async function main() {
     return `norm=ok tickDiff=ok tfDiff=ok orderDiff=ok nanFp=64`;
   });
 
+  await check("MarketStress", "Symbol Normalization & Cache-Key Canonicalization Parity", async () => {
+    const { feedCacheKey, normalizeFeedSymbol } = await import("../packages/engines/market-feed/src/feed-utils.js");
+    const cases: Array<[string, string]> = [
+      [" btcusdt ", "BTCUSDT"],
+      ["btc/usd", "BTCUSD"],
+      ["oanda:xau/usd", "OANDA:XAUUSD"],
+      [" fx:eur/usd ", "FX:EURUSD"],
+      ["set:ptt", "SET:PTT"],
+      ["   ", ""],
+    ];
+    for (const [input, expected] of cases) {
+      const got = normalizeFeedSymbol(input);
+      if (got !== expected) throw new Error(`normalizeFeedSymbol(${JSON.stringify(input)})=${got} != ${expected}`);
+    }
+    if (feedCacheKey(" btcusdt ", "15m") !== "BTCUSDT:15m" || feedCacheKey("oanda:xau/usd", "1h") !== "OANDA:XAUUSD:1h") {
+      throw new Error("feedCacheKey did not canonicalize whitespace/slashes");
+    }
+    return `cases=${cases.length}/${cases.length} cacheKey=canonical`;
+  });
+
   const passed = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
   console.log(`\n=== Loop Engineering Web QA Summary: ${passed}/${results.length} passed ===`);

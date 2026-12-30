@@ -260,8 +260,20 @@ export function feedCacheTtlMs(timeframe: Timeframe): number {
   }
 }
 
+export function normalizeFeedSymbol(raw: string): string {
+  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!trimmed) return "";
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx > 0) {
+    const prefix = trimmed.slice(0, colonIdx);
+    const body = trimmed.slice(colonIdx + 1).replace(/[/]/g, "");
+    return `${prefix}:${body}`;
+  }
+  return trimmed.replace(/[/]/g, "");
+}
+
 export function feedCacheKey(symbol: string, timeframe: Timeframe): string {
-  return `${symbol.toUpperCase()}:${timeframe}`;
+  return `${normalizeFeedSymbol(symbol)}:${timeframe}`;
 }
 
 export function applyTradingViewQuotePulse(params: {
