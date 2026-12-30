@@ -115,7 +115,7 @@ internal object AutoBotLiveAdmissionHelper {
         val elapsedHours = maxOf(0.25, (safeNowMs - utcDayStart) / 3_600_000.0)
 
         val safeQuoteTs = normalizeLiveTsMs(cur.lastWatchlistSyncMs)
-        val quoteTs = safeQuoteTs ?: nowMs
+        val quoteTs = safeQuoteTs ?: safeNowMs
         val closedPnls: List<Double> = cur.journal.recentClosedTrades
             .map { it.netPnlUsd }
             .filter { it.isFinite() }
@@ -124,22 +124,24 @@ internal object AutoBotLiveAdmissionHelper {
             for (t in cur.journal.recentClosedTrades) {
                 val sym = t.symbol.trim()
                 if (sym.isEmpty()) continue
-                val ts = t.openedAtMs.takeIf { it > 0L && it <= nowMs }
-                    ?: t.closedAtMs.takeIf { it > 0L && it <= nowMs }
+                val ts = t.openedAtMs.takeIf { it > 0L && it <= safeNowMs }
+                    ?: t.closedAtMs.takeIf { it > 0L && it <= safeNowMs }
                     ?: continue
                 add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
             }
             for (p in cur.positions) {
+                if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) continue
                 val sym = p.symbol.trim()
                 if (sym.isEmpty()) continue
-                val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: continue
+                val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: continue
                 add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
             }
         }
         val openHoldRecords = cur.positions.mapNotNull { p ->
+            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
             val sym = p.symbol.trim()
             if (sym.isEmpty()) return@mapNotNull null
-            val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: return@mapNotNull null
+            val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: return@mapNotNull null
             OpenPositionHoldRecord(symbol = sym, side = p.side, openedAtMs = ts.toDouble())
         }
         fun classifyCluster(rawSym: String): String {
@@ -161,6 +163,7 @@ internal object AutoBotLiveAdmissionHelper {
         val activeCluster = classifyCluster(cur.activeDisplaySymbol)
         val candidateBeta = resolveBeta(activeCluster)
         val sectorPositions = cur.positions.mapNotNull { p ->
+            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
             val sym = p.symbol.trim()
             if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
@@ -168,6 +171,7 @@ internal object AutoBotLiveAdmissionHelper {
             else SectorClusterPosition(cluster = classifyCluster(sym), notionalUsd = rawNotional)
         }
         val betaPositions = cur.positions.mapNotNull { p ->
+            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
             val sym = p.symbol.trim()
             if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
@@ -244,12 +248,15 @@ internal object AutoBotLiveAdmissionHelper {
                 prevClose = prevClosePx,
                 openPrice = openPx,
                 positions = cur.positions.mapNotNull {
-                    val sym = it.symbol.trim()
-                    if (sym.isEmpty()) null
+                    if (!it.quantity.isFinite() || abs(it.quantity) <= 1e-6) null
                     else {
-                        val nv = abs(it.marketValue)
-                        if (!nv.isFinite() || nv <= 0.0) null
-                        else PortfolioExposurePosition(symbol = sym, side = if (it.side.trim().equals("short", ignoreCase = true)) "short" else "long", notionalUsd = nv)
+                        val sym = it.symbol.trim()
+                        if (sym.isEmpty()) null
+                        else {
+                            val nv = abs(it.marketValue)
+                            if (!nv.isFinite() || nv <= 0.0) null
+                            else PortfolioExposurePosition(symbol = sym, side = if (it.side.trim().equals("short", ignoreCase = true)) "short" else "long", notionalUsd = nv)
+                        }
                     }
                 },
                 atrValue = atrValue,

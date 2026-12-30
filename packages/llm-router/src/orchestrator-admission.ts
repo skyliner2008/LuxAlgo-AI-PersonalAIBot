@@ -129,7 +129,7 @@ export function evaluateStage2LiveAdmission(params: {
   }
   const openHoldRecords: Array<{ symbol: string; side: "long" | "short"; openedAtMs: number }> = [];
   for (const p of execSnap?.positions ?? []) {
-    if (Math.abs(p.quantity) <= 1e-6) continue;
+    if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
     const openedMs = parseTsMs(p.openedAt);
     const sym = typeof p.symbol === "string" ? p.symbol.trim() : "";
     if (openedMs !== null && sym) {

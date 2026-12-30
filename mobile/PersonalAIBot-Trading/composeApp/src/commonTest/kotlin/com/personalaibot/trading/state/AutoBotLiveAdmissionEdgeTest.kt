@@ -366,4 +366,33 @@ class AutoBotLiveAdmissionEdgeTest {
         assertTrue(cleanStreak.allowed)
         assertNotNull(cleanStreak.drawdownVelocityBand)
     }
+
+    @Test
+    fun liveVolumeParticipationAndOrderChurnSkipNonFiniteAndDustPositions() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val nanVolBars = base.bars.dropLast(1) + base.bars.last().copy(volume = Double.NaN)
+        val dustPos = listOf(
+            PositionItem(symbol = "BTCUSDT", side = "long", quantity = Double.NaN, marketValue = 5_000.0, openedAtMs = fixedNow - 5_000L),
+            PositionItem(symbol = "BTCUSDT", side = "long", quantity = 0.0, marketValue = 5_000.0, openedAtMs = fixedNow - 5_000L),
+        )
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                bars = nanVolBars,
+                positions = dustPos,
+                journal = base.journal.copy(recentClosedTrades = emptyList()),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.volumeParticipationBand)
+        assertEquals(null, res.orderChurnBand)
+        assertEquals(null, res.positionHoldBand)
+    }
 }

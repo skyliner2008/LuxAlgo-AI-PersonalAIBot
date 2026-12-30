@@ -275,3 +275,47 @@ export async function runStage2LiveDrawdownLossStreakEdgeAudit(): Promise<string
   }
   return `nanEqDd=skipped nanPnlStreak=skipped negZero=${negZeroStreak.admission.lossStreakBand}`;
 }
+
+export async function runStage2LiveVolumeChurnEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    journalData: { recentTrades: [{ symbol: "   ", openedAt: FIXED_NOW - 10_000 }] },
+    closedRecentPnls: [],
+  };
+
+  const dirty = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: { timeframe: "15m", rollingBarDollarVolumeUsd: Number.NaN },
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "BTCUSDT", quantity: Number.NaN, marketValue: 5_000, openedAt: FIXED_NOW - 5_000 },
+        { symbol: "BTCUSDT", quantity: 0, marketValue: 5_000, openedAt: FIXED_NOW - 5_000 },
+      ],
+    },
+  });
+  if (
+    !dirty.admission?.allowed ||
+    dirty.admission.volumeParticipationBand !== null ||
+    dirty.admission.orderChurnBand !== null ||
+    dirty.admission.positionHoldBand !== null
+  ) {
+    throw new Error(`Expected dirty volume/NaN-qty churn positions skipped cleanly, got ${JSON.stringify(dirty.admission)}`);
+  }
+  return `nanVol=skipped nanQtyChurn=skipped dustQtyHold=skipped`;
+}
