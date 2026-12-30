@@ -421,4 +421,29 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `half=0.5 future/zero/neg/nanHl/infHl/exempt=1.0`;
   });
+
+  await check("MarketStress", "Market-Feed Cache Key & TTL Boundary Parity", async () => {
+    const { feedCacheKey, feedCacheTtlMs, normalizeFeedSymbol } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const blank = feedCacheKey("   ", "15m");
+    const prefixOnly = normalizeFeedSymbol("BINANCE:");
+    const leadingColon = normalizeFeedSymbol(":btcusdt");
+    const mixed = feedCacheKey(" oanda : xau/usd ", " 15M " as "15m");
+    const ttl1m = feedCacheTtlMs(" 1M " as "1m");
+    const ttl5m = feedCacheTtlMs("5m");
+    const ttl15m = feedCacheTtlMs("15m");
+    const ttlDef = feedCacheTtlMs("4h");
+    if (
+      blank !== "" ||
+      prefixOnly !== "" ||
+      leadingColon !== "BTCUSDT" ||
+      mixed !== "OANDA:XAUUSD:15m" ||
+      ttl1m !== 15_000 ||
+      ttl5m !== 30_000 ||
+      ttl15m !== 60_000 ||
+      ttlDef !== 120_000
+    ) {
+      throw new Error(`Cache key/TTL boundary mismatch: ${JSON.stringify({ blank, prefixOnly, leadingColon, mixed, ttl1m, ttl5m, ttl15m, ttlDef })}`);
+    }
+    return `blank="" prefixOnly="" leadingColon=BTCUSDT mixed=OANDA:XAUUSD:15m ttl=15/30/60/120s`;
+  });
 }

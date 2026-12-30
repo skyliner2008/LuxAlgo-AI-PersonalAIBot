@@ -249,7 +249,8 @@ export function computeFeedChangePct(bars: MarketBar[], currentPrice: number): n
 }
 
 export function feedCacheTtlMs(timeframe: Timeframe): number {
-  switch (timeframe) {
+  const tf = String(timeframe ?? "").trim().toLowerCase();
+  switch (tf) {
     case "1m":
       return 15_000;
     case "5m":
@@ -262,19 +263,23 @@ export function feedCacheTtlMs(timeframe: Timeframe): number {
 }
 
 export function normalizeFeedSymbol(raw: string): string {
-  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, "");
+  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, "").replace(/^:+/, "");
   if (!trimmed) return "";
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0) {
-    const prefix = trimmed.slice(0, colonIdx);
-    const body = trimmed.slice(colonIdx + 1).replace(/[/]/g, "");
-    return `${prefix}:${body}`;
+    const prefix = trimmed.slice(0, colonIdx).trim();
+    const body = trimmed.slice(colonIdx + 1).replace(/[/]/g, "").trim();
+    if (!body) return "";
+    return prefix ? `${prefix}:${body}` : body;
   }
   return trimmed.replace(/[/]/g, "");
 }
 
 export function feedCacheKey(symbol: string, timeframe: Timeframe): string {
-  return `${normalizeFeedSymbol(symbol)}:${timeframe}`;
+  const norm = normalizeFeedSymbol(symbol);
+  if (!norm) return "";
+  const tf = String(timeframe ?? "").trim().toLowerCase();
+  return tf ? `${norm}:${tf}` : norm;
 }
 
 export function applyTradingViewQuotePulse(params: {
