@@ -257,7 +257,11 @@ internal object AutoBotLiveAdmissionHelper {
                     elapsedHours = elapsedHours,
                 ),
                 lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,
-                gapShock = if (openPx != null && prevClosePx != null && atrValue.isFinite() && atrValue > 0.0) {
+                gapShock = if (
+                    openPx != null && openPx.isFinite() && openPx > 0.0 &&
+                    prevClosePx != null && prevClosePx.isFinite() && prevClosePx > 0.0 &&
+                    atrValue.isFinite() && atrValue > 0.0
+                ) {
                     GapShockGuard.Input(openPrice = openPx, prevClose = prevClosePx, atr = atrValue)
                 } else {
                     null

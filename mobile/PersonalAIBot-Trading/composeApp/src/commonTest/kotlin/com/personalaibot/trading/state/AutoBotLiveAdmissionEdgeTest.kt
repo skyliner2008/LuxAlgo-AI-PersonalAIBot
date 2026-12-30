@@ -249,4 +249,38 @@ class AutoBotLiveAdmissionEdgeTest {
         assertNotNull(zeroDepth)
         assertEquals(null, zeroDepth.depthImpactBand)
     }
+
+    @Test
+    fun liveGapShockAndQuoteStalenessSanitizeNonFiniteAndNegativeInputs() {
+        val fixedNow = 1_700_000_000_000L
+        val dirtyBase = baseState(fixedNow, syncMs = -5_000L, prevClose = Double.NaN, lastOpen = -100.0)
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = dirtyBase,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.gapShockBand)
+        assertEquals(null, res.quoteStalenessBand)
+
+        val ntpBase = baseState(fixedNow, syncMs = fixedNow + 2_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val ntpRes = AutoBotLiveAdmissionHelper.evaluate(
+            cur = ntpBase,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(ntpRes)
+        assertTrue(ntpRes.allowed)
+        assertEquals("QUOTE_FRESH_CLEAR", ntpRes.quoteStalenessBand)
+        assertTrue(ntpRes.gapShockBand != null)
+    }
 }

@@ -94,16 +94,21 @@ export function evaluateStage2LiveAdmission(params: {
         ? rawMidSpreadBps
         : null;
   const safeAtrValue = Number.isFinite(atrValue) && atrValue > 0 ? atrValue : 0;
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const safeOpenPrice =
+    typeof mc?.openPrice === "number" && Number.isFinite(mc.openPrice) && mc.openPrice > 0 ? mc.openPrice : null;
+  const safePrevClose =
+    typeof mc?.prevClose === "number" && Number.isFinite(mc.prevClose) && mc.prevClose > 0 ? mc.prevClose : null;
   const MAX_NTP_SKEW_MS = 5_000;
   const normalizeLiveTsMs = (raw: number | undefined | null): number | null => {
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
     const ms = raw >= 1 && raw <= 999_999_999_999 ? raw * 1_000 : raw;
-    if (ms <= nowMs) return ms;
-    return ms - nowMs <= MAX_NTP_SKEW_MS ? nowMs : null;
+    if (ms <= safeNowMs) return ms;
+    return ms - safeNowMs <= MAX_NTP_SKEW_MS ? safeNowMs : null;
   };
   const safeQuoteMs = normalizeLiveTsMs(mc?.quoteTimestampMs);
   const safeSignalMs = normalizeLiveTsMs(mc?.signalTimestampMs);
-  const quoteTs = safeQuoteMs ?? nowMs;
+  const quoteTs = safeQuoteMs ?? safeNowMs;
 
   const parseTsMs = (raw: string | number | undefined): number | null => {
     if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= nowMs ? raw : null;
@@ -241,13 +246,13 @@ export function evaluateStage2LiveAdmission(params: {
     dailyLossLimitUsd: 5_000,
     baseRiskPerTradePct: 0.75,
     sessionStartMs: utcDayStart,
-    nowMs,
+    nowMs: safeNowMs,
     quoteTimestampMs: quoteTs,
     bid: hasBidAsk ? mc!.bid! : null,
     ask: hasBidAsk ? mc!.ask! : null,
     spreadBps: derivedSpreadBps,
-    openPrice: mc?.openPrice ?? null,
-    prevClose: mc?.prevClose ?? null,
+    openPrice: safeOpenPrice,
+    prevClose: safePrevClose,
     atrValue: safeAtrValue,
     roundTripSlippageBps: safeAssetSlippageBps,
     sessionLiquidity: { assetClass },
@@ -267,10 +272,8 @@ export function evaluateStage2LiveAdmission(params: {
       candidateBeta,
     },
     gapShock:
-      typeof mc?.openPrice === "number" && Number.isFinite(mc.openPrice) && mc.openPrice > 0 &&
-      typeof mc?.prevClose === "number" && Number.isFinite(mc.prevClose) && mc.prevClose > 0 &&
-      safeAtrValue > 0
-        ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: safeAtrValue }
+      safeOpenPrice !== null && safePrevClose !== null && safeAtrValue > 0
+        ? { openPrice: safeOpenPrice, prevClose: safePrevClose, atr: safeAtrValue }
         : null,
     quoteStaleness: safeQuoteMs !== null ? { quoteMs: safeQuoteMs } : null,
     signalFreshness: safeSignalMs !== null ? { signalTimestampMs: safeSignalMs } : null,

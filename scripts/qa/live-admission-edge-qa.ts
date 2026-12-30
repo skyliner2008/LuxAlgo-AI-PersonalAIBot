@@ -392,3 +392,56 @@ export async function runStage2LiveDepthWeekendEdgeAudit(): Promise<string> {
   }
   return `nanDepth=skipped zeroDepth=skipped weekend=${dirtyDepth.admission.weekendGapBand}`;
 }
+
+export async function runStage2LiveGapStalenessEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const dirtyGap = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      openPrice: Number.NaN,
+      prevClose: -100,
+      quoteTimestampMs: -5_000,
+      signalTimestampMs: 0,
+    },
+  });
+  if (!dirtyGap.admission?.allowed || dirtyGap.admission.gapShockBand !== null || dirtyGap.admission.quoteStalenessBand !== null) {
+    throw new Error(`Expected dirty gap/negative quoteTs skipped cleanly, got ${JSON.stringify(dirtyGap.admission)}`);
+  }
+
+  const ntpSkew = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      openPrice: 50_050,
+      prevClose: 50_000,
+      quoteTimestampMs: FIXED_NOW + 2_000,
+      signalTimestampMs: FIXED_NOW + 1_000,
+    },
+  });
+  if (!ntpSkew.admission?.allowed || ntpSkew.admission.quoteStalenessBand !== "QUOTE_FRESH_CLEAR" || ntpSkew.admission.gapShockBand === null) {
+    throw new Error(`Expected minor NTP skew clamped to fresh quote, got ${JSON.stringify(ntpSkew.admission)}`);
+  }
+  return `dirtyGap=skipped negQuoteTs=skipped ntpSkew=${ntpSkew.admission.quoteStalenessBand}`;
+}
