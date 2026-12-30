@@ -299,7 +299,7 @@ export async function runStage2LiveMarginCvarAudit(): Promise<string> {
   return `clear@${clearD.admissionStagesEvaluated}s margin=${clearD.marginBufferBand} cvar=${clearD.tailCvarBand} mBlk=${mD.admissionRejectedStage} cBlk=${cD.admissionRejectedStage}`;
 }
 
-export {
+import {
   runStage2LiveWeekendLatencyAudit,
   runStage2LiveSessionFundingAudit,
   runStage2LiveDepthCarryAudit,
@@ -307,10 +307,44 @@ export {
   runStage2LiveTimestampSkewAudit,
   runStage2LiveVolumeChurnAudit,
 } from "./live-admission-extended-qa.js";
-export {
+import {
   runStage2LiveSectorBetaAudit,
   runStage2LiveBaselineSanitizationAudit,
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
   runStage2LiveFundingCarryEdgeAudit,
 } from "./live-admission-edge-qa.js";
+
+export async function runAllStage2LiveAdmissionAudits(
+  check: (category: string, name: string, fn: () => Promise<string>) => Promise<void>,
+): Promise<void> {
+  await check("AgentsE2E", "Stage 2 Risk Officer Live Market Telemetry Admission Wiring", runStage2LiveTelemetryAudit);
+  await check("AgentsE2E", "Stage 2 Live Volatility Telemetry (ATR Shock & Spread Velocity)", runStage2LiveVolatilityAudit);
+  await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol-Target Telemetry", runStage2LiveSlippageVolAudit);
+  await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Telemetry", runStage2LiveMarginCvarAudit);
+  await check("AgentsE2E", "Stage 2 Live Weekend Gap & Fill Latency Telemetry", runStage2LiveWeekendLatencyAudit);
+  await check("AgentsE2E", "Stage 2 Live Session Liquidity & Funding Carry Telemetry", runStage2LiveSessionFundingAudit);
+  await check("AgentsE2E", "Stage 2 Live Depth Impact & Carry Cost Telemetry", runStage2LiveDepthCarryAudit);
+  await check("AgentsE2E", "Stage 2 Live Drawdown Velocity & Streak Tilt Stress", runStage2LiveDrawdownStreakAudit);
+  await check("AgentsE2E", "Stage 2 Live Quote/Signal Timestamp Skew Parity", runStage2LiveTimestampSkewAudit);
+  await check("AgentsE2E", "Stage 2 Live Volume Participation & Order Churn Parity", runStage2LiveVolumeChurnAudit);
+  await check("AgentsE2E", "Stage 2 Live Sector Cluster & Directional Beta Parity", runStage2LiveSectorBetaAudit);
+  await check("AgentsE2E", "Stage 2 Live ATR Shock & Spread Velocity Baseline Sanitization", runStage2LiveBaselineSanitizationAudit);
+  await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol Target Non-Finite Edge Parity", runStage2LiveSlippageVolEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Non-Finite Edge Parity", runStage2LiveMarginCvarEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Funding Carry & Carry Cost Non-Finite Edge Parity", runStage2LiveFundingCarryEdgeAudit);
+}
+
+export {
+  runStage2LiveWeekendLatencyAudit,
+  runStage2LiveSessionFundingAudit,
+  runStage2LiveDepthCarryAudit,
+  runStage2LiveDrawdownStreakAudit,
+  runStage2LiveTimestampSkewAudit,
+  runStage2LiveVolumeChurnAudit,
+  runStage2LiveSectorBetaAudit,
+  runStage2LiveBaselineSanitizationAudit,
+  runStage2LiveSlippageVolEdgeAudit,
+  runStage2LiveMarginCvarEdgeAudit,
+  runStage2LiveFundingCarryEdgeAudit,
+};
