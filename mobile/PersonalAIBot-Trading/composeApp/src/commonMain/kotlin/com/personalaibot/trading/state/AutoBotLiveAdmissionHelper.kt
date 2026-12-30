@@ -75,8 +75,14 @@ internal object AutoBotLiveAdmissionHelper {
         val bid = matched?.bid?.takeIf { it.isFinite() && it > 0.0 }
         val ask = matched?.ask?.takeIf { it.isFinite() && bid != null && it >= bid }
         val spreadBps = if (bid != null && ask != null) {
-            val mid = (ask + bid) / 2.0
-            if (mid.isFinite() && mid > 0.0) (((ask - bid) / mid) * 10_000.0).takeIf { it.isFinite() && it >= 0.0 } else null
+            val mid = (bid / 2.0) + (ask / 2.0)
+            if (mid.isFinite() && mid > 0.0) {
+                (((ask - bid) / mid) * 10_000.0)
+                    .takeIf { it.isFinite() && it >= 0.0 }
+                    ?.let { if (it == 0.0) 0.0 else it }
+            } else {
+                null
+            }
         } else {
             null
         }
@@ -93,13 +99,14 @@ internal object AutoBotLiveAdmissionHelper {
                 null
             }
         }
+        val safeNowMs = if (nowMs > 0L) nowMs else 0L
         val maxNtpSkewMs = 5_000L
         fun normalizeLiveTsMs(raw: Long?): Long? {
             if (raw == null || raw <= 0L) return null
             val ms = if (raw in 1L..999_999_999_999L) raw * 1_000L else raw
             return when {
-                ms <= nowMs -> ms
-                ms - nowMs <= maxNtpSkewMs -> nowMs
+                ms <= safeNowMs -> ms
+                ms - safeNowMs <= maxNtpSkewMs -> safeNowMs
                 else -> null
             }
         }
@@ -110,7 +117,6 @@ internal object AutoBotLiveAdmissionHelper {
             ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
         val rawDailyStart = safeEquity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
         val safeDailyStartEquity = rawDailyStart.takeIf { it.isFinite() && it > 0.0 } ?: safeEquity
-        val safeNowMs = if (nowMs > 0L) nowMs else 0L
         val utcDayStart = (safeNowMs / 86_400_000L) * 86_400_000L
         val elapsedHours = maxOf(0.25, (safeNowMs - utcDayStart) / 3_600_000.0)
 
@@ -218,7 +224,7 @@ internal object AutoBotLiveAdmissionHelper {
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
         val existingGrossNotionalUsd = cur.positions.sumOf { p ->
-            if (p.symbol.isBlank()) 0.0
+            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || p.symbol.isBlank()) 0.0
             else abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         }
         val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
@@ -240,7 +246,7 @@ internal object AutoBotLiveAdmissionHelper {
                 dailyLossLimitUsd = dailyLimit,
                 baseRiskPerTradePct = cur.riskGuardrails.riskPerTradePct,
                 sessionStartMs = utcDayStart,
-                nowMs = nowMs,
+                nowMs = safeNowMs,
                 quoteTimestampMs = quoteTs,
                 bid = bid,
                 ask = ask,
@@ -261,7 +267,7 @@ internal object AutoBotLiveAdmissionHelper {
                 },
                 atrValue = atrValue,
                 profitTargetPct = null,
-                sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = nowMs.toDouble()),
+                sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = safeNowMs.toDouble()),
                 drawdownVelocity = if (safeEquity > 0.0) {
                     DrawdownVelocityGuard.Input(
                         peakEquity = maxOf(safeEquity, safeDailyStartEquity),
@@ -271,7 +277,7 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
-                lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,
+                lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = safeNowMs) else null,
                 gapShock = if (
                     openPx != null && openPx.isFinite() && openPx > 0.0 &&
                     prevClosePx != null && prevClosePx.isFinite() && prevClosePx > 0.0 &&
@@ -282,21 +288,21 @@ internal object AutoBotLiveAdmissionHelper {
                     null
                 },
                 quoteStaleness = safeQuoteTs?.let {
-                    QuoteStalenessGuard.Input(nowMs = nowMs.toDouble(), quoteMs = it.toDouble())
+                    QuoteStalenessGuard.Input(nowMs = safeNowMs.toDouble(), quoteMs = it.toDouble())
                 },
                 signalFreshness = signalTsMs?.let {
-                    SignalFreshnessInput(signalTimestampMs = it.toDouble(), nowMs = nowMs.toDouble())
+                    SignalFreshnessInput(signalTimestampMs = it.toDouble(), nowMs = safeNowMs.toDouble())
                 },
                 volumeParticipation = barDollarVol?.let {
                     VolumeParticipationInput(orderNotionalUsd = notionalUsd, rollingBarDollarVolumeUsd = it)
                 },
                 orderChurn = if (churnEntries.isNotEmpty()) {
-                    OrderChurnInput(symbol = cur.activeDisplaySymbol, nowMs = nowMs.toDouble(), recentEntries = churnEntries)
+                    OrderChurnInput(symbol = cur.activeDisplaySymbol, nowMs = safeNowMs.toDouble(), recentEntries = churnEntries)
                 } else {
                     null
                 },
                 positionHold = if (openHoldRecords.isNotEmpty()) {
-                    PositionHoldInput(symbol = cur.activeDisplaySymbol, side = bias, nowMs = nowMs.toDouble(), openPositions = openHoldRecords)
+                    PositionHoldInput(symbol = cur.activeDisplaySymbol, side = bias, nowMs = safeNowMs.toDouble(), openPositions = openHoldRecords)
                 } else {
                     null
                 },
@@ -362,7 +368,7 @@ internal object AutoBotLiveAdmissionHelper {
                     null
                 },
                 weekendGap = WeekendGapInput(
-                    nowMs = nowMs,
+                    nowMs = safeNowMs,
                     symbol = cur.activeDisplaySymbol,
                     assetClass = assetClass,
                 ),

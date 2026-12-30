@@ -84,14 +84,20 @@ export function evaluateStage2LiveAdmission(params: {
   const hasBidAsk =
     typeof mc?.bid === "number" && Number.isFinite(mc.bid) && mc.bid > 0 &&
     typeof mc?.ask === "number" && Number.isFinite(mc.ask) && mc.ask >= mc.bid;
-  const rawMidSpreadBps = hasBidAsk
-    ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
-    : null;
+  const safeMid = hasBidAsk ? mc!.bid! / 2 + mc!.ask! / 2 : 0;
+  const rawMidSpreadBps =
+    hasBidAsk && Number.isFinite(safeMid) && safeMid > 0
+      ? ((mc!.ask! - mc!.bid!) / safeMid) * 10_000
+      : null;
   const derivedSpreadBps =
     typeof mc?.spreadBps === "number" && Number.isFinite(mc.spreadBps) && mc.spreadBps >= 0
-      ? mc.spreadBps
+      ? mc.spreadBps === 0
+        ? 0
+        : mc.spreadBps
       : rawMidSpreadBps !== null && Number.isFinite(rawMidSpreadBps) && rawMidSpreadBps >= 0
-        ? rawMidSpreadBps
+        ? rawMidSpreadBps === 0
+          ? 0
+          : rawMidSpreadBps
         : null;
   const safeAtrValue = Number.isFinite(atrValue) && atrValue > 0 ? atrValue : 0;
   const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();

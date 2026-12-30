@@ -319,3 +319,56 @@ export async function runStage2LiveVolumeChurnEdgeAudit(): Promise<string> {
   }
   return `nanVol=skipped nanQtyChurn=skipped dustQtyHold=skipped`;
 }
+
+export async function runStage2LiveSpreadSessionEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const overflowSpread = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      bid: 1e308,
+      ask: 1.0001e308,
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+    },
+  });
+  if (!overflowSpread.admission?.allowed || overflowSpread.admission.sessionLiquidityBand === null) {
+    throw new Error(`Expected overflow-safe mid spread & clear session, got ${JSON.stringify(overflowSpread.admission)}`);
+  }
+
+  const negZeroSpread = evaluateStage2LiveAdmission({
+    ...baseParams,
+    nowMs: -500,
+    marketContext: {
+      timeframe: "15m",
+      spreadBps: -0,
+      bid: 50_000,
+      ask: 50_000,
+    },
+  });
+  if (!negZeroSpread.admission?.allowed || negZeroSpread.admission.sessionLiquidityBand === null) {
+    throw new Error(`Expected -0 spread & negative nowMs clamped safely, got ${JSON.stringify(negZeroSpread.admission)}`);
+  }
+  return `overflowMid=safe negZeroSpread=0 negNow=${negZeroSpread.admission.sessionLiquidityBand}`;
+}

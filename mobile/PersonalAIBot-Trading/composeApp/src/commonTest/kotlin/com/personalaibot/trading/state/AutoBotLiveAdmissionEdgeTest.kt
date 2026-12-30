@@ -395,4 +395,42 @@ class AutoBotLiveAdmissionEdgeTest {
         assertEquals(null, res.orderChurnBand)
         assertEquals(null, res.positionHoldBand)
     }
+
+    @Test
+    fun liveSpreadCostAndSessionLiquidityGuardOverflowNegZeroAndRawNowMs() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val overflowQuote = base.watchlist.map {
+            it.copy(bid = 1e308, ask = 1.0001e308)
+        }
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(watchlist = overflowQuote),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertNotNull(res.sessionLiquidityBand)
+
+        val negNowRes = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                positions = listOf(
+                    PositionItem(symbol = "BTCUSDT", side = "long", quantity = 0.0, marketValue = 50_000.0, openedAtMs = 1_000L),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = -500L,
+        )
+        assertNotNull(negNowRes)
+        assertFalse(negNowRes.allowed)
+        assertEquals("INVALID_SESSION_LIQUIDITY_INPUT", negNowRes.sessionLiquidityBand)
+    }
 }

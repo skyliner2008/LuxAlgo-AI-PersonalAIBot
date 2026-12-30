@@ -318,6 +318,7 @@ import {
   runStage2LiveFillLatencySessionEdgeAudit,
   runStage2LiveDrawdownLossStreakEdgeAudit,
   runStage2LiveVolumeChurnEdgeAudit,
+  runStage2LiveSpreadSessionEdgeAudit,
 } from "./live-admission-edge-qa.js";
 
 export async function runAllStage2LiveAdmissionAudits(
@@ -343,6 +344,7 @@ export async function runAllStage2LiveAdmissionAudits(
   await check("AgentsE2E", "Stage 2 Live Fill Latency & Session Liquidity Non-Finite Edge Parity", runStage2LiveFillLatencySessionEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Drawdown Velocity & Loss Streak Non-Finite Edge Parity", runStage2LiveDrawdownLossStreakEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Volume Participation & Order Churn Non-Finite Edge Parity", runStage2LiveVolumeChurnEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Spread Cost & Session Liquidity Overflow/NowMs Edge Parity", runStage2LiveSpreadSessionEdgeAudit);
 }
 
 export {
@@ -362,4 +364,5 @@ export {
   runStage2LiveFillLatencySessionEdgeAudit,
   runStage2LiveDrawdownLossStreakEdgeAudit,
   runStage2LiveVolumeChurnEdgeAudit,
+  runStage2LiveSpreadSessionEdgeAudit,
 };
