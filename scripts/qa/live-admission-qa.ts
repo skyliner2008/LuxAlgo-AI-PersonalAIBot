@@ -306,8 +306,10 @@ export {
   runStage2LiveDrawdownStreakAudit,
   runStage2LiveTimestampSkewAudit,
   runStage2LiveVolumeChurnAudit,
+} from "./live-admission-extended-qa.js";
+export {
   runStage2LiveSectorBetaAudit,
   runStage2LiveBaselineSanitizationAudit,
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
-} from "./live-admission-extended-qa.js";
+} from "./live-admission-edge-qa.js";
