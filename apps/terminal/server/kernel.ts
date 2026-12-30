@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { EdgeStatsEngineService } from "@luxalgo-ai/engine-edge-stats";
 import {
   ExecutionEngineService,
-  LIVE_TRADING_ACKNOWLEDGEMENT,
   type SubmitOrderInput,
 } from "@luxalgo-ai/engine-execution";
 import { JournalEngineService } from "@luxalgo-ai/engine-journal";
@@ -17,7 +16,6 @@ import { MultiAgentOrchestrator, type ToolSpec } from "@luxalgo-ai/llm-router";
 import {
   KernelEventBus,
   checkpointAllSqliteWal,
-  checkpointSqliteWal,
   openSqlite,
   type AgentDecisionMark,
   type AutonomyMode,
@@ -28,6 +26,7 @@ import {
   type Timeframe,
 } from "@luxalgo-ai/shared";
 import { buildUnifiedTools } from "./tools.js";
+import { buildKernelGlobalState, resolveDefaultKernelConfig, shutdownKernelEngines } from "./kernel-state.js";
 import {
   createKernelAlert,
   deleteKernelAlert,
@@ -363,60 +362,9 @@ export class LuxAlgoKernel {
   }
 
   async getGlobalState() {
-    const marketState = this.market.getState();
-    const [bars, executionSnapshot] = await Promise.all([
-      this.market.getBars(marketState.activeSymbol, marketState.activeTimeframe, 250),
-      this.execution.getSnapshot(),
-    ]);
-    this.killSwitchCached = executionSnapshot.status.killSwitch.on;
-    const riskHud = this.risk.syncEquity(executionSnapshot.equity.equity);
-    const journalOverview = this.journal.getOverview();
-
-    return {
-      app: {
-        name: "LuxAlgo-AI Terminal",
-        version: "1.0.0",
-        milestone: 4,
-        autonomyMode: this.autonomyMode,
-      },
-      market: {
-        ...marketState,
-        symbols: this.market.listSymbols(),
-        ticks: this.market.getAllTicks(),
-        bars,
-      },
-      pine: {
-        liveScannerEnabled: this.pine.isLiveScannerEnabled(),
-        strategies: this.pine.listStrategies(),
-        lastResult: this.pine.getLastResult(),
-      },
-      execution: {
-        ...executionSnapshot,
-        signals: this.execution.listSignals(30),
-        brokers: this.execution.listBrokerCatalog(),
-        liveAcknowledgementSentence: LIVE_TRADING_ACKNOWLEDGEMENT,
-      },
-      risk: {
-        hud: riskHud,
-        config: this.risk.getConfig(),
-      },
-      journal: journalOverview,
-      intel: {
-        edgeStats: this.edgeStats.getStatus(),
-        whale: this.whale.getStatus(),
-      },
-      agents: {
-        settings: this.agents.getSettings(true),
-        runs: this.agents.listRuns().slice(0, 15),
-        memory: this.agents.listMemory(),
-        chat: this.agents.getChatHistory(),
-        toolCount: this.getTools().length,
-        liveStatus: this.agents.getLiveStatus(),
-        liveInsights: this.agents.listLiveInsights().slice(0, 15),
-      },
-      decisionMarks: this.getDecisionMarks(marketState.activeSymbol),
-      alerts: this.listAlerts(),
-    };
+    return buildKernelGlobalState(this, (on) => {
+      this.killSwitchCached = on;
+    });
   }
 
   hasActiveWalTimer(): boolean {
@@ -430,51 +378,8 @@ export class LuxAlgoKernel {
       clearInterval(this.walCheckpointTimer);
       this.walCheckpointTimer = null;
     }
-    let firstErr: unknown = null;
-    const runSafe = async (fn: () => unknown | Promise<unknown>) => {
-      try {
-        await fn();
-      } catch (err) {
-        if (firstErr === null) firstErr = err;
-      }
-    };
-    await runSafe(() => this.market.stop());
-    await runSafe(() => this.whale.stop());
-    await runSafe(() => this.edgeStats.close());
-    await runSafe(() => this.trackers.close());
-    await runSafe(() => this.execution.close());
-    await runSafe(() => this.journal.close());
-    await runSafe(() => this.agents.close());
-    await runSafe(() => checkpointSqliteWal(this.metaDb, "TRUNCATE"));
-    await runSafe(() => this.metaDb.close());
-    if (firstErr !== null) throw firstErr;
+    await shutdownKernelEngines(this, this.metaDb);
   }
 }
 
-export function resolveDefaultKernelConfig(): KernelConfig {
-  const rootDir = resolve(import.meta.dirname, "../../..");
-  const dataDir = process.env.LUXALGO_AI_DATA_DIR
-    ? resolve(rootDir, process.env.LUXALGO_AI_DATA_DIR)
-    : join(rootDir, "data");
-  const defaultFeedMode: FeedMode =
-    process.env.DEFAULT_FEED_MODE === "synthetic-us"
-      ? "synthetic-us"
-      : process.env.DEFAULT_FEED_MODE === "tradingview"
-        ? "tradingview"
-        : "crypto-live";
-  const defaultSymbol =
-    process.env.DEFAULT_SYMBOL ??
-    (defaultFeedMode === "crypto-live" ? "BTCUSDT" : defaultFeedMode === "tradingview" ? "NASDAQ:NVDA" : "NVDA");
-  const defaultTimeframe = (process.env.DEFAULT_TIMEFRAME as Timeframe | undefined) ?? "1m";
-  const startingEquity = Number(process.env.SIM_STARTING_EQUITY ?? 100_000) || 100_000;
-
-  return {
-    rootDir,
-    dataDir,
-    strategiesDir: join(rootDir, "strategies"),
-    defaultFeedMode,
-    defaultSymbol,
-    defaultTimeframe,
-    startingEquity,
-  };
-}
+export { resolveDefaultKernelConfig };
