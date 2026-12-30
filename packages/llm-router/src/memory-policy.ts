@@ -43,15 +43,28 @@ export function isPromptInjectionMemory(text: string): boolean {
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));
 }
 
+function truncateSurrogateSafe(text: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end).trim();
+}
+
 /**
- * Strips control chars & collapses whitespace; returns `null` for blank or prompt-injection payloads
- * so untrusted chat text cannot poison Layer 1 Core Identity or Layer 3 Archival Memory.
+ * Strips control, zero-width, BOM & bidi override chars and collapses whitespace; returns `null`
+ * for blank or prompt-injection payloads so untrusted chat text cannot poison Layers 1/3.
  */
 export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): string | null {
-  const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = text
+    .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!cleaned || isPromptInjectionMemory(cleaned)) return null;
-  const cap = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 480;
-  return cleaned.length > cap ? cleaned.slice(0, cap).trim() : cleaned;
+  const cap = Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : 480;
+  return truncateSurrogateSafe(cleaned, cap);
 }
 
 const SYMBOL_ALIASES: Record<string, string> = {
@@ -313,6 +326,9 @@ export function formatMemoryPromptBudget(
     return { text: "", includedIds: [], coreIncluded: 0, truncatedCount: 0, droppedForBudget: 0 };
   }
   const budget = Math.floor(maxChars);
+  if (budget <= 0) {
+    return { text: "", includedIds: [], coreIncluded: 0, truncatedCount: 0, droppedForBudget: 0 };
+  }
   const ranked = rankAgentMemories(notes, options);
   const coreFirst = [
     ...ranked.filter((r) => isCoreExemptMemoryCategory(r.note.category)),
@@ -338,7 +354,7 @@ export function formatMemoryPromptBudget(
       used += sepLen + line.length;
     } else if (isCoreExemptMemoryCategory(item.note.category) && budget - used - sepLen > prefix.length + 12) {
       const avail = budget - used - sepLen - prefix.length - 3;
-      lines.push(`${prefix}${clean.slice(0, avail).trim()}...`);
+      lines.push(`${prefix}${truncateSurrogateSafe(clean, avail)}...`);
       includedIds.push(item.note.id);
       coreIncluded += 1;
       truncatedCount += 1;

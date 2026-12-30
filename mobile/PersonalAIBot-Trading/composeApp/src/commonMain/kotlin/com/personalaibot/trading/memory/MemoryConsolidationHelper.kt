@@ -62,18 +62,27 @@ object MemoryCurationHelper {
         return PROMPT_INJECTION_REGEXES.any { it.containsMatchIn(clean) }
     }
 
+    private fun truncateSurrogateSafe(text: String, maxLen: Int): String {
+        if (maxLen <= 0) return ""
+        if (text.length <= maxLen) return text
+        var end = maxLen
+        if (text[end - 1].isHighSurrogate()) end -= 1
+        return text.substring(0, end).trim()
+    }
+
     /**
-     * Strips control characters & collapses whitespace; returns null for blank or
-     * prompt-injection payloads so untrusted chat text never poisons Layers 1/3.
+     * Strips control, zero-width, BOM & bidi override characters and collapses whitespace;
+     * returns null for blank or prompt-injection payloads so untrusted chat text never poisons Layers 1/3.
      */
     fun sanitizeMemoryFactContent(text: String, maxChars: Int = 480): String? {
         val cleaned = text
+            .replace(Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
             .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
         if (cleaned.isEmpty() || isPromptInjectionText(cleaned)) return null
         val cap = if (maxChars > 0) maxChars else 480
-        return if (cleaned.length > cap) cleaned.take(cap).trim() else cleaned
+        return truncateSurrogateSafe(cleaned, cap)
     }
     private val SYMBOL_ALIASES = mapOf(
         "GOLD" to "XAUUSD",
