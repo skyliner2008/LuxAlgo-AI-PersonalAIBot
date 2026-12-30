@@ -207,7 +207,9 @@ export function evaluateStage2LiveAdmission(params: {
   const safeEquity = Number.isFinite(equity) && equity > 0 ? equity : 0;
   const safeDailyStartEquity =
     Number.isFinite(dailyStartEquity) && dailyStartEquity > 0 ? dailyStartEquity : safeEquity;
-  const cleanClosedPnls = closedRecentPnls.filter((v) => Number.isFinite(v));
+  const cleanClosedPnls = Array.isArray(closedRecentPnls)
+    ? closedRecentPnls.filter((v) => Number.isFinite(v)).map((v) => (v === 0 ? 0 : v))
+    : [];
   const closedReturnsPct =
     safeEquity > 0
       ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100).filter((r) => Number.isFinite(r))
@@ -256,11 +258,14 @@ export function evaluateStage2LiveAdmission(params: {
     atrValue: safeAtrValue,
     roundTripSlippageBps: safeAssetSlippageBps,
     sessionLiquidity: { assetClass },
-    drawdownVelocity: {
-      peakEquity: Math.max(safeEquity, safeDailyStartEquity),
-      currentEquity: safeEquity,
-      elapsedHours,
-    },
+    drawdownVelocity:
+      safeEquity > 0
+        ? {
+            peakEquity: Math.max(safeEquity, safeDailyStartEquity),
+            currentEquity: safeEquity,
+            elapsedHours,
+          }
+        : null,
     lossStreak: cleanClosedPnls.length > 0 ? { closedTradePnls: cleanClosedPnls } : null,
     orderChurn: churnEntries.length > 0 ? { recentEntries: churnEntries } : null,
     positionHold: openHoldRecords.length > 0 ? { openPositions: openHoldRecords } : null,

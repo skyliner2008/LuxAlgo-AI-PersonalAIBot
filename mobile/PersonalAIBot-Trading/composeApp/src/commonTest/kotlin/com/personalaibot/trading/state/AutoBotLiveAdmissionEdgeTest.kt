@@ -331,4 +331,39 @@ class AutoBotLiveAdmissionEdgeTest {
         assertNotNull(negLat)
         assertEquals(null, negLat.fillLatencyBand)
     }
+
+    @Test
+    fun liveDrawdownVelocityAndLossStreakSkipZeroEquityAndNormalizeNegZeroPnls() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val nanEq = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                equity = Double.NaN,
+                journal = base.journal.copy(recentClosedTrades = emptyList()),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(nanEq)
+        assertEquals(null, nanEq.drawdownVelocityBand)
+        assertEquals(null, nanEq.lossStreakBand)
+
+        val negZeroTrades = base.journal.recentClosedTrades.map { it.copy(netPnlUsd = -0.0) }
+        val cleanStreak = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(journal = base.journal.copy(recentClosedTrades = negZeroTrades)),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(cleanStreak)
+        assertTrue(cleanStreak.allowed)
+        assertNotNull(cleanStreak.drawdownVelocityBand)
+    }
 }

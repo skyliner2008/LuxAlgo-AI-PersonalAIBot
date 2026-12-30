@@ -116,7 +116,10 @@ internal object AutoBotLiveAdmissionHelper {
 
         val safeQuoteTs = normalizeLiveTsMs(cur.lastWatchlistSyncMs)
         val quoteTs = safeQuoteTs ?: nowMs
-        val closedPnls: List<Double> = cur.journal.recentClosedTrades.map { it.netPnlUsd }.filter { it.isFinite() }
+        val closedPnls: List<Double> = cur.journal.recentClosedTrades
+            .map { it.netPnlUsd }
+            .filter { it.isFinite() }
+            .map { if (it == 0.0) 0.0 else it }
         val churnEntries = buildList {
             for (t in cur.journal.recentClosedTrades) {
                 val sym = t.symbol.trim()
@@ -252,11 +255,15 @@ internal object AutoBotLiveAdmissionHelper {
                 atrValue = atrValue,
                 profitTargetPct = null,
                 sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = nowMs.toDouble()),
-                drawdownVelocity = DrawdownVelocityGuard.Input(
-                    peakEquity = maxOf(safeEquity, safeDailyStartEquity),
-                    currentEquity = safeEquity,
-                    elapsedHours = elapsedHours,
-                ),
+                drawdownVelocity = if (safeEquity > 0.0) {
+                    DrawdownVelocityGuard.Input(
+                        peakEquity = maxOf(safeEquity, safeDailyStartEquity),
+                        currentEquity = safeEquity,
+                        elapsedHours = elapsedHours,
+                    )
+                } else {
+                    null
+                },
                 lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,
                 gapShock = if (
                     openPx != null && openPx.isFinite() && openPx > 0.0 &&

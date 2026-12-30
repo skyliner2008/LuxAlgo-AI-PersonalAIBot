@@ -316,6 +316,7 @@ import {
   runStage2LiveDepthWeekendEdgeAudit,
   runStage2LiveGapStalenessEdgeAudit,
   runStage2LiveFillLatencySessionEdgeAudit,
+  runStage2LiveDrawdownLossStreakEdgeAudit,
 } from "./live-admission-edge-qa.js";
 
 export async function runAllStage2LiveAdmissionAudits(
@@ -339,6 +340,7 @@ export async function runAllStage2LiveAdmissionAudits(
   await check("AgentsE2E", "Stage 2 Live Depth Impact & Weekend Gap Non-Finite Edge Parity", runStage2LiveDepthWeekendEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Gap Shock & Quote Staleness Non-Finite Edge Parity", runStage2LiveGapStalenessEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Fill Latency & Session Liquidity Non-Finite Edge Parity", runStage2LiveFillLatencySessionEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Drawdown Velocity & Loss Streak Non-Finite Edge Parity", runStage2LiveDrawdownLossStreakEdgeAudit);
 }
 
 export {
@@ -356,4 +358,5 @@ export {
   runStage2LiveDepthWeekendEdgeAudit,
   runStage2LiveGapStalenessEdgeAudit,
   runStage2LiveFillLatencySessionEdgeAudit,
+  runStage2LiveDrawdownLossStreakEdgeAudit,
 };

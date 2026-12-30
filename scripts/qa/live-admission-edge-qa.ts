@@ -497,3 +497,46 @@ export async function runStage2LiveFillLatencySessionEdgeAudit(): Promise<string
   }
   return `nanNow=recovered nanLat=skipped negLat=skipped negZero=${negZeroLat.admission.fillLatencyBand} session=${badLat.admission.sessionLiquidityBand}`;
 }
+
+export async function runStage2LiveDrawdownLossStreakEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000 },
+  };
+
+  const zeroEq = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: Number.NaN,
+    dailyStartEquity: Number.NaN,
+    closedRecentPnls: [Number.NaN, Number.POSITIVE_INFINITY],
+  });
+  if (zeroEq.admission?.drawdownVelocityBand !== null || zeroEq.admission?.lossStreakBand !== null) {
+    throw new Error(`Expected NaN equity/pnls to skip drawdownVelocity & lossStreak, got ${JSON.stringify(zeroEq.admission)}`);
+  }
+
+  const negZeroStreak = evaluateStage2LiveAdmission({
+    ...baseParams,
+    closedRecentPnls: [-0, Number.NaN, 100],
+  });
+  if (!negZeroStreak.admission?.allowed || negZeroStreak.admission.lossStreakBand === null || negZeroStreak.admission.drawdownVelocityBand === null) {
+    throw new Error(`Expected -0/NaN filtered cleanly in lossStreak, got ${JSON.stringify(negZeroStreak.admission)}`);
+  }
+  return `nanEqDd=skipped nanPnlStreak=skipped negZero=${negZeroStreak.admission.lossStreakBand}`;
+}
