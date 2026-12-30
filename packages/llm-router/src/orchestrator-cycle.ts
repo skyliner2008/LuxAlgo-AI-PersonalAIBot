@@ -133,6 +133,7 @@ export interface LiveRiskMarketContext {
   baselineAtrs?: readonly number[] | null;
   baselineSpreadsBps?: readonly number[] | null;
   realizedAnnualVolPct?: number | null;
+  fillLatencyMs?: number | null;
 }
 
 export interface Stage1MarketAnalystOutput {

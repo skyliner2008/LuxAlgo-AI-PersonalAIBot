@@ -32,6 +32,8 @@ internal object AutoBotLiveAdmissionHelper {
         val volTargetBand: String?,
         val marginBufferBand: String?,
         val tailCvarBand: String?,
+        val weekendGapBand: String?,
+        val fillLatencyBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -48,6 +50,7 @@ internal object AutoBotLiveAdmissionHelper {
         baselineSpreadsBps: List<Double> = emptyList(),
         realizedAnnualVolPct: Double? = null,
         marginLeverage: Double = 1.0,
+        lastFillLatencyMs: Double? = null,
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -286,6 +289,14 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
+                weekendGap = WeekendGapInput(
+                    nowMs = nowMs,
+                    symbol = cur.activeDisplaySymbol,
+                    assetClass = assetClass,
+                ),
+                fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                    FillLatencyGuard.Input(fillLatencyMs = it, realizedSlippageBps = baseSlippageBps)
+                },
             ),
         )
 
@@ -319,6 +330,8 @@ internal object AutoBotLiveAdmissionHelper {
             volTargetBand = res.volTargetBand,
             marginBufferBand = res.marginBufferBand,
             tailCvarBand = res.tailCvarBand,
+            weekendGapBand = res.weekendGapBand,
+            fillLatencyBand = res.fillLatencyBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

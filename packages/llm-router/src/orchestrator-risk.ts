@@ -319,6 +319,8 @@ export async function evaluateStage2RiskOfficer(params: {
             volTargetBand: admission.volTargetBand,
             marginBufferBand: admission.marginBufferBand,
             tailCvarBand: admission.tailCvarBand,
+            weekendGapBand: admission.weekendGapBand,
+            fillLatencyBand: admission.fillLatencyBand,
             sessionLiquidityBand: admission.sessionLiquidityBand,
             drawdownVelocityBand: admission.drawdownVelocityBand,
             lossStreakBand: admission.lossStreakBand,

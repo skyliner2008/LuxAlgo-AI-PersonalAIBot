@@ -28,6 +28,7 @@ import {
   runStage2LiveSlippageVolAudit,
   runStage2LiveTelemetryAudit,
   runStage2LiveVolatilityAudit,
+  runStage2LiveWeekendLatencyAudit,
 } from "./qa/live-admission-qa.js";
 import { runLiveReconnectAndBargeInAudit } from "./qa/live-lifecycle-qa.js";
 import { runEdgeStatsPresetAudit, runIntelPartialOutageAudit, runIntelSummaryAudit } from "./qa/intel-audit.js";
@@ -456,6 +457,8 @@ async function main() {
   await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol-Target Telemetry", runStage2LiveSlippageVolAudit);
 
   await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Telemetry", runStage2LiveMarginCvarAudit);
+
+  await check("AgentsE2E", "Stage 2 Live Weekend Gap & Fill Latency Telemetry", runStage2LiveWeekendLatencyAudit);
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");

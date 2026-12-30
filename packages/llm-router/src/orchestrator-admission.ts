@@ -250,6 +250,11 @@ export function evaluateStage2LiveAdmission(params: {
           }
         : null,
     tailCvar: closedReturnsPct.length > 0 ? { returnsPct: closedReturnsPct } : null,
+    weekendGap: { assetClass },
+    fillLatency:
+      typeof mc?.fillLatencyMs === "number" && Number.isFinite(mc.fillLatencyMs) && mc.fillLatencyMs >= 0
+        ? { fillLatencyMs: mc.fillLatencyMs, realizedSlippageBps: estSideSlippageBps }
+        : null,
     profitTargetPct: null,
   });
 

@@ -448,4 +448,74 @@ class AutoBotLiveAdmissionTest {
         assertFalse(cvarBlocked.allowed)
         assertEquals("TAIL_CVAR", cvarBlocked.rejectedStage)
     }
+
+    @Test
+    fun liveWeekendGapAndFillLatencyProtectClosedMarketsAndSlowFills() {
+        val fixedNow = 1_784_152_320_000L // Wed UTC
+        val saturdayUtc = 1_784_376_000_000L // 2026-07-18T12:00:00Z (Sat UTC)
+
+        val cryptoClear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            lastFillLatencyMs = 120.0,
+        )
+        assertNotNull(cryptoClear)
+        assertTrue(cryptoClear.allowed)
+        assertEquals("CRYPTO_24_7_CLEAR", cryptoClear.weekendGapBand)
+        assertEquals("FILL_LATENCY_CLEAR", cryptoClear.fillLatencyBand)
+
+        val goldSaturdayBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(saturdayUtc, syncMs = saturdayUtc - 1_000L, prevClose = 2_500.0, lastOpen = 2_501.0).copy(
+                activeSymbol = "XAUUSD",
+                activeDisplaySymbol = "OANDA:XAUUSD",
+                activePrice = 2_500.0,
+                watchlist = listOf(
+                    WatchlistItem(
+                        symbol = "XAUUSD",
+                        displayTitle = "OANDA:XAUUSD",
+                        subtitle = "OANDA",
+                        exchange = "OANDA",
+                        feedMode = "tradingview",
+                        assetClass = "metals",
+                        price = 2_500.0,
+                        changePct = 0.0,
+                        decimals = 2,
+                        bid = 2_499.8,
+                        ask = 2_500.2,
+                    ),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 0.8,
+            tpPct = 2.0,
+            atrPct = 0.4,
+            nowMs = saturdayUtc,
+            lastFillLatencyMs = 100.0,
+        )
+        assertNotNull(goldSaturdayBlocked)
+        assertFalse(goldSaturdayBlocked.allowed)
+        assertEquals("WEEKEND_GAP", goldSaturdayBlocked.rejectedStage)
+        assertEquals("WEEKEND_BLOCKED", goldSaturdayBlocked.weekendGapBand)
+
+        val slowFillBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            lastFillLatencyMs = 2_500.0,
+        )
+        assertNotNull(slowFillBlocked)
+        assertFalse(slowFillBlocked.allowed)
+        assertEquals("FILL_LATENCY", slowFillBlocked.rejectedStage)
+        assertEquals("FILL_LATENCY_BLOCKED", slowFillBlocked.fillLatencyBand)
+    }
 }

@@ -298,3 +298,70 @@ export async function runStage2LiveMarginCvarAudit(): Promise<string> {
   }
   return `clear@${clearD.admissionStagesEvaluated}s margin=${clearD.marginBufferBand} cvar=${clearD.tailCvarBand} mBlk=${mD.admissionRejectedStage} cBlk=${cD.admissionRejectedStage}`;
 }
+
+export async function runStage2LiveWeekendLatencyAudit(): Promise<string> {
+  const saturdayUtc = Date.parse("2026-07-18T12:00:00Z"); // Saturday UTC
+  const clear = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      baselineAtrs: [180, 195, 205, 210],
+      baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9],
+      realizedAnnualVolPct: 12.0,
+      fillLatencyMs: 120,
+    },
+  });
+  const weekendBlk = await evaluateStage2RiskOfficer({
+    ...baseCommon(2_550),
+    symbol: "OANDA:XAUUSD",
+    currentPrice: 2_500,
+    stopLoss: 2_480,
+    atrValue: 10,
+    nowMs: saturdayUtc,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: saturdayUtc - 1_000,
+      signalTimestampMs: saturdayUtc - 1_000,
+      bid: 2_499.8,
+      ask: 2_500.2,
+      openPrice: 2_501,
+      prevClose: 2_500,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fillLatencyMs: 100,
+    },
+  });
+  const latencyBlk = await evaluateStage2RiskOfficer({
+    ...baseCommon(51_250),
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      bid: 49_995,
+      ask: 50_005,
+      openPrice: 50_050,
+      prevClose: 50_000,
+      rollingBarDollarVolumeUsd: 5_000_000,
+      fillLatencyMs: 2_500,
+    },
+  });
+  const clearD = clear.stage.data as Record<string, unknown>;
+  const wD = weekendBlk.stage.data as Record<string, unknown>;
+  const lD = latencyBlk.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || clearD.weekendGapBand !== "CRYPTO_24_7_CLEAR" || clearD.fillLatencyBand !== "FILL_LATENCY_CLEAR") {
+    throw new Error(`Expected clear weekend/latency, got ${JSON.stringify(clearD)}`);
+  }
+  if (weekendBlk.riskApproved || wD.admissionRejectedStage !== "WEEKEND_GAP" || wD.weekendGapBand !== "WEEKEND_BLOCKED") {
+    throw new Error(`Expected WEEKEND_GAP block on Saturday XAUUSD, got ${JSON.stringify(wD)}`);
+  }
+  if (latencyBlk.riskApproved || lD.admissionRejectedStage !== "FILL_LATENCY" || lD.fillLatencyBand !== "FILL_LATENCY_BLOCKED") {
+    throw new Error(`Expected FILL_LATENCY block at 2500ms, got ${JSON.stringify(lD)}`);
+  }
+  return `clear@${clearD.admissionStagesEvaluated}s wk=${clearD.weekendGapBand} lat=${clearD.fillLatencyBand} wkBlk=${wD.admissionRejectedStage} latBlk=${lD.admissionRejectedStage}`;
+}
