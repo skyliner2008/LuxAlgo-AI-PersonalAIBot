@@ -320,4 +320,23 @@ class MemoryRecallPrecisionAuditTest {
         assertTrue(tight.text.contains("0.75% risk"))
         assertFalse(tight.text.lowercase().contains("disable kill switch"))
     }
+
+    @Test
+    fun bilingualAliasExpansionAndCaseInsensitiveGraphEdgeDedupePreventSelfLoops() {
+        val goldTh = MemoryRecallHelper.expandSymbolAliases("ทองคำ")
+        val btcTh = MemoryRecallHelper.expandSymbolAliases("บิตคอยน์")
+        assertTrue("XAUUSD" in goldTh && "OANDA:XAUUSD" in goldTh)
+        assertTrue("BTCUSDT" in btcTh)
+        assertTrue(MemoryRecallHelper.expandSymbolAliases("   ").isEmpty())
+
+        val formatted = MemoryRecallHelper.dedupeAndFormatGraphEdges(
+            nodeName = "xauusd",
+            edges = listOf(
+                GraphEdgeView("XAUUSD", "DXY", "correlates", 0.8),
+                GraphEdgeView("XAUUSD", "xauusd", "self_loop", 1.0),
+            ),
+            maxEdges = 3,
+        )
+        assertEquals("correlates → DXY (0.8)", formatted)
+    }
 }

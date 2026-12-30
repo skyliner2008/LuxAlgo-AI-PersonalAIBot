@@ -856,6 +856,22 @@ async function main() {
     return `cases=${cases.length}/${cases.length} cacheKey=canonical`;
   });
 
+  await check("AgentsE2E", "Bilingual TH/EN GraphRAG Alias Expansion Hygiene", async () => {
+    const { expandMemorySymbolAliases } = await import("../packages/llm-router/src/memory-policy.js");
+    const goldTh = expandMemorySymbolAliases("ทองคำ");
+    const btcTh = expandMemorySymbolAliases("บิตคอยน์");
+    const ethTh = expandMemorySymbolAliases("อีเธอเรียม");
+    const emptyAliases = expandMemorySymbolAliases("   ");
+    if (
+      !goldTh.includes("XAUUSD") || !goldTh.includes("OANDA:XAUUSD") ||
+      !btcTh.includes("BTCUSDT") || !ethTh.includes("ETHUSDT") ||
+      emptyAliases.length !== 0
+    ) {
+      throw new Error(`TH/EN alias expansion failed: ${JSON.stringify({ goldTh, btcTh, ethTh, emptyAliases })}`);
+    }
+    return `goldTh=${goldTh.length} btcTh=${btcTh.length} ethTh=${ethTh.length} blank=0`;
+  });
+
   const passed = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
   console.log(`\n=== Loop Engineering Web QA Summary: ${passed}/${results.length} passed ===`);

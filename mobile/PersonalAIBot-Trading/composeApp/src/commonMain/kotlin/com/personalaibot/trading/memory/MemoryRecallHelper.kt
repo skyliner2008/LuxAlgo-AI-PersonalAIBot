@@ -14,10 +14,10 @@ import kotlinx.serialization.json.Json
 internal object MemoryRecallHelper {
 
     private val SYMBOL_ALIAS_GROUPS: List<List<String>> = listOf(
-        listOf("XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD"),
-        listOf("XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD"),
-        listOf("BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC"),
-        listOf("ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH"),
+        listOf("XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD", "ทอง", "ทองคำ"),
+        listOf("XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD", "แร่เงิน"),
+        listOf("BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC", "บิตคอยน์"),
+        listOf("ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH", "อีเธอเรียม"),
         listOf("SOLUSDT", "SOL-USD", "SOLUSD", "SOL/USD", "BINANCE:SOLUSDT", "SOL"),
         listOf("EURUSD", "FX:EURUSD", "EUR/USD", "OANDA:EURUSD"),
         listOf("GBPUSD", "FX:GBPUSD", "GBP/USD", "OANDA:GBPUSD"),
@@ -301,8 +301,8 @@ internal object MemoryRecallHelper {
         val bestByKey = linkedMapOf<String, Triple<String, String, Double>>()
         for (e in edges) {
             val rel = e.relation.trim()
-            val other = (if (e.sourceName == nodeName) e.targetName else e.sourceName).trim()
-            if (rel.isEmpty() || other.isEmpty() || !e.weight.isFinite()) continue
+            val other = (if (e.sourceName.equals(nodeName, ignoreCase = true)) e.targetName else e.sourceName).trim()
+            if (rel.isEmpty() || other.isEmpty() || other.equals(nodeName, ignoreCase = true) || !e.weight.isFinite()) continue
             val key = "${rel.lowercase()}|${other.lowercase()}"
             val prev = bestByKey[key]
             if (prev == null || e.weight > prev.third) {
@@ -318,6 +318,7 @@ internal object MemoryRecallHelper {
     }
 
     suspend fun getGraphContext(query: String, activeSymbol: String, maxNodes: Int): String {
+        if (maxNodes <= 0) return ""
         val keywords = MemoryConsolidationHelper.extractKeywords(query, activeSymbol)
         if (keywords.isEmpty()) return ""
         val seenNodeIds = mutableSetOf<Long>()

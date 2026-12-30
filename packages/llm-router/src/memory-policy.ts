@@ -68,10 +68,10 @@ const SYMBOL_ALIASES: Record<string, string> = {
 };
 
 const SYMBOL_ALIAS_GROUPS: readonly (readonly string[])[] = [
-  ["XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD"],
-  ["XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD"],
-  ["BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC"],
-  ["ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH"],
+  ["XAUUSD", "GOLD", "OANDA:XAUUSD", "XAU/USD", "ทอง", "ทองคำ"],
+  ["XAGUSD", "SILVER", "OANDA:XAGUSD", "XAG/USD", "แร่เงิน"],
+  ["BTCUSDT", "BTC-USD", "BTCUSD", "BTC/USD", "BINANCE:BTCUSDT", "BTC", "บิตคอยน์"],
+  ["ETHUSDT", "ETH-USD", "ETHUSD", "ETH/USD", "BINANCE:ETHUSDT", "ETH", "อีเธอเรียม"],
   ["SOLUSDT", "SOL-USD", "SOLUSD", "SOL/USD", "BINANCE:SOLUSDT", "SOL"],
   ["EURUSD", "FX:EURUSD", "EUR/USD", "OANDA:EURUSD"],
   ["GBPUSD", "FX:GBPUSD", "GBP/USD", "OANDA:GBPUSD"],
