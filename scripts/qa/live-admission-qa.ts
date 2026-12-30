@@ -1,0 +1,230 @@
+/**
+ * Stage 2 Risk Officer live-telemetry admission QA audits extracted from
+ * `scripts/loop-engineering-qa.ts` (Wave 106, Cycle 593) — restores
+ * `NON_I18N_OVER_900=0` with zero test loss (all 190/190 checks preserved).
+ */
+import { evaluateStage2RiskOfficer } from "../../packages/llm-router/src/orchestrator-risk.js";
+
+const FIXED_NOW = 1_784_152_320_000; // 2026-07-15T21:52:00Z (Wed liquid)
+
+function createOkInvoke() {
+  return async (name: string) => {
+    if (name === "execution_get_snapshot") {
+      return {
+        trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+        data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } },
+      };
+    }
+    if (name === "risk_check_pretrade") {
+      return {
+        trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+        data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 },
+      };
+    }
+    return {
+      trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+      data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] },
+    };
+  };
+}
+
+function baseCommon(takeProfit: number) {
+  return {
+    symbol: "BINANCE:BTCUSDT",
+    bias: "long" as const,
+    confidence: 80,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit,
+    atrValue: 200,
+    trailingPlan: null,
+    minConfidenceToTrade: 60,
+    killSwitchOn: false,
+    nowMs: FIXED_NOW,
+    invokeTool: createOkInvoke(),
+  };
+}
+
+export async function runStage2LiveTelemetryAudit(): Promise<string> {
+  const common = baseCommon(52_000);
+  const clear = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+  });
+  const gapBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 51_000, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+  });
+  const staleTaper = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 4_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+  });
+  const volBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 100_000 },
+  });
+  const sigTaper = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 180_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+  });
+  const churnBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return { trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } } };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      const recentTrades = Array.from({ length: 6 }, (_, i) => ({
+        status: "closed",
+        symbol: "BINANCE:BTCUSDT",
+        openedAt: new Date(FIXED_NOW - (i + 1) * 300_000).toISOString(),
+        closedAt: new Date(FIXED_NOW - i * 300_000).toISOString(),
+        netPnl: 25,
+      }));
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 6, netPnl: 150 }, recentTrades } };
+    },
+  });
+  const holdBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return {
+          trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+          data: {
+            equity: { equity: 100_000 },
+            positions: [{ symbol: "BINANCE:BTCUSDT", quantity: 0.1, marketValue: 5_000, openedAt: new Date(FIXED_NOW - 100 * 3_600_000).toISOString() }],
+            guardrails: { maxPositionSize: 20_000 },
+          },
+        };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+    },
+  });
+  const clusterBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return {
+          trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" },
+          data: {
+            equity: { equity: 100_000 },
+            positions: [{ symbol: "BINANCE:ETHUSDT", quantity: 20, marketValue: 50_000 }],
+            guardrails: { maxPositionSize: 20_000 },
+          },
+        };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+    },
+  });
+  const clearData = clear.stage.data as Record<string, unknown>;
+  const gapData = gapBlk.stage.data as Record<string, unknown>;
+  const staleData = staleTaper.stage.data as Record<string, unknown>;
+  const volData = volBlk.stage.data as Record<string, unknown>;
+  const sigData = sigTaper.stage.data as Record<string, unknown>;
+  const churnData = churnBlk.stage.data as Record<string, unknown>;
+  const holdData = holdBlk.stage.data as Record<string, unknown>;
+  const clusterData = clusterBlk.stage.data as Record<string, unknown>;
+  if (
+    !clear.riskApproved ||
+    clearData.admissionAllowed !== true ||
+    clearData.signalFreshnessBand !== "CLEAR_FRESH" ||
+    clearData.volumeParticipationBand !== "CLEAR_VOLUME_PARTICIPATION" ||
+    clearData.sectorClusterBand !== "CLEAR_CLUSTER_BALANCE" ||
+    clearData.directionalBetaBand !== "CLEAR_BETA_BALANCE"
+  ) {
+    throw new Error(`Expected clear admission approved, got ${JSON.stringify(clearData)}`);
+  }
+  if (gapBlk.riskApproved || gapData.admissionRejectedStage !== "GAP_SHOCK") {
+    throw new Error(`Expected GAP_SHOCK block, got ${JSON.stringify(gapData)}`);
+  }
+  if (!staleTaper.riskApproved || staleData.quoteStalenessBand !== "STALE_QUOTE_TAPER_HALF" || staleTaper.proposedQty >= clear.proposedQty) {
+    throw new Error(`Expected stale quote taper qty reduction, got clear=${clear.proposedQty} stale=${staleTaper.proposedQty}`);
+  }
+  if (volBlk.riskApproved || volData.admissionRejectedStage !== "VOLUME_PARTICIPATION") {
+    throw new Error(`Expected VOLUME_PARTICIPATION block, got ${JSON.stringify(volData)}`);
+  }
+  if (!sigTaper.riskApproved || sigData.signalFreshnessBand !== "SIGNAL_AGING_TAPER_HALF" || sigTaper.proposedQty >= clear.proposedQty) {
+    throw new Error(`Expected signal freshness taper qty reduction, got clear=${clear.proposedQty} sig=${sigTaper.proposedQty}`);
+  }
+  if (churnBlk.riskApproved || churnData.admissionRejectedStage !== "ORDER_CHURN") {
+    throw new Error(`Expected ORDER_CHURN block, got ${JSON.stringify(churnData)}`);
+  }
+  if (holdBlk.riskApproved || holdData.admissionRejectedStage !== "POSITION_HOLD") {
+    throw new Error(`Expected POSITION_HOLD block, got ${JSON.stringify(holdData)}`);
+  }
+  if (clusterBlk.riskApproved || clusterData.admissionRejectedStage !== "SECTOR_CLUSTER") {
+    throw new Error(`Expected SECTOR_CLUSTER block, got ${JSON.stringify(clusterData)}`);
+  }
+  return `clear=${clear.proposedQty}@${clearData.admissionStagesEvaluated}s gapBlk=${gapData.admissionRejectedStage} volBlk=${volData.admissionRejectedStage} churnBlk=${churnData.admissionRejectedStage} holdBlk=${holdData.admissionRejectedStage} clusterBlk=${clusterData.admissionRejectedStage} staleTaper=${staleTaper.proposedQty} sigTaper=${sigTaper.proposedQty}`;
+}
+
+export async function runStage2LiveVolatilityAudit(): Promise<string> {
+  const common = baseCommon(51_250);
+  const clear = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, baselineAtrs: [180, 195, 205, 210], baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9] },
+  });
+  const atrBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    atrValue: 800,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, baselineAtrs: [180, 195, 200, 210], baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9] },
+  });
+  const svBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_970, ask: 50_030, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, baselineAtrs: [180, 195, 205, 210], baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9] },
+  });
+  const clearD = clear.stage.data as Record<string, unknown>;
+  const atrD = atrBlk.stage.data as Record<string, unknown>;
+  const svD = svBlk.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || clearD.atrShockBand !== "CLEAR_NORMAL_ATR" || clearD.spreadVelocityBand !== "CLEAR") {
+    throw new Error(`Expected clear ATR/spread telemetry, got ${JSON.stringify(clearD)}`);
+  }
+  if (atrBlk.riskApproved || atrD.admissionRejectedStage !== "ATR_SHOCK" || atrD.atrShockBand !== "ATR_SHOCK_BLOCKED") {
+    throw new Error(`Expected ATR_SHOCK block, got ${JSON.stringify(atrD)}`);
+  }
+  if (svBlk.riskApproved || svD.admissionRejectedStage !== "SPREAD_VELOCITY" || svD.spreadVelocityBand !== "VELOCITY_SPIKE_BLOCK") {
+    throw new Error(`Expected SPREAD_VELOCITY block, got ${JSON.stringify(svD)}`);
+  }
+  return `clear@${clearD.admissionStagesEvaluated}s atr=${clearD.atrShockBand} sv=${clearD.spreadVelocityBand} atrBlk=${atrD.admissionRejectedStage} svBlk=${svD.admissionRejectedStage}`;
+}
+
+export async function runStage2LiveSlippageVolAudit(): Promise<string> {
+  const common = baseCommon(51_250);
+  const clear = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, baselineAtrs: [180, 195, 205, 210], baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9], realizedAnnualVolPct: 12.0 },
+  });
+  const slipBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    takeProfit: 50_050,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+  });
+  const volScale = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, realizedAnnualVolPct: 30.0 },
+  });
+  const clearD = clear.stage.data as Record<string, unknown>;
+  const slipD = slipBlk.stage.data as Record<string, unknown>;
+  const volD = volScale.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || clearD.slippageBudgetBand !== "CLEAR_FULL" || clearD.volTargetBand !== "CLEAR_FULL") {
+    throw new Error(`Expected clear slippage/volTarget, got ${JSON.stringify(clearD)}`);
+  }
+  if (slipBlk.riskApproved || slipD.admissionRejectedStage !== "SLIPPAGE_BUDGET") {
+    throw new Error(`Expected SLIPPAGE_BUDGET block, got ${JSON.stringify(slipD)}`);
+  }
+  if (!volScale.riskApproved || volD.volTargetBand !== "VOL_SCALED_DOWN" || volScale.proposedQty >= clear.proposedQty) {
+    throw new Error(`Expected VOL_SCALED_DOWN taper, got clear=${clear.proposedQty} scaled=${volScale.proposedQty} band=${volD.volTargetBand}`);
+  }
+  return `clear@${clearD.admissionStagesEvaluated}s slip=${clearD.slippageBudgetBand} vt=${clearD.volTargetBand} slipBlk=${slipD.admissionRejectedStage} vtQty=${volScale.proposedQty}<${clear.proposedQty}`;
+}
