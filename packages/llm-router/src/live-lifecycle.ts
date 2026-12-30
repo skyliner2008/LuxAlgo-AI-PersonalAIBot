@@ -234,12 +234,18 @@ export function normalizeLiveThinkingLevel(
 }
 
 export function previewJson(value: unknown, maxLen = 420): string {
+  const cap = Number.isFinite(maxLen) && maxLen >= 1 ? Math.floor(maxLen) : 420;
+  let s: string;
   try {
-    const s = typeof value === "string" ? value : JSON.stringify(value);
-    return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+    s = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
   } catch {
-    return String(value);
+    s = String(value);
   }
+  if (s.length <= cap) return s;
+  let end = cap;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${s.slice(0, end)}…`;
 }
 
 export function stripDataUrlPrefix(b64: string): string {

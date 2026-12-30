@@ -9,6 +9,7 @@ import {
   computeLiveReconnectPlan,
   flushPendingTurnOnBargeIn,
   normalizeLiveToolErrorPayload,
+  previewJson,
   releasePendingTurnOnToolError,
   type PendingTurn,
 } from "../../packages/llm-router/src/live-lifecycle.js";
@@ -124,9 +125,20 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   }
 
   const fracRecap = buildReconnectSystemInstruction("Base", "hello", "world", 0.5);
-  if (!fracRecap.includes("hello") || !fracRecap.includes("world")) {
-    throw new Error(`Fractional maxCharsPerTurn wiped recap: ${JSON.stringify(fracRecap)}`);
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  const circPrev = previewJson(circular, 10);
+  const undefPrev = previewJson(undefined, 10);
+  const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
+  if (
+    !fracRecap.includes("hello") ||
+    !fracRecap.includes("world") ||
+    circPrev.length > 11 ||
+    undefPrev !== "undefined" ||
+    emojiPrev !== "A…"
+  ) {
+    throw new Error(`previewJson/fracRecap failed: ${JSON.stringify({ fracRecap, circPrev, undefPrev, emojiPrev })}`);
   }
 
-  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms 503=ok exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms 503=ok preview=ok exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
 }

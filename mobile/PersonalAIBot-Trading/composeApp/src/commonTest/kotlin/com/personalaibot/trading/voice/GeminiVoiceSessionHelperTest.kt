@@ -158,4 +158,11 @@ class GeminiVoiceSessionHelperTest {
         assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("HTTP 429 quota exceeded (503)"))
         assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("401 Invalid API key"))
     }
+
+    @Test
+    fun mergeTranscriptChunkStripsZeroWidthAndBidiCharsBeforeDedup() {
+        assertEquals("BTC", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC", "\u200B\u202E\uFEFF  "))
+        assertEquals("BTC breakout", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC brea", "\u200Bbreak\u202Eout"))
+        assertEquals("ทองคำขึ้น", GeminiVoiceSessionHelper.mergeTranscriptChunk("ทองคำ", "\u2066ทองคำขึ้น\u2069"))
+    }
 }
