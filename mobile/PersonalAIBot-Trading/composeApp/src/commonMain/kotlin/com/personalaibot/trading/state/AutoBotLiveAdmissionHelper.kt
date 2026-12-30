@@ -58,7 +58,7 @@ internal object AutoBotLiveAdmissionHelper {
         topOfBookDepthUsd: Double? = null,
         expectedHoldHours: Double = 24.0,
     ): Outcome? {
-        if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
+        if (bias == "neutral" || !notionalUsd.isFinite() || notionalUsd <= 0.0 || !cur.activePrice.isFinite() || cur.activePrice <= 0.0) return null
 
         val upperSym = cur.activeDisplaySymbol.uppercase()
         val assetClass = when {
@@ -132,11 +132,14 @@ internal object AutoBotLiveAdmissionHelper {
             }
         }
         val openHoldRecords = cur.positions.mapNotNull { p ->
+            val sym = p.symbol.trim()
+            if (sym.isEmpty()) return@mapNotNull null
             val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: return@mapNotNull null
-            OpenPositionHoldRecord(symbol = p.symbol, side = p.side, openedAtMs = ts.toDouble())
+            OpenPositionHoldRecord(symbol = sym, side = p.side, openedAtMs = ts.toDouble())
         }
         fun classifyCluster(rawSym: String): String {
-            val u = rawSym.uppercase()
+            val u = rawSym.trim().uppercase()
+            if (u.isEmpty()) return "US_EQUITY"
             return when {
                 u.endsWith("USDT") || u.contains("BTC") || u.contains("ETH") || u.contains("SOL") -> "CRYPTO_MAJOR"
                 u.contains("XAU") || u.contains("XAG") || u.contains("GOLD") || u.contains("SILVER") -> "METALS"
@@ -149,18 +152,23 @@ internal object AutoBotLiveAdmissionHelper {
             "METALS" -> 0.6
             "FX_G10" -> 0.4
             else -> 1.0
-        }
+        }.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
         val activeCluster = classifyCluster(cur.activeDisplaySymbol)
         val candidateBeta = resolveBeta(activeCluster)
         val sectorPositions = cur.positions.mapNotNull { p ->
+            val sym = p.symbol.trim()
+            if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
             if (!rawNotional.isFinite() || rawNotional <= 0.0) null
-            else SectorClusterPosition(cluster = classifyCluster(p.symbol), notionalUsd = rawNotional)
+            else SectorClusterPosition(cluster = classifyCluster(sym), notionalUsd = rawNotional)
         }
         val betaPositions = cur.positions.mapNotNull { p ->
+            val sym = p.symbol.trim()
+            if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
-            if (!rawNotional.isFinite() || rawNotional <= 0.0) null
-            else DirectionalBetaPosition(notionalUsd = rawNotional, side = p.side, beta = resolveBeta(classifyCluster(p.symbol)))
+            if (!rawNotional.isFinite() || rawNotional <= 0.0) return@mapNotNull null
+            val normSide = if (p.side.trim().equals("short", ignoreCase = true)) "short" else "long"
+            DirectionalBetaPosition(notionalUsd = rawNotional, side = normSide, beta = resolveBeta(classifyCluster(sym)))
         }
 
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
@@ -191,7 +199,10 @@ internal object AutoBotLiveAdmissionHelper {
         val expectedTpEdgeBps = if (tpPct.isFinite() && tpPct > 0.0) tpPct * 100.0 else 0.0
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
-        val existingGrossNotionalUsd = cur.positions.sumOf { p -> abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0 }
+        val existingGrossNotionalUsd = cur.positions.sumOf { p ->
+            if (p.symbol.isBlank()) 0.0
+            else abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        }
         val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
         val derivedLiqPrice = if (bias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
         val closedReturnsPct = cur.journal.recentClosedTrades.map { it.returnPct }.filter { it.isFinite() }
@@ -218,8 +229,14 @@ internal object AutoBotLiveAdmissionHelper {
                 spreadBps = spreadBps,
                 prevClose = prevClosePx,
                 openPrice = openPx,
-                positions = cur.positions.map {
-                    PortfolioExposurePosition(symbol = it.symbol, side = it.side, notionalUsd = abs(it.marketValue))
+                positions = cur.positions.mapNotNull {
+                    val sym = it.symbol.trim()
+                    if (sym.isEmpty()) null
+                    else {
+                        val nv = abs(it.marketValue)
+                        if (!nv.isFinite() || nv <= 0.0) null
+                        else PortfolioExposurePosition(symbol = sym, side = if (it.side.trim().equals("short", ignoreCase = true)) "short" else "long", notionalUsd = nv)
+                    }
                 },
                 atrValue = atrValue,
                 profitTargetPct = null,
@@ -255,13 +272,13 @@ internal object AutoBotLiveAdmissionHelper {
                     null
                 },
                 sectorCluster = SectorClusterInput(
-                    equity = cur.equity,
+                    equity = safeEquity,
                     activeCluster = activeCluster,
                     existingPositions = sectorPositions,
                     candidateNotionalUsd = notionalUsd,
                 ),
                 directionalBeta = DirectionalBetaInput(
-                    equity = cur.equity,
+                    equity = safeEquity,
                     existingPositions = betaPositions,
                     candidateNotionalUsd = notionalUsd,
                     candidateSide = bias,
@@ -290,10 +307,10 @@ internal object AutoBotLiveAdmissionHelper {
                 volTarget = cleanRealizedVolPct?.let {
                     VolTargetScalerInput(realizedAnnualVolPct = it)
                 },
-                marginBuffer = if (cur.equity > 0.0 && cur.activePrice > 0.0 && slPrice > 0.0 && derivedLiqPrice > 0.0) {
+                marginBuffer = if (safeEquity > 0.0 && cur.activePrice > 0.0 && slPrice > 0.0 && derivedLiqPrice > 0.0) {
                     MarginBufferInput(
                         postOrderMarginUsedUsd = postOrderMarginUsedUsd,
-                        equityUsd = cur.equity,
+                        equityUsd = safeEquity,
                         entryPrice = cur.activePrice,
                         liquidationPrice = derivedLiqPrice,
                         stopLossPrice = slPrice,

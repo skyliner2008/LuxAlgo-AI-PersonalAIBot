@@ -372,3 +372,75 @@ export async function runStage2LiveVolumeChurnAudit(): Promise<string> {
   }
   return `nanVol=skipped churn=${fallbackTs.admission.orderChurnBand} thinBlk=${thinVol.admission.rejectedStage}`;
 }
+
+export async function runStage2LiveSectorBetaAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 3,
+    nowMs: FIXED_NOW,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000 },
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const nanNotional = evaluateStage2LiveAdmission({
+    ...baseParams,
+    proposedNotionalUsd: Number.NaN,
+    execSnap: null,
+  });
+  if (nanNotional.admission !== null) {
+    throw new Error(`Expected null admission for NaN proposedNotionalUsd, got ${JSON.stringify(nanNotional.admission)}`);
+  }
+
+  const sanitized = evaluateStage2LiveAdmission({
+    ...baseParams,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "   ", quantity: 10, marketValue: 90_000 },
+        { symbol: "AAPL", quantity: Number.NaN, marketValue: 90_000 },
+        { symbol: "MSFT", quantity: 10, marketValue: -0, currentPrice: Number.NaN, averageEntryPrice: 100 },
+      ],
+    },
+  });
+  if (
+    !sanitized.admission?.allowed ||
+    sanitized.admission.sectorClusterBand !== "CLEAR_CLUSTER_BALANCE" ||
+    sanitized.admission.directionalBetaBand !== "CLEAR_BETA_BALANCE"
+  ) {
+    throw new Error(`Expected blank/NaN positions skipped cleanly, got ${JSON.stringify(sanitized.admission)}`);
+  }
+
+  const clusterTaper = evaluateStage2LiveAdmission({
+    ...baseParams,
+    proposedNotionalUsd: 10_000,
+    proposedQty: 0.2,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "BINANCE:ETHUSDT", quantity: 20, marketValue: 50_000 },
+      ],
+    },
+  });
+  if (
+    !clusterTaper.admission?.allowed ||
+    clusterTaper.admission.sectorClusterBand !== "CLUSTER_CAP_TAPER_HALF" ||
+    !(clusterTaper.effectiveProposedQty < baseParams.proposedQty)
+  ) {
+    throw new Error(`Expected CLUSTER_CAP_TAPER_HALF qty taper on crowded crypto longs, got ${JSON.stringify(clusterTaper.admission)}`);
+  }
+  return `nanNotional=null sanitized=${sanitized.admission.sectorClusterBand}/${sanitized.admission.directionalBetaBand} taper=${clusterTaper.admission.sectorClusterBand}(${clusterTaper.effectiveProposedQty}<${baseParams.proposedQty})`;
+}

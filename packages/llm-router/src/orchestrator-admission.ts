@@ -56,7 +56,13 @@ export function evaluateStage2LiveAdmission(params: {
     closedRecentPnls,
   } = params;
 
-  if (bias === "neutral" || proposedQty <= 0) {
+  if (
+    bias === "neutral" ||
+    !Number.isFinite(proposedQty) ||
+    proposedQty <= 0 ||
+    !Number.isFinite(proposedNotionalUsd) ||
+    proposedNotionalUsd <= 0
+  ) {
     return {
       admission: null,
       effectiveProposedQty: proposedQty,
@@ -124,27 +130,39 @@ export function evaluateStage2LiveAdmission(params: {
   }
 
   const classifyCluster = (rawSym: string): string => {
-    const u = rawSym.toUpperCase();
+    const u = rawSym.trim().toUpperCase();
+    if (!u) return "US_EQUITY";
     if (u.endsWith("USDT") || u.includes("BTC") || u.includes("ETH") || u.includes("SOL")) return "CRYPTO_MAJOR";
     if (u.includes("XAU") || u.includes("XAG") || u.includes("GOLD") || u.includes("SILVER")) return "METALS";
     if (u.includes("EUR") || u.includes("GBP") || u.includes("JPY") || u.includes("AUD") || u.includes("CAD") || u.includes("CHF") || u.includes("NZD") || u.startsWith("FX:")) return "FX_G10";
     return "US_EQUITY";
   };
-  const resolveBeta = (cluster: string): number =>
-    cluster === "CRYPTO_MAJOR" ? 1.6 : cluster === "METALS" ? 0.6 : cluster === "FX_G10" ? 0.4 : 1.0;
+  const resolveBeta = (cluster: string): number => {
+    const beta =
+      cluster === "CRYPTO_MAJOR" ? 1.6 : cluster === "METALS" ? 0.6 : cluster === "FX_G10" ? 0.4 : 1.0;
+    return Number.isFinite(beta) && beta > 0 ? beta : 1.0;
+  };
 
   const activeCluster = classifyCluster(symbol);
   const candidateBeta = resolveBeta(activeCluster);
   const sectorPositions: Array<{ cluster: string; notionalUsd: number }> = [];
   const betaPositions: Array<{ notionalUsd: number; side: "long" | "short"; beta: number }> = [];
   for (const p of execSnap?.positions ?? []) {
-    if (Math.abs(p.quantity) <= 1e-6) continue;
+    if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
+    const sym = typeof p.symbol === "string" ? p.symbol.trim() : "";
+    if (!sym) continue;
+    const fallbackPx =
+      typeof p.currentPrice === "number" && Number.isFinite(p.currentPrice) && p.currentPrice > 0
+        ? p.currentPrice
+        : typeof p.averageEntryPrice === "number" && Number.isFinite(p.averageEntryPrice) && p.averageEntryPrice > 0
+          ? p.averageEntryPrice
+          : 0;
     const rawNotional =
-      typeof p.marketValue === "number" && Number.isFinite(p.marketValue)
+      typeof p.marketValue === "number" && Number.isFinite(p.marketValue) && Math.abs(p.marketValue) > 0
         ? Math.abs(p.marketValue)
-        : Math.abs(p.quantity * (p.currentPrice ?? p.averageEntryPrice ?? 0));
+        : Math.abs(p.quantity * fallbackPx);
     if (!Number.isFinite(rawNotional) || rawNotional <= 0) continue;
-    const pCluster = classifyCluster(p.symbol);
+    const pCluster = classifyCluster(sym);
     sectorPositions.push({ cluster: pCluster, notionalUsd: rawNotional });
     betaPositions.push({ notionalUsd: rawNotional, side: p.quantity >= 0 ? "long" : "short", beta: resolveBeta(pCluster) });
   }

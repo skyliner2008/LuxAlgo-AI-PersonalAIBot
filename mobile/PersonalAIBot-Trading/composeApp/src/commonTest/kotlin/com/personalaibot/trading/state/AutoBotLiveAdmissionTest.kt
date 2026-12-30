@@ -763,4 +763,69 @@ class AutoBotLiveAdmissionTest {
         assertEquals(null, res.volumeParticipationBand)
         assertNotNull(res.orderChurnBand)
     }
+
+    @Test
+    fun liveSectorClusterAndDirectionalBetaGuardBlankSymbolAndNaN() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val nanNotional = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = Double.NaN,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertEquals(null, nanNotional)
+
+        val blankPos = PositionItem(
+            id = "p-blank",
+            symbol = "   ",
+            side = "long",
+            quantity = 10.0,
+            marketValue = 90_000.0,
+            openedAtMs = fixedNow - 60_000L,
+        )
+        val sanitized = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(positions = listOf(blankPos)),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(sanitized)
+        assertTrue(sanitized.allowed)
+        assertEquals("CLEAR_CLUSTER_BALANCE", sanitized.sectorClusterBand)
+        assertEquals("CLEAR_BETA_BALANCE", sanitized.directionalBetaBand)
+
+        val crowdedCrypto = listOf(
+            PositionItem(
+                id = "p-eth-crowd",
+                symbol = "BINANCE:ETHUSDT",
+                side = " LONG ",
+                quantity = 20.0,
+                marketValue = 50_000.0,
+                openedAtMs = fixedNow - 300_000L,
+            ),
+        )
+        val clusterTaper = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                positions = crowdedCrypto,
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(clusterTaper)
+        assertEquals("CLUSTER_CAP_TAPER_HALF", clusterTaper.sectorClusterBand)
+        assertEquals("CLEAR_BETA_BALANCE", clusterTaper.directionalBetaBand)
+        assertFalse(clusterTaper.allowed)
+        assertEquals("CORRELATION_EXPOSURE", clusterTaper.rejectedStage)
+    }
 }
