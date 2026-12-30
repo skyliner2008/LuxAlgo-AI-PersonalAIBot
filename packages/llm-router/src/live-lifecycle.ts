@@ -395,7 +395,13 @@ export function normalizeLiveToolErrorPayload(
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
   const cleaned = raw.replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
   const cap = Number.isFinite(maxLen) && maxLen >= 1 ? Math.floor(maxLen) : 240;
-  const bounded = (cleaned || "Tool execution failed").slice(0, cap);
+  const src = cleaned || "Tool execution failed";
+  let end = Math.min(src.length, cap);
+  if (end < src.length && end > 0) {
+    const last = src.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  const bounded = src.slice(0, end);
   const lower = bounded.toLowerCase();
   const timedOut = lower.includes("timed out") || lower.includes("timeout") || lower.includes("etimedout");
   return { ok: false, tool: safeTool, error: bounded, timedOut };

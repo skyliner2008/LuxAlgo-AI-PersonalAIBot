@@ -165,4 +165,21 @@ class GeminiVoiceSessionHelperTest {
         assertEquals("BTC breakout", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC brea", "\u200Bbreak\u202Eout"))
         assertEquals("ทองคำขึ้น", GeminiVoiceSessionHelper.mergeTranscriptChunk("ทองคำ", "\u2066ทองคำขึ้น\u2069"))
     }
+
+    @Test
+    fun reconnectDelayGuardsNegativeAndHugeAttemptsAndEscapesZeroWidth() {
+        val negPlan = GeminiVoiceSessionHelper.computeLiveReconnectPlan(-10, "ECONNRESET", randomValue = 0.5)
+        assertTrue(negPlan.shouldReconnect)
+        assertEquals(1_000L, negPlan.delayMs)
+
+        val hugeDelay = GeminiVoiceSessionHelper.computeLiveReconnectDelayMs(
+            attempt = 999,
+            baseMs = 1_000L,
+            maxMs = 30_000L,
+            randomValue = 1.0,
+        )
+        assertEquals(30_000L, hugeDelay)
+
+        assertEquals("BTC ok", GeminiVoiceSessionHelper.escapeJsonString("B\u200BTC\u202E\uFEFF ok"))
+    }
 }

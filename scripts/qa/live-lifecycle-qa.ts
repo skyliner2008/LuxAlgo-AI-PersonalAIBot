@@ -130,14 +130,19 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const circPrev = previewJson(circular, 10);
   const undefPrev = previewJson(undefined, 10);
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
+  const emojiToolErr = normalizeLiveToolErrorPayload("tool", "A\uD83D\uDE80B", 2);
+  const negAttempt = computeLiveReconnectPlan(-10, "ECONNRESET", { randomValue: 0.5 });
   if (
     !fracRecap.includes("hello") ||
     !fracRecap.includes("world") ||
     circPrev.length > 11 ||
     undefPrev !== "undefined" ||
-    emojiPrev !== "A…"
+    emojiPrev !== "A…" ||
+    emojiToolErr.error !== "A" ||
+    !negAttempt.shouldReconnect ||
+    negAttempt.delayMs !== 1_000
   ) {
-    throw new Error(`previewJson/fracRecap failed: ${JSON.stringify({ fracRecap, circPrev, undefPrev, emojiPrev })}`);
+    throw new Error(`previewJson/fracRecap failed: ${JSON.stringify({ fracRecap, circPrev, undefPrev, emojiPrev, emojiToolErr, negAttempt })}`);
   }
 
   return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms 503=ok preview=ok exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
