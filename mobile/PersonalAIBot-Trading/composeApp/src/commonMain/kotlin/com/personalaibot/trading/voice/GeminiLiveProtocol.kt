@@ -432,9 +432,35 @@ internal object GeminiLiveProtocol {
 
     fun extractLiveError(event: JsonObject, defaultMessage: String = "Live error"): Pair<String, String> {
         val errObj = event["error"] as? JsonObject
-        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull ?: "error"
-        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull ?: defaultMessage
+        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { "error" }
+        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { defaultMessage }
         return code to msg
+    }
+
+    /**
+     * Normalizes any thrown Live Voice tool error or malformed non-JSON payload into safe bounded fields
+     * matching Web `normalizeLiveToolErrorPayload` parity.
+     */
+    fun normalizeLiveToolErrorPayload(
+        toolName: String,
+        rawError: String?,
+        maxLen: Int = 240,
+    ): Map<String, String> {
+        val safeTool = toolName.trim().ifEmpty { "unknown_tool" }
+        val cleaned = (rawError ?: "")
+            .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val cap = if (maxLen > 0) maxLen else 240
+        val bounded = cleaned.ifEmpty { "Tool execution failed" }.take(cap)
+        val lower = bounded.lowercase()
+        val timedOut = lower.contains("timed out") || lower.contains("timeout") || lower.contains("etimedout")
+        return mapOf(
+            "ok" to "false",
+            "tool" to safeTool,
+            "error" to bounded,
+            "timedOut" to timedOut.toString(),
+        )
     }
 
     fun parseJsonObjectOrNull(json: Json, raw: String): JsonObject? =

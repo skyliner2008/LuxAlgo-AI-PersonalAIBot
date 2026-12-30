@@ -325,3 +325,46 @@ export function buildReconnectSystemInstruction(
   if (a) lines.push(`- Previous assistant turn: ${a}`);
   return lines.join("\n");
 }
+
+/**
+ * Safely releases all pending timers, partial audio/text buffers, and in-flight tool map entries
+ * when a Gemini Live tool call times out, returns malformed JSON, or throws unexpectedly.
+ */
+export function releasePendingTurnOnToolError(p: PendingTurn | null | undefined): {
+  released: boolean;
+  clearedToolEntries: number;
+  droppedAudioChunks: number;
+  droppedTextChunks: number;
+} {
+  if (!p) {
+    return { released: false, clearedToolEntries: 0, droppedAudioChunks: 0, droppedTextChunks: 0 };
+  }
+  clearPendingTurnTimers(p);
+  const droppedAudioChunks = p.audioChunksB64.length;
+  const droppedTextChunks = p.textChunks.length;
+  const clearedToolEntries = p.toolMap.size;
+  p.audioChunksB64.length = 0;
+  p.textChunks.length = 0;
+  p.transcriptMap.clear();
+  p.toolMap.clear();
+  return { released: true, clearedToolEntries, droppedAudioChunks, droppedTextChunks };
+}
+
+/**
+ * Normalizes any thrown tool error or non-JSON failure into a safe, bounded structured payload
+ * so the Live Voice model receives clean error context without crashing or leaking control chars.
+ */
+export function normalizeLiveToolErrorPayload(
+  toolName: string,
+  err: unknown,
+  maxLen = 240,
+): { ok: false; tool: string; error: string; timedOut: boolean } {
+  const safeTool = (toolName || "unknown_tool").trim() || "unknown_tool";
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+  const cap = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 240;
+  const bounded = (cleaned || "Tool execution failed").slice(0, cap);
+  const lower = bounded.toLowerCase();
+  const timedOut = lower.includes("timed out") || lower.includes("timeout") || lower.includes("etimedout");
+  return { ok: false, tool: safeTool, error: bounded, timedOut };
+}

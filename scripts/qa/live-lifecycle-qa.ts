@@ -8,6 +8,8 @@ import {
   buildReconnectSystemInstruction,
   computeLiveReconnectPlan,
   flushPendingTurnOnBargeIn,
+  normalizeLiveToolErrorPayload,
+  releasePendingTurnOnToolError,
   type PendingTurn,
 } from "../../packages/llm-router/src/live-lifecycle.js";
 
@@ -64,5 +66,27 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     throw new Error(`Incomplete barge-in flush: ${JSON.stringify(flushed)}`);
   }
 
-  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 bargeFlush=3a/2t/1tr`;
+  // Tool-call timeout / non-JSON error recovery & buffer release
+  const nullRelease = releasePendingTurnOnToolError(null);
+  fakeTurn.audioChunksB64.push("x");
+  fakeTurn.textChunks.push("partial");
+  fakeTurn.toolMap.set("call-1", { name: "market_get_bars", args: {}, startedAtMs: Date.now() });
+  const released = releasePendingTurnOnToolError(fakeTurn);
+  const timeoutErr = normalizeLiveToolErrorPayload("market_get_bars", new Error("Request timed out after 10000ms\u0000"));
+  const emptyErr = normalizeLiveToolErrorPayload("", "");
+  if (
+    nullRelease.released ||
+    !released.released ||
+    released.clearedToolEntries !== 1 ||
+    fakeTurn.toolMap.size !== 0 ||
+    fakeTurn.audioChunksB64.length !== 0 ||
+    !timeoutErr.timedOut ||
+    timeoutErr.ok !== false ||
+    emptyErr.tool !== "unknown_tool" ||
+    emptyErr.error !== "Tool execution failed"
+  ) {
+    throw new Error(`Tool error recovery failed: ${JSON.stringify({ nullRelease, released, timeoutErr, emptyErr })}`);
+  }
+
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 bargeFlush=3a/2t/1tr toolErr=ok(to=true)`;
 }

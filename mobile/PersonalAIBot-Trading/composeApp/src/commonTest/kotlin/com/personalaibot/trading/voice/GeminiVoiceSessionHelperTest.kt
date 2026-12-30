@@ -65,4 +65,25 @@ class GeminiVoiceSessionHelperTest {
         assertTrue(second.contains("check XAU"))
         assertFalse(second.contains("check BTC"))
     }
+
+    @Test
+    fun toolErrorPayloadAndMalformedJsonParsingRecoverCleanly() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        assertTrue(GeminiLiveProtocol.parseJsonObjectOrNull(json, "not-json{{{") == null)
+        assertTrue(GeminiLiveProtocol.parseJsonObjectOrNull(json, "") == null)
+        val errObj = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"error":{"code":"  ","message":""}}""")!!
+        val (code, msg) = GeminiLiveProtocol.extractLiveError(errObj, "Fallback live err")
+        assertEquals("error", code)
+        assertEquals("Fallback live err", msg)
+
+        val timeoutPayload = GeminiLiveProtocol.normalizeLiveToolErrorPayload("market_get_bars", "Request timed out\u0000 after 10s")
+        assertEquals("false", timeoutPayload["ok"])
+        assertEquals("true", timeoutPayload["timedOut"])
+        assertEquals("market_get_bars", timeoutPayload["tool"])
+
+        val blankPayload = GeminiLiveProtocol.normalizeLiveToolErrorPayload("", "   ")
+        assertEquals("unknown_tool", blankPayload["tool"])
+        assertEquals("Tool execution failed", blankPayload["error"])
+        assertEquals("false", blankPayload["timedOut"])
+    }
 }
