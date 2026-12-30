@@ -168,4 +168,18 @@ class MarketBarStitchTest {
         assertEquals(60_000L, MarketBarFetchHelper.feedCacheTtlMs("15m"))
         assertEquals(120_000L, MarketBarFetchHelper.feedCacheTtlMs("4h"))
     }
+
+    @Test
+    fun detectBarGapsGuardsNonFiniteMultiplierAndAuditClampsNonPositiveDepth() {
+        val tfMs = 15 * 60_000L
+        val base = 1_784_150_400_000L
+        fun bar(idx: Int) = MarketBar(time = base + idx * tfMs, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 1.0)
+        val gapped = listOf(bar(0), bar(1), bar(4))
+        val nanReport = MarketBarNormalizer.detectBarGaps(gapped, expectedIntervalMs = tfMs, maxGapMultiplier = Double.NaN)
+        assertEquals(1, nanReport.gapCount)
+        assertEquals(2, nanReport.totalMissingBars)
+        val (boundedNeg, _) = MarketBarNormalizer.auditBarSeries(gapped, timeframe = "15m", maxDepth = -5)
+        assertEquals(1, boundedNeg.size)
+        assertEquals(bar(4).time, boundedNeg.first().time)
+    }
 }

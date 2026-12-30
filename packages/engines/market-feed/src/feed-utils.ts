@@ -101,7 +101,8 @@ export function stitchOlderMarketBars(
   for (const bar of cleanOlder) merged.set(bar.time, bar);
   for (const bar of cleanExisting) merged.set(bar.time, bar);
   const sorted = [...merged.values()].sort((a, b) => a.time - b.time);
-  return maxBars > 0 && sorted.length > maxBars ? sorted.slice(-maxBars) : sorted;
+  const safeCap = Number.isFinite(maxBars) && maxBars >= 1 ? Math.floor(maxBars) : 0;
+  return safeCap > 0 && sorted.length > safeCap ? sorted.slice(-safeCap) : sorted;
 }
 
 export interface BarContinuityGap {
@@ -186,7 +187,7 @@ export function auditMarketBarSeries(
   timeframe: Timeframe,
   maxDepth = MAX_BARS_CACHE,
 ): { bars: MarketBar[]; report: BarContinuityReport } {
-  const safeCap = Number.isFinite(maxDepth) && maxDepth > 0 ? Math.min(MAX_BARS_CACHE, Math.floor(maxDepth)) : 1;
+  const safeCap = Number.isFinite(maxDepth) && maxDepth >= 1 ? Math.min(MAX_BARS_CACHE, Math.floor(maxDepth)) : 1;
   const clean = sanitizeMarketBars(bars);
   const bounded = clean.length > safeCap ? clean.slice(-safeCap) : clean;
   const report = detectMarketBarGaps(bounded, timeframe);

@@ -471,4 +471,26 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `zwInj=blocked bidi=clean emoji=surrogateSafe frac/nanBudget=empty`;
   });
+
+  await check("MarketStress", "stitchOlderMarketBars & auditMarketBarSeries Boundary Parity", async () => {
+    const { auditMarketBarSeries, stitchOlderMarketBars } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const tfMs = 15 * 60_000;
+    const base = 1_784_150_400_000;
+    const mk = (idx: number) => ({ time: base + idx * tfMs, open: 100, high: 102, low: 99, close: 101, volume: 1 });
+    const stitchedNan = stitchOlderMarketBars([mk(1), mk(2)], [mk(0)], Number.NaN);
+    const stitchedFrac = stitchOlderMarketBars([mk(1), mk(2)], [mk(0)], 0.5);
+    const stitchedCap = stitchOlderMarketBars([mk(1), mk(2)], [mk(0)], 2);
+    const auditFrac = auditMarketBarSeries([mk(0), mk(1), mk(2)], "15m", 0.5);
+    const auditNan = auditMarketBarSeries([mk(0), mk(1), mk(2)], "15m", Number.NaN);
+    if (
+      stitchedNan.length !== 3 ||
+      stitchedFrac.length !== 3 ||
+      stitchedCap.map((b) => b.time).join(",") !== `${base + tfMs},${base + 2 * tfMs}` ||
+      auditFrac.bars.length !== 1 ||
+      auditNan.bars.length !== 1
+    ) {
+      throw new Error(`stitch/audit boundary mismatch: ${JSON.stringify({ nan: stitchedNan.length, frac: stitchedFrac.length, cap: stitchedCap.length, aFrac: auditFrac.bars.length, aNan: auditNan.bars.length })}`);
+    }
+    return `stitchNan=3 stitchFrac=3 cap2=ok auditFrac/Nan=1`;
+  });
 }

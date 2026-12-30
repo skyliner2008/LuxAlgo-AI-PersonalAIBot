@@ -121,7 +121,8 @@ object MarketBarNormalizer {
                 gaps = emptyList(),
             )
         }
-        val threshold = expectedIntervalMs * maxOf(1.01, maxGapMultiplier)
+        val safeMult = if (maxGapMultiplier.isFinite()) maxOf(1.01, maxGapMultiplier) else 1.5
+        val threshold = expectedIntervalMs * safeMult
         var gapCount = 0
         var totalMissingBars = 0
         var maxGapBars = 0
