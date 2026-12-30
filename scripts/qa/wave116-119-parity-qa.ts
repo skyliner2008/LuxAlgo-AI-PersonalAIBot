@@ -288,4 +288,25 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `zwBull=XAUUSD|4h zwNeg=null mixed=null sup=m-old`;
   });
+
+  await check("MarketStress", "sanitizeMarketBars Non-Array, Null-Element, NegZero-Vol & Dup-Ts Parity", async () => {
+    const { sanitizeMarketBars } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const base = 1_784_150_400_000;
+    const nonArr = sanitizeMarketBars(null as never);
+    const clean = sanitizeMarketBars([
+      null as never,
+      { time: base + 0.9, open: 100, high: 102, low: 99, close: 101, volume: -0 },
+      { time: base + 0.2, open: 100, high: 103, low: 98, close: 102, volume: -0 },
+    ]);
+    if (
+      nonArr.length !== 0 ||
+      clean.length !== 1 ||
+      clean[0]!.time !== base ||
+      clean[0]!.close !== 102 ||
+      Object.is(clean[0]!.volume, -0)
+    ) {
+      throw new Error(`sanitizeMarketBars boundary mismatch: ${JSON.stringify({ nonArr: nonArr.length, clean })}`);
+    }
+    return `nonArr=0 nullDropped=ok dupLatest=102 negZeroVol=+0`;
+  });
 }

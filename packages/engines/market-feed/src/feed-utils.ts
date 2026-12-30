@@ -25,9 +25,12 @@ type BinanceKline = [
 ];
 
 export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
+  if (!Array.isArray(bars) || bars.length === 0) return [];
   const byTime = new Map<number, MarketBar>();
   for (const b of bars) {
     if (
+      !b ||
+      typeof b !== "object" ||
       !Number.isFinite(b.time) ||
       !Number.isFinite(b.open) ||
       !Number.isFinite(b.high) ||
@@ -49,7 +52,7 @@ export function sanitizeMarketBars(bars: MarketBar[]): MarketBar[] {
       high: Math.max(b.high, b.open, b.close),
       low: Math.min(b.low, b.open, b.close),
       close: b.close,
-      volume: Number.isFinite(b.volume) && b.volume >= 0 ? b.volume : 0,
+      volume: Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0,
     });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
@@ -82,7 +85,7 @@ export function aggregateMarketBarsToTimeframe(bars: MarketBar[], bucketMs: numb
         high: Math.max(...group.map((g) => g.high)),
         low: Math.min(...group.map((g) => g.low)),
         close: group[group.length - 1]!.close,
-        volume: Number.isFinite(vol) && vol >= 0 ? vol : 0,
+        volume: Number.isFinite(vol) && vol > 0 ? vol : 0,
       };
     });
 }

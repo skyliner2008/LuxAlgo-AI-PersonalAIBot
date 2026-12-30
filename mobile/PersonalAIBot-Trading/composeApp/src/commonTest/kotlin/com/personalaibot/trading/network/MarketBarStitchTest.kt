@@ -213,4 +213,19 @@ class MarketBarStitchTest {
             ),
         )
     }
+
+    @Test
+    fun sanitizeNormalizesNegZeroVolumeAndDeduplicatesLatestBar() {
+        val base = 1_784_150_400_000L
+        val clean = MarketBarNormalizer.sanitize(
+            listOf(
+                MarketBar(time = base, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = -0.0),
+                MarketBar(time = base, open = 100.0, high = 103.0, low = 98.0, close = 102.0, volume = -0.0),
+            ),
+        )
+        assertEquals(1, clean.size)
+        assertEquals(102.0, clean.first().close)
+        assertEquals(0.0, clean.first().volume)
+        assertEquals(0.0.toBits(), clean.first().volume.toBits())
+    }
 }

@@ -50,7 +50,7 @@ object MarketBarNormalizer {
                 high = maxOf(b.high, b.open, b.close),
                 low = minOf(b.low, b.open, b.close),
                 close = b.close,
-                volume = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0,
+                volume = if (b.volume.isFinite() && b.volume > 0.0) b.volume else 0.0,
             )
         }
         return byTime.values.sortedBy { it.time }
@@ -74,7 +74,7 @@ object MarketBarNormalizer {
                     high = group.maxOf { it.high },
                     low = group.minOf { it.low },
                     close = group.last().close,
-                    volume = if (rawVol.isFinite() && rawVol >= 0.0) rawVol else 0.0,
+                    volume = if (rawVol.isFinite() && rawVol > 0.0) rawVol else 0.0,
                 )
             }
     }
