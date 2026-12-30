@@ -93,6 +93,16 @@ internal object MarketBarFetchHelper {
         return true
     }
 
+    /** Exact parity with Web `computeFeedChangePct` (overflow-safe, rejects non-positive prices, normalizes `-0.0`). */
+    fun computeFeedChangePct(bars: List<MarketBar>, currentPrice: Double): Double {
+        val ref = bars.firstOrNull()?.open ?: return 0.0
+        if (!ref.isFinite() || ref <= 0.0 || !currentPrice.isFinite() || currentPrice <= 0.0) return 0.0
+        val pct = ((currentPrice - ref) / ref) * 100.0
+        if (!pct.isFinite()) return 0.0
+        val rounded = kotlin.math.round(pct * 100.0) / 100.0
+        return if (!rounded.isFinite() || rounded == 0.0) 0.0 else rounded
+    }
+
     /** Exact parity with Web `feedCacheTtlMs`. */
     fun feedCacheTtlMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
         "1m" -> 15_000L

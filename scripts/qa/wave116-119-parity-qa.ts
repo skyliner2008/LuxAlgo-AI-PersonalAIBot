@@ -228,4 +228,28 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `zwInj=blocked zwAlias=XAUUSD dedup=2->1 nanNow=recovered`;
   });
+
+  await check("MarketStress", "computeFeedChangePct & mergeIncomingBinanceBars Overflow/Stale Parity", async () => {
+    const { computeFeedChangePct, mergeIncomingBinanceBars } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const base = 1_784_150_400_000;
+    const bars = [{ time: base, open: 100, high: 102, low: 99, close: 101, volume: 10 }];
+    const okPct = computeFeedChangePct(bars, 102.345);
+    const negPx = computeFeedChangePct(bars, -10);
+    const zeroPx = computeFeedChangePct(bars, 0);
+    const overflowPct = computeFeedChangePct([{ time: base, open: 1e-308, high: 1e-308, low: 1e-308, close: 1e-308, volume: 1 }], 1e10);
+    const stale = mergeIncomingBinanceBars(bars, [{ time: base - 60_000, open: 99, high: 100, low: 98, close: 99, volume: 5 }]);
+    const emptyMerge = mergeIncomingBinanceBars(bars, []);
+    if (
+      okPct !== 2.34 ||
+      negPx !== 0 ||
+      zeroPx !== 0 ||
+      overflowPct !== 0 ||
+      stale !== undefined ||
+      emptyMerge !== undefined ||
+      bars.length !== 1
+    ) {
+      throw new Error(`Feed changePct/merge mismatch: ${JSON.stringify({ okPct, negPx, zeroPx, overflowPct, stale, emptyMerge, len: bars.length })}`);
+    }
+    return `ok=2.34% neg/zero/overflow=0 stale=ignored empty=ignored`;
+  });
 }

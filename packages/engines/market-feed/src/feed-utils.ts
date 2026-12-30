@@ -247,9 +247,20 @@ export async function fetchBinanceKlinesRest(
 }
 
 export function computeFeedChangePct(bars: MarketBar[], currentPrice: number): number {
-  const ref = bars[0]?.open;
-  if (typeof ref !== "number" || !Number.isFinite(ref) || ref <= 0 || !Number.isFinite(currentPrice)) return 0;
-  return Number((((currentPrice - ref) / ref) * 100).toFixed(2));
+  const ref = Array.isArray(bars) ? bars[0]?.open : undefined;
+  if (
+    typeof ref !== "number" ||
+    !Number.isFinite(ref) ||
+    ref <= 0 ||
+    !Number.isFinite(currentPrice) ||
+    currentPrice <= 0
+  ) {
+    return 0;
+  }
+  const pct = ((currentPrice - ref) / ref) * 100;
+  if (!Number.isFinite(pct)) return 0;
+  const rounded = Number(pct.toFixed(2));
+  return Number.isFinite(rounded) ? (rounded === 0 ? 0 : rounded) : 0;
 }
 
 export function feedCacheTtlMs(timeframe: Timeframe): number {
@@ -335,6 +346,7 @@ export function applyTradingViewQuotePulse(params: {
 }
 
 export function mergeIncomingBinanceBars(bars: MarketBar[], latest: MarketBar[]): MarketBar | undefined {
+  if (!Array.isArray(latest) || latest.length === 0) return undefined;
   let closedBar: MarketBar | undefined;
   const cleanLatest = sanitizeMarketBars(latest);
   for (const incoming of cleanLatest) {
@@ -346,7 +358,7 @@ export function mergeIncomingBinanceBars(bars: MarketBar[], latest: MarketBar[])
     } else if (incoming.time > prevLast.time) {
       closedBar = prevLast;
       bars.push(incoming);
-      if (bars.length > MAX_BARS_CACHE) bars.shift();
+      while (bars.length > MAX_BARS_CACHE) bars.shift();
     }
   }
   return closedBar;

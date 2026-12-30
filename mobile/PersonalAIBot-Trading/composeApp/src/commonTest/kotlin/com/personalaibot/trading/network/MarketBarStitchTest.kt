@@ -196,4 +196,21 @@ class MarketBarStitchTest {
         assertEquals(900_000L, MarketBarNormalizer.timeframeToIntervalMs("unknown_tf"))
         assertEquals(3_600_000L, MarketBarNormalizer.timeframeToIntervalMs(" 1H "))
     }
+
+    @Test
+    fun computeFeedChangePctGuardsOverflowNegativeAndNonFinitePrices() {
+        val base = 1_784_150_400_000L
+        val bars = listOf(MarketBar(time = base, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 10.0))
+        assertEquals(2.34, MarketBarFetchHelper.computeFeedChangePct(bars, 102.345))
+        assertEquals(0.0, MarketBarFetchHelper.computeFeedChangePct(bars, -10.0))
+        assertEquals(0.0, MarketBarFetchHelper.computeFeedChangePct(bars, 0.0))
+        assertEquals(0.0, MarketBarFetchHelper.computeFeedChangePct(bars, Double.NaN))
+        assertEquals(
+            0.0,
+            MarketBarFetchHelper.computeFeedChangePct(
+                listOf(MarketBar(time = base, open = 1e-308, high = 1e-308, low = 1e-308, close = 1e-308, volume = 1.0)),
+                1e10,
+            ),
+        )
+    }
 }
