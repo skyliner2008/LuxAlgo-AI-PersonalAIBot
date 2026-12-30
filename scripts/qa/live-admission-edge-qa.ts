@@ -445,3 +445,55 @@ export async function runStage2LiveGapStalenessEdgeAudit(): Promise<string> {
   }
   return `dirtyGap=skipped negQuoteTs=skipped ntpSkew=${ntpSkew.admission.quoteStalenessBand}`;
 }
+
+export async function runStage2LiveFillLatencySessionEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "  btcusdt  ",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const badLat = evaluateStage2LiveAdmission({
+    ...baseParams,
+    nowMs: Number.NaN,
+    marketContext: { timeframe: "15m", fillLatencyMs: Number.NaN },
+  });
+  if (
+    !badLat.admission?.allowed ||
+    badLat.admission.fillLatencyBand !== null ||
+    badLat.admission.sessionLiquidityBand === null ||
+    badLat.admission.drawdownVelocityBand === null
+  ) {
+    throw new Error(`Expected NaN nowMs recovered & NaN fillLatency skipped, got ${JSON.stringify(badLat.admission)}`);
+  }
+
+  const negZeroLat = evaluateStage2LiveAdmission({
+    ...baseParams,
+    nowMs: FIXED_NOW,
+    marketContext: { timeframe: "15m", fillLatencyMs: -0 },
+  });
+  const negLat = evaluateStage2LiveAdmission({
+    ...baseParams,
+    nowMs: FIXED_NOW,
+    marketContext: { timeframe: "15m", fillLatencyMs: -25 },
+  });
+  if (!negZeroLat.admission?.allowed || negZeroLat.admission.fillLatencyBand === null || negLat.admission?.fillLatencyBand !== null) {
+    throw new Error(`Expected -0 fillLatency clear & -25 skipped, got negZero=${negZeroLat.admission?.fillLatencyBand} neg=${negLat.admission?.fillLatencyBand}`);
+  }
+  return `nanNow=recovered nanLat=skipped negLat=skipped negZero=${negZeroLat.admission.fillLatencyBand} session=${badLat.admission.sessionLiquidityBand}`;
+}

@@ -71,7 +71,7 @@ export function evaluateStage2LiveAdmission(params: {
     };
   }
 
-  const upperSym = symbol.toUpperCase();
+  const upperSym = symbol.trim().toUpperCase();
   const assetClass =
     upperSym.endsWith("USDT") || upperSym.includes("BTC") || upperSym.includes("ETH")
       ? "crypto"
@@ -111,10 +111,10 @@ export function evaluateStage2LiveAdmission(params: {
   const quoteTs = safeQuoteMs ?? safeNowMs;
 
   const parseTsMs = (raw: string | number | undefined): number | null => {
-    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= nowMs ? raw : null;
+    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= safeNowMs ? raw : null;
     if (typeof raw === "string" && raw.trim()) {
       const parsed = Date.parse(raw);
-      return Number.isFinite(parsed) && parsed > 0 && parsed <= nowMs ? parsed : null;
+      return Number.isFinite(parsed) && parsed > 0 && parsed <= safeNowMs ? parsed : null;
     }
     return null;
   };
@@ -213,8 +213,8 @@ export function evaluateStage2LiveAdmission(params: {
       ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100).filter((r) => Number.isFinite(r))
       : [];
 
-  const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
-  const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
+  const utcDayStart = Math.floor(safeNowMs / 86_400_000) * 86_400_000;
+  const elapsedHours = Math.max(0.25, (safeNowMs - utcDayStart) / 3_600_000);
 
   const safeFundingRate =
     typeof mc?.fundingRateBpsPer8h === "number" && Number.isFinite(mc.fundingRateBpsPer8h)
@@ -320,7 +320,7 @@ export function evaluateStage2LiveAdmission(params: {
     weekendGap: { assetClass },
     fillLatency:
       typeof mc?.fillLatencyMs === "number" && Number.isFinite(mc.fillLatencyMs) && mc.fillLatencyMs >= 0
-        ? { fillLatencyMs: mc.fillLatencyMs, realizedSlippageBps: estSideSlippageBps }
+        ? { fillLatencyMs: mc.fillLatencyMs === 0 ? 0 : mc.fillLatencyMs, realizedSlippageBps: safeHalfSpreadBps }
         : null,
     fundingCarry:
       safeFundingRate !== null

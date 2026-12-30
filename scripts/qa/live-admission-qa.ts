@@ -315,6 +315,7 @@ import {
   runStage2LiveFundingCarryEdgeAudit,
   runStage2LiveDepthWeekendEdgeAudit,
   runStage2LiveGapStalenessEdgeAudit,
+  runStage2LiveFillLatencySessionEdgeAudit,
 } from "./live-admission-edge-qa.js";
 
 export async function runAllStage2LiveAdmissionAudits(
@@ -337,6 +338,7 @@ export async function runAllStage2LiveAdmissionAudits(
   await check("AgentsE2E", "Stage 2 Live Funding Carry & Carry Cost Non-Finite Edge Parity", runStage2LiveFundingCarryEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Depth Impact & Weekend Gap Non-Finite Edge Parity", runStage2LiveDepthWeekendEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Gap Shock & Quote Staleness Non-Finite Edge Parity", runStage2LiveGapStalenessEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Fill Latency & Session Liquidity Non-Finite Edge Parity", runStage2LiveFillLatencySessionEdgeAudit);
 }
 
 export {
@@ -353,4 +355,5 @@ export {
   runStage2LiveFundingCarryEdgeAudit,
   runStage2LiveDepthWeekendEdgeAudit,
   runStage2LiveGapStalenessEdgeAudit,
+  runStage2LiveFillLatencySessionEdgeAudit,
 };

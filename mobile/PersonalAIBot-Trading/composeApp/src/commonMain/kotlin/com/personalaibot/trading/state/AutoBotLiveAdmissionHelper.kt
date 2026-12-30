@@ -60,7 +60,7 @@ internal object AutoBotLiveAdmissionHelper {
     ): Outcome? {
         if (bias == "neutral" || !notionalUsd.isFinite() || notionalUsd <= 0.0 || !cur.activePrice.isFinite() || cur.activePrice <= 0.0) return null
 
-        val upperSym = cur.activeDisplaySymbol.uppercase()
+        val upperSym = cur.activeDisplaySymbol.trim().uppercase()
         val assetClass = when {
             upperSym.endsWith("USDT") || upperSym.contains("BTC") || upperSym.contains("ETH") -> "crypto"
             upperSym.contains("XAU") || upperSym.contains("XAG") -> "metals"
@@ -110,8 +110,9 @@ internal object AutoBotLiveAdmissionHelper {
             ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
         val rawDailyStart = safeEquity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
         val safeDailyStartEquity = rawDailyStart.takeIf { it.isFinite() && it > 0.0 } ?: safeEquity
-        val utcDayStart = (nowMs / 86_400_000L) * 86_400_000L
-        val elapsedHours = maxOf(0.25, (nowMs - utcDayStart) / 3_600_000.0)
+        val safeNowMs = if (nowMs > 0L) nowMs else 0L
+        val utcDayStart = (safeNowMs / 86_400_000L) * 86_400_000L
+        val elapsedHours = maxOf(0.25, (safeNowMs - utcDayStart) / 3_600_000.0)
 
         val safeQuoteTs = normalizeLiveTsMs(cur.lastWatchlistSyncMs)
         val quoteTs = safeQuoteTs ?: nowMs
@@ -351,9 +352,9 @@ internal object AutoBotLiveAdmissionHelper {
                     symbol = cur.activeDisplaySymbol,
                     assetClass = assetClass,
                 ),
-                fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let { rawMs ->
                     FillLatencyGuard.Input(
-                        fillLatencyMs = it,
+                        fillLatencyMs = if (rawMs == 0.0) 0.0 else rawMs,
                         realizedSlippageBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps >= 0.0) estSideSlippageBps else 0.0,
                     )
                 },

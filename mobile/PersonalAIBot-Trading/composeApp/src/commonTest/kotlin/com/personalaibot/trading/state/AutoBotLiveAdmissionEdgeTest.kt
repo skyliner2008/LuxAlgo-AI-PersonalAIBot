@@ -283,4 +283,52 @@ class AutoBotLiveAdmissionEdgeTest {
         assertEquals("QUOTE_FRESH_CLEAR", ntpRes.quoteStalenessBand)
         assertTrue(ntpRes.gapShockBand != null)
     }
+
+    @Test
+    fun liveFillLatencyAndSessionLiquiditySanitizeNonFiniteAndNegativeZero() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+            .copy(activeDisplaySymbol = "  BTCUSDT  ")
+        val nanLat = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            lastFillLatencyMs = Double.NaN,
+        )
+        assertNotNull(nanLat)
+        assertTrue(nanLat.allowed)
+        assertEquals(null, nanLat.fillLatencyBand)
+        assertNotNull(nanLat.sessionLiquidityBand)
+
+        val negZeroLat = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            lastFillLatencyMs = -0.0,
+        )
+        assertNotNull(negZeroLat)
+        assertTrue(negZeroLat.allowed)
+        assertNotNull(negZeroLat.fillLatencyBand)
+
+        val negLat = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            lastFillLatencyMs = -25.0,
+        )
+        assertNotNull(negLat)
+        assertEquals(null, negLat.fillLatencyBand)
+    }
 }
