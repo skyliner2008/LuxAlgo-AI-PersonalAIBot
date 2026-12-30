@@ -241,6 +241,7 @@ export function previewJson(value: unknown, maxLen = 420): string {
   } catch {
     s = String(value);
   }
+  s = s.replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
   if (s.length <= cap) return s;
   let end = cap;
   const last = s.charCodeAt(end - 1);
@@ -279,7 +280,10 @@ export function resolveTurnText(p: PendingTurn): string {
  * Exact parity with Mobile `GeminiVoiceSessionHelper.isTransientNetworkDrop`.
  */
 export function isTransientLiveNetworkDrop(message: string | null | undefined): boolean {
-  const m = (message ?? "").toLowerCase().trim();
+  const m = (message ?? "")
+    .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .toLowerCase()
+    .trim();
   if (!m) return false;
   if (
     m.includes("400") ||

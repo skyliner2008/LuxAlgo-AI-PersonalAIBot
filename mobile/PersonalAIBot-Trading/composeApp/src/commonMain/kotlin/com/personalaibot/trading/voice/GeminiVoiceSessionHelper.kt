@@ -104,18 +104,20 @@ object GeminiVoiceSessionHelper {
      * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
      */
     fun mergeTranscriptChunk(current: String, chunk: String): String {
-        val cleanChunk = chunk.replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
-        if (cleanChunk.isEmpty() || cleanChunk.isBlank()) return current
-        if (current.isEmpty()) return cleanChunk
-        if (cleanChunk.startsWith(current)) return cleanChunk
-        if (current.endsWith(cleanChunk)) return current
-        val maxOverlap = minOf(current.length, cleanChunk.length)
+        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val cleanCurrent = current.replace(zwRe, "")
+        val cleanChunk = chunk.replace(zwRe, "")
+        if (cleanChunk.isEmpty() || cleanChunk.isBlank()) return cleanCurrent
+        if (cleanCurrent.isEmpty()) return cleanChunk
+        if (cleanChunk.startsWith(cleanCurrent)) return cleanChunk
+        if (cleanCurrent.endsWith(cleanChunk)) return cleanCurrent
+        val maxOverlap = minOf(cleanCurrent.length, cleanChunk.length)
         for (len in maxOverlap downTo 4) {
-            if (current.regionMatches(current.length - len, cleanChunk, 0, len)) {
-                return current + cleanChunk.substring(len)
+            if (cleanCurrent.regionMatches(cleanCurrent.length - len, cleanChunk, 0, len)) {
+                return cleanCurrent + cleanChunk.substring(len)
             }
         }
-        return current + cleanChunk
+        return cleanCurrent + cleanChunk
     }
 
     /** Determines whether a closed live socket should gracefully reconnect before falling back. */
@@ -149,7 +151,11 @@ object GeminiVoiceSessionHelper {
      * while returning `false` for deterministic auth/quota/config failures (400/401/403/404/429).
      */
     fun isTransientNetworkDrop(message: String?): Boolean {
-        val m = message?.lowercase()?.trim() ?: return false
+        val m = message
+            ?.replace(Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
+            ?.lowercase()
+            ?.trim()
+            ?: return false
         if (m.isEmpty()) return false
         if (
             m.contains("400") || m.contains("401") || m.contains("403") ||

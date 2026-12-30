@@ -130,6 +130,8 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const circPrev = previewJson(circular, 10);
   const undefPrev = previewJson(undefined, 10);
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
+  const zwPrev = previewJson("A\u200B\u202EB", 10);
+  const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B29 qu\u200Bota exceeded (503)");
   const emojiToolErr = normalizeLiveToolErrorPayload("tool", "A\uD83D\uDE80B", 2);
   const negAttempt = computeLiveReconnectPlan(-10, "ECONNRESET", { randomValue: 0.5 });
   if (
@@ -138,12 +140,14 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     circPrev.length > 11 ||
     undefPrev !== "undefined" ||
     emojiPrev !== "A…" ||
+    zwPrev !== "AB" ||
+    zw429.shouldReconnect ||
     emojiToolErr.error !== "A" ||
     !negAttempt.shouldReconnect ||
     negAttempt.delayMs !== 1_000
   ) {
-    throw new Error(`previewJson/fracRecap failed: ${JSON.stringify({ fracRecap, circPrev, undefPrev, emojiPrev, emojiToolErr, negAttempt })}`);
+    throw new Error(`previewJson/fracRecap failed: ${JSON.stringify({ fracRecap, circPrev, undefPrev, emojiPrev, zwPrev, zw429, emojiToolErr, negAttempt })}`);
   }
 
-  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms 503=ok preview=ok exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms 503=ok preview=ok zw429=blocked exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
 }

@@ -182,4 +182,12 @@ class GeminiVoiceSessionHelperTest {
 
         assertEquals("BTC ok", GeminiVoiceSessionHelper.escapeJsonString("B\u200BTC\u202E\uFEFF ok"))
     }
+
+    @Test
+    fun transientDropAndMergeCurrentStripZeroWidthAndBidiChars() {
+        assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("HTTP 4\u200B29 qu\u200Bota exceeded (503)"))
+        assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("4\u202E01 api\uFEFF key invalid"))
+        assertEquals("BTC breakout", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC brea\u200B", "breakout"))
+        assertEquals("ทองคำขึ้น", GeminiVoiceSessionHelper.mergeTranscriptChunk("\uFEFFทอง\u200Bคำ", "ทองคำขึ้น"))
+    }
 }
