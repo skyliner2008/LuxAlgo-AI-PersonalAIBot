@@ -153,6 +153,8 @@ object GeminiVoiceSessionHelper {
             return false
         }
         return m.contains("connection reset") ||
+            m.contains("econnreset") ||
+            m.contains("etimedout") ||
             m.contains("broken pipe") ||
             m.contains("eofexception") ||
             m.contains("socket") ||
@@ -162,9 +164,69 @@ object GeminiVoiceSessionHelper {
             m.contains("timed out")
     }
 
+    const val LIVE_RECONNECT_BASE_MS = 1_000L
+    const val LIVE_RECONNECT_MAX_MS = 30_000L
+    const val LIVE_RECONNECT_MAX_ATTEMPTS = 5
+
+    data class LiveReconnectPlan(
+        val shouldReconnect: Boolean,
+        val delayMs: Long,
+        val attemptsRemaining: Int,
+    )
+
     /**
-     * Appends a compact, bounded continuity recap of the previous turn so a reconnected
-     * Gemini Live Voice session resumes seamlessly without losing conversational context.
+     * Exact parity with Web `computeLiveReconnectDelayMs`: bounded exponential backoff
+     * with symmetric jitter (`1s -> 30s`).
+     */
+    fun computeLiveReconnectDelayMs(
+        attempt: Int,
+        baseMs: Long = LIVE_RECONNECT_BASE_MS,
+        maxMs: Long = LIVE_RECONNECT_MAX_MS,
+        jitterFraction: Double = 0.2,
+        randomValue: Double = 0.5,
+    ): Long {
+        val safeBase = if (baseMs > 0L) baseMs else LIVE_RECONNECT_BASE_MS
+        val safeMax = if (maxMs >= safeBase) maxMs else LIVE_RECONNECT_MAX_MS
+        val safeJitter = if (jitterFraction.isFinite() && jitterFraction >= 0.0) minOf(0.5, jitterFraction) else 0.2
+        val safeRand = if (randomValue.isFinite()) randomValue.coerceIn(0.0, 1.0) else 0.5
+        val safeAttempt = attempt.coerceIn(0, 10)
+        val rawExp = minOf(safeMax.toDouble(), safeBase.toDouble() * (1L shl safeAttempt).toDouble())
+        val jittered = rawExp * (1.0 + (safeRand * 2.0 - 1.0) * safeJitter)
+        return kotlin.math.round(jittered.coerceIn(safeBase.toDouble(), safeMax.toDouble())).toLong()
+    }
+
+    /**
+     * Exact parity with Web `computeLiveReconnectPlan`: blocks non-transient
+     * auth/quota errors (400/401/403/404/429) and prevents infinite retry loops.
+     */
+    fun computeLiveReconnectPlan(
+        attempt: Int,
+        errorMessage: String?,
+        maxAttempts: Int = LIVE_RECONNECT_MAX_ATTEMPTS,
+        baseMs: Long = LIVE_RECONNECT_BASE_MS,
+        maxMs: Long = LIVE_RECONNECT_MAX_MS,
+        jitterFraction: Double = 0.2,
+        randomValue: Double = 0.5,
+    ): LiveReconnectPlan {
+        val safeMaxAttempts = maxOf(0, maxAttempts)
+        val safeAttempt = maxOf(0, attempt)
+        if (safeAttempt >= safeMaxAttempts || !isTransientNetworkDrop(errorMessage)) {
+            return LiveReconnectPlan(
+                shouldReconnect = false,
+                delayMs = 0L,
+                attemptsRemaining = maxOf(0, safeMaxAttempts - safeAttempt),
+            )
+        }
+        return LiveReconnectPlan(
+            shouldReconnect = true,
+            delayMs = computeLiveReconnectDelayMs(safeAttempt, baseMs, maxMs, jitterFraction, randomValue),
+            attemptsRemaining = maxOf(0, safeMaxAttempts - safeAttempt - 1),
+        )
+    }
+
+    /**
+     * Appends a compact, bounded, **idempotent** continuity recap of the previous turn so a
+     * reconnected Gemini Live Voice session resumes seamlessly without stacking duplicate blocks.
      */
     fun buildReconnectSystemInstruction(
         baseInstruction: String,
@@ -172,11 +234,15 @@ object GeminiVoiceSessionHelper {
         lastAiTurn: String,
         maxCharsPerTurn: Int = 300,
     ): String {
-        val u = lastUserTurn.trim().replace(Regex("\\s+"), " ").take(maxCharsPerTurn)
-        val a = lastAiTurn.trim().replace(Regex("\\s+"), " ").take(maxCharsPerTurn)
-        if (u.isEmpty() && a.isEmpty()) return baseInstruction
+        val cap = if (maxCharsPerTurn > 0) maxCharsPerTurn else 300
+        val marker = "[Session Reconnect Context"
+        val markerIdx = baseInstruction.indexOf(marker)
+        val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
+        val u = lastUserTurn.trim().replace(Regex("\\s+"), " ").take(cap)
+        val a = lastAiTurn.trim().replace(Regex("\\s+"), " ").take(cap)
+        if (u.isEmpty() && a.isEmpty()) return cleanBase
         return buildString {
-            append(baseInstruction.trimEnd())
+            append(cleanBase)
             append("\n\n[Session Reconnect Context — resume naturally without repeating the greeting]")
             if (u.isNotEmpty()) append("\n- Previous user turn: $u")
             if (a.isNotEmpty()) append("\n- Previous assistant turn: $a")

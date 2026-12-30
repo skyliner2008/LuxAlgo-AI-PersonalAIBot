@@ -38,4 +38,31 @@ class GeminiVoiceSessionHelperTest {
         assertFalse(GeminiVoiceSessionHelper.isSilentTinyChunk(byteArrayOf(0, 1, 0, 0)))
         assertFalse(GeminiVoiceSessionHelper.isSilentTinyChunk(ByteArray(8)))
     }
+
+    @Test
+    fun computeReconnectPlanAndIdempotentRecapMatchWebParity() {
+        val p0 = GeminiVoiceSessionHelper.computeLiveReconnectPlan(0, "Socket closed unexpectedly", randomValue = 0.5)
+        assertTrue(p0.shouldReconnect)
+        assertEquals(1_000L, p0.delayMs)
+        assertEquals(GeminiVoiceSessionHelper.LIVE_RECONNECT_MAX_ATTEMPTS - 1, p0.attemptsRemaining)
+
+        val pCap = GeminiVoiceSessionHelper.computeLiveReconnectPlan(10, "ECONNRESET", maxAttempts = 12, randomValue = 1.0)
+        assertTrue(pCap.shouldReconnect)
+        assertEquals(GeminiVoiceSessionHelper.LIVE_RECONNECT_MAX_MS, pCap.delayMs)
+
+        val pExhaust = GeminiVoiceSessionHelper.computeLiveReconnectPlan(GeminiVoiceSessionHelper.LIVE_RECONNECT_MAX_ATTEMPTS, "ECONNRESET")
+        assertFalse(pExhaust.shouldReconnect)
+        assertEquals(0L, pExhaust.delayMs)
+
+        val p429 = GeminiVoiceSessionHelper.computeLiveReconnectPlan(0, "HTTP 429 quota exceeded")
+        assertFalse(p429.shouldReconnect)
+        assertEquals(0L, p429.delayMs)
+
+        val first = GeminiVoiceSessionHelper.buildReconnectSystemInstruction("You are PersonalAIBot.", "check BTC", "BTC is bullish", 120)
+        val second = GeminiVoiceSessionHelper.buildReconnectSystemInstruction(first, "check XAU", "XAU is ranging", 120)
+        val markerCount = second.split("[Session Reconnect Context").size - 1
+        assertEquals(1, markerCount)
+        assertTrue(second.contains("check XAU"))
+        assertFalse(second.contains("check BTC"))
+    }
 }
