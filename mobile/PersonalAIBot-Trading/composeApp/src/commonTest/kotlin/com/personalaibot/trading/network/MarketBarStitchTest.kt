@@ -70,4 +70,24 @@ class MarketBarStitchTest {
         // Original list preserved untouched
         assertEquals(5, gappedInput.size)
     }
+
+    @Test
+    fun auditBarSeriesEnforcesDepthGuardAndReportsGapsWithoutMutatingPrices() {
+        val tfMs = 4 * 60 * 60_000L
+        assertEquals(tfMs, MarketBarNormalizer.timeframeToIntervalMs("4h"))
+        val base = 1_784_150_400_000L
+        val raw = listOf(0, 1, 2, 5, 6, 7).map { idx ->
+            MarketBar(time = base + idx * tfMs, open = 100.0 + idx, high = 102.0 + idx, low = 99.0 + idx, close = 101.0 + idx, volume = 10.0)
+        }
+        val (bounded, report) = MarketBarNormalizer.auditBarSeries(raw, timeframe = "4h", maxDepth = 4)
+        assertEquals(4, bounded.size)
+        assertEquals(raw.last().close, bounded.last().close)
+        assertEquals(1, report.gapCount)
+        assertEquals(2, report.totalMissingBars)
+        // Non-positive maxDepth clamped safely to 1 newest bar
+        val (minOne, minReport) = MarketBarNormalizer.auditBarSeries(raw, timeframe = "4h", maxDepth = 0)
+        assertEquals(1, minOne.size)
+        assertEquals(raw.last().time, minOne.first().time)
+        assertEquals(0, minReport.gapCount)
+    }
 }

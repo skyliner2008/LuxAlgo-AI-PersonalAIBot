@@ -157,6 +157,39 @@ object MarketBarNormalizer {
             gaps = gaps,
         )
     }
+
+    const val MAX_BAR_DEPTH = 3_000
+
+    fun timeframeToIntervalMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
+        "1m" -> 60_000L
+        "3m" -> 3 * 60_000L
+        "5m" -> 5 * 60_000L
+        "15m" -> 15 * 60_000L
+        "30m" -> 30 * 60_000L
+        "1h" -> 60 * 60_000L
+        "2h" -> 2 * 60 * 60_000L
+        "4h" -> 4 * 60 * 60_000L
+        "1d" -> 24 * 60 * 60_000L
+        "1w" -> 7 * 24 * 60 * 60_000L
+        else -> 15 * 60_000L
+    }
+
+    /**
+     * Non-mutating depth guard + Multi-TF continuity audit for live provider failover.
+     * Sanitizes invalid records, caps depth to `[1, MAX_BAR_DEPTH]` keeping newest candles,
+     * and returns the exact gap report without altering live prices.
+     */
+    fun auditBarSeries(
+        bars: List<MarketBar>,
+        timeframe: String,
+        maxDepth: Int = MAX_BAR_DEPTH,
+    ): Pair<List<MarketBar>, BarContinuityReport> {
+        val safeCap = maxDepth.coerceIn(1, MAX_BAR_DEPTH)
+        val clean = sanitize(bars)
+        val bounded = if (clean.size > safeCap) clean.takeLast(safeCap) else clean
+        val report = detectBarGaps(bounded, timeframeToIntervalMs(timeframe))
+        return bounded to report
+    }
 }
 
 /**

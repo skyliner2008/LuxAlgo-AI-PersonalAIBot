@@ -139,14 +139,15 @@ class StandaloneMarketClient {
     /** Fetch live OHLCV candles directly from Binance (crypto) or Yahoo Finance (Forex, Gold, US, SET). */
     suspend fun fetchLiveBars(symbol: String, timeframe: String, limit: Int = 800): Pair<List<MarketBar>, String>? {
         val t0 = currentTimeMillis()
+        val safeLimit = limit.coerceIn(1, MarketBarNormalizer.MAX_BAR_DEPTH)
         val upper = symbol.uppercase().trim()
         val bare = upper.substringAfter(":")
-        AppLog.d(LogTags.MARKET, "fetchLiveBars start | symbol=$upper tf=$timeframe limit=$limit")
+        AppLog.d(LogTags.MARKET, "fetchLiveBars start | symbol=$upper tf=$timeframe limit=$safeLimit")
 
         // 1. Crypto via Binance Public API (skipped immediately while circuit breaker is OPEN)
         if (GeminiRoutingConfig.isCryptoSymbol(upper, bare) && !providerCircuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
             val binanceSym = GeminiRoutingConfig.toBinanceSymbol(bare)
-            val bars = runCatchingCancellable { binanceProvider.fetchKlines(binanceSym, timeframe, limit) }
+            val bars = runCatchingCancellable { binanceProvider.fetchKlines(binanceSym, timeframe, safeLimit) }
                 .onFailure {
                     val tripped = providerCircuitBreaker.recordFailure(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
                     AppLog.w(
@@ -156,9 +157,18 @@ class StandaloneMarketClient {
                 }
                 .getOrNull()
             if (!bars.isNullOrEmpty()) {
-                providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
-                AppLog.i(LogTags.MARKET, "fetchLiveBars OK [BINANCE] | $binanceSym $timeframe bars=${bars.size} last=${bars.last().close} (${currentTimeMillis() - t0}ms)")
-                return bars to "BINANCE"
+                val (bounded, report) = MarketBarNormalizer.auditBarSeries(bars, timeframe, safeLimit)
+                if (bounded.isNotEmpty()) {
+                    providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_BINANCE)
+                    if (report.gapCount > 0) {
+                        AppLog.w(
+                            LogTags.MARKET,
+                            "Bar gaps detected [BINANCE] | $binanceSym $timeframe gaps=${report.gapCount} missing=${report.totalMissingBars} ratio=${report.continuityRatio}",
+                        )
+                    }
+                    AppLog.i(LogTags.MARKET, "fetchLiveBars OK [BINANCE] | $binanceSym $timeframe bars=${bounded.size} last=${bounded.last().close} (${currentTimeMillis() - t0}ms)")
+                    return bounded to "BINANCE"
+                }
             }
         }
 
@@ -175,10 +185,19 @@ class StandaloneMarketClient {
                 }
                 .getOrNull()
             if (!yBars.isNullOrEmpty()) {
-                providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
-                val exchange = if (upper.contains(":")) upper.substringBefore(":") else "LIVE"
-                AppLog.i(LogTags.MARKET, "fetchLiveBars OK [Yahoo->$exchange] | $yahooTicker $timeframe bars=${yBars.size} last=${yBars.last().close} (${currentTimeMillis() - t0}ms)")
-                return yBars.takeLast(limit) to exchange
+                val (bounded, report) = MarketBarNormalizer.auditBarSeries(yBars, timeframe, safeLimit)
+                if (bounded.isNotEmpty()) {
+                    providerCircuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_YAHOO)
+                    val exchange = if (upper.contains(":")) upper.substringBefore(":") else "LIVE"
+                    if (report.gapCount > 0) {
+                        AppLog.w(
+                            LogTags.MARKET,
+                            "Bar gaps detected [Yahoo->$exchange] | $yahooTicker $timeframe gaps=${report.gapCount} missing=${report.totalMissingBars} ratio=${report.continuityRatio}",
+                        )
+                    }
+                    AppLog.i(LogTags.MARKET, "fetchLiveBars OK [Yahoo->$exchange] | $yahooTicker $timeframe bars=${bounded.size} last=${bounded.last().close} (${currentTimeMillis() - t0}ms)")
+                    return bounded to exchange
+                }
             }
         }
 
