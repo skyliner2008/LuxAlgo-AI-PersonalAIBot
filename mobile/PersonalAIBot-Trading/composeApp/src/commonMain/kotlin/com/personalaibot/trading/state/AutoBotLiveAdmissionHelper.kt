@@ -30,6 +30,8 @@ internal object AutoBotLiveAdmissionHelper {
         val spreadVelocityBand: String?,
         val slippageBudgetBand: String?,
         val volTargetBand: String?,
+        val marginBufferBand: String?,
+        val tailCvarBand: String?,
         val sessionLiquidityBand: String?,
         val drawdownVelocityBand: String?,
         val lossStreakBand: String?,
@@ -45,6 +47,7 @@ internal object AutoBotLiveAdmissionHelper {
         nowMs: Long,
         baselineSpreadsBps: List<Double> = emptyList(),
         realizedAnnualVolPct: Double? = null,
+        marginLeverage: Double = 1.0,
     ): Outcome? {
         if (bias == "neutral" || notionalUsd <= 0.0 || cur.activePrice <= 0.0) return null
 
@@ -164,6 +167,11 @@ internal object AutoBotLiveAdmissionHelper {
         val estSideSlippageBps = maxOf(baseSlippageBps, if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0) spreadBps / 2.0 else 0.0)
         val expectedTpEdgeBps = if (tpPct.isFinite() && tpPct > 0.0) tpPct * 100.0 else 0.0
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
+        val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
+        val existingGrossNotionalUsd = cur.positions.sumOf { p -> abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0 }
+        val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
+        val derivedLiqPrice = if (bias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
+        val closedReturnsPct = cur.journal.recentClosedTrades.map { it.returnPct }.filter { it.isFinite() }
 
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(
@@ -261,6 +269,23 @@ internal object AutoBotLiveAdmissionHelper {
                 volTarget = cleanRealizedVolPct?.let {
                     VolTargetScalerInput(realizedAnnualVolPct = it)
                 },
+                marginBuffer = if (cur.equity > 0.0 && cur.activePrice > 0.0 && slPrice > 0.0 && derivedLiqPrice > 0.0) {
+                    MarginBufferInput(
+                        postOrderMarginUsedUsd = postOrderMarginUsedUsd,
+                        equityUsd = cur.equity,
+                        entryPrice = cur.activePrice,
+                        liquidationPrice = derivedLiqPrice,
+                        stopLossPrice = slPrice,
+                        side = bias,
+                    )
+                } else {
+                    null
+                },
+                tailCvar = if (closedReturnsPct.isNotEmpty()) {
+                    TailCvarInput(returnsPct = closedReturnsPct)
+                } else {
+                    null
+                },
             ),
         )
 
@@ -292,6 +317,8 @@ internal object AutoBotLiveAdmissionHelper {
             spreadVelocityBand = res.spreadVelocityBand,
             slippageBudgetBand = res.slippageBudgetBand,
             volTargetBand = res.volTargetBand,
+            marginBufferBand = res.marginBufferBand,
+            tailCvarBand = res.tailCvarBand,
             sessionLiquidityBand = res.sessionLiquidityBand,
             drawdownVelocityBand = res.drawdownVelocityBand,
             lossStreakBand = res.lossStreakBand,

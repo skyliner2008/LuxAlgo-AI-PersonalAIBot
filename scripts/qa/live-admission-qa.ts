@@ -228,3 +228,73 @@ export async function runStage2LiveSlippageVolAudit(): Promise<string> {
   }
   return `clear@${clearD.admissionStagesEvaluated}s slip=${clearD.slippageBudgetBand} vt=${clearD.volTargetBand} slipBlk=${slipD.admissionRejectedStage} vtQty=${volScale.proposedQty}<${clear.proposedQty}`;
 }
+
+export async function runStage2LiveMarginCvarAudit(): Promise<string> {
+  const common = baseCommon(51_250);
+  const clear = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000, baselineAtrs: [180, 195, 205, 210], baselineSpreadsBps: [1.8, 2.0, 2.1, 1.9], realizedAnnualVolPct: 12.0 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return { trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } } };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      const recentTrades = [-0.5, 0.8, 1.1, -0.4, 0.9].map((pct, i) => ({
+        status: "closed",
+        symbol: "OANDA:XAUUSD",
+        openedAt: new Date(FIXED_NOW - (i + 1) * 7_200_000).toISOString(),
+        closedAt: new Date(FIXED_NOW - i * 7_200_000 - 3_600_000).toISOString(),
+        netPnl: pct * 1_000,
+      }));
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 5, netPnl: 1900 }, recentTrades } };
+    },
+  });
+  const marginBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return { trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { equity: { equity: 100_000 }, positions: [{ symbol: "FX:EURUSD", quantity: 1, marketValue: 35_000 }, { symbol: "OANDA:XAUUSD", quantity: 1, marketValue: 35_000 }], guardrails: { maxPositionSize: 20_000 } } };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 0, netPnl: 0 }, recentTrades: [] } };
+    },
+  });
+  const cvarBlk = await evaluateStage2RiskOfficer({
+    ...common,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000, bid: 49_995, ask: 50_005, openPrice: 50_050, prevClose: 50_000, rollingBarDollarVolumeUsd: 5_000_000 },
+    invokeTool: async (name) => {
+      if (name === "execution_get_snapshot") {
+        return { trace: { id: "t1", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { equity: { equity: 100_000 }, positions: [], guardrails: { maxPositionSize: 20_000 } } };
+      }
+      if (name === "risk_check_pretrade") {
+        return { trace: { id: "t2", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { approved: true, reasons: [], dailyHeadroom: 5_000, maxHeadroom: 10_000 } };
+      }
+      const recentTrades = [-6.5, 0.5, 0.4, 0.3, 0.6].map((pct, i) => ({
+        status: "closed",
+        symbol: "OANDA:XAUUSD",
+        openedAt: new Date(FIXED_NOW - (i + 1) * 7_200_000).toISOString(),
+        closedAt: new Date(FIXED_NOW - i * 7_200_000 - 3_600_000).toISOString(),
+        netPnl: pct * 1_000,
+      }));
+      return { trace: { id: "t3", name, args: {}, ok: true, durationMs: 0, resultPreview: "" }, data: { metrics: { closedTrades: 5, netPnl: -4700 }, recentTrades } };
+    },
+  });
+  const clearD = clear.stage.data as Record<string, unknown>;
+  const mD = marginBlk.stage.data as Record<string, unknown>;
+  const cD = cvarBlk.stage.data as Record<string, unknown>;
+  if (!clear.riskApproved || clearD.marginBufferBand !== "CLEAR_FULL" || clearD.tailCvarBand !== "CLEAR_TAIL_CVAR") {
+    throw new Error(`Expected clear margin/cvar, got ${JSON.stringify(clearD)}`);
+  }
+  if (marginBlk.riskApproved || mD.admissionRejectedStage !== "MARGIN_BUFFER") {
+    throw new Error(`Expected MARGIN_BUFFER block, got ${JSON.stringify(mD)}`);
+  }
+  if (cvarBlk.riskApproved || cD.admissionRejectedStage !== "TAIL_CVAR") {
+    throw new Error(`Expected TAIL_CVAR block, got ${JSON.stringify(cD)}`);
+  }
+  return `clear@${clearD.admissionStagesEvaluated}s margin=${clearD.marginBufferBand} cvar=${clearD.tailCvarBand} mBlk=${mD.admissionRejectedStage} cBlk=${cD.admissionRejectedStage}`;
+}

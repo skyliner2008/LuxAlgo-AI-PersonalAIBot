@@ -196,6 +196,7 @@ class AutoBotLiveAdmissionTest {
             tpPct = 2.5,
             atrPct = 0.4,
             nowMs = fixedNow,
+            marginLeverage = 4.0,
         )
         assertNotNull(betaBlocked)
         assertFalse(betaBlocked.allowed)
@@ -365,5 +366,86 @@ class AutoBotLiveAdmissionTest {
         assertTrue(volScaled.allowed)
         assertEquals("VOL_SCALED_DOWN", volScaled.volTargetBand)
         assertTrue(volScaled.adjustedNotionalUsd < clear.adjustedNotionalUsd)
+    }
+
+    @Test
+    fun liveMarginBufferAndTailCvarEnforceUtilizationAndTailLoss() {
+        val fixedNow = 1_784_152_320_000L
+        val healthyTrades = listOf(-0.5, 0.8, 1.1, -0.4, 0.9).mapIndexed { i, ret ->
+            ClosedTradeRecord(
+                id = "h$i",
+                symbol = "OANDA:XAUUSD",
+                side = "long",
+                quantity = 1.0,
+                entryPrice = 2_500.0,
+                exitPrice = 2_500.0 + ret * 25.0,
+                netPnlUsd = ret * 1_000.0,
+                returnPct = ret,
+                openedAtMs = fixedNow - (i + 1) * 7_200_000L,
+                closedAtMs = fixedNow - i * 7_200_000L - 3_600_000L,
+            )
+        }
+        val clear = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                journal = JournalSnapshot(recentClosedTrades = healthyTrades),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(clear)
+        assertTrue(clear.allowed)
+        assertEquals("CLEAR_FULL", clear.marginBufferBand)
+        assertEquals("CLEAR_TAIL_CVAR", clear.tailCvarBand)
+
+        val marginBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                positions = listOf(
+                    PositionItem(id = "m1", symbol = "FX:EURUSD", side = "long", quantity = 1.0, marketValue = 38_000.0),
+                    PositionItem(id = "m2", symbol = "OANDA:XAUUSD", side = "long", quantity = 1.0, marketValue = 38_000.0),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(marginBlocked)
+        assertFalse(marginBlocked.allowed)
+        assertEquals("MARGIN_BUFFER", marginBlocked.rejectedStage)
+
+        val tailTrades = listOf(-6.5, 0.5, 0.4, 0.3, 0.6).mapIndexed { i, ret ->
+            ClosedTradeRecord(
+                id = "t$i",
+                symbol = "OANDA:XAUUSD",
+                side = "long",
+                quantity = 1.0,
+                entryPrice = 2_500.0,
+                exitPrice = 2_500.0 + ret * 25.0,
+                netPnlUsd = ret * 1_000.0,
+                returnPct = ret,
+                openedAtMs = fixedNow - (i + 1) * 7_200_000L,
+                closedAtMs = fixedNow - i * 7_200_000L - 3_600_000L,
+            )
+        }
+        val cvarBlocked = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0).copy(
+                journal = JournalSnapshot(recentClosedTrades = tailTrades),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(cvarBlocked)
+        assertFalse(cvarBlocked.allowed)
+        assertEquals("TAIL_CVAR", cvarBlocked.rejectedStage)
     }
 }

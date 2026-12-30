@@ -24,6 +24,7 @@ import { LuxAlgoKernel } from "../apps/terminal/server/kernel.js";
 import { runAgentsE2eAuditSuite, runLiveGuardrailZeroDustAudit } from "./qa/agents-audit.js";
 import { runConcurrentWalBurstAudit, runCrashRecoveryAudit, runSqliteWalFillAudit } from "./qa/execution-audit.js";
 import {
+  runStage2LiveMarginCvarAudit,
   runStage2LiveSlippageVolAudit,
   runStage2LiveTelemetryAudit,
   runStage2LiveVolatilityAudit,
@@ -453,6 +454,8 @@ async function main() {
   await check("AgentsE2E", "Stage 2 Live Volatility Telemetry (ATR Shock & Spread Velocity)", runStage2LiveVolatilityAudit);
 
   await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol-Target Telemetry", runStage2LiveSlippageVolAudit);
+
+  await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Telemetry", runStage2LiveMarginCvarAudit);
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");

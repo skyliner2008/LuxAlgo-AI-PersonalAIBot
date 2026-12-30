@@ -160,6 +160,12 @@ export function evaluateStage2LiveAdmission(params: {
     typeof mc?.realizedAnnualVolPct === "number" && Number.isFinite(mc.realizedAnnualVolPct) && mc.realizedAnnualVolPct > 0
       ? mc.realizedAnnualVolPct
       : null;
+  const existingGrossNotionalUsd = sectorPositions.reduce((acc, p) => acc + p.notionalUsd, 0);
+  const postOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
+  const derivedLiqPrice =
+    bias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;
+  const closedReturnsPct =
+    equity > 0 ? closedRecentPnls.filter((v) => Number.isFinite(v)).map((pnl) => (pnl / equity) * 100) : [];
 
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
@@ -236,6 +242,14 @@ export function evaluateStage2LiveAdmission(params: {
       cleanRealizedVolPct !== null
         ? { realizedAnnualVolPct: cleanRealizedVolPct }
         : null,
+    marginBuffer:
+      equity > 0 && currentPrice > 0 && stopLoss > 0 && stopDist > 0 && derivedLiqPrice > 0
+        ? {
+            postOrderMarginUsedUsd,
+            liquidationPrice: derivedLiqPrice,
+          }
+        : null,
+    tailCvar: closedReturnsPct.length > 0 ? { returnsPct: closedReturnsPct } : null,
     profitTargetPct: null,
   });
 
