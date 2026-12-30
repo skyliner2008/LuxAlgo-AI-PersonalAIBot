@@ -444,3 +444,67 @@ export async function runStage2LiveSectorBetaAudit(): Promise<string> {
   }
   return `nanNotional=null sanitized=${sanitized.admission.sectorClusterBand}/${sanitized.admission.directionalBetaBand} taper=${clusterTaper.admission.sectorClusterBand}(${clusterTaper.effectiveProposedQty}<${baseParams.proposedQty})`;
 }
+
+export async function runStage2LiveBaselineSanitizationAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    assetSlippageBps: 3,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const dirtyBaselines = evaluateStage2LiveAdmission({
+    ...baseParams,
+    atrValue: Number.POSITIVE_INFINITY,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      spreadBps: Number.POSITIVE_INFINITY,
+      baselineAtrs: [Number.NaN, 0, -5, Number.POSITIVE_INFINITY],
+      baselineSpreadsBps: [Number.NaN, 0, -1, Number.POSITIVE_INFINITY],
+    },
+  });
+  if (
+    !dirtyBaselines.admission?.allowed ||
+    dirtyBaselines.admission.atrShockBand !== null ||
+    dirtyBaselines.admission.spreadVelocityBand !== null
+  ) {
+    throw new Error(`Expected non-finite ATR/spread baselines skipped cleanly, got ${JSON.stringify(dirtyBaselines.admission)}`);
+  }
+
+  const mixedValid = evaluateStage2LiveAdmission({
+    ...baseParams,
+    atrValue: 200,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      spreadBps: 2.0,
+      baselineAtrs: [Number.NaN, 190, 0, 200, 210],
+      baselineSpreadsBps: [Number.NEGATIVE_INFINITY, 1.9, 0, 2.0, 2.1],
+    },
+  });
+  if (
+    !mixedValid.admission?.allowed ||
+    mixedValid.admission.atrShockBand !== "CLEAR_NORMAL_ATR" ||
+    mixedValid.admission.spreadVelocityBand !== "CLEAR"
+  ) {
+    throw new Error(`Expected valid baselines preserved after sanitization, got ${JSON.stringify(mixedValid.admission)}`);
+  }
+  return `dirty=skipped mixed=${mixedValid.admission.atrShockBand}/${mixedValid.admission.spreadVelocityBand}`;
+}

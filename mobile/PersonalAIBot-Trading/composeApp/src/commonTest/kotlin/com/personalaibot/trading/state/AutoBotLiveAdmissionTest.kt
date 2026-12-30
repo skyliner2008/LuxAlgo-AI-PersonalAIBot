@@ -828,4 +828,26 @@ class AutoBotLiveAdmissionTest {
         assertFalse(clusterTaper.allowed)
         assertEquals("CORRELATION_EXPOSURE", clusterTaper.rejectedStage)
     }
+
+    @Test
+    fun liveAtrShockAndSpreadVelocitySanitizeNonFiniteBaselinesAndOverflow() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val dirtySpreads = listOf(Double.NaN, 0.0, -1.0, Double.POSITIVE_INFINITY)
+        val overflowBars = base.bars.map { it.copy(high = Double.POSITIVE_INFINITY, low = Double.NEGATIVE_INFINITY) }
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(bars = overflowBars),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = Double.POSITIVE_INFINITY,
+            nowMs = fixedNow,
+            baselineSpreadsBps = dirtySpreads,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.atrShockBand)
+        assertEquals(null, res.spreadVelocityBand)
+    }
 }

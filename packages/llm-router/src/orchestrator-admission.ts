@@ -82,13 +82,18 @@ export function evaluateStage2LiveAdmission(params: {
           : "equity";
 
   const hasBidAsk =
-    typeof mc?.bid === "number" && mc.bid > 0 && typeof mc?.ask === "number" && mc.ask >= mc.bid;
+    typeof mc?.bid === "number" && Number.isFinite(mc.bid) && mc.bid > 0 &&
+    typeof mc?.ask === "number" && Number.isFinite(mc.ask) && mc.ask >= mc.bid;
+  const rawMidSpreadBps = hasBidAsk
+    ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
+    : null;
   const derivedSpreadBps =
     typeof mc?.spreadBps === "number" && Number.isFinite(mc.spreadBps) && mc.spreadBps >= 0
       ? mc.spreadBps
-      : hasBidAsk
-        ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
+      : rawMidSpreadBps !== null && Number.isFinite(rawMidSpreadBps) && rawMidSpreadBps >= 0
+        ? rawMidSpreadBps
         : null;
+  const safeAtrValue = Number.isFinite(atrValue) && atrValue > 0 ? atrValue : 0;
   const MAX_NTP_SKEW_MS = 5_000;
   const normalizeLiveTsMs = (raw: number | undefined | null): number | null => {
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
@@ -240,8 +245,10 @@ export function evaluateStage2LiveAdmission(params: {
       candidateBeta,
     },
     gapShock:
-      typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
-        ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }
+      typeof mc?.openPrice === "number" && Number.isFinite(mc.openPrice) && mc.openPrice > 0 &&
+      typeof mc?.prevClose === "number" && Number.isFinite(mc.prevClose) && mc.prevClose > 0 &&
+      safeAtrValue > 0
+        ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: safeAtrValue }
         : null,
     quoteStaleness: safeQuoteMs !== null ? { quoteMs: safeQuoteMs } : null,
     signalFreshness: safeSignalMs !== null ? { signalTimestampMs: safeSignalMs } : null,
@@ -250,11 +257,11 @@ export function evaluateStage2LiveAdmission(params: {
         ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }
         : null,
     atrShock:
-      atrValue > 0 && cleanBaselineAtrs.length > 0
-        ? { currentAtr: atrValue, baselineAtrs: cleanBaselineAtrs }
+      safeAtrValue > 0 && cleanBaselineAtrs.length > 0
+        ? { currentAtr: safeAtrValue, baselineAtrs: cleanBaselineAtrs }
         : null,
     spreadVelocity:
-      derivedSpreadBps !== null && derivedSpreadBps > 0 && cleanBaselineSpreads.length > 0
+      derivedSpreadBps !== null && Number.isFinite(derivedSpreadBps) && derivedSpreadBps > 0 && cleanBaselineSpreads.length > 0
         ? { liveSpreadBps: derivedSpreadBps, baselineSpreadsBps: cleanBaselineSpreads }
         : null,
     slippageBudget:

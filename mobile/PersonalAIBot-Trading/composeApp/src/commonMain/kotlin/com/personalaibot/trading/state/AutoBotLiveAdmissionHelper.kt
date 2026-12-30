@@ -75,7 +75,8 @@ internal object AutoBotLiveAdmissionHelper {
         val bid = matched?.bid?.takeIf { it.isFinite() && it > 0.0 }
         val ask = matched?.ask?.takeIf { it.isFinite() && bid != null && it >= bid }
         val spreadBps = if (bid != null && ask != null) {
-            ((ask - bid) / ((ask + bid) / 2.0)) * 10_000.0
+            val mid = (ask + bid) / 2.0
+            if (mid.isFinite() && mid > 0.0) (((ask - bid) / mid) * 10_000.0).takeIf { it.isFinite() && it >= 0.0 } else null
         } else {
             null
         }
@@ -247,7 +248,7 @@ internal object AutoBotLiveAdmissionHelper {
                     elapsedHours = elapsedHours,
                 ),
                 lossStreak = if (closedPnls.isNotEmpty()) LossStreakInput(closedTradePnls = closedPnls, nowMs = nowMs) else null,
-                gapShock = if (openPx != null && prevClosePx != null && atrValue > 0.0) {
+                gapShock = if (openPx != null && prevClosePx != null && atrValue.isFinite() && atrValue > 0.0) {
                     GapShockGuard.Input(openPrice = openPx, prevClose = prevClosePx, atr = atrValue)
                 } else {
                     null
@@ -284,12 +285,12 @@ internal object AutoBotLiveAdmissionHelper {
                     candidateSide = bias,
                     candidateBeta = candidateBeta,
                 ),
-                atrShock = if (atrValue > 0.0 && baselineAtrs.isNotEmpty()) {
+                atrShock = if (atrValue.isFinite() && atrValue > 0.0 && baselineAtrs.isNotEmpty()) {
                     AtrShockInput(currentAtr = atrValue, baselineAtrs = baselineAtrs)
                 } else {
                     null
                 },
-                spreadVelocity = if (spreadBps != null && spreadBps > 0.0 && cleanBaselineSpreads.isNotEmpty()) {
+                spreadVelocity = if (spreadBps != null && spreadBps.isFinite() && spreadBps > 0.0 && cleanBaselineSpreads.isNotEmpty()) {
                     SpreadVelocityGuardInput(liveSpreadBps = spreadBps, baselineSpreadsBps = cleanBaselineSpreads)
                 } else {
                     null
