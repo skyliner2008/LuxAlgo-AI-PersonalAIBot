@@ -317,7 +317,15 @@ internal object AutoBotLiveAdmissionHelper {
                 volTarget = cleanRealizedVolPct?.let {
                     VolTargetScalerInput(realizedAnnualVolPct = it)
                 },
-                marginBuffer = if (safeEquity > 0.0 && cur.activePrice > 0.0 && slPrice > 0.0 && derivedLiqPrice > 0.0) {
+                marginBuffer = if (
+                    safeEquity > 0.0 &&
+                    cur.activePrice > 0.0 &&
+                    slPrice > 0.0 &&
+                    postOrderMarginUsedUsd.isFinite() &&
+                    postOrderMarginUsedUsd >= 0.0 &&
+                    derivedLiqPrice.isFinite() &&
+                    derivedLiqPrice > 0.0
+                ) {
                     MarginBufferInput(
                         postOrderMarginUsedUsd = postOrderMarginUsedUsd,
                         equityUsd = safeEquity,

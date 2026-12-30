@@ -204,7 +204,9 @@ export function evaluateStage2LiveAdmission(params: {
     Number.isFinite(dailyStartEquity) && dailyStartEquity > 0 ? dailyStartEquity : safeEquity;
   const cleanClosedPnls = closedRecentPnls.filter((v) => Number.isFinite(v));
   const closedReturnsPct =
-    safeEquity > 0 ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100) : [];
+    safeEquity > 0
+      ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100).filter((r) => Number.isFinite(r))
+      : [];
 
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
@@ -282,7 +284,14 @@ export function evaluateStage2LiveAdmission(params: {
         ? { realizedAnnualVolPct: cleanRealizedVolPct }
         : null,
     marginBuffer:
-      equity > 0 && currentPrice > 0 && stopLoss > 0 && stopDist > 0 && derivedLiqPrice > 0
+      safeEquity > 0 &&
+      currentPrice > 0 &&
+      stopLoss > 0 &&
+      stopDist > 0 &&
+      Number.isFinite(postOrderMarginUsedUsd) &&
+      postOrderMarginUsedUsd >= 0 &&
+      Number.isFinite(derivedLiqPrice) &&
+      derivedLiqPrice > 0
         ? {
             postOrderMarginUsedUsd,
             liquidationPrice: derivedLiqPrice,

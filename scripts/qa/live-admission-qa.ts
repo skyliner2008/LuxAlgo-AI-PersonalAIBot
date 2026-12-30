@@ -309,4 +309,5 @@ export {
   runStage2LiveSectorBetaAudit,
   runStage2LiveBaselineSanitizationAudit,
   runStage2LiveSlippageVolEdgeAudit,
+  runStage2LiveMarginCvarEdgeAudit,
 } from "./live-admission-extended-qa.js";

@@ -565,3 +565,76 @@ export async function runStage2LiveSlippageVolEdgeAudit(): Promise<string> {
   }
   return `nanSlip=${sanitizedSlip.admission.slippageBudgetBand} infVol=skipped badTp=skipped`;
 }
+
+export async function runStage2LiveMarginCvarEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 1e-305,
+    dailyStartEquity: 1e-305,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [1e10, Number.NaN, Number.POSITIVE_INFINITY],
+  };
+
+  const overflowReturn = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+    },
+  });
+  if (overflowReturn.admission?.tailCvarBand !== null) {
+    throw new Error(`Expected overflowed closedReturnsPct filtered out, got ${JSON.stringify(overflowReturn.admission)}`);
+  }
+
+  const badMargin = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    proposedNotionalUsd: 1e308,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [{ symbol: "FX:EURUSD", quantity: 1, marketValue: 1e308 }],
+      guardrails: { maxPositionSize: 20_000 },
+    },
+    closedRecentPnls: [],
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+    },
+  });
+  if (badMargin.admission === null || badMargin.admission.marginBufferBand !== null) {
+    throw new Error(`Expected overflowed postOrderMarginUsedUsd to skip marginBuffer, got ${JSON.stringify(badMargin.admission)}`);
+  }
+
+  const zeroEq = evaluateStage2LiveAdmission({
+    ...baseParams,
+    equity: Number.NaN,
+    dailyStartEquity: Number.NaN,
+    closedRecentPnls: [-500, -500, -500],
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+    },
+  });
+  if (zeroEq.admission?.marginBufferBand !== null || zeroEq.admission?.tailCvarBand !== null) {
+    throw new Error(`Expected NaN equity to skip marginBuffer & tailCvar, got ${JSON.stringify(zeroEq.admission)}`);
+  }
+  return `overflowRet=filtered infMargin=skipped nanEq=skipped`;
+}

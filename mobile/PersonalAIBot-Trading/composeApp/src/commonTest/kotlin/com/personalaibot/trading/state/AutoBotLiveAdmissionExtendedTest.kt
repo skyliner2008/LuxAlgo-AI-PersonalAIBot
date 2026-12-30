@@ -442,4 +442,59 @@ class AutoBotLiveAdmissionExtendedTest {
         assertEquals(null, res.slippageBudgetBand)
         assertEquals(null, res.volTargetBand)
     }
+
+    @Test
+    fun liveMarginBufferAndTailCvarSanitizeOverflowAndNonFiniteInputs() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val overflowPositions = listOf(
+            PositionItem(
+                symbol = "FX:EURUSD",
+                side = "LONG",
+                quantity = 1.0,
+                marketValue = 1e308,
+                openedAtMs = fixedNow - 300_000L,
+            ),
+        )
+        val overflowMargin = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(positions = overflowPositions),
+            bias = "long",
+            notionalUsd = 1e308,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            marginLeverage = 1.0,
+        )
+        assertNotNull(overflowMargin)
+        assertEquals(null, overflowMargin.marginBufferBand)
+
+        val badLiq = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(activePrice = 1.5e308), // 1.5e308 * 1.5 overflows to Infinity
+            bias = "short",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            marginLeverage = 5.0,
+        )
+        assertNotNull(badLiq)
+        assertEquals(null, badLiq.marginBufferBand)
+
+        val nonFiniteReturns = base.journal.recentClosedTrades.map {
+            it.copy(returnPct = Double.POSITIVE_INFINITY)
+        }
+        val filteredCvar = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(journal = base.journal.copy(recentClosedTrades = nonFiniteReturns)),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(filteredCvar)
+        assertEquals(null, filteredCvar.tailCvarBand)
+    }
 }
