@@ -42,7 +42,8 @@ export interface SanitizedPineKline {
  * - Clamps negative or non-finite volume to `0`.
  */
 export function sanitizePineKlines(bars: MarketBar[], tfMs: number): SanitizedPineKline[] {
-  const safeTfMs = Number.isFinite(tfMs) && tfMs > 0 ? Math.floor(tfMs) : 60_000;
+  if (!Array.isArray(bars) || bars.length === 0) return [];
+  const safeTfMs = Number.isFinite(tfMs) && tfMs >= 1 ? Math.floor(tfMs) : 60_000;
   const out: SanitizedPineKline[] = [];
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i]!;
@@ -55,14 +56,15 @@ export function sanitizePineKlines(bars: MarketBar[], tfMs: number): SanitizedPi
     ) {
       continue;
     }
+    const openTime = Math.floor(b.time);
     const open = b.open;
     const close = b.close;
     const high = Math.max(b.high, b.low, open, close);
     const low = Math.min(b.high, b.low, open, close);
-    const volume = Number.isFinite(b.volume) && b.volume >= 0 ? b.volume : 0;
+    const volume = Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0;
     out.push({
-      openTime: b.time,
-      closeTime: b.time + safeTfMs - 1,
+      openTime,
+      closeTime: openTime + safeTfMs - 1,
       open,
       high,
       low,

@@ -252,4 +252,25 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `ok=2.34% neg/zero/overflow=0 stale=ignored empty=ignored`;
   });
+
+  await check("PineTS", "sanitizePineKlines Fractional-TF, NegZero-Vol & Envelope Parity", async () => {
+    const { sanitizePineKlines } = await import("../../packages/engines/pine/src/index.js");
+    const nonArr = sanitizePineKlines(null as never, 60_000);
+    const fracTf = sanitizePineKlines(
+      [{ time: 1_000.9, open: 100, high: 95, low: 108, close: 102, volume: -0 }],
+      0.5,
+    );
+    if (
+      nonArr.length !== 0 ||
+      fracTf.length !== 1 ||
+      fracTf[0]!.openTime !== 1_000 ||
+      fracTf[0]!.closeTime !== 60_999 ||
+      fracTf[0]!.high !== 108 ||
+      fracTf[0]!.low !== 95 ||
+      Object.is(fracTf[0]!.volume, -0)
+    ) {
+      throw new Error(`sanitizePineKlines boundary mismatch: ${JSON.stringify({ nonArr: nonArr.length, fracTf })}`);
+    }
+    return `nonArr=0 fracTf=60s closeTime=60999 envelope=fixed negZeroVol=+0`;
+  });
 }

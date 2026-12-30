@@ -189,4 +189,27 @@ class IndicatorBundleCacheTest {
         assertTrue(tenkan.isNotEmpty() && tenkan.all { it.isFinite() }, "Ichimoku tenkan must not overflow on 1e308 bars")
         assertTrue(spanA.isNotEmpty() && spanA.all { it.isFinite() }, "Ichimoku spanA must not overflow on 1e308 bars")
     }
+
+    @Test
+    fun sanitizeBarsHandlesAllNanAndInvertedEnvelopeWithoutCrash() {
+        val allNan = List(10) { i ->
+            MarketBar(
+                time = 1_704_067_200_000L + i * 900_000L,
+                open = Double.NaN,
+                high = Double.NaN,
+                low = Double.NaN,
+                close = Double.NaN,
+                volume = Double.NaN,
+            )
+        }
+        val emptyBundle = IndicatorEngine.computeBundle(allNan, setOf("ema-20-50", "donchian"))
+        assertTrue(emptyBundle.lines.isEmpty(), "All-NaN bar slice must return empty indicator bundle cleanly")
+
+        val inverted = makeBars(30).mapIndexed { i, b ->
+            if (i % 5 == 0) b.copy(high = b.low - 10.0, low = b.high + 10.0, volume = -5.0) else b
+        }
+        val cleanBundle = IndicatorEngine.computeBundle(inverted, setOf("ema-20-50", "donchian"))
+        assertTrue(cleanBundle.lines.isNotEmpty())
+        assertTrue(cleanBundle.lines.flatMap { it.values }.filterNotNull().all { it.isFinite() })
+    }
 }

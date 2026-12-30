@@ -143,7 +143,7 @@ object IndicatorEngine {
             val rawL = if (b.low.isFinite()) b.low else min(o, c)
             val h = max(max(o, c), max(rawH, rawL))
             val l = min(min(o, c), min(rawH, rawL))
-            val v = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0
+            val v = if (b.volume.isFinite() && b.volume > 0.0) b.volume else 0.0
             lastClose = c
             out.add(MarketBar(time = b.time, open = o, high = h, low = l, close = c, volume = v))
         }
