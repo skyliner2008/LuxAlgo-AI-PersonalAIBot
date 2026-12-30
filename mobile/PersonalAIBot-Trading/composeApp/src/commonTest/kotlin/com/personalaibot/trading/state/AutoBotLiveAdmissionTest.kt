@@ -684,4 +684,34 @@ class AutoBotLiveAdmissionTest {
         assertNotNull(streakRes)
         assertTrue(!streakRes.allowed || streakRes.lossStreakBand != clear.lossStreakBand || streakRes.multiplier < clear.multiplier)
     }
+
+    @Test
+    fun liveTimestampSkewHandlesNtpJitterSecondsUnitsAndFarFutureCorruptClock() {
+        val fixedNow = 1_700_000_000_000L
+        val ntpJitter = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow + 2_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(ntpJitter)
+        assertTrue(ntpJitter.allowed)
+        assertNotNull(ntpJitter.quoteStalenessBand)
+
+        val farFuture = AutoBotLiveAdmissionHelper.evaluate(
+            cur = baseState(fixedNow, syncMs = fixedNow + 60_000L, prevClose = 50_000.0, lastOpen = 50_050.0),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(farFuture)
+        assertTrue(farFuture.allowed)
+        assertEquals(null, farFuture.quoteStalenessBand)
+    }
 }

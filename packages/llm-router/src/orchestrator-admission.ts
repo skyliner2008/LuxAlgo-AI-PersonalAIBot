@@ -83,10 +83,16 @@ export function evaluateStage2LiveAdmission(params: {
       : hasBidAsk
         ? ((mc!.ask! - mc!.bid!) / ((mc!.ask! + mc!.bid!) / 2)) * 10_000
         : null;
-  const quoteTs =
-    typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0
-      ? mc.quoteTimestampMs
-      : nowMs;
+  const MAX_NTP_SKEW_MS = 5_000;
+  const normalizeLiveTsMs = (raw: number | undefined | null): number | null => {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
+    const ms = raw >= 1 && raw <= 999_999_999_999 ? raw * 1_000 : raw;
+    if (ms <= nowMs) return ms;
+    return ms - nowMs <= MAX_NTP_SKEW_MS ? nowMs : null;
+  };
+  const safeQuoteMs = normalizeLiveTsMs(mc?.quoteTimestampMs);
+  const safeSignalMs = normalizeLiveTsMs(mc?.signalTimestampMs);
+  const quoteTs = safeQuoteMs ?? nowMs;
 
   const parseTsMs = (raw: string | number | undefined): number | null => {
     if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= nowMs ? raw : null;
@@ -217,14 +223,8 @@ export function evaluateStage2LiveAdmission(params: {
       typeof mc?.openPrice === "number" && mc.openPrice > 0 && typeof mc?.prevClose === "number" && mc.prevClose > 0 && atrValue > 0
         ? { openPrice: mc.openPrice, prevClose: mc.prevClose, atr: atrValue }
         : null,
-    quoteStaleness:
-      typeof mc?.quoteTimestampMs === "number" && Number.isFinite(mc.quoteTimestampMs) && mc.quoteTimestampMs > 0 && mc.quoteTimestampMs <= nowMs
-        ? { quoteMs: mc.quoteTimestampMs }
-        : null,
-    signalFreshness:
-      typeof mc?.signalTimestampMs === "number" && Number.isFinite(mc.signalTimestampMs) && mc.signalTimestampMs > 0 && mc.signalTimestampMs <= nowMs
-        ? { signalTimestampMs: mc.signalTimestampMs }
-        : null,
+    quoteStaleness: safeQuoteMs !== null ? { quoteMs: safeQuoteMs } : null,
+    signalFreshness: safeSignalMs !== null ? { signalTimestampMs: safeSignalMs } : null,
     volumeParticipation:
       typeof mc?.rollingBarDollarVolumeUsd === "number" && Number.isFinite(mc.rollingBarDollarVolumeUsd) && mc.rollingBarDollarVolumeUsd > 0
         ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }

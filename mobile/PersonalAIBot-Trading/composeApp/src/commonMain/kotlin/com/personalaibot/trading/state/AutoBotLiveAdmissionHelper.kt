@@ -92,10 +92,17 @@ internal object AutoBotLiveAdmissionHelper {
                 null
             }
         }
-        val signalTsMs = lastBar?.time?.let { raw ->
+        val maxNtpSkewMs = 5_000L
+        fun normalizeLiveTsMs(raw: Long?): Long? {
+            if (raw == null || raw <= 0L) return null
             val ms = if (raw in 1L..999_999_999_999L) raw * 1_000L else raw
-            ms.takeIf { it > 0L && it <= nowMs }
+            return when {
+                ms <= nowMs -> ms
+                ms - nowMs <= maxNtpSkewMs -> nowMs
+                else -> null
+            }
         }
+        val signalTsMs = normalizeLiveTsMs(lastBar?.time)
 
         val safeEquity = cur.equity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val dailyLimit = cur.riskGuardrails.maxDailyLossUsd.takeIf { it.isFinite() && it > 0.0 }
@@ -105,7 +112,8 @@ internal object AutoBotLiveAdmissionHelper {
         val utcDayStart = (nowMs / 86_400_000L) * 86_400_000L
         val elapsedHours = maxOf(0.25, (nowMs - utcDayStart) / 3_600_000.0)
 
-        val quoteTs = cur.lastWatchlistSyncMs.takeIf { it > 0L && it <= nowMs } ?: nowMs
+        val safeQuoteTs = normalizeLiveTsMs(cur.lastWatchlistSyncMs)
+        val quoteTs = safeQuoteTs ?: nowMs
         val closedPnls: List<Double> = cur.journal.recentClosedTrades.map { it.netPnlUsd }.filter { it.isFinite() }
         val churnEntries = buildList {
             for (t in cur.journal.recentClosedTrades) {
@@ -223,10 +231,8 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
-                quoteStaleness = if (cur.lastWatchlistSyncMs > 0L && cur.lastWatchlistSyncMs <= nowMs) {
-                    QuoteStalenessGuard.Input(nowMs = nowMs.toDouble(), quoteMs = cur.lastWatchlistSyncMs.toDouble())
-                } else {
-                    null
+                quoteStaleness = safeQuoteTs?.let {
+                    QuoteStalenessGuard.Input(nowMs = nowMs.toDouble(), quoteMs = it.toDouble())
                 },
                 signalFreshness = signalTsMs?.let {
                     SignalFreshnessInput(signalTimestampMs = it.toDouble(), nowMs = nowMs.toDouble())

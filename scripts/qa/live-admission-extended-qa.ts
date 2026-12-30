@@ -265,3 +265,53 @@ export async function runStage2LiveDrawdownStreakAudit(): Promise<string> {
   }
   return `clear@${clear.admission.evaluatedStages.length}s ddBand=${rapidDd.admission.drawdownVelocityBand ?? rapidDd.admission.rejectedStage} streakBand=${nanStreak.admission.lossStreakBand ?? nanStreak.admission.rejectedStage} nanFiltered=ok`;
 }
+
+export async function runStage2LiveTimestampSkewAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 3,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+  const ntpJitter = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW + 2_000, signalTimestampMs: FIXED_NOW + 1_500 },
+  });
+  const secUnits = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: Math.floor((FIXED_NOW - 1_000) / 1_000),
+      signalTimestampMs: Math.floor((FIXED_NOW - 2_000) / 1_000),
+    },
+  });
+  const hugeFuture = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW + 60_000, signalTimestampMs: FIXED_NOW + 60_000 },
+  });
+  if (!ntpJitter.admission?.allowed || ntpJitter.admission.quoteStalenessBand === null || ntpJitter.admission.signalFreshnessBand === null) {
+    throw new Error(`Expected NTP jitter clamped & evaluated, got ${JSON.stringify(ntpJitter.admission)}`);
+  }
+  if (!secUnits.admission?.allowed || secUnits.admission.quoteStalenessBand === null || secUnits.admission.signalFreshnessBand === null) {
+    throw new Error(`Expected Unix-seconds normalized to ms, got ${JSON.stringify(secUnits.admission)}`);
+  }
+  if (!hugeFuture.admission?.allowed || hugeFuture.admission.quoteStalenessBand !== null || hugeFuture.admission.signalFreshnessBand !== null) {
+    throw new Error(`Expected huge future skew dropped cleanly, got ${JSON.stringify(hugeFuture.admission)}`);
+  }
+  return `ntp=${ntpJitter.admission.quoteStalenessBand} sec=${secUnits.admission.signalFreshnessBand} farFuture=dropped`;
+}
