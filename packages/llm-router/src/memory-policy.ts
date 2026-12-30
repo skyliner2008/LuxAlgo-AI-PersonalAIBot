@@ -228,10 +228,14 @@ export function rankAgentMemories(
   options?: { symbol?: string; nowMs?: number; limit?: number },
 ): RankedAgentMemory[] {
   const nowMs = options?.nowMs ?? Date.now();
-  const limit = options?.limit ?? 6;
-  const activeSymbol = options?.symbol?.trim() ? normalizeMemorySymbol(options.symbol) : "";
+  const rawLimit = options?.limit;
+  const limit = rawLimit === undefined ? 6 : Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
+  if (limit <= 0 || notes.length === 0) return [];
+  const rawSymbol = options?.symbol?.trim() ?? "";
+  const sanitizedSymbol = rawSymbol.replace(/[^\p{L}\p{N}:/_\-\s]/gu, "").trim();
+  const activeSymbol = sanitizedSymbol ? normalizeMemorySymbol(sanitizedSymbol) : "";
   const activeAliases = activeSymbol
-    ? expandMemorySymbolAliases(options?.symbol ?? activeSymbol)
+    ? expandMemorySymbolAliases(sanitizedSymbol || activeSymbol)
         .filter((a) => a.length >= 3)
         .map((a) => a.toUpperCase())
     : [];
@@ -262,7 +266,7 @@ export function rankAgentMemories(
         dedupeKey,
       };
     })
-    .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.timestampMs - a.timestampMs));
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.timestampMs !== a.timestampMs ? b.timestampMs - a.timestampMs : a.note.id.localeCompare(b.note.id)));
 
   const seen = new Set<string>();
   const deduped: RankedAgentMemory[] = [];
@@ -270,7 +274,7 @@ export function rankAgentMemories(
     if (seen.has(item.dedupeKey)) continue;
     seen.add(item.dedupeKey);
     deduped.push({ note: item.note, score: item.score, recencyWeight: item.recencyWeight });
-    if (deduped.length >= Math.max(0, limit)) break;
+    if (deduped.length >= limit) break;
   }
   return deduped;
 }

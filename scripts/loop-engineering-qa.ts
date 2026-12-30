@@ -640,6 +640,30 @@ async function main() {
     return `injEn=blocked injTh=blocked tag=blocked coreProtected=true ranked=${ranked[0].note.id}`;
   });
 
+  await check("AgentsE2E", "Hybrid Memory Recall Ranking Stability & Edge-Case Audit", async () => {
+    const { rankAgentMemories } = await import("../packages/llm-router/src/memory-policy.js");
+    const baseMs = Date.parse("2026-12-30T00:00:00Z");
+    const sampleNotes = [
+      { id: "m-th", createdAt: new Date(baseMs - 1_000).toISOString(), category: "regime" as const, symbol: "", content: "ทองคำ ทะลุแนวต้านขาขึ้น", source: "agent" as const },
+      { id: "m-dup-1", createdAt: new Date(baseMs - 2_000).toISOString(), category: "regime" as const, symbol: "OANDA:XAUUSD", content: "XAUUSD London breakout", source: "agent" as const },
+      { id: "m-dup-2", createdAt: new Date(baseMs - 3_000).toISOString(), category: "regime" as const, symbol: "GOLD", content: "  xauusd   London breakout ", source: "agent" as const },
+      { id: "m-other", createdAt: new Date(baseMs - 1_000).toISOString(), category: "regime" as const, symbol: "AAPL", content: "AAPL flat range", source: "agent" as const },
+    ];
+    const zeroLimit = rankAgentMemories(sampleNotes, { symbol: "GOLD", nowMs: baseMs, limit: 0 });
+    const negLimit = rankAgentMemories(sampleNotes, { symbol: "GOLD", nowMs: baseMs, limit: -3 });
+    const nanLimit = rankAgentMemories(sampleNotes, { symbol: "GOLD", nowMs: baseMs, limit: Number.NaN });
+    if (zeroLimit.length !== 0 || negLimit.length !== 0 || nanLimit.length !== 0) {
+      throw new Error(`Expected empty array on non-positive/NaN limit, got ${zeroLimit.length}/${negLimit.length}/${nanLimit.length}`);
+    }
+    const punctSym = rankAgentMemories(sampleNotes, { symbol: "!!!   ///", nowMs: baseMs, limit: 4 });
+    const goldRank = rankAgentMemories(sampleNotes, { symbol: "OANDA:XAUUSD", nowMs: baseMs, limit: 4 });
+    if (punctSym.length !== 3) throw new Error(`Expected 3 deduped notes on punct symbol, got ${punctSym.length}`);
+    if (goldRank[0]?.note.id !== "m-th" || goldRank.some((r) => r.note.id === "m-dup-2")) {
+      throw new Error(`Unexpected Thai/alias recall rank: ${goldRank.map((r) => r.note.id).join(",")}`);
+    }
+    return `limits=0/0/0 punct=${punctSym.length} top=${goldRank[0].note.id} deduped=${goldRank.length}`;
+  });
+
   await check("McpAudit", "Unified /mcp JSON-RPC 2.0 26-Tool Schema, Error Codes & Burst Audit", () => runMcpProtocolAudit(getJson));
 
   await check("AgentsE2E", "Gemini Live Reconnect Plan, Idempotent Recap & Barge-In Flush", runLiveReconnectAndBargeInAudit);

@@ -57,6 +57,7 @@ internal object MemoryRecallHelper {
         activeSymbol: String,
         limit: Int,
     ): List<MemorySearchHit> {
+        if (limit <= 0) return emptyList()
         val merged = MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, (limit * 2).coerceAtLeast(limit))
         val aliases = expandSymbolAliases(activeSymbol).filter { it.length >= 3 }.map { it.uppercase() }
         if (aliases.isEmpty()) return merged.take(limit)
@@ -80,6 +81,7 @@ internal object MemoryRecallHelper {
         limit: Int = 12,
         nowMs: Long = 0L,
     ): List<MemorySearchHit> {
+        if (limit <= 0 || facts.isEmpty()) return emptyList()
         val direct = MemoryCurationHelper.rankKeywordMatches(facts, query, limit, nowMs = nowMs)
         val tokens = query.trim().split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")).filter { it.length >= 2 }
         val extraAliases = tokens
@@ -108,6 +110,7 @@ internal object MemoryRecallHelper {
         limit: Int,
         rawTranscriptPrefix: String = MemoryCurationHelper.RAW_PREFIX,
     ): List<Pair<String, Float>> {
+        if (limit <= 0 || rows.isEmpty()) return emptyList()
         val aliases = expandSymbolAliases(activeSymbol).filter { it.length >= 3 }.map { it.uppercase() }
         return rows
             .filterNot { it.content.startsWith(rawTranscriptPrefix) }
@@ -285,6 +288,35 @@ internal object MemoryRecallHelper {
         return mergeHybridWithSymbolBoost(semanticHits, keywordHits, activeSymbol, limit)
     }
 
+    /**
+     * Deduplicates GraphRAG edges by `(relation, otherNode)` keeping highest finite weight
+     * with deterministic alphabetical tie-breaking so repeated consolidation never duplicates context.
+     */
+    fun dedupeAndFormatGraphEdges(
+        nodeName: String,
+        edges: List<GraphEdgeView>,
+        maxEdges: Int = 3,
+    ): String {
+        if (maxEdges <= 0 || edges.isEmpty()) return ""
+        val bestByKey = linkedMapOf<String, Triple<String, String, Double>>()
+        for (e in edges) {
+            val rel = e.relation.trim()
+            val other = (if (e.sourceName == nodeName) e.targetName else e.sourceName).trim()
+            if (rel.isEmpty() || other.isEmpty() || !e.weight.isFinite()) continue
+            val key = "${rel.lowercase()}|${other.lowercase()}"
+            val prev = bestByKey[key]
+            if (prev == null || e.weight > prev.third) {
+                bestByKey[key] = Triple(rel, other, e.weight)
+            }
+        }
+        return bestByKey.values
+            .sortedWith(compareByDescending<Triple<String, String, Double>> { it.third }.thenBy { it.second.lowercase() })
+            .take(maxEdges)
+            .joinToString("; ") { (rel, other, weight) ->
+                "$rel → $other (${formatPrice(weight, 1)})"
+            }
+    }
+
     suspend fun getGraphContext(query: String, activeSymbol: String, maxNodes: Int): String {
         val keywords = MemoryConsolidationHelper.extractKeywords(query, activeSymbol)
         if (keywords.isEmpty()) return ""
@@ -298,12 +330,9 @@ internal object MemoryRecallHelper {
                     PlatformMemoryDb.getNodeByName(cand) ?: PlatformMemoryDb.getNodeByName(cand.lowercase())
                 }
                 if (node == null || !seenNodeIds.add(node.id)) continue
-                val edges = PlatformMemoryDb.getEdgesForNode(node.id, 3)
-                if (edges.isEmpty()) continue
-                val relText = edges.joinToString("; ") { e ->
-                    val other = if (e.sourceName == node.name) e.targetName else e.sourceName
-                    "${e.relation} → $other (${formatPrice(e.weight, 1)})"
-                }
+                val edges = PlatformMemoryDb.getEdgesForNode(node.id, 6)
+                val relText = dedupeAndFormatGraphEdges(node.name, edges, maxEdges = 3)
+                if (relText.isEmpty()) continue
                 appendLine("- ${node.name} [${node.nodeType}]: $relText")
                 shown++
             }

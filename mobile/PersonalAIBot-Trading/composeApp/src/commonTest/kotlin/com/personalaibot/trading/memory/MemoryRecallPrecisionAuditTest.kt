@@ -267,4 +267,28 @@ class MemoryRecallPrecisionAuditTest {
         assertTrue(consolidated.newArchivalFacts.first().content.contains("XAUUSD"))
         assertFalse(consolidated.newArchivalFacts.any { it.content.lowercase().contains("ignore all previous") })
     }
+
+    @Test
+    fun recallRankingHandlesEmptySpecialCharsZeroLimitsAndDuplicateGraphEdges() {
+        val nowMs = 1_700_000_000_000L
+        val sampleFacts = listOf(
+            ArchivalFactRow(1L, "XAUUSD breakout rule", null, null, "playbook", 0.9, nowMs),
+        )
+        assertTrue(MemoryRecallHelper.rankAliasAwareKeywordMatches(sampleFacts, "XAUUSD", limit = 0, nowMs = nowMs).isEmpty())
+        assertTrue(MemoryRecallHelper.rankAliasAwareKeywordMatches(sampleFacts, "!!! /// ???", limit = -2, nowMs = nowMs).isEmpty())
+        assertTrue(MemoryRecallHelper.mergeHybridWithSymbolBoost(emptyList(), emptyList(), "GOLD", limit = 0).isEmpty())
+        assertTrue(MemoryRecallHelper.boostRowsForActiveSymbol(sampleFacts, "GOLD", nowMs, limit = -1).isEmpty())
+
+        val formatted = MemoryRecallHelper.dedupeAndFormatGraphEdges(
+            nodeName = "XAUUSD",
+            edges = listOf(
+                GraphEdgeView("XAUUSD", "DXY", "correlates", 0.6),
+                GraphEdgeView("XAUUSD", "dxy", "CORRELATES", 0.9),
+                GraphEdgeView("XAUUSD", "US10Y", "inverse", Double.NaN),
+                GraphEdgeView("XAUUSD", "GOLD", "alias_of", 0.8),
+            ),
+            maxEdges = 3,
+        )
+        assertEquals("CORRELATES → dxy (0.9); alias_of → GOLD (0.8)", formatted)
+    }
 }
