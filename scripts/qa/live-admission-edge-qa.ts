@@ -269,3 +269,75 @@ export async function runStage2LiveMarginCvarEdgeAudit(): Promise<string> {
   }
   return `overflowRet=filtered infMargin=skipped nanEq=skipped`;
 }
+
+export async function runStage2LiveFundingCarryEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const nanFunding = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      fundingRateBpsPer8h: Number.NaN,
+      expectedHoldHours: -12,
+    },
+  });
+  if (nanFunding.admission?.fundingCarryBand !== null || nanFunding.admission?.carryBand !== null) {
+    throw new Error(`Expected NaN funding skipped cleanly, got ${JSON.stringify(nanFunding.admission)}`);
+  }
+
+  const badHold = evaluateStage2LiveAdmission({
+    ...baseParams,
+    takeProfit: Number.POSITIVE_INFINITY,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      fundingRateBpsPer8h: -0,
+      expectedHoldHours: 1e308,
+    },
+  });
+  if (
+    badHold.admission?.fundingCarryBand !== "CARRY_CLEAR" ||
+    badHold.admission?.carryBand !== null ||
+    badHold.admission?.rejectedStage !== "ATR_STOP_RR"
+  ) {
+    throw new Error(`Expected -0 funding CARRY_CLEAR and Inf TP skipping carryCost, got ${JSON.stringify(badHold.admission)}`);
+  }
+
+  const clampedHold = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      fundingRateBpsPer8h: 1.0,
+      expectedHoldHours: -5,
+    },
+  });
+  if (!clampedHold.admission?.allowed || clampedHold.admission.carryBand === null) {
+    throw new Error(`Expected negative hold hours falling back to 24h cleanly, got ${JSON.stringify(clampedHold.admission)}`);
+  }
+  return `nanFunding=skipped negZero=${badHold.admission.fundingCarryBand} badTp=skipped negHold=fallback24h`;
+}

@@ -33,6 +33,7 @@ import {
   runStage2LiveBaselineSanitizationAudit,
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
+  runStage2LiveFundingCarryEdgeAudit,
   runStage2LiveMarginCvarAudit,
   runStage2LiveSessionFundingAudit,
   runStage2LiveSlippageVolAudit,
@@ -480,6 +481,7 @@ async function main() {
   await check("AgentsE2E", "Stage 2 Live ATR Shock & Spread Velocity Baseline Sanitization", runStage2LiveBaselineSanitizationAudit);
   await check("AgentsE2E", "Stage 2 Live Slippage Budget & Vol Target Non-Finite Edge Parity", runStage2LiveSlippageVolEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Margin Buffer & Tail CVaR Non-Finite Edge Parity", runStage2LiveMarginCvarEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Funding Carry & Carry Cost Non-Finite Edge Parity", runStage2LiveFundingCarryEdgeAudit);
 
   await check("AgentsE2E", "Gemini Live Transient-Drop Reconnect & Turn-Continuity Recap Parity", async () => {
     const { isTransientLiveNetworkDrop, buildReconnectSystemInstruction } = await import("../packages/llm-router/src/live-lifecycle.js");

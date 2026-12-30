@@ -350,16 +350,23 @@ internal object AutoBotLiveAdmissionHelper {
                 fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
                     FillLatencyGuard.Input(fillLatencyMs = it, realizedSlippageBps = baseSlippageBps)
                 },
-                fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let {
-                    FundingCarryGuard.Input(side = bias, signedRateBpsPer8h = it)
+                fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let { raw ->
+                    val rate = if (raw == 0.0) 0.0 else raw
+                    FundingCarryGuard.Input(side = bias, signedRateBpsPer8h = rate)
                 },
                 carryCost = if (fundingRateBpsPer8h != null && fundingRateBpsPer8h.isFinite() && expectedTpEdgeBps > 0.0) {
+                    val rate = if (fundingRateBpsPer8h == 0.0) 0.0 else fundingRateBpsPer8h
+                    val safeHold = if (expectedHoldHours.isFinite() && expectedHoldHours >= 0.0) {
+                        expectedHoldHours.coerceAtMost(24.0 * 365.0)
+                    } else {
+                        24.0
+                    }
                     CarryCostGuardInput(
                         assetClass = assetClass,
                         side = bias,
-                        expectedHoldHours = if (expectedHoldHours.isFinite() && expectedHoldHours >= 0.0) expectedHoldHours else 24.0,
+                        expectedHoldHours = safeHold,
                         expectedTpBps = expectedTpEdgeBps,
-                        fundingRateBpsPer8h = fundingRateBpsPer8h,
+                        fundingRateBpsPer8h = rate,
                     )
                 } else {
                     null

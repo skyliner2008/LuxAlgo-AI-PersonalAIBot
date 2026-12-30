@@ -497,4 +497,40 @@ class AutoBotLiveAdmissionExtendedTest {
         assertNotNull(filteredCvar)
         assertEquals(null, filteredCvar.tailCvarBand)
     }
+
+    @Test
+    fun liveFundingCarryAndCarryCostSanitizeNonFiniteAndNegativeHoldHours() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val nanFunding = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = Double.NaN,
+            expectedHoldHours = -12.0,
+        )
+        assertNotNull(nanFunding)
+        assertEquals(null, nanFunding.fundingCarryBand)
+        assertEquals(null, nanFunding.carryBand)
+
+        val negHold = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            fundingRateBpsPer8h = -0.0,
+            expectedHoldHours = -5.0,
+        )
+        assertNotNull(negHold)
+        assertTrue(negHold.allowed)
+        assertTrue(negHold.fundingCarryBand != null)
+        assertTrue(negHold.carryBand != null)
+    }
 }

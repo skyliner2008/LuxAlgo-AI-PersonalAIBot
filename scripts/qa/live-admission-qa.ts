@@ -312,4 +312,5 @@ export {
   runStage2LiveBaselineSanitizationAudit,
   runStage2LiveSlippageVolEdgeAudit,
   runStage2LiveMarginCvarEdgeAudit,
+  runStage2LiveFundingCarryEdgeAudit,
 } from "./live-admission-edge-qa.js";

@@ -211,6 +211,17 @@ export function evaluateStage2LiveAdmission(params: {
   const utcDayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const elapsedHours = Math.max(0.25, (nowMs - utcDayStart) / 3_600_000);
 
+  const safeFundingRate =
+    typeof mc?.fundingRateBpsPer8h === "number" && Number.isFinite(mc.fundingRateBpsPer8h)
+      ? mc.fundingRateBpsPer8h === 0
+        ? 0
+        : mc.fundingRateBpsPer8h
+      : null;
+  const safeExpectedHoldHours =
+    typeof mc?.expectedHoldHours === "number" && Number.isFinite(mc.expectedHoldHours) && mc.expectedHoldHours >= 0
+      ? Math.min(mc.expectedHoldHours, 24 * 365)
+      : 24;
+
   const admission = evaluatePreTradeAdmission({
     symbol,
     side: bias,
@@ -304,22 +315,17 @@ export function evaluateStage2LiveAdmission(params: {
         ? { fillLatencyMs: mc.fillLatencyMs, realizedSlippageBps: estSideSlippageBps }
         : null,
     fundingCarry:
-      typeof mc?.fundingRateBpsPer8h === "number" && Number.isFinite(mc.fundingRateBpsPer8h)
-        ? { signedRateBpsPer8h: mc.fundingRateBpsPer8h }
+      safeFundingRate !== null
+        ? { signedRateBpsPer8h: safeFundingRate }
         : null,
     carryCost:
-      typeof mc?.fundingRateBpsPer8h === "number" &&
-      Number.isFinite(mc.fundingRateBpsPer8h) &&
-      expectedTpEdgeBps > 0
+      safeFundingRate !== null && expectedTpEdgeBps > 0
         ? {
             assetClass,
             side: bias,
-            expectedHoldHours:
-              typeof mc?.expectedHoldHours === "number" && Number.isFinite(mc.expectedHoldHours) && mc.expectedHoldHours >= 0
-                ? mc.expectedHoldHours
-                : 24,
+            expectedHoldHours: safeExpectedHoldHours,
             expectedTpBps: expectedTpEdgeBps,
-            fundingRateBpsPer8h: mc.fundingRateBpsPer8h,
+            fundingRateBpsPer8h: safeFundingRate,
           }
         : null,
     depthImpact:
