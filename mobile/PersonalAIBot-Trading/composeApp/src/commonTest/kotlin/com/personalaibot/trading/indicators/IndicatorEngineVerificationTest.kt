@@ -116,4 +116,33 @@ class IndicatorEngineVerificationTest {
         )
         assertTrue(pineRes.boxes.isNotEmpty() || pineRes.hLines.isNotEmpty(), "V15.6 Pine evaluation must produce walls/structure")
     }
+
+    @Test
+    fun sparseBarsAndZeroVolumeProduceZeroNaNOutputs() {
+        val allIds = IndicatorEngine.catalog.map { it.id }.toSet()
+        val sparseBars = listOf(
+            MarketBar(time = 1_000L, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 0.0),
+            MarketBar(time = 2_000L, open = 101.0, high = 103.0, low = 100.0, close = 102.0, volume = 0.0),
+            MarketBar(time = 3_000L, open = 102.0, high = 102.5, low = 101.0, close = 101.5, volume = 0.0),
+            MarketBar(time = 4_000L, open = 101.5, high = 104.0, low = 101.0, close = 103.0, volume = 0.0),
+        )
+        val sparseBundle = IndicatorEngine.computeBundle(sparseBars, allIds)
+        assertTrue(sparseBundle.lines.isEmpty() && sparseBundle.subPanes.isEmpty(), "<5 bars must return empty bundle safely")
+
+        val zeroAndNanVolBars = deterministic60Bars().mapIndexed { i, b ->
+            when {
+                i % 5 == 0 -> b.copy(volume = Double.NaN)
+                i % 7 == 0 -> b.copy(volume = -10.0)
+                else -> b.copy(volume = 0.0)
+            }
+        }
+        val mfi = IndicatorMath.mfi(zeroAndNanVolBars, 14)
+        val obv = IndicatorMath.obv(zeroAndNanVolBars)
+        assertTrue(mfi.all { it == null || it.isFinite() }, "MFI must never emit NaN/Infinity on zero/NaN volume")
+        assertTrue(obv.all { it == null || it.isFinite() }, "OBV must never emit NaN/Infinity on zero/NaN volume")
+
+        val bundle = IndicatorEngine.computeBundle(zeroAndNanVolBars, setOf("volume", "mfi-14", "obv", "vwap"))
+        assertTrue(bundle.subPanes.all { p -> p.series.all { s -> s.values.all { it == null || it.isFinite() } } })
+        assertTrue(bundle.lines.all { l -> l.values.all { it == null || it.isFinite() } })
+    }
 }

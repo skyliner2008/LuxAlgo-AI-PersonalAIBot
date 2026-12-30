@@ -15,7 +15,7 @@ internal object IndicatorSubPaneBuilder {
         legend: MutableList<Pair<String, Long>>,
     ) {
         if ("volume" in activeIds) {
-            val volVals = bars.map { it.volume }
+            val volVals = bars.map { if (it.volume.isFinite() && it.volume >= 0.0) it.volume else 0.0 }
             val volSma = IndicatorMath.sma(volVals, 20)
             val volCols = bars.map { if (it.close >= it.open) 0xAA00D69F else 0xAAFF5252 }
             subPanes += SubPaneModel(

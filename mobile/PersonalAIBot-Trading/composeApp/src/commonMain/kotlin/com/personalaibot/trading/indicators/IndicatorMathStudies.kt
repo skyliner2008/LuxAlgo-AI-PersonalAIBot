@@ -152,11 +152,11 @@ internal object IndicatorMathStudies {
         val rmaMinus = IndicatorMath.rma(minusDm, diLen)
         val plusDi = List(n) { i ->
             val d = rmaPlus[i]; val a = atrLine[i]
-            if (d == null || a == null) null else if (a == 0.0) 0.0 else 100.0 * d / a
+            if (d == null || a == null || !d.isFinite() || !a.isFinite()) null else if (a == 0.0) 0.0 else 100.0 * d / a
         }
         val minusDi = List(n) { i ->
             val d = rmaMinus[i]; val a = atrLine[i]
-            if (d == null || a == null) null else if (a == 0.0) 0.0 else 100.0 * d / a
+            if (d == null || a == null || !d.isFinite() || !a.isFinite()) null else if (a == 0.0) 0.0 else 100.0 * d / a
         }
         val dx = List(n) { i ->
             val p = plusDi[i]; val m = minusDi[i]
@@ -171,8 +171,9 @@ internal object IndicatorMathStudies {
         val pos = MutableList<Double?>(n) { null }
         val neg = MutableList<Double?>(n) { null }
         for (i in 1 until n) {
-            val v = if (bars[i].volume > 0.0) bars[i].volume else 1.0
-            val flow = tp[i] * v
+            val v = if (bars[i].volume.isFinite() && bars[i].volume > 0.0) bars[i].volume else 1.0
+            val rawFlow = tp[i] * v
+            val flow = if (rawFlow.isFinite()) rawFlow else 0.0
             val d = tp[i] - tp[i - 1]
             pos[i] = if (d > 0.0) flow else 0.0
             neg[i] = if (d < 0.0) flow else 0.0
@@ -181,7 +182,7 @@ internal object IndicatorMathStudies {
         val negSum = IndicatorMath.rollingSum(neg, len)
         return List(n) { i ->
             val p = posSum[i]; val w = negSum[i]
-            if (p == null || w == null || p + w <= 0.0) null else 100.0 * p / (p + w)
+            if (p == null || w == null || !p.isFinite() || !w.isFinite() || p + w <= 0.0) null else 100.0 * p / (p + w)
         }
     }
 
@@ -192,8 +193,9 @@ internal object IndicatorMathStudies {
         for (i in 0 until n) {
             if (i > 0) {
                 val d = bars[i].close - bars[i - 1].close
-                val v = if (bars[i].volume > 0.0) bars[i].volume else 0.0
-                if (d > 0.0) acc += v else if (d < 0.0) acc -= v
+                val v = if (bars[i].volume.isFinite() && bars[i].volume > 0.0) bars[i].volume else 0.0
+                val next = if (d > 0.0) acc + v else if (d < 0.0) acc - v else acc
+                if (next.isFinite()) acc = next
             }
             out[i] = acc
         }

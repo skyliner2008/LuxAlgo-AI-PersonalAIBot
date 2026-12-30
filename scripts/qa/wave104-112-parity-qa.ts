@@ -300,4 +300,28 @@ export async function runWave110To112ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `ok=2 rejected=4(zero/nan/inverted/half)`;
   });
+
+  await check("PineTS", "Sparse-Bar (<5) & Zero/NaN-Volume Kline Sanitization Parity", async () => {
+    const { sanitizePineKlines } = await import("../../packages/engines/pine/src/index.js");
+    const sparse = sanitizePineKlines(
+      [
+        { time: 1000, open: 100, high: 99, low: 105, close: 102, volume: Number.NaN },
+        { time: 2000, open: 102, high: 104, low: 101, close: 103, volume: -50 },
+        { time: 3000, open: Number.NaN, high: 105, low: 100, close: 102, volume: 10 },
+        { time: 4000, open: 103, high: 106, low: 102, close: 104, volume: 0 },
+      ],
+      60_000,
+    );
+    if (
+      sparse.length !== 3 ||
+      sparse[0]!.high !== 105 ||
+      sparse[0]!.low !== 99 ||
+      sparse[0]!.volume !== 0 ||
+      sparse[1]!.volume !== 0 ||
+      sparse[2]!.volume !== 0
+    ) {
+      throw new Error(`Kline sanitization failed: ${JSON.stringify(sparse)}`);
+    }
+    return `kept=3/4 droppedNan=1 volClamped=3 envelopeFixed=ok`;
+  });
 }
