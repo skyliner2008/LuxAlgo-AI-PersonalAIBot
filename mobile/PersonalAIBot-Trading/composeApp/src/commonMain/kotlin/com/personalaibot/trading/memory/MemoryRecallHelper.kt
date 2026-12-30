@@ -338,4 +338,62 @@ internal object MemoryRecallHelper {
             }
         }.trimEnd()
     }
+
+    data class PromptBudgetResult(
+        val text: String,
+        val coreIncluded: Int,
+        val archivalIncluded: Int,
+        val truncatedCount: Int,
+        val droppedForBudget: Int,
+    )
+
+    /**
+     * Packs Layer 1 Core Identity lines first, then Layer 3 archival lines under a strict
+     * character budget while stripping prompt-injection payloads (parity with Web `formatMemoryPromptBudget`).
+     */
+    fun buildMemoryPromptBudget(
+        coreLines: List<String>,
+        archivalLines: List<String>,
+        maxChars: Int,
+    ): PromptBudgetResult {
+        if (maxChars <= 0) {
+            return PromptBudgetResult(text = "", coreIncluded = 0, archivalIncluded = 0, truncatedCount = 0, droppedForBudget = 0)
+        }
+        val out = mutableListOf<String>()
+        var coreIncluded = 0
+        var archivalIncluded = 0
+        var truncatedCount = 0
+        var droppedForBudget = 0
+        var used = 0
+
+        fun pack(raw: String, isCore: Boolean) {
+            val clean = MemoryCurationHelper.sanitizeMemoryFactContent(raw, maxChars) ?: return
+            val prefix = if (isCore) "- [core] " else "- [mem] "
+            val line = "$prefix$clean"
+            val sep = if (out.isNotEmpty()) 1 else 0
+            if (used + sep + line.length <= maxChars) {
+                out.add(line)
+                if (isCore) coreIncluded += 1 else archivalIncluded += 1
+                used += sep + line.length
+            } else if (isCore && maxChars - used - sep > prefix.length + 12) {
+                val avail = maxChars - used - sep - prefix.length - 3
+                out.add("$prefix${clean.take(avail).trim()}...")
+                coreIncluded += 1
+                truncatedCount += 1
+                used = maxChars
+            } else {
+                droppedForBudget += 1
+            }
+        }
+
+        coreLines.forEach { pack(it, isCore = true) }
+        archivalLines.forEach { pack(it, isCore = false) }
+        return PromptBudgetResult(
+            text = out.joinToString("\n"),
+            coreIncluded = coreIncluded,
+            archivalIncluded = archivalIncluded,
+            truncatedCount = truncatedCount,
+            droppedForBudget = droppedForBudget,
+        )
+    }
 }

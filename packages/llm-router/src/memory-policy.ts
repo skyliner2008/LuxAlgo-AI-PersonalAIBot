@@ -278,3 +278,68 @@ export function rankAgentMemories(
   }
   return deduped;
 }
+
+export interface MemoryPromptBudgetResult {
+  text: string;
+  includedIds: string[];
+  coreIncluded: number;
+  truncatedCount: number;
+  droppedForBudget: number;
+}
+
+/**
+ * Formats ranked memories for an AI Quant system prompt under a strict character budget.
+ * Layer 1 `playbook` rules are packed first (zero eviction behind lower-priority notes);
+ * prompt-injection entries are dropped; `maxChars <= 0` / non-finite fails closed to `""`.
+ */
+export function formatMemoryPromptBudget(
+  notes: AgentMemoryNote[],
+  maxChars: number,
+  options?: { symbol?: string; nowMs?: number; limit?: number },
+): MemoryPromptBudgetResult {
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || notes.length === 0) {
+    return { text: "", includedIds: [], coreIncluded: 0, truncatedCount: 0, droppedForBudget: 0 };
+  }
+  const budget = Math.floor(maxChars);
+  const ranked = rankAgentMemories(notes, options);
+  const coreFirst = [
+    ...ranked.filter((r) => isCoreExemptMemoryCategory(r.note.category)),
+    ...ranked.filter((r) => !isCoreExemptMemoryCategory(r.note.category)),
+  ];
+  const lines: string[] = [];
+  const includedIds: string[] = [];
+  let coreIncluded = 0;
+  let truncatedCount = 0;
+  let droppedForBudget = 0;
+  let used = 0;
+
+  for (const item of coreFirst) {
+    const clean = sanitizeMemoryContentForStorage(item.note.content, budget);
+    if (!clean) continue;
+    const prefix = `- [${item.note.category}${item.note.symbol ? `:${item.note.symbol}` : ""}] `;
+    const line = `${prefix}${clean}`;
+    const sepLen = lines.length > 0 ? 1 : 0;
+    if (used + sepLen + line.length <= budget) {
+      lines.push(line);
+      includedIds.push(item.note.id);
+      if (isCoreExemptMemoryCategory(item.note.category)) coreIncluded += 1;
+      used += sepLen + line.length;
+    } else if (isCoreExemptMemoryCategory(item.note.category) && budget - used - sepLen > prefix.length + 12) {
+      const avail = budget - used - sepLen - prefix.length - 3;
+      lines.push(`${prefix}${clean.slice(0, avail).trim()}...`);
+      includedIds.push(item.note.id);
+      coreIncluded += 1;
+      truncatedCount += 1;
+      used = budget;
+    } else {
+      droppedForBudget += 1;
+    }
+  }
+  return {
+    text: lines.join("\n"),
+    includedIds,
+    coreIncluded,
+    truncatedCount,
+    droppedForBudget,
+  };
+}
