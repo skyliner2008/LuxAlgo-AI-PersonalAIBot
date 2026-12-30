@@ -163,7 +163,14 @@ object GeminiVoiceSessionHelper {
             m.contains("network is unreachable") ||
             m.contains("software caused connection abort") ||
             m.contains("closed unexpectedly") ||
-            m.contains("timed out")
+            m.contains("timed out") ||
+            m.contains("408") ||
+            m.contains("502") ||
+            m.contains("503") ||
+            m.contains("504") ||
+            m.contains("service unavailable") ||
+            m.contains("bad gateway") ||
+            m.contains("gateway timeout")
     }
 
     const val LIVE_RECONNECT_BASE_MS = 1_000L

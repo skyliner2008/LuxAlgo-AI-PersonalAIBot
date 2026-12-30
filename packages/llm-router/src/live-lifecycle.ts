@@ -298,7 +298,14 @@ export function isTransientLiveNetworkDrop(message: string | null | undefined): 
     m.includes("network is unreachable") ||
     m.includes("software caused connection abort") ||
     m.includes("closed unexpectedly") ||
-    m.includes("timed out")
+    m.includes("timed out") ||
+    m.includes("408") ||
+    m.includes("502") ||
+    m.includes("503") ||
+    m.includes("504") ||
+    m.includes("service unavailable") ||
+    m.includes("bad gateway") ||
+    m.includes("gateway timeout")
   );
 }
 
@@ -313,7 +320,7 @@ export function buildReconnectSystemInstruction(
   lastAiTurn: string,
   maxCharsPerTurn = 300,
 ): string {
-  const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn > 0 ? Math.floor(maxCharsPerTurn) : 300;
+  const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn >= 1 ? Math.floor(maxCharsPerTurn) : 300;
   const marker = "[Session Reconnect Context";
   const markerIdx = baseInstruction.indexOf(marker);
   const cleanBase = (markerIdx >= 0 ? baseInstruction.slice(0, markerIdx) : baseInstruction).trimEnd();
@@ -380,8 +387,8 @@ export function normalizeLiveToolErrorPayload(
 ): { ok: false; tool: string; error: string; timedOut: boolean } {
   const safeTool = (toolName || "unknown_tool").trim() || "unknown_tool";
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
-  const cap = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 240;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  const cap = Number.isFinite(maxLen) && maxLen >= 1 ? Math.floor(maxLen) : 240;
   const bounded = (cleaned || "Tool execution failed").slice(0, cap);
   const lower = bounded.toLowerCase();
   const timedOut = lower.includes("timed out") || lower.includes("timeout") || lower.includes("etimedout");

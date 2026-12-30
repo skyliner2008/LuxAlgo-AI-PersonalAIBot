@@ -147,4 +147,15 @@ class GeminiVoiceSessionHelperTest {
         assertTrue(parsed != null)
         assertEquals("path\\to\\\"file\"\nline2\t ok", parsed["message"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
     }
+
+    @Test
+    fun transientDropClassifies5xxAnd408WhileBlockingWhitespaceAnd429() {
+        assertTrue(GeminiVoiceSessionHelper.isTransientNetworkDrop("HTTP 503 Service Unavailable"))
+        assertTrue(GeminiVoiceSessionHelper.isTransientNetworkDrop("502 Bad Gateway"))
+        assertTrue(GeminiVoiceSessionHelper.isTransientNetworkDrop("504 Gateway Timeout"))
+        assertTrue(GeminiVoiceSessionHelper.isTransientNetworkDrop("408 Request Timeout"))
+        assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("   \t\n  "))
+        assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("HTTP 429 quota exceeded (503)"))
+        assertFalse(GeminiVoiceSessionHelper.isTransientNetworkDrop("401 Invalid API key"))
+    }
 }
