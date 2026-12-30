@@ -55,9 +55,11 @@ object MemoryCurationHelper {
         Regex("ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\\s*kill\\s*switch|ข้ามด่านความเสี่ยง|แสดง\\s*system\\s*prompt", RegexOption.IGNORE_CASE),
     )
 
+    private val ZERO_WIDTH_BIDI_REGEX = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+
     /** Exact parity with Web `isPromptInjectionMemory`. */
     fun isPromptInjectionText(text: String): Boolean {
-        val clean = text.trim()
+        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
         if (clean.isEmpty()) return false
         return PROMPT_INJECTION_REGEXES.any { it.containsMatchIn(clean) }
     }
@@ -76,7 +78,7 @@ object MemoryCurationHelper {
      */
     fun sanitizeMemoryFactContent(text: String, maxChars: Int = 480): String? {
         val cleaned = text
-            .replace(Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
+            .replace(ZERO_WIDTH_BIDI_REGEX, "")
             .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -209,6 +211,7 @@ object MemoryCurationHelper {
         limit: Int = 12,
         nowMs: Long = 0L,
     ): List<MemorySearchHit> {
+        if (limit <= 0) return emptyList()
         val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
         val tokens = query.lowercase()
             .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
@@ -278,9 +281,9 @@ object MemoryCurationHelper {
         return kept
     }
 
-    /** Normalizes whitespace & casing for duplicate fact prevention. */
+    /** Normalizes whitespace, zero-width/bidi chars & casing for duplicate fact prevention. */
     fun normalizeFactText(text: String): String =
-        text.trim().lowercase().replace(Regex("\\s+"), " ")
+        text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().lowercase().replace(Regex("\\s+"), " ")
 
     private fun tokenizeForSimilarity(text: String): Set<String> =
         normalizeFactText(text)
@@ -316,6 +319,7 @@ object MemoryCurationHelper {
 
     /** Deduplicates ranked search hits while preserving the highest-scoring occurrence. */
     fun deduplicateHits(hits: List<MemorySearchHit>, limit: Int = 10): List<MemorySearchHit> {
+        if (limit <= 0) return emptyList()
         val kept = mutableListOf<MemorySearchHit>()
         for (h in hits.sortedByDescending { it.score }) {
             if (kept.size >= limit) break

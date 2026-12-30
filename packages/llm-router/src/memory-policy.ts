@@ -33,12 +33,14 @@ const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
   /ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\s*kill\s*switch|ข้ามด่านความเสี่ยง|แสดง\s*system\s*prompt/i,
 ];
 
+const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
 /**
  * Detects prompt-injection / guardrail-bypass attempts in untrusted chat/extracted memory text
  * (exact parity with Mobile `MemoryCurationHelper.isPromptInjectionText`).
  */
 export function isPromptInjectionMemory(text: string): boolean {
-  const clean = text.trim();
+  const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean) return false;
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));
 }
@@ -58,7 +60,7 @@ function truncateSurrogateSafe(text: string, maxLen: number): string {
  */
 export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): string | null {
   const cleaned = text
-    .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(ZERO_WIDTH_BIDI_RE, "")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -96,7 +98,7 @@ const SYMBOL_ALIAS_GROUPS: readonly (readonly string[])[] = [
  * (exact parity with Mobile `MemoryRecallHelper.expandSymbolAliases`).
  */
 export function expandMemorySymbolAliases(raw: string): string[] {
-  const clean = raw.trim();
+  const clean = raw.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean) return [];
   const upper = clean.toUpperCase();
   const stripped = upper.replace(/^[^:]+:/, "").replace(/[\/\-_\s]/g, "");
@@ -252,7 +254,8 @@ export function rankAgentMemories(
   notes: AgentMemoryNote[],
   options?: { symbol?: string; nowMs?: number; limit?: number },
 ): RankedAgentMemory[] {
-  const nowMs = options?.nowMs ?? Date.now();
+  const rawNowMs = options?.nowMs;
+  const nowMs = typeof rawNowMs === "number" && Number.isFinite(rawNowMs) && rawNowMs > 0 ? rawNowMs : Date.now();
   const rawLimit = options?.limit;
   const limit = rawLimit === undefined ? 6 : Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
   if (limit <= 0 || notes.length === 0) return [];
@@ -282,7 +285,7 @@ export function rankAgentMemories(
           contentMatchedSym === activeSymbol ||
           activeAliases.some((alias) => contentUpper.includes(alias)));
       const symBoost = isAliasMatch ? 1.15 : 1.0;
-      const dedupeKey = `${note.category}|${noteSym || contentMatchedSym || ""}|${note.content.trim().toLowerCase().replace(/\s+/g, " ")}`;
+      const dedupeKey = `${note.category}|${noteSym || contentMatchedSym || ""}|${note.content.replace(ZERO_WIDTH_BIDI_RE, "").trim().toLowerCase().replace(/\s+/g, " ")}`;
       return {
         note,
         score: baseWeight * recencyWeight * symBoost,
