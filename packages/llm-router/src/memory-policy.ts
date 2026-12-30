@@ -13,7 +13,7 @@ export interface MemoryBiasSignature {
 }
 
 const KNOWN_SYMBOL_PATTERN =
-  /\b(?:[A-Za-z]{2,8}:)?(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT|ADAUSDT|DOGEUSDT|AVAXUSDT|LINKUSDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|WTICOUSD|USOIL|UKOIL|SPX500|NAS100|US30|SQQQ|SOXS|QQQ|SPY|AAPL|NVDA|MSFT|TSLA|AMZN|META|GOOGL|AMD|GOLD|BTC|ETH|SOL|XAU|XAG)\b/i;
+  /\b(?:[A-Za-z]{2,8}:)?(BTCUSDT|ETHUSDT|SOLUSDT|BTCUSD|ETHUSD|SOLUSD|BNBUSDT|XRPUSDT|ADAUSDT|DOGEUSDT|AVAXUSDT|LINKUSDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|WTICOUSD|USOIL|UKOIL|SPX500|NAS100|US30|SQQQ|SOXS|QQQ|SPY|AAPL|NVDA|MSFT|TSLA|AMZN|META|GOOGL|AMD|GOLD|SILVER|BTC|ETH|SOL|XAU|XAG)\b/i;
 
 const TIMEFRAME_PATTERN = /\b(1m|3m|5m|15m|30m|45m|1h|2h|4h|6h|8h|12h|1d|1w|m5|m15|h1|h4|d1)\b/i;
 
@@ -147,9 +147,10 @@ function extractSymbolFromText(text: string): string | null {
   if (match && match[1]) {
     return normalizeMemorySymbol(match[1]);
   }
-  if (text.includes("ทองคำ") || text.includes("ทอง")) {
-    return "XAUUSD";
-  }
+  if (text.includes("ทองคำ") || text.includes("ทอง")) return "XAUUSD";
+  if (text.includes("แร่เงิน")) return "XAGUSD";
+  if (text.includes("บิตคอยน์")) return "BTCUSDT";
+  if (text.includes("อีเธอเรียม")) return "ETHUSDT";
   return null;
 }
 
@@ -193,10 +194,13 @@ export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryB
  * Playbook and mistake rules are never auto-superseded.
  */
 export function findSupersededMemoryIds(
-  candidate: Pick<AgentMemoryNote, "category" | "symbol" | "content">,
+  candidate: Pick<AgentMemoryNote, "category" | "symbol" | "content"> & { id?: string },
   existing: AgentMemoryNote[],
 ): string[] {
   if (candidate.category !== "regime" && candidate.category !== "reflection") {
+    return [];
+  }
+  if (!candidate.content.trim() || isPromptInjectionMemory(candidate.content)) {
     return [];
   }
   const candSig = extractBiasSignature(candidate.content, candidate.symbol ?? "");
@@ -204,6 +208,7 @@ export function findSupersededMemoryIds(
 
   const superseded: string[] = [];
   for (const row of existing) {
+    if (candidate.id && row.id === candidate.id) continue;
     if (row.category !== "regime" && row.category !== "reflection") continue;
     const rowSig = extractBiasSignature(row.content, row.symbol ?? "");
     if (rowSig && rowSig.key === candSig.key && rowSig.bias !== candSig.bias) {

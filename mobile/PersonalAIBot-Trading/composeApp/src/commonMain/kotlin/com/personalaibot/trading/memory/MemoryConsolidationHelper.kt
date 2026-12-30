@@ -33,7 +33,7 @@ object MemoryCurationHelper {
 
     private val CORE_EXEMPT_ROLES = setOf("core", "identity", "core-identity", "playbook", "rule")
     private val KNOWN_SYMBOL_REGEX = Regex(
-        "\\b(?:[A-Za-z]{2,8}:)?(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT|ADAUSDT|DOGEUSDT|AVAXUSDT|LINKUSDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|WTICOUSD|USOIL|UKOIL|SPX500|NAS100|US30|SQQQ|SOXS|QQQ|SPY|AAPL|NVDA|MSFT|TSLA|AMZN|META|GOOGL|AMD|GOLD|BTC|ETH|SOL|XAU|XAG)\\b",
+        "\\b(?:[A-Za-z]{2,8}:)?(BTCUSDT|ETHUSDT|SOLUSDT|BTCUSD|ETHUSD|SOLUSD|BNBUSDT|XRPUSDT|ADAUSDT|DOGEUSDT|AVAXUSDT|LINKUSDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|WTICOUSD|USOIL|UKOIL|SPX500|NAS100|US30|SQQQ|SOXS|QQQ|SPY|AAPL|NVDA|MSFT|TSLA|AMZN|META|GOOGL|AMD|GOLD|SILVER|BTC|ETH|SOL|XAU|XAG)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val SLASH_PAIR_REGEX = Regex("([A-Za-z]{3,5})/([A-Za-z]{3,4})")
@@ -77,11 +77,15 @@ object MemoryCurationHelper {
     }
     private val SYMBOL_ALIASES = mapOf(
         "GOLD" to "XAUUSD",
+        "SILVER" to "XAGUSD",
         "XAU" to "XAUUSD",
         "XAG" to "XAGUSD",
         "BTC" to "BTCUSDT",
+        "BTCUSD" to "BTCUSDT",
         "ETH" to "ETHUSDT",
+        "ETHUSD" to "ETHUSDT",
         "SOL" to "SOLUSDT",
+        "SOLUSD" to "SOLUSDT",
     )
     private val TIMEFRAME_ALIASES = mapOf(
         "m5" to "5m",
@@ -146,8 +150,14 @@ object MemoryCurationHelper {
 
         val slashNormalized = SLASH_PAIR_REGEX.replace(clean) { "${it.groupValues[1]}${it.groupValues[2]}" }
         val explicitSymbol = KNOWN_SYMBOL_REGEX.find(slashNormalized)?.groupValues?.getOrNull(1)?.let { normalizeSymbol(it) }
-            ?: if (clean.contains("ทองคำ") || clean.contains("ทอง")) "XAUUSD" else null
-        val symbol = explicitSymbol ?: fallbackSymbol.takeIf { it.isNotBlank() }?.let { normalizeSymbol(it) } ?: return null
+            ?: when {
+                clean.contains("ทองคำ") || clean.contains("ทอง") -> "XAUUSD"
+                clean.contains("แร่เงิน") -> "XAGUSD"
+                clean.contains("บิตคอยน์") -> "BTCUSDT"
+                clean.contains("อีเธอเรียม") -> "ETHUSDT"
+                else -> null
+            }
+        val symbol = explicitSymbol ?: fallbackSymbol.trim().takeIf { it.isNotEmpty() }?.let { normalizeSymbol(it) } ?: return null
 
         val tfRaw = TIMEFRAME_REGEX.find(clean)?.groupValues?.getOrNull(1)?.lowercase()
         val tf = tfRaw?.let { TIMEFRAME_ALIASES[it] ?: it } ?: "ANY"
@@ -164,6 +174,7 @@ object MemoryCurationHelper {
         existingFacts: List<ArchivalFactRow>,
         fallbackSymbol: String = "",
     ): List<Long> {
+        if (candidate.isBlank() || isPromptInjectionText(candidate)) return emptyList()
         val candSig = extractBiasSignature(candidate, fallbackSymbol) ?: return emptyList()
         return existingFacts.mapNotNull { row ->
             if (row.content.startsWith(RAW_PREFIX) || isCoreExemptRole(row.sourceRole)) return@mapNotNull null
