@@ -105,19 +105,21 @@ export function evaluateStage2LiveAdmission(params: {
 
   const churnEntries: Array<{ symbol: string; timestampMs: number }> = [];
   for (const t of j?.recentTrades ?? []) {
-    const ts = parseTsMs(t.openedAt ?? t.closedAt);
-    if (ts !== null && typeof t.symbol === "string" && t.symbol.trim()) {
-      churnEntries.push({ symbol: t.symbol.trim(), timestampMs: ts });
+    const ts = parseTsMs(t.openedAt) ?? parseTsMs(t.closedAt);
+    const sym = typeof t.symbol === "string" ? t.symbol.trim() : "";
+    if (ts !== null && sym) {
+      churnEntries.push({ symbol: sym, timestampMs: ts });
     }
   }
   const openHoldRecords: Array<{ symbol: string; side: "long" | "short"; openedAtMs: number }> = [];
   for (const p of execSnap?.positions ?? []) {
     if (Math.abs(p.quantity) <= 1e-6) continue;
     const openedMs = parseTsMs(p.openedAt);
-    if (openedMs !== null) {
+    const sym = typeof p.symbol === "string" ? p.symbol.trim() : "";
+    if (openedMs !== null && sym) {
       const pSide = p.quantity >= 0 ? ("long" as const) : ("short" as const);
-      openHoldRecords.push({ symbol: p.symbol, side: pSide, openedAtMs: openedMs });
-      churnEntries.push({ symbol: p.symbol, timestampMs: openedMs });
+      openHoldRecords.push({ symbol: sym, side: pSide, openedAtMs: openedMs });
+      churnEntries.push({ symbol: sym, timestampMs: openedMs });
     }
   }
 

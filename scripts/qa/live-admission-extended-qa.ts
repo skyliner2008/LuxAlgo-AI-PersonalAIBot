@@ -315,3 +315,60 @@ export async function runStage2LiveTimestampSkewAudit(): Promise<string> {
   }
   return `ntp=${ntpJitter.admission.quoteStalenessBand} sec=${secUnits.admission.signalFreshnessBand} farFuture=dropped`;
 }
+
+export async function runStage2LiveVolumeChurnAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "BTCUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 3,
+    nowMs: FIXED_NOW,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      rollingBarDollarVolumeUsd: Number.NaN,
+    },
+    execSnap: null,
+    closedRecentPnls: [],
+  };
+  const fallbackTs = evaluateStage2LiveAdmission({
+    ...baseParams,
+    journalData: {
+      recentTrades: [
+        { symbol: "   ", openedAt: FIXED_NOW - 60_000 },
+        { symbol: "BTCUSDT", openedAt: FIXED_NOW + 60_000, closedAt: FIXED_NOW - 60_000 },
+        { symbol: "BTCUSDT", openedAt: FIXED_NOW - 120_000 },
+        { symbol: "BTCUSDT", openedAt: FIXED_NOW - 180_000 },
+      ],
+    },
+  });
+  const thinVol = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      rollingBarDollarVolumeUsd: 15_000,
+    },
+    journalData: null,
+  });
+  if (!fallbackTs.admission?.allowed || fallbackTs.admission.volumeParticipationBand !== null || fallbackTs.admission.orderChurnBand === null) {
+    throw new Error(`Expected NaN vol skipped & fallback closedAt churn evaluated, got ${JSON.stringify(fallbackTs.admission)}`);
+  }
+  if (thinVol.admission?.allowed || thinVol.admission?.rejectedStage !== "VOLUME_PARTICIPATION") {
+    throw new Error(`Expected VOLUME_PARTICIPATION block on thin bar volume, got ${JSON.stringify(thinVol.admission)}`);
+  }
+  return `nanVol=skipped churn=${fallbackTs.admission.orderChurnBand} thinBlk=${thinVol.admission.rejectedStage}`;
+}

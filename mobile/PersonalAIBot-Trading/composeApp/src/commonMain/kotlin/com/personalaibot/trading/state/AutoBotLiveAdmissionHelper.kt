@@ -87,7 +87,7 @@ internal object AutoBotLiveAdmissionHelper {
         val prevClosePx = prevBar?.close?.takeIf { it.isFinite() && it > 0.0 }
         val barDollarVol = lastBar?.let { bar ->
             if (bar.close.isFinite() && bar.close > 0.0 && bar.volume.isFinite() && bar.volume > 0.0) {
-                bar.close * bar.volume
+                (bar.close * bar.volume).takeIf { it.isFinite() && it > 0.0 }
             } else {
                 null
             }
@@ -117,14 +117,18 @@ internal object AutoBotLiveAdmissionHelper {
         val closedPnls: List<Double> = cur.journal.recentClosedTrades.map { it.netPnlUsd }.filter { it.isFinite() }
         val churnEntries = buildList {
             for (t in cur.journal.recentClosedTrades) {
+                val sym = t.symbol.trim()
+                if (sym.isEmpty()) continue
                 val ts = t.openedAtMs.takeIf { it > 0L && it <= nowMs }
                     ?: t.closedAtMs.takeIf { it > 0L && it <= nowMs }
                     ?: continue
-                add(OrderChurnEntry(symbol = t.symbol, timestampMs = ts.toDouble()))
+                add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
             }
             for (p in cur.positions) {
+                val sym = p.symbol.trim()
+                if (sym.isEmpty()) continue
                 val ts = p.openedAtMs.takeIf { it > 0L && it <= nowMs } ?: continue
-                add(OrderChurnEntry(symbol = p.symbol, timestampMs = ts.toDouble()))
+                add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
             }
         }
         val openHoldRecords = cur.positions.mapNotNull { p ->

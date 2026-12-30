@@ -714,4 +714,53 @@ class AutoBotLiveAdmissionTest {
         assertTrue(farFuture.allowed)
         assertEquals(null, farFuture.quoteStalenessBand)
     }
+
+    @Test
+    fun liveVolumeParticipationAndOrderChurnGuardBlankSymbolsAndOverflow() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val overflowBars = base.bars.dropLast(1) + base.bars.last().copy(volume = 1e308)
+        val blankAndValidTrades = listOf(
+            com.personalaibot.trading.model.ClosedTradeRecord(
+                id = "blank",
+                symbol = "   ",
+                side = "long",
+                quantity = 0.1,
+                entryPrice = 50_000.0,
+                exitPrice = 50_100.0,
+                netPnlUsd = 10.0,
+                returnPct = 0.2,
+                openedAtMs = fixedNow - 60_000L,
+                closedAtMs = fixedNow - 30_000L,
+            ),
+            com.personalaibot.trading.model.ClosedTradeRecord(
+                id = "valid-fallback",
+                symbol = " BTCUSDT ",
+                side = "long",
+                quantity = 0.1,
+                entryPrice = 50_000.0,
+                exitPrice = 50_100.0,
+                netPnlUsd = 10.0,
+                returnPct = 0.2,
+                openedAtMs = fixedNow + 60_000L,
+                closedAtMs = fixedNow - 60_000L,
+            ),
+        )
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                bars = overflowBars,
+                journal = base.journal.copy(recentClosedTrades = blankAndValidTrades),
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.volumeParticipationBand)
+        assertNotNull(res.orderChurnBand)
+    }
 }

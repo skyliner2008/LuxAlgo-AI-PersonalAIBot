@@ -305,4 +305,5 @@ export {
   runStage2LiveDepthCarryAudit,
   runStage2LiveDrawdownStreakAudit,
   runStage2LiveTimestampSkewAudit,
+  runStage2LiveVolumeChurnAudit,
 } from "./live-admission-extended-qa.js";
