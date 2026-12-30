@@ -18,13 +18,15 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const pCap = computeLiveReconnectPlan(10, "ECONNRESET", { maxAttempts: 12, randomValue: 1.0 });
   const pExhaust = computeLiveReconnectPlan(LIVE_RECONNECT_MAX_ATTEMPTS, "ECONNRESET");
   const p429 = computeLiveReconnectPlan(0, "HTTP 429 quota exceeded");
+  const pBaseGtMax = computeLiveReconnectPlan(0, "ECONNRESET", { baseMs: 50_000, maxMs: 10_000, jitterFraction: Number.NaN, randomValue: Number.NaN });
   if (
     !p0.shouldReconnect || p0.delayMs !== 1_000 || p0.attemptsRemaining !== LIVE_RECONNECT_MAX_ATTEMPTS - 1 ||
     !pCap.shouldReconnect || pCap.delayMs !== LIVE_RECONNECT_MAX_MS ||
+    !pBaseGtMax.shouldReconnect || pBaseGtMax.delayMs !== 50_000 ||
     pExhaust.shouldReconnect || pExhaust.delayMs !== 0 ||
     p429.shouldReconnect || p429.delayMs !== 0
   ) {
-    throw new Error(`Unexpected reconnect plan: ${JSON.stringify({ p0, pCap, pExhaust, p429 })}`);
+    throw new Error(`Unexpected reconnect plan: ${JSON.stringify({ p0, pCap, pBaseGtMax, pExhaust, p429 })}`);
   }
 
   // Idempotent reconnect recap (must NOT stack duplicate [Session Reconnect Context] blocks)
@@ -117,5 +119,5 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     throw new Error(`Tool error recovery failed: ${JSON.stringify({ nullRelease, released, timeoutErr, emptyErr })}`);
   }
 
-  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
+  return `plan0=${p0.delayMs}ms cap=${pCap.delayMs}ms baseGtMax=${pBaseGtMax.delayMs}ms exhaust=blocked 429=blocked recapMarkers=1 ctrlClean=ok spoofClean=ok bargeFlush=3a/2t/1tr doubleBarge=0/0/0 toolErr=ok(to=true)`;
 }

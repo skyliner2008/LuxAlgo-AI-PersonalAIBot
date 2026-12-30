@@ -26,6 +26,22 @@ object GeminiVoiceSessionHelper {
         val clearedAiTranscript: String,
     )
 
+    /** Safely escapes a string value for embedding inside a hand-built JSON payload. */
+    internal fun escapeJsonString(raw: String): String = buildString(raw.length + 8) {
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch.code in 0x00..0x1F || ch.code == 0x7F) append(' ') else append(ch)
+            }
+        }
+    }
+
     /**
      * Executes a live voice tool call under a bounded timeout (`10s` default) returning a
      * structured JSON error payload on timeout or failure (exact parity with Web `executeToolWithTimeout`).
@@ -36,7 +52,7 @@ object GeminiVoiceSessionHelper {
         block: suspend () -> String,
     ): ToolTimeoutOutcome {
         val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else TOOL_CALL_TIMEOUT_MS
-        val escapedTool = toolName.replace("\"", "\\\"")
+        val escapedTool = escapeJsonString(toolName.ifBlank { "unknown_tool" })
         return try {
             val res = withTimeoutOrNull(safeTimeoutMs) { block() }
             if (res == null) {
@@ -51,7 +67,7 @@ object GeminiVoiceSessionHelper {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            val msg = (e.message ?: e::class.simpleName ?: "error").replace("\"", "\\\"")
+            val msg = escapeJsonString((e.message ?: e::class.simpleName ?: "error").ifBlank { "error" })
             ToolTimeoutOutcome(
                 ok = false,
                 timedOut = false,
@@ -172,7 +188,7 @@ object GeminiVoiceSessionHelper {
         randomValue: Double = 0.5,
     ): Long {
         val safeBase = if (baseMs > 0L) baseMs else LIVE_RECONNECT_BASE_MS
-        val safeMax = if (maxMs >= safeBase) maxMs else LIVE_RECONNECT_MAX_MS
+        val safeMax = maxOf(safeBase, if (maxMs > 0L) maxMs else LIVE_RECONNECT_MAX_MS)
         val safeJitter = if (jitterFraction.isFinite() && jitterFraction >= 0.0) minOf(0.5, jitterFraction) else 0.2
         val safeRand = if (randomValue.isFinite()) randomValue.coerceIn(0.0, 1.0) else 0.5
         val safeAttempt = attempt.coerceIn(0, 10)

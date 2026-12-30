@@ -64,7 +64,10 @@ export function computeLiveReconnectDelayMs(
   options?: { baseMs?: number; maxMs?: number; jitterFraction?: number; randomValue?: number },
 ): number {
   const baseMs = Number.isFinite(options?.baseMs) && (options?.baseMs ?? 0) > 0 ? options!.baseMs! : LIVE_RECONNECT_BASE_MS;
-  const maxMs = Number.isFinite(options?.maxMs) && (options?.maxMs ?? 0) >= baseMs ? options!.maxMs! : LIVE_RECONNECT_MAX_MS;
+  const maxMs = Math.max(
+    baseMs,
+    Number.isFinite(options?.maxMs) && (options?.maxMs ?? 0) > 0 ? options!.maxMs! : LIVE_RECONNECT_MAX_MS,
+  );
   const jitterFraction =
     Number.isFinite(options?.jitterFraction) && (options?.jitterFraction ?? 0) >= 0
       ? Math.min(0.5, options!.jitterFraction!)
@@ -113,14 +116,15 @@ export async function executeToolWithTimeout(
     }
     return { ok: true, timedOut: false, result: outcome };
   } catch (err) {
+    const norm = normalizeLiveToolErrorPayload(toolName, err);
     return {
       ok: false,
-      timedOut: false,
+      timedOut: norm.timedOut,
       result: {
         ok: false,
-        error: "tool_error",
-        tool: toolName,
-        message: err instanceof Error ? err.message : String(err),
+        error: norm.timedOut ? "tool_timeout" : "tool_error",
+        tool: norm.tool,
+        message: norm.error,
       },
     };
   } finally {

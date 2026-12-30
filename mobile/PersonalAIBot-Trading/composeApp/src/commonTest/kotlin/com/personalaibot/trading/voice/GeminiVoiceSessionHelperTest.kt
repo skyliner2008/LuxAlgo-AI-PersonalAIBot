@@ -129,4 +129,22 @@ class GeminiVoiceSessionHelperTest {
         assertEquals("BTC", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC", "   \uFEFF\u0007  "))
         assertEquals("ทองคำ", GeminiVoiceSessionHelper.mergeTranscriptChunk("", "\uFEFFทอง\u0000คำ"))
     }
+
+    @Test
+    fun reconnectBackoffClampsBaseOverMaxAndEscapesToolErrorJson() {
+        val delay = GeminiVoiceSessionHelper.computeLiveReconnectDelayMs(
+            attempt = 0,
+            baseMs = 50_000L,
+            maxMs = 10_000L,
+            jitterFraction = Double.NaN,
+            randomValue = Double.NaN,
+        )
+        assertEquals(50_000L, delay)
+
+        val escaped = GeminiVoiceSessionHelper.escapeJsonString("path\\to\\\"file\"\nline2\t\u0000ok")
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val parsed = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"ok":false,"message":"$escaped"}""")
+        assertTrue(parsed != null)
+        assertEquals("path\\to\\\"file\"\nline2\t ok", parsed["message"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+    }
 }
