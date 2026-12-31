@@ -2,7 +2,6 @@ package com.personalaibot.trading.state
 
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.theme.formatPrice
-import kotlin.math.abs
 
 /**
  * Pure live-market admission bridge for `AutoBotExecutionCoordinator` (Wave 100 Cycle 564).
@@ -126,83 +125,17 @@ internal object AutoBotLiveAdmissionHelper {
             .map { it.netPnlUsd }
             .filter { it.isFinite() }
             .map { if (it == 0.0) 0.0 else it }
-        val churnEntries = buildList {
-            for (t in cur.journal.recentClosedTrades) {
-                val sym = t.symbol.trim()
-                if (sym.isEmpty()) continue
-                val ts = t.openedAtMs.takeIf { it > 0L && it <= safeNowMs }
-                    ?: t.closedAtMs.takeIf { it > 0L && it <= safeNowMs }
-                    ?: continue
-                add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
-            }
-            for (p in cur.positions) {
-                if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) continue
-                val sym = p.symbol.trim()
-                if (sym.isEmpty()) continue
-                val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: continue
-                add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
-            }
-        }
-        val openHoldRecords = cur.positions.mapNotNull { p ->
-            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
-            if (sym.isEmpty()) return@mapNotNull null
-            val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: return@mapNotNull null
-            OpenPositionHoldRecord(symbol = sym, side = p.side, openedAtMs = ts.toDouble())
-        }
-        fun classifyCluster(rawSym: String): String {
-            val u = rawSym.trim().uppercase()
-            if (u.isEmpty()) return "US_EQUITY"
-            return when {
-                u.endsWith("USDT") || u.contains("BTC") || u.contains("ETH") || u.contains("SOL") -> "CRYPTO_MAJOR"
-                u.contains("XAU") || u.contains("XAG") || u.contains("GOLD") || u.contains("SILVER") -> "METALS"
-                u.contains("EUR") || u.contains("GBP") || u.contains("JPY") || u.contains("AUD") || u.contains("CAD") || u.contains("CHF") || u.contains("NZD") || u.startsWith("FX:") -> "FX_G10"
-                else -> "US_EQUITY"
-            }
-        }
-        fun resolveBeta(cluster: String): Double = when (cluster) {
-            "CRYPTO_MAJOR" -> 1.6
-            "METALS" -> 0.6
-            "FX_G10" -> 0.4
-            else -> 1.0
-        }.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
-        val activeCluster = classifyCluster(cur.activeDisplaySymbol)
-        val candidateBeta = resolveBeta(activeCluster)
-        val sectorPositions = cur.positions.mapNotNull { p ->
-            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
-            if (sym.isEmpty()) return@mapNotNull null
-            val rawNotional = abs(p.marketValue)
-            if (!rawNotional.isFinite() || rawNotional <= 0.0) null
-            else SectorClusterPosition(cluster = classifyCluster(sym), notionalUsd = rawNotional)
-        }
-        val betaPositions = cur.positions.mapNotNull { p ->
-            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
-            if (sym.isEmpty()) return@mapNotNull null
-            val rawNotional = abs(p.marketValue)
-            if (!rawNotional.isFinite() || rawNotional <= 0.0) return@mapNotNull null
-            val normSide = if (p.side.trim().equals("short", ignoreCase = true)) "short" else "long"
-            DirectionalBetaPosition(notionalUsd = rawNotional, side = normSide, beta = resolveBeta(classifyCluster(sym)))
-        }
+        val churnEntries = AutoBotLiveTelemetryBuilder.buildChurnEntries(cur, safeNowMs)
+        val openHoldRecords = AutoBotLiveTelemetryBuilder.buildOpenHoldRecords(cur, safeNowMs)
+        val activeCluster = AutoBotLiveTelemetryBuilder.classifyCluster(cur.activeDisplaySymbol)
+        val candidateBeta = AutoBotLiveTelemetryBuilder.resolveBeta(activeCluster)
+        val sectorPositions = AutoBotLiveTelemetryBuilder.buildSectorPositions(cur)
+        val betaPositions = AutoBotLiveTelemetryBuilder.buildBetaPositions(cur)
 
         val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
         val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
 
-        val baselineAtrs = buildList {
-            if (cur.bars.size >= 4) {
-                val endExclusive = cur.bars.size - 1
-                val startIdx = maxOf(1, endExclusive - 14)
-                for (i in startIdx until endExclusive) {
-                    val prevC = cur.bars[i - 1].close
-                    val b = cur.bars[i]
-                    if (prevC.isFinite() && prevC > 0.0 && b.high.isFinite() && b.low.isFinite() && b.high > 0.0 && b.low > 0.0 && b.high >= b.low) {
-                        val tr = maxOf(b.high - b.low, abs(b.high - prevC), abs(b.low - prevC))
-                        if (tr.isFinite() && tr > 0.0) add(tr)
-                    }
-                }
-            }
-        }
+        val baselineAtrs = AutoBotLiveTelemetryBuilder.buildBaselineAtrs(cur)
         val cleanBaselineSpreads = baselineSpreadsBps.filter { it.isFinite() && it > 0.0 }
         val baseSlippageBps = when (assetClass) {
             "crypto" -> 3.0
@@ -223,10 +156,7 @@ internal object AutoBotLiveAdmissionHelper {
         }
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
-        val existingGrossNotionalUsd = cur.positions.sumOf { p ->
-            if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || p.symbol.isBlank()) 0.0
-            else abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-        }
+        val existingGrossNotionalUsd = AutoBotLiveTelemetryBuilder.sumGrossNotionalUsd(cur)
         val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
         val derivedLiqPrice = if (bias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
         val closedReturnsPct = cur.journal.recentClosedTrades
@@ -256,18 +186,7 @@ internal object AutoBotLiveAdmissionHelper {
                 spreadBps = spreadBps,
                 prevClose = prevClosePx,
                 openPrice = openPx,
-                positions = cur.positions.mapNotNull {
-                    if (!it.quantity.isFinite() || abs(it.quantity) <= 1e-6) null
-                    else {
-                        val sym = it.symbol.trim()
-                        if (sym.isEmpty()) null
-                        else {
-                            val nv = abs(it.marketValue)
-                            if (!nv.isFinite() || nv <= 0.0) null
-                            else PortfolioExposurePosition(symbol = sym, side = if (it.side.trim().equals("short", ignoreCase = true)) "short" else "long", notionalUsd = nv)
-                        }
-                    }
-                },
+                positions = AutoBotLiveTelemetryBuilder.buildExposurePositions(cur),
                 atrValue = atrValue,
                 profitTargetPct = null,
                 sessionLiquidity = SessionLiquidityGuard.Input(assetClass = assetClass, nowMs = safeNowMs.toDouble()),
