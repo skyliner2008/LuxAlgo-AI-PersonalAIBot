@@ -41,6 +41,8 @@ internal object QuantSectorClusterGuard {
     const val DEFAULT_BLOCK_PCT = 60.0
     const val DEFAULT_TAPER_SCALE = 0.5
 
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+
     fun evaluateSectorClusterGuard(input: SectorClusterInput): SectorClusterResult {
         val safeBase = if (input.baseRiskMultiplier.isFinite() && input.baseRiskMultiplier >= 0.0) {
             input.baseRiskMultiplier
@@ -73,7 +75,7 @@ internal object QuantSectorClusterGuard {
             exemptedExit = false,
         )
 
-        val active = input.activeCluster.trim().uppercase()
+        val active = HIDDEN_CHARS_RE.replace(input.activeCluster, "").trim().uppercase()
         if (
             active.isEmpty() ||
             !input.equity.isFinite() ||
@@ -91,7 +93,7 @@ internal object QuantSectorClusterGuard {
 
         var currentGrossUsd = 0.0
         for (pos in input.existingPositions) {
-            val cluster = pos.cluster.trim().uppercase()
+            val cluster = HIDDEN_CHARS_RE.replace(pos.cluster, "").trim().uppercase()
             if (cluster.isEmpty() || !pos.notionalUsd.isFinite() || pos.notionalUsd < 0.0) {
                 return invalid()
             }
@@ -103,6 +105,10 @@ internal object QuantSectorClusterGuard {
         val postGrossUsd = currentGrossUsd + input.candidateNotionalUsd
         val currentClusterPct = (currentGrossUsd / input.equity) * 100.0
         val postClusterPct = (postGrossUsd / input.equity) * 100.0
+
+        if (!currentClusterPct.isFinite() || !postClusterPct.isFinite()) {
+            return invalid()
+        }
 
         if (postClusterPct > input.blockClusterPct) {
             return SectorClusterResult(

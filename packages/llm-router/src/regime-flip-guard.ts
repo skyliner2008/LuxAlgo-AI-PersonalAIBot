@@ -60,8 +60,10 @@ export interface RegimeFlipGuardResult {
   riskMultiplier: number;
 }
 
+const REGIME_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 function normalizeRegimeDirection(raw: string): RegimeDirection | null {
-  switch (raw.trim().toLowerCase()) {
+  switch ((typeof raw === "string" ? raw : "").replace(REGIME_HIDDEN_CHARS_RE, "").trim().toLowerCase()) {
     case "bull":
     case "bullish":
     case "long":

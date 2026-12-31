@@ -57,6 +57,8 @@ export interface SectorClusterResult {
   exemptedExit: boolean;
 }
 
+const CLUSTER_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export function evaluateSectorClusterGuard(
   input: SectorClusterInput,
 ): SectorClusterResult {
@@ -95,7 +97,10 @@ export function evaluateSectorClusterGuard(
     exemptedExit: false,
   });
 
-  const active = input.activeCluster.trim().toUpperCase();
+  const active = (typeof input.activeCluster === "string" ? input.activeCluster : "")
+    .replace(CLUSTER_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase();
   const taperPct = input.taperClusterPct ?? SECTOR_CLUSTER_DEFAULT_TAPER_PCT;
   const blockPct = input.blockClusterPct ?? SECTOR_CLUSTER_DEFAULT_BLOCK_PCT;
 
@@ -116,7 +121,10 @@ export function evaluateSectorClusterGuard(
 
   let currentGrossUsd = 0;
   for (const pos of input.existingPositions) {
-    const cluster = pos.cluster.trim().toUpperCase();
+    const cluster = (typeof pos.cluster === "string" ? pos.cluster : "")
+      .replace(CLUSTER_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toUpperCase();
     if (cluster.length === 0 || !Number.isFinite(pos.notionalUsd) || pos.notionalUsd < 0) {
       return invalid();
     }
@@ -128,6 +136,10 @@ export function evaluateSectorClusterGuard(
   const postGrossUsd = currentGrossUsd + input.candidateNotionalUsd;
   const currentClusterPct = (currentGrossUsd / input.equity) * 100.0;
   const postClusterPct = (postGrossUsd / input.equity) * 100.0;
+
+  if (!Number.isFinite(currentClusterPct) || !Number.isFinite(postClusterPct)) {
+    return invalid();
+  }
 
   if (postClusterPct > blockPct) {
     return {

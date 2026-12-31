@@ -52,7 +52,9 @@ internal object QuantRegimeFlipGuard {
     const val DEFAULT_LOOKBACK_MS = 3_600_000L
     const val DEFAULT_COOLDOWN_MS = 1_800_000L
 
-    private fun normalizeDirection(raw: String): String? = when (raw.trim().lowercase()) {
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+
+    private fun normalizeDirection(raw: String): String? = when (HIDDEN_CHARS_RE.replace(raw, "").trim().lowercase()) {
         "bull", "bullish", "long", "up", "trend_up" -> "bull"
         "bear", "bearish", "short", "down", "trend_down" -> "bear"
         else -> null
