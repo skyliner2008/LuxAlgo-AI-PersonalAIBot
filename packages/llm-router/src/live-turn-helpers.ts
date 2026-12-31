@@ -127,7 +127,7 @@ export function createPendingTurnRecord(params: {
     idleTimer: null,
     hardTimer: null,
     drainTimer: null,
-    toolMap: new Map(params.tools.map((t) => [t.name, t])),
+    toolMap: new Map((Array.isArray(params.tools) ? params.tools : []).map((t) => [t.name, t])),
     compactMode: params.compactMode,
   };
 }
@@ -208,10 +208,12 @@ export async function dispatchLiveInteractionsToolCall(params: {
   isCurrent: () => boolean;
 }): Promise<string | null> {
   const { conn, event, pendingTurn, getTools, isCurrent } = params;
-  const callId = String(event.call_id ?? event.id ?? randomUUID());
+  const rawCallId = typeof event.call_id === "string" ? event.call_id : typeof event.id === "string" ? event.id : "";
+  const callId = rawCallId.replace(LIVE_TURN_HIDDEN_RE, "").trim() || randomUUID();
   const name = (typeof event.name === "string" ? event.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
   const args = (event.arguments && typeof event.arguments === "object" ? event.arguments : {}) as Record<string, unknown>;
-  const toolMap = pendingTurn?.toolMap ?? new Map(getTools().map((t) => [t.name, t]));
+  const toolList = getTools();
+  const toolMap = pendingTurn?.toolMap ?? new Map((Array.isArray(toolList) ? toolList : []).map((t) => [t.name, t]));
   const out = await executeAndRecordLiveToolCall({
     callId,
     name,
@@ -237,10 +239,11 @@ export async function dispatchBidiToolCalls(params: {
   onTouch?: () => void;
 }): Promise<void> {
   const { bidiSession, functionCalls, pendingTurn, getTools, onTouch } = params;
-  const toolMap = pendingTurn?.toolMap ?? new Map(getTools().map((t) => [t.name, t]));
+  const toolList = getTools();
+  const toolMap = pendingTurn?.toolMap ?? new Map((Array.isArray(toolList) ? toolList : []).map((t) => [t.name, t]));
   const functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
   for (const call of functionCalls) {
-    const callId = call.id || randomUUID();
+    const callId = (typeof call.id === "string" ? call.id : "").replace(LIVE_TURN_HIDDEN_RE, "").trim() || randomUUID();
     const name = (typeof call.name === "string" ? call.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
     const out = await executeAndRecordLiveToolCall({
       callId,

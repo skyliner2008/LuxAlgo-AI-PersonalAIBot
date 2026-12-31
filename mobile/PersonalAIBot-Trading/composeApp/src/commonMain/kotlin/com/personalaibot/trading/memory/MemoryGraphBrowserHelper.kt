@@ -13,6 +13,8 @@ data class SleepCycleSummary(
  * Pure KMP helper for inspecting Layer 4 GraphRAG triples and Layer 5 Sleep Cycle health.
  */
 object MemoryGraphBrowserHelper {
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    private val WS_SPLIT_RE = Regex("\\s+")
 
     fun filterEdges(
         edges: List<GraphEdgeRecord>,
@@ -22,10 +24,12 @@ object MemoryGraphBrowserHelper {
             compareByDescending<GraphEdgeRecord> { if (it.weight.isFinite()) it.weight else 0.0 }
                 .thenByDescending { it.id },
         )
-        val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = query.replace(ZERO_WIDTH_BIDI_RE, "").trim().lowercase().split(WS_SPLIT_RE).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return sorted
         return sorted.filter { edge ->
-            val haystack = "${edge.sourceName} ${edge.relation} ${edge.targetName}".lowercase()
+            val haystack = "${edge.sourceName} ${edge.relation} ${edge.targetName}"
+                .replace(ZERO_WIDTH_BIDI_RE, "")
+                .lowercase()
             tokens.all { tok -> haystack.contains(tok) }
         }
     }
