@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -8,8 +7,6 @@ import {
 } from "@luxalgo/broker-sdk";
 import { LIVE_TRADING_ACKNOWLEDGEMENT, LiveTradingBlockedError } from "@luxalgo/broker-sdk/orders";
 import {
-  createEngine,
-  createNotifier,
   createSqliteStorage,
   type BrokerPort,
   type Engine,
@@ -24,17 +21,20 @@ import { openSqlite, type ExecutionFillEvent, type KernelEventBus, type NodeSqli
 import {
   buildBrokerCatalog,
   buildExecutionVenueViews,
-  buildOrderSubmitPayload,
   buildRelayConfig,
   ENDPOINT_ID,
   mergeGuardrailsConfig,
   type VenueRow,
 } from "./execution-helpers.js";
 import {
-  emitBlockedDecisionMark,
   loadExecutionSnapshot,
   type ExecutionSnapshotView,
 } from "./execution-snapshot.js";
+import {
+  buildExecutionRelayEngine,
+  ingestTradingViewExecutionWebhook,
+  submitExecutionOrder,
+} from "./execution-order-ops.js";
 import { createPersistentSimulator, type PersistentSimulatorPort } from "./persistent-simulator.js";
 export { createPersistentSimulator, type PersistentSimulatorPort };
 export {
@@ -170,16 +170,12 @@ export class ExecutionEngineService {
   }
 
   private buildEngine(): Engine {
-    const ports = new Map<string, BrokerPort>([["simulator", this.simulator]]);
-    if (this.activeVenueId !== "simulator") {
-      ports.set(this.activeVenueId, this.activePort);
-    }
-    const notifier = createNotifier(this.config.notifications ?? []);
-    return createEngine({
+    return buildExecutionRelayEngine({
       config: this.config,
       storage: this.storage,
-      ports,
-      notifier,
+      simulator: this.simulator,
+      activeVenueId: this.activeVenueId,
+      activePort: this.activePort,
     });
   }
 
@@ -285,32 +281,14 @@ export class ExecutionEngineService {
   // ── Core Order Execution & 9 Guardrails ────────────────────────────────────
 
   async submitOrder(input: SubmitOrderInput): Promise<SignalRecord> {
-    const symbol = input.symbol.toUpperCase();
-    const refPrice = input.price ?? this.simulator.lastPrice(symbol);
-    const payload = buildOrderSubmitPayload(input, symbol, refPrice, `sig-${randomUUID().slice(0, 8)}`);
-
-    const record = await this.engine.ingest(ENDPOINT_ID, JSON.stringify(payload), {
-      sourceIp: input.source ?? "luxalgo-ai-terminal",
+    return submitExecutionOrder({
+      input,
+      engine: this.engine,
+      bus: this.bus,
+      activeVenueId: this.activeVenueId,
+      lastPrice: (sym) => this.simulator.lastPrice(sym),
+      onFill: (order, venueId) => this.handleOrderFill(order, venueId),
     });
-
-    // If executing on a real broker venue (Alpaca / Binance Testnet / Tradier Sandbox),
-    // mirror completed fills into the unified Journal EventBus automatically!
-    if (this.activeVenueId !== "simulator" && record.status === "executed" && record.order) {
-      this.handleOrderFill(record.order, this.activeVenueId);
-    }
-
-    if (record.status === "rejected" && refPrice !== undefined) {
-      emitBlockedDecisionMark({
-        bus: this.bus,
-        symbol,
-        price: refPrice,
-        title: `GUARDRAIL BLOCKED ${input.action.toUpperCase()} ${symbol}`,
-        record,
-      });
-    }
-
-    this.bus.emit("executionUpdated", { reason: `signal_${record.status}`, symbol });
-    return record;
   }
 
   /**
@@ -318,26 +296,15 @@ export class ExecutionEngineService {
    * TradersPost JSON, and plain text alerts (via trade-relay `parser: "auto"`).
    */
   async ingestTradingViewWebhook(rawBody: string, sourceIp = "tradingview-webhook"): Promise<SignalRecord> {
-    const record = await this.engine.ingest(ENDPOINT_ID, rawBody, { sourceIp });
-    const symbol = record.signal?.symbol ?? "UNKNOWN";
-    const refPrice = record.signal?.referencePrice ?? (symbol !== "UNKNOWN" ? this.simulator.lastPrice(symbol) : undefined);
-
-    if (this.activeVenueId !== "simulator" && record.status === "executed" && record.order) {
-      this.handleOrderFill(record.order, this.activeVenueId);
-    }
-
-    if (record.status === "rejected" && refPrice !== undefined) {
-      emitBlockedDecisionMark({
-        bus: this.bus,
-        symbol,
-        price: refPrice,
-        title: `TV WEBHOOK BLOCKED ${symbol}`,
-        record,
-      });
-    }
-
-    this.bus.emit("executionUpdated", { reason: `tv_webhook_${record.status}`, symbol });
-    return record;
+    return ingestTradingViewExecutionWebhook({
+      rawBody,
+      sourceIp,
+      engine: this.engine,
+      bus: this.bus,
+      activeVenueId: this.activeVenueId,
+      lastPrice: (sym) => this.simulator.lastPrice(sym),
+      onFill: (order, venueId) => this.handleOrderFill(order, venueId),
+    });
   }
 
   async cancelOrder(orderId: string): Promise<void> {
