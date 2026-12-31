@@ -42,6 +42,8 @@ export interface CompletedPendingTurn {
   tokensUsed: number;
 }
 
+const LIVE_TURN_HIDDEN_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 export function buildLiveSettingsHash(settings: LlmSettings, lang: "en" | "th"): string {
   const { model } = sanitizeGeminiLiveModel(settings.liveModel);
   const transport = resolveEffectiveLiveTransport(model, settings.liveTransport);
@@ -234,7 +236,7 @@ export async function dispatchLiveInteractionsToolCall(params: {
 }): Promise<string | null> {
   const { conn, event, pendingTurn, getTools, isCurrent } = params;
   const callId = String(event.call_id ?? event.id ?? randomUUID());
-  const name = String(event.name ?? "");
+  const name = (typeof event.name === "string" ? event.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
   const args = (event.arguments && typeof event.arguments === "object" ? event.arguments : {}) as Record<string, unknown>;
   const toolMap = pendingTurn?.toolMap ?? new Map(getTools().map((t) => [t.name, t]));
   const out = await executeAndRecordLiveToolCall({
@@ -266,7 +268,7 @@ export async function dispatchBidiToolCalls(params: {
   const functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
   for (const call of functionCalls) {
     const callId = call.id || randomUUID();
-    const name = call.name || "";
+    const name = (typeof call.name === "string" ? call.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
     const out = await executeAndRecordLiveToolCall({
       callId,
       name,
@@ -278,7 +280,9 @@ export async function dispatchBidiToolCalls(params: {
     });
     functionResponses.push(buildBidiToolResponseEntry({ callId, name, ...out }));
   }
-  bidiSession.sendToolResponse({ functionResponses });
+  if (functionResponses.length > 0) {
+    bidiSession.sendToolResponse({ functionResponses });
+  }
 }
 
 export function buildLiveSessionStatus(params: {
@@ -375,7 +379,9 @@ export function resolveLiveConnectTargets(settings: LlmSettings, lang: "en" | "t
   notice: string | null;
   nextHash: string;
 } {
-  const apiKey = settings.geminiApiKey.trim();
+  const apiKey = (typeof settings.geminiApiKey === "string" ? settings.geminiApiKey : "")
+    .replace(LIVE_TURN_HIDDEN_RE, "")
+    .trim();
   if (!apiKey) throw new Error("GEMINI_API_KEY is not configured.");
   const { model, notice } = sanitizeGeminiLiveModel(settings.liveModel);
   const serverModel: "gemini-live-1" | "gemini-4-live" =
@@ -434,7 +440,9 @@ export function buildBidiConnectionCallbacks(params: {
     },
     onerror: (err: unknown) => {
       if (!params.isCurrent()) return;
-      const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
+      const msg = (err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err))
+        .replace(LIVE_TURN_HIDDEN_RE, " ")
+        .trim();
       console.warn(`[GeminiLive] BidiWS error (${params.activeModel}): ${msg}`);
       params.onError(msg);
     },
