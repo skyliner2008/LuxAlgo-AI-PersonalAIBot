@@ -369,7 +369,7 @@ class GeminiLiveVoiceSession(
 
     /** Anti-cutoff drain: allow buffered 24kHz AI speech to finish before tearing down AudioTrack. */
     private suspend fun drainPlaybackBeforeRelease(maxWaitMs: Long = GeminiVoiceSessionHelper.PLAYBACK_DRAIN_MAX_MS) {
-        if (stoppingFlag || !PlatformVoiceAudio.isPlaybackQueueActive()) return
+        if (stoppingFlag || maxWaitMs <= 0L || !PlatformVoiceAudio.isPlaybackQueueActive()) return
         val started = currentTimeMillis()
         while (!stoppingFlag && PlatformVoiceAudio.isPlaybackQueueActive() && (currentTimeMillis() - started) < maxWaitMs) {
             delay(120L)
@@ -421,8 +421,8 @@ class GeminiLiveVoiceSession(
         model: String,
         tokensDelta: Int,
     ) {
-        val u = pendingUser.toString().trim()
-        val a = pendingAi.toString().trim()
+        val u = pendingUser.toString().replace(HIDDEN_CHARS_RE, "").trim()
+        val a = pendingAi.toString().replace(HIDDEN_CHARS_RE, "").trim()
         if (u.isEmpty() && a.isEmpty()) return
         pendingUser.clear()
         pendingAi.clear()

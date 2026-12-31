@@ -39,6 +39,8 @@ import type {
 
 export * from "./live-lifecycle.js";
 
+const LIVE_ENGINE_HIDDEN_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export class GeminiLiveSessionManager {
   readonly tpm: TpmBudgetGovernor;
 
@@ -157,16 +159,24 @@ export class GeminiLiveSessionManager {
     if (settings) {
       const { model, notice } = sanitizeGeminiLiveModel(settings.liveModel);
       this.requestedModelNotice = notice;
-      this.tpm.setLimitTpm(settings.liveTpmLimit || 65_000);
+      this.tpm.setLimitTpm(
+        Number.isFinite(settings.liveTpmLimit) && settings.liveTpmLimit > 0 ? settings.liveTpmLimit : 65_000,
+      );
       if (!this.connected) {
         this.activeModel = model;
         this.activeTransport = resolveEffectiveLiveTransport(model, settings.liveTransport);
-        this.activeVoice = settings.liveVoice || "Fola";
+        this.activeVoice =
+          (typeof settings.liveVoice === "string" ? settings.liveVoice : "")
+            .replace(LIVE_ENGINE_HIDDEN_RE, "")
+            .trim() || "Fola";
         this.activeThinking = normalizeLiveThinkingLevel(model, settings.liveThinkingLevel);
         this.activeOutputMode = settings.liveOutputMode || "text+audio";
       }
       this.pulseMeta.enabled = Boolean(settings.realtimePulseEnabled);
-      this.pulseMeta.intervalSec = Math.max(5, settings.realtimePulseIntervalSec || 15);
+      this.pulseMeta.intervalSec = Math.max(
+        5,
+        Number.isFinite(settings.realtimePulseIntervalSec) ? settings.realtimePulseIntervalSec : 15,
+      );
     }
 
     const tpmStatus = this.tpm.getStatus(this.pulseMeta.intervalSec);
@@ -200,7 +210,9 @@ export class GeminiLiveSessionManager {
    */
   async ensureConnected(settings: LlmSettings, systemInstruction: string, lang: "en" | "th" = "en"): Promise<LiveSessionStatus> {
     const target = resolveLiveConnectTargets(settings, lang);
-    this.tpm.setLimitTpm(settings.liveTpmLimit || 65_000);
+    this.tpm.setLimitTpm(
+      Number.isFinite(settings.liveTpmLimit) && settings.liveTpmLimit > 0 ? settings.liveTpmLimit : 65_000,
+    );
     if (this.connected && this.lastSettingsHash === target.nextHash) return this.getStatus(settings);
     if (this.connectPromise && this.connectPromiseHash === target.nextHash) return this.connectPromise;
     if (this.connected) await this.disconnect();
