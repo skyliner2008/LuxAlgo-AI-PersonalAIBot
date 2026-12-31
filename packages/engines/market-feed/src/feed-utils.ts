@@ -376,7 +376,10 @@ export function applyTradingViewQuotePulse(params: {
     timeframe,
     price: quote.close,
     time: now,
-    change24hPct: quote.changePct ?? computeFeedChangePct(bars, quote.close),
+    change24hPct:
+      typeof quote.changePct === "number" && Number.isFinite(quote.changePct)
+        ? quote.changePct
+        : computeFeedChangePct(bars, quote.close),
     bar: activeBar,
     source,
   };

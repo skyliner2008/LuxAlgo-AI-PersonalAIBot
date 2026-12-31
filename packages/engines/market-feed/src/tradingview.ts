@@ -265,6 +265,7 @@ export async function searchTradingViewSymbols(
   market: TradingViewMarket | "all" = "all",
   limit = 15,
 ): Promise<TradingViewQuote[]> {
+  const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.min(50, Math.floor(limit)) : 15;
   const q = (typeof query === "string" ? query : "")
     .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
     .trim();
@@ -317,14 +318,14 @@ export async function searchTradingViewSymbols(
             filter: [{ left: "name,description", operation: "match", right: q }],
             columns: [...TV_SCAN_COLUMNS],
             sort: { sortBy: "volume", sortOrder: "desc" },
-            range: [0, Math.min(limit, 10)],
+            range: [0, Math.min(safeLimit, 10)],
           }),
           signal: controller.signal,
         });
         clearTimeout(timeout);
         if (!res.ok) return;
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
-        const parsed = (json.data ?? [])
+        const parsed = (Array.isArray(json?.data) ? json.data : [])
           .map((row) => parseTvScannerRow(row, mkt))
           .filter((x): x is TradingViewQuote => x !== null);
         addUnique(parsed);
@@ -334,5 +335,5 @@ export async function searchTradingViewSymbols(
     }),
   );
 
-  return results.slice(0, limit);
+  return results.slice(0, safeLimit);
 }
