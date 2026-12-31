@@ -332,7 +332,8 @@ export function applyTradingViewQuotePulse(params: {
   source: string;
   now: number;
 }): { tick: PriceTick; closedBar?: MarketBar } {
-  const { bars, quote, symbol, timeframe, source, now } = params;
+  const { bars, quote, symbol, timeframe, source } = params;
+  const now = Number.isFinite(params.now) && params.now > 0 ? params.now : Date.now();
   const tfMs = timeframeToMs(timeframe);
   const bucket = Math.floor(now / tfMs) * tfMs;
   const prevLast = bars[bars.length - 1];

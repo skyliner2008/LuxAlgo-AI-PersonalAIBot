@@ -222,21 +222,26 @@ export function packTvMessage(payload: Record<string, unknown>): string {
 }
 
 export function parseTvScannerRow(row: { s?: string; d?: unknown[] }, market: TradingViewMarket): TradingViewQuote | null {
-  if (!row.s || !Array.isArray(row.d)) return null;
+  if (!row || typeof row.s !== "string" || !Array.isArray(row.d)) return null;
   const d = row.d;
   const close = asNum(d[3]);
   if (close === null || close <= 0) return null;
   const recommendAll = asNum(d[17]);
   const recommendMa = asNum(d[18]);
   const recommendOsc = asNum(d[19]);
-  const symbol = row.s.toUpperCase();
+  const symbol = row.s.replace(TV_HIDDEN_CHARS_RE, "").trim().toUpperCase();
+  if (!symbol) return null;
   const [exFromSym, tkFromSym] = symbol.includes(":") ? symbol.split(":") : ["", symbol];
+  const cleanStr = (v: unknown) => (typeof v === "string" ? v.replace(TV_HIDDEN_CHARS_RE, "").trim() : "");
+  const d0 = cleanStr(d[0]);
+  const d1 = cleanStr(d[1]);
+  const d2 = cleanStr(d[2]);
 
   return {
     symbol,
-    ticker: typeof d[0] === "string" && d[0] ? d[0] : (tkFromSym ?? symbol),
-    description: typeof d[1] === "string" && d[1] ? d[1] : symbol,
-    exchange: typeof d[2] === "string" && d[2] ? d[2] : (exFromSym ?? ""),
+    ticker: d0 || (tkFromSym ?? symbol),
+    description: d1 || symbol,
+    exchange: d2 || (exFromSym ?? ""),
     market,
     close,
     open: asNum(d[4]),
