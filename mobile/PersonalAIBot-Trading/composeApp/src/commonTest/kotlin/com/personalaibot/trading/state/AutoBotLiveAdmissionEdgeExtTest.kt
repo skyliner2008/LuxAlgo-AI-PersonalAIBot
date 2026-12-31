@@ -228,7 +228,21 @@ class AutoBotLiveAdmissionEdgeExtTest {
         )
         assertNotNull(zeroSl)
         assertEquals(null, zeroSl.marginBufferBand)
+        assertEquals(0.0, zeroSl.adjustedRiskUsd)
         assertNotNull(zeroSl.slippageBudgetBand)
+
+        val nanSl = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = Double.NaN,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(nanSl)
+        assertEquals(0.0, nanSl.adjustedRiskUsd)
+        assertEquals(null, nanSl.marginBufferBand)
     }
 
     @Test

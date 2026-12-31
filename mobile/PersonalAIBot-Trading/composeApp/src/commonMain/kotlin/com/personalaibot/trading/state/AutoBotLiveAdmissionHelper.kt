@@ -357,7 +357,8 @@ internal object AutoBotLiveAdmissionHelper {
         } else {
             notionalUsd
         }
-        val adjustedRisk = adjustedNotional * (slPct / 100.0)
+        val safeSlPct = if (slPct.isFinite() && slPct > 0.0) slPct else 0.0
+        val adjustedRisk = adjustedNotional * (safeSlPct / 100.0)
 
         return Outcome(
             allowed = res.allowed,

@@ -262,6 +262,7 @@ export async function runStage2LiveFillLatencySessionEdgeAudit(): Promise<string
 
   const negZeroLat = evaluateStage2LiveAdmission({
     ...baseParams,
+    qtyScale: 0,
     nowMs: FIXED_NOW,
     marketContext: { timeframe: "15m", fillLatencyMs: -0 },
   });
@@ -270,7 +271,12 @@ export async function runStage2LiveFillLatencySessionEdgeAudit(): Promise<string
     nowMs: FIXED_NOW,
     marketContext: { timeframe: "15m", fillLatencyMs: -25 },
   });
-  if (!negZeroLat.admission?.allowed || negZeroLat.admission.fillLatencyBand === null || negLat.admission?.fillLatencyBand !== null) {
+  if (
+    !negZeroLat.admission?.allowed ||
+    !Number.isFinite(negZeroLat.effectiveProposedQty) ||
+    negZeroLat.admission.fillLatencyBand === null ||
+    negLat.admission?.fillLatencyBand !== null
+  ) {
     throw new Error(`Expected -0 fillLatency clear & -25 skipped, got negZero=${negZeroLat.admission?.fillLatencyBand} neg=${negLat.admission?.fillLatencyBand}`);
   }
   return `nanNow=recovered nanLat=skipped negLat=skipped negZero=${negZeroLat.admission.fillLatencyBand} session=${badLat.admission.sessionLiquidityBand}`;

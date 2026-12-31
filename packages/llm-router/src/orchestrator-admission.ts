@@ -407,8 +407,9 @@ export function evaluateStage2LiveAdmission(params: {
   let effectiveNotionalUsd = proposedNotionalUsd;
   let effectiveStopLossUsd = estimatedStopLossUsd;
   if (admission.allowed && admission.effectiveRiskMultiplier > 0 && admission.effectiveRiskMultiplier < 0.999) {
-    const scaled = Math.floor(proposedQty * admission.effectiveRiskMultiplier * qtyScale + 1e-12) / qtyScale;
-    if (scaled > 0) {
+    const safeQtyScale = Number.isFinite(qtyScale) && qtyScale > 0 ? qtyScale : 1;
+    const scaled = Math.floor(proposedQty * admission.effectiveRiskMultiplier * safeQtyScale + 1e-12) / safeQtyScale;
+    if (Number.isFinite(scaled) && scaled > 0) {
       effectiveProposedQty = scaled;
       effectiveNotionalUsd = Number((effectiveProposedQty * currentPrice).toFixed(2));
       effectiveStopLossUsd = Number((effectiveProposedQty * stopDist).toFixed(2));
