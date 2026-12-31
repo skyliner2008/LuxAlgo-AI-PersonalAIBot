@@ -36,6 +36,13 @@ class GeminiLiveVoiceHardeningTest {
         assertFalse(failed.timedOut)
         assertTrue(failed.payloadJson.contains(""""error":"tool_error""""))
         assertTrue(failed.payloadJson.contains("boom"))
+
+        val hiddenTool = GeminiVoiceSessionHelper.runToolWithTimeout("\u200B\u2060\u202E", timeoutMs = 40L) {
+            delay(250L)
+            """{"late":true}"""
+        }
+        assertTrue(hiddenTool.timedOut)
+        assertTrue(hiddenTool.payloadJson.contains(""""tool":"unknown_tool""""))
     }
 
     @Test

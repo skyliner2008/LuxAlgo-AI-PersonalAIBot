@@ -56,7 +56,7 @@ object GeminiVoiceSessionHelper {
         block: suspend () -> String,
     ): ToolTimeoutOutcome {
         val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else TOOL_CALL_TIMEOUT_MS
-        val escapedTool = escapeJsonString(toolName.ifBlank { "unknown_tool" })
+        val escapedTool = escapeJsonString(toolName).trim().ifBlank { "unknown_tool" }
         return try {
             val res = withTimeoutOrNull(safeTimeoutMs) { block() }
             if (res == null) {

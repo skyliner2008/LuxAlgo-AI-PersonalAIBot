@@ -363,7 +363,11 @@ export function formatMemoryPromptBudget(
   for (const item of coreFirst) {
     const clean = sanitizeMemoryContentForStorage(item.note.content, budget);
     if (!clean) continue;
-    const prefix = `- [${item.note.category}${item.note.symbol ? `:${item.note.symbol}` : ""}] `;
+    const cleanSym =
+      typeof item.note.symbol === "string"
+        ? item.note.symbol.replace(ZERO_WIDTH_BIDI_RE, "").replace(/[\u0000-\u001F\u007F\[\]]/g, "").trim()
+        : "";
+    const prefix = `- [${item.note.category}${cleanSym ? `:${cleanSym}` : ""}] `;
     const line = `${prefix}${clean}`;
     const sepLen = lines.length > 0 ? 1 : 0;
     if (used + sepLen + line.length <= budget) {
