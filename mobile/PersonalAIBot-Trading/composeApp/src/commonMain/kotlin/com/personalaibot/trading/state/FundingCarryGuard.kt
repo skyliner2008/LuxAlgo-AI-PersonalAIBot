@@ -55,7 +55,10 @@ object FundingCarryGuard {
             )
         }
 
-        val normalizedSide = input.side.trim().lowercase()
+        val normalizedSide = input.side
+            .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            .trim()
+            .lowercase()
         if (
             (normalizedSide != "long" && normalizedSide != "short") ||
             !input.signedRateBpsPer8h.isFinite() ||
@@ -75,11 +78,12 @@ object FundingCarryGuard {
             )
         }
 
-        val adverseCarryBps = if (normalizedSide == "long") {
+        val rawAdverseCarryBps = if (normalizedSide == "long") {
             input.signedRateBpsPer8h
         } else {
             -input.signedRateBpsPer8h
         }
+        val adverseCarryBps = if (rawAdverseCarryBps == 0.0) 0.0 else rawAdverseCarryBps
 
         if (adverseCarryBps > input.blockBps) {
             return Result(

@@ -77,7 +77,10 @@ export function evaluateFundingCarryGuard(
     };
   }
 
-  const normalizedSide = typeof input.side === "string" ? input.side.trim().toLowerCase() : "";
+  const normalizedSide =
+    typeof input.side === "string"
+      ? input.side.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().toLowerCase()
+      : "";
   const taperBps = input.taperBps ?? FUNDING_CARRY_DEFAULT_TAPER_BPS;
   const blockBps = input.blockBps ?? FUNDING_CARRY_DEFAULT_BLOCK_BPS;
 
@@ -100,8 +103,9 @@ export function evaluateFundingCarryGuard(
     };
   }
 
-  const adverseCarryBps =
+  const rawAdverseCarryBps =
     normalizedSide === "long" ? input.signedRateBpsPer8h : -input.signedRateBpsPer8h;
+  const adverseCarryBps = rawAdverseCarryBps === 0 ? 0 : rawAdverseCarryBps;
 
   if (adverseCarryBps > blockBps) {
     return {
