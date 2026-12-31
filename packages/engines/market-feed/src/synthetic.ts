@@ -28,8 +28,10 @@ export const SYMBOL_CATALOG: readonly SymbolSpec[] = [
   { symbol: "QQQ", name: "Invesco QQQ Trust (Sim)", assetClass: "etf", feedMode: "synthetic-us", basePrice: 518.9, tickSize: 0.01, exchange: "SYNTH-NASDAQ" },
 ] as const;
 
+const SYNTH_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export function findSymbolSpec(symbol: string): SymbolSpec {
-  const upper = symbol.toUpperCase();
+  const upper = (typeof symbol === "string" ? symbol : "").replace(SYNTH_HIDDEN_CHARS_RE, "").trim().toUpperCase();
   const found = SYMBOL_CATALOG.find((s) => s.symbol === upper);
   if (found) return found;
   if (upper.includes(":")) {
@@ -79,8 +81,10 @@ function mulberry32(seed: number): () => number {
 }
 
 export function roundToTick(value: number, tickSize: number): number {
-  const decimals = Math.max(0, Math.round(-Math.log10(tickSize)));
-  return Number((Math.round(value / tickSize) * tickSize).toFixed(decimals));
+  if (!Number.isFinite(value)) return 0;
+  const safeTick = Number.isFinite(tickSize) && tickSize > 0 ? tickSize : 0.01;
+  const decimals = Math.min(12, Math.max(0, Math.round(-Math.log10(safeTick))));
+  return Number((Math.round(value / safeTick) * safeTick).toFixed(decimals));
 }
 
 export function generateSyntheticBars(
@@ -89,9 +93,12 @@ export function generateSyntheticBars(
   count: number,
   nowMs = Date.now(),
 ): MarketBar[] {
+  const safeCount = Number.isFinite(count) && count >= 1 ? Math.min(2000, Math.floor(count)) : 0;
+  if (safeCount <= 0) return [];
   const tfMs = timeframeToMs(timeframe);
-  const currentBucket = Math.floor(nowMs / tfMs) * tfMs;
-  const startBucket = currentBucket - (count - 1) * tfMs;
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const currentBucket = Math.floor(safeNowMs / tfMs) * tfMs;
+  const startBucket = currentBucket - (safeCount - 1) * tfMs;
   const rand = mulberry32(hashSeed(`${spec.symbol}:${timeframe}:luxalgo-ai-v1`));
 
   // Volatility scales with sqrt(timeframe in minutes), capped at 2.2%/bar so 1d synthetic equities stay realistic
@@ -102,7 +109,7 @@ export function generateSyntheticBars(
   let price = spec.basePrice * (0.97 + rand() * 0.06);
   let regimeDrift = 0;
 
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < safeCount; i++) {
     if (i % 24 === 0) {
       // Gentle trend regime oscillation so EMA/Donchian strategies generate crisp signals
       regimeDrift = (rand() - 0.49) * volPerBar * 0.9;
