@@ -9,6 +9,8 @@
 
 export const EVENT_BLACKOUT_DEFAULT_TAPER_MULTIPLIER = 0.5;
 const MS_PER_MIN = 60_000;
+const EVENT_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type MacroEventKind = "CPI" | "FOMC" | "NFP" | "OTHER";
 export type EventBlackoutBand = "EXIT_EXEMPT" | "HARD_BLOCK" | "BUFFER_TAPER" | "CLEAR";
@@ -46,7 +48,8 @@ export interface EventBlackoutGuardResult {
 }
 
 function normalizeKind(raw: string): MacroEventKind {
-  const k = raw.trim().toUpperCase();
+  if (typeof raw !== "string") return "OTHER";
+  const k = raw.replace(EVENT_HIDDEN_CHARS_RE, "").trim().toUpperCase();
   if (k === "CPI" || k === "FOMC" || k === "NFP") return k;
   return "OTHER";
 }
@@ -88,7 +91,7 @@ export function evaluateEventBlackoutGuard(input: EventBlackoutGuardInput): Even
   let taperTs: number | null = null;
   let taperRemMs = 0;
 
-  if (safeNow > 0) {
+  if (safeNow > 0 && Array.isArray(input.events)) {
     for (const evt of input.events) {
       if (!Number.isFinite(evt.timestampMs) || evt.timestampMs <= 0) continue;
       const kind = normalizeKind(evt.kind);

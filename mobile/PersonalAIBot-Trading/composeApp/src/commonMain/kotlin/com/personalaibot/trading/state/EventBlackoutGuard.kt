@@ -44,11 +44,14 @@ data class EventBlackoutGuardResult(
 internal object QuantEventBlackoutGuard {
     const val DEFAULT_TAPER_MULTIPLIER = 0.5
     private const val MS_PER_MIN = 60_000.0
+    private val HIDDEN_CHARS_RE =
+        Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
-    private fun normalizeKind(raw: String): String = when (val k = raw.trim().uppercase()) {
-        "CPI", "FOMC", "NFP" -> k
-        else -> "OTHER"
-    }
+    private fun normalizeKind(raw: String): String =
+        when (val k = raw.replace(HIDDEN_CHARS_RE, "").trim().uppercase()) {
+            "CPI", "FOMC", "NFP" -> k
+            else -> "OTHER"
+        }
 
     private fun defaultWindowMinutes(kind: String): Triple<Double, Double, Double> = when (kind) {
         "FOMC" -> Triple(30.0, 45.0, 30.0)
