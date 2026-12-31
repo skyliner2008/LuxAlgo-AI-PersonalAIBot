@@ -144,8 +144,21 @@ export function evaluateAtrShockGuard(input: AtrShockInput): AtrShockResult {
   const mid = Math.floor(sorted.length / 2);
   const midVal = sorted[mid] ?? 0;
   const prevVal = sorted[mid - 1] ?? midVal;
-  const baselineMedian = sorted.length % 2 === 1 ? midVal : (prevVal + midVal) / 2.0;
+  const baselineMedian = sorted.length % 2 === 1 ? midVal : prevVal / 2.0 + midVal / 2.0;
   const expansionRatio = input.currentAtr / baselineMedian;
+  if (!Number.isFinite(baselineMedian) || baselineMedian <= 0 || !Number.isFinite(expansionRatio)) {
+    return {
+      allowed: false,
+      band: "INVALID_ATR_INPUT",
+      reason: "INVALID_ATR_PARAMS",
+      baselineMedian: 0,
+      expansionRatio: 0,
+      sampleCount,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
 
   if (expansionRatio > blockRatio) {
     return {

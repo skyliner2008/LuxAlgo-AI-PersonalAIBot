@@ -120,9 +120,22 @@ internal object QuantAtrShockGuard {
         val baselineMedian = if (sorted.size % 2 == 1) {
             sorted[mid]
         } else {
-            (sorted[mid - 1] + sorted[mid]) / 2.0
+            sorted[mid - 1] / 2.0 + sorted[mid] / 2.0
         }
         val expansionRatio = input.currentAtr / baselineMedian
+        if (!baselineMedian.isFinite() || baselineMedian <= 0.0 || !expansionRatio.isFinite()) {
+            return AtrShockResult(
+                allowed = false,
+                band = "INVALID_ATR_INPUT",
+                reason = "INVALID_ATR_PARAMS",
+                baselineMedian = 0.0,
+                expansionRatio = 0.0,
+                sampleCount = sampleCount,
+                scaleFactor = 0.0,
+                riskMultiplier = 0.0,
+                exemptedExit = false,
+            )
+        }
 
         if (expansionRatio > input.blockRatio) {
             return AtrShockResult(
