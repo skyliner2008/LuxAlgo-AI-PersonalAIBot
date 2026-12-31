@@ -48,12 +48,13 @@ internal object GeminiLiveProtocol {
         aiSpeakingOnSpeaker: Boolean,
         loudBargeInFrames: Int,
     ): EchoGateResult {
+        val safeRms = if (rms.isFinite() && rms >= 0f) rms else 0f
         if (!aiSpeakingOnSpeaker) {
-            return EchoGateResult(frameToSend = pcm16k, displayRms = rms, nextLoudBargeInFrames = 0)
+            return EchoGateResult(frameToSend = pcm16k, displayRms = safeRms, nextLoudBargeInFrames = 0)
         }
-        val nextLoud = if (rms.isFinite() && rms >= 0.26f) maxOf(0, loudBargeInFrames) + 1 else 0
+        val nextLoud = if (safeRms >= 0.26f) maxOf(0, loudBargeInFrames) + 1 else 0
         return if (nextLoud >= 3) {
-            EchoGateResult(frameToSend = pcm16k, displayRms = rms, nextLoudBargeInFrames = nextLoud)
+            EchoGateResult(frameToSend = pcm16k, displayRms = safeRms, nextLoudBargeInFrames = nextLoud)
         } else {
             EchoGateResult(frameToSend = ByteArray(pcm16k.size), displayRms = 0f, nextLoudBargeInFrames = nextLoud)
         }
