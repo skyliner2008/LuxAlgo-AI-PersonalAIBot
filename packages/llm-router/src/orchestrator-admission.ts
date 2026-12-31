@@ -312,7 +312,10 @@ export function evaluateStage2LiveAdmission(params: {
       candidateBeta,
     },
     gapShock:
-      safeOpenPrice !== null && safePrevClose !== null && safeAtrValue > 0
+      safeOpenPrice !== null &&
+      safePrevClose !== null &&
+      safeAtrValue > 0 &&
+      Number.isFinite((safeOpenPrice - safePrevClose) / safeAtrValue)
         ? { openPrice: safeOpenPrice, prevClose: safePrevClose, atr: safeAtrValue }
         : null,
     quoteStaleness: safeQuoteMs !== null ? { quoteMs: safeQuoteMs } : null,

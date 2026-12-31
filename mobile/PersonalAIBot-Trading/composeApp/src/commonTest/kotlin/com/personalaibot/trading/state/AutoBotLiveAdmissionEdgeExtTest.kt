@@ -356,4 +356,34 @@ class AutoBotLiveAdmissionEdgeExtTest {
         assertTrue(res.allowed)
         assertEquals(null, res.volumeParticipationBand)
     }
+
+    @Test
+    fun liveGapShockSkipsSubnormalAtrAndZeroNowMsSkipsLiveTimestamps() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val subAtr = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 1e-320,
+            nowMs = fixedNow,
+        )
+        assertNotNull(subAtr)
+        assertEquals(null, subAtr.gapShockBand)
+
+        val zeroNow = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(lastWatchlistSyncMs = 2L),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = 0L,
+        )
+        assertNotNull(zeroNow)
+        assertEquals(null, zeroNow.quoteStalenessBand)
+        assertEquals(null, zeroNow.signalFreshnessBand)
+    }
 }

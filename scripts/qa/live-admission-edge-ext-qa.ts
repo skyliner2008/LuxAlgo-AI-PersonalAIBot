@@ -176,8 +176,22 @@ export async function runStage2LiveGapStalenessEdgeAudit(): Promise<string> {
       signalTimestampMs: 0,
     },
   });
-  if (!dirtyGap.admission?.allowed || dirtyGap.admission.gapShockBand !== null || dirtyGap.admission.quoteStalenessBand !== null) {
-    throw new Error(`Expected dirty gap/negative quoteTs skipped cleanly, got ${JSON.stringify(dirtyGap.admission)}`);
+  const subnormalAtrGap = evaluateStage2LiveAdmission({
+    ...baseParams,
+    atrValue: 1e-320,
+    marketContext: {
+      timeframe: "15m",
+      openPrice: 50_050,
+      prevClose: 50_000,
+    },
+  });
+  if (
+    !dirtyGap.admission?.allowed ||
+    dirtyGap.admission.gapShockBand !== null ||
+    dirtyGap.admission.quoteStalenessBand !== null ||
+    subnormalAtrGap.admission?.gapShockBand !== null
+  ) {
+    throw new Error(`Expected dirty/subnormal gap & negative quoteTs skipped cleanly, got ${JSON.stringify({ dirtyGap: dirtyGap.admission, subnormalAtrGap: subnormalAtrGap.admission })}`);
   }
 
   const ntpSkew = evaluateStage2LiveAdmission({

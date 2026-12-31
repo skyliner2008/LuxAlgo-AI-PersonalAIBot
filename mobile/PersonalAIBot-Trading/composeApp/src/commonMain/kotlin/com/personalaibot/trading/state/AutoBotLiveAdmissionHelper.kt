@@ -107,7 +107,7 @@ internal object AutoBotLiveAdmissionHelper {
         val safeNowMs = if (nowMs > 0L) nowMs else 0L
         val maxNtpSkewMs = 5_000L
         fun normalizeLiveTsMs(raw: Long?): Long? {
-            if (raw == null || raw <= 0L) return null
+            if (safeNowMs <= 0L || raw == null || raw <= 0L) return null
             val ms = if (raw in 1L..999_999_999_999L) raw * 1_000L else raw
             return when {
                 ms <= safeNowMs -> ms
@@ -213,7 +213,8 @@ internal object AutoBotLiveAdmissionHelper {
                 gapShock = if (
                     openPx != null && openPx.isFinite() && openPx > 0.0 &&
                     prevClosePx != null && prevClosePx.isFinite() && prevClosePx > 0.0 &&
-                    atrValue.isFinite() && atrValue > 0.0
+                    atrValue.isFinite() && atrValue > 0.0 &&
+                    ((openPx - prevClosePx) / atrValue).isFinite()
                 ) {
                     GapShockGuard.Input(openPrice = openPx, prevClose = prevClosePx, atr = atrValue)
                 } else {
