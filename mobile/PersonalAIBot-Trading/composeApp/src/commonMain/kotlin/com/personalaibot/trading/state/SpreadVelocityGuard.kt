@@ -49,7 +49,7 @@ internal object QuantSpreadVelocityGuard {
         val n = clean.size
         if (n == 0) return 0.0 to 0
         val mid = n / 2
-        val median = if (n % 2 == 1) clean[mid] else (clean[mid - 1] + clean[mid]) / 2.0
+        val median = if (n % 2 == 1) clean[mid] else clean[mid - 1] / 2.0 + clean[mid] / 2.0
         return median to n
     }
 
@@ -75,8 +75,9 @@ internal object QuantSpreadVelocityGuard {
         val (median, count) = computeMedianPositive(input.baselineSpreadsBps)
         val hasBaseline = count >= safeMinSamples && median > 0.0
         val ratio = if (liveValid && hasBaseline) safeLive / median else 0.0
-        val inSpikeBlock = liveValid && hasBaseline && ratio > safeBlockRatio + 1e-9
-        val inSpikeTaper = liveValid && hasBaseline && !inSpikeBlock && ratio > safeTaperRatio + 1e-9
+        val ratioInvalid = liveValid && hasBaseline && (!median.isFinite() || !ratio.isFinite())
+        val inSpikeBlock = liveValid && hasBaseline && !ratioInvalid && ratio > safeBlockRatio + 1e-9
+        val inSpikeTaper = liveValid && hasBaseline && !ratioInvalid && !inSpikeBlock && ratio > safeTaperRatio + 1e-9
 
         return when {
             isExit -> SpreadVelocityGuardResult(
@@ -93,7 +94,7 @@ internal object QuantSpreadVelocityGuard {
                 exemptedExit = true,
                 riskMultiplier = 1.0,
             )
-            !liveValid -> SpreadVelocityGuardResult(
+            !liveValid || ratioInvalid -> SpreadVelocityGuardResult(
                 allowed = false,
                 band = "INVALID_SPREAD_BLOCK",
                 reason = "INVALID_LIVE_SPREAD",

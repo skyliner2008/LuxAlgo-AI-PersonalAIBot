@@ -64,7 +64,7 @@ function computeMedianPositive(values: readonly number[]): { median: number; cou
   const mid = Math.floor(n / 2);
   const lo = clean[mid - 1] ?? 0;
   const hi = clean[mid] ?? 0;
-  const median = n % 2 === 1 ? hi : (lo + hi) / 2;
+  const median = n % 2 === 1 ? hi : lo / 2 + hi / 2;
   return { median, count: n };
 }
 
@@ -102,8 +102,9 @@ export function evaluateSpreadVelocityGuard(input: SpreadVelocityGuardInput): Sp
   const { median, count } = computeMedianPositive(input.baselineSpreadsBps);
   const hasBaseline = count >= safeMinSamples && median > 0;
   const ratio = liveValid && hasBaseline ? safeLive / median : 0;
-  const inSpikeBlock = liveValid && hasBaseline && ratio > safeBlockRatio + 1e-9;
-  const inSpikeTaper = liveValid && hasBaseline && !inSpikeBlock && ratio > safeTaperRatio + 1e-9;
+  const ratioInvalid = liveValid && hasBaseline && (!Number.isFinite(median) || !Number.isFinite(ratio));
+  const inSpikeBlock = liveValid && hasBaseline && !ratioInvalid && ratio > safeBlockRatio + 1e-9;
+  const inSpikeTaper = liveValid && hasBaseline && !ratioInvalid && !inSpikeBlock && ratio > safeTaperRatio + 1e-9;
 
   if (isExit) {
     return {
@@ -121,7 +122,7 @@ export function evaluateSpreadVelocityGuard(input: SpreadVelocityGuardInput): Sp
       riskMultiplier: 1,
     };
   }
-  if (!liveValid) {
+  if (!liveValid || ratioInvalid) {
     return {
       allowed: false,
       band: "INVALID_SPREAD_BLOCK",
