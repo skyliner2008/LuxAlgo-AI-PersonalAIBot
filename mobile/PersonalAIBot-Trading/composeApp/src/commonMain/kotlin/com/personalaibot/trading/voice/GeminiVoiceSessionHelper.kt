@@ -255,8 +255,9 @@ object GeminiVoiceSessionHelper {
     ): String {
         val cap = if (maxCharsPerTurn > 0) maxCharsPerTurn else 300
         val marker = "[Session Reconnect Context"
-        val markerIdx = baseInstruction.indexOf(marker)
-        val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
+        val strippedBase = baseInstruction.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+        val markerIdx = strippedBase.indexOf(marker)
+        val cleanBase = (if (markerIdx >= 0) strippedBase.substring(0, markerIdx) else strippedBase).trimEnd()
         fun sanitize(raw: String): String {
             val cleaned = raw
                 .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), " ")

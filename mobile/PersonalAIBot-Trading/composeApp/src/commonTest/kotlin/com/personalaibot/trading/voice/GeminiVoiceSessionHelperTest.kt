@@ -64,6 +64,12 @@ class GeminiVoiceSessionHelperTest {
         assertEquals(1, markerCount)
         assertTrue(second.contains("check XAU"))
         assertFalse(second.contains("check BTC"))
+
+        val zwMarkerBase = "You are PersonalAIBot.\n\n[Session\u200B Reconnect Context — old]\n- Previous user turn: stale"
+        val zwDeduped = GeminiVoiceSessionHelper.buildReconnectSystemInstruction(zwMarkerBase, "fresh ask", "fresh reply", 120)
+        assertEquals(1, zwDeduped.split("[Session Reconnect Context").size - 1)
+        assertFalse(zwDeduped.contains("stale"))
+        assertTrue(zwDeduped.contains("fresh ask"))
     }
 
     @Test

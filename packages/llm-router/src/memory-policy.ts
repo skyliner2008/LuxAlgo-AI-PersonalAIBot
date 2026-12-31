@@ -41,7 +41,10 @@ const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
  */
 export function isPromptInjectionMemory(text: string): boolean {
   if (typeof text !== "string") return false;
-  const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
+  const clean = text
+    .replace(ZERO_WIDTH_BIDI_RE, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim();
   if (!clean) return false;
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));
 }
@@ -193,7 +196,10 @@ function extractTimeframeFromText(text: string): string {
  */
 export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryBiasSignature | null {
   if (typeof text !== "string") return null;
-  const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
+  const clean = text
+    .replace(ZERO_WIDTH_BIDI_RE, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim();
   if (!clean || META_NEGATION_PATTERN.test(clean)) return null;
 
   const isBull = BULLISH_EN_PATTERN.test(clean) || BULLISH_TH_PATTERN.test(clean);
