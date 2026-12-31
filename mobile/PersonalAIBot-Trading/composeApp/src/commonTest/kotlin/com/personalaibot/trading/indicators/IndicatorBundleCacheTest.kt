@@ -212,4 +212,25 @@ class IndicatorBundleCacheTest {
         assertTrue(cleanBundle.lines.isNotEmpty())
         assertTrue(cleanBundle.lines.flatMap { it.values }.filterNotNull().all { it.isFinite() })
     }
+
+    @Test
+    fun emptyActiveIdsAndConstantPriceBarsReturnCleanFiniteResults() {
+        val bars = List(30) { i ->
+            MarketBar(
+                time = 1_704_067_200_000L + i * 900_000L,
+                open = 100.0,
+                high = 100.0,
+                low = 100.0,
+                close = 100.0,
+                volume = -0.0,
+            )
+        }
+        val emptyActive = IndicatorEngine.computeBundle(bars, emptySet())
+        assertTrue(emptyActive.lines.isEmpty())
+        assertTrue(emptyActive.subPanes.isEmpty())
+
+        val flat = IndicatorEngine.computeBundle(bars, setOf("donchian", "keltner", "ichimoku"))
+        assertTrue(flat.lines.isNotEmpty())
+        assertTrue(flat.lines.flatMap { it.values }.filterNotNull().all { it.isFinite() })
+    }
 }

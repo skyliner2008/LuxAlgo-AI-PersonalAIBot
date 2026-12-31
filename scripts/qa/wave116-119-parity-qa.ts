@@ -187,6 +187,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const fpPos = fingerprintBars(posZero);
     const fpNeg = fingerprintBars(negZero);
     const fpNf = fingerprintBars(nfBars);
+    const fpNull = fingerprintBars([null as never]);
     const kUpper = buildPineCacheKeys({ strategyId: " s1 ", sourceHash: "abc", symbol: " btcusdt ", timeframe: " 15M ", alertMode: " CLOSE ", bars: posZero });
     const kLower = buildPineCacheKeys({ strategyId: "s1", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "close", bars: negZero });
     const cache = new PineResultCache();
@@ -199,15 +200,16 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     if (
       fpPos !== fpNeg ||
       fpNf === fpPos ||
+      fpNull === fpPos ||
       kUpper.slotKey !== kLower.slotKey ||
       kUpper.cacheKey !== kLower.cacheKey ||
       hitOnNanNow === null ||
       missOnBlank !== null ||
       cache.getStats().resultCacheSize !== 1
     ) {
-      throw new Error(`Pine cache boundary mismatch: ${JSON.stringify({ sameZero: fpPos === fpNeg, diffNf: fpNf !== fpPos, sameSlot: kUpper.slotKey === kLower.slotKey, sameKey: kUpper.cacheKey === kLower.cacheKey, hitOnNanNow: hitOnNanNow !== null, missOnBlank, size: cache.getStats().resultCacheSize })}`);
+      throw new Error(`Pine cache boundary mismatch: ${JSON.stringify({ sameZero: fpPos === fpNeg, diffNf: fpNf !== fpPos, diffNull: fpNull !== fpPos, sameSlot: kUpper.slotKey === kLower.slotKey, sameKey: kUpper.cacheKey === kLower.cacheKey, hitOnNanNow: hitOnNanNow !== null, missOnBlank, size: cache.getStats().resultCacheSize })}`);
     }
-    return `negZero=eq nf=isolated tfAlert=lower nanNow=hit blankKey=ignored`;
+    return `negZero=eq nf=isolated null=isolated tfAlert=lower nanNow=hit blankKey=ignored`;
   });
 
   await check("AgentsE2E", "5-Layer Memory Zero-Width Alias, Injection & Dedupe Boundary Parity", async () => {

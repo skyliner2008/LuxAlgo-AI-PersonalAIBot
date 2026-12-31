@@ -50,7 +50,11 @@ export function fingerprintBars(bars: MarketBar[]): string {
   if (!Array.isArray(bars)) return h.digest("hex");
   const fmt = (v: number): string => (Number.isFinite(v) ? String(v === 0 ? 0 : v) : "NF");
   for (let i = 0; i < bars.length; i++) {
-    const b = bars[i]!;
+    const b = bars[i];
+    if (!b || typeof b !== "object") {
+      h.update("NULL;");
+      continue;
+    }
     h.update(`${fmt(b.time)},${fmt(b.open)},${fmt(b.high)},${fmt(b.low)},${fmt(b.close)},${fmt(b.volume)};`);
   }
   return h.digest("hex");
@@ -65,7 +69,7 @@ export function buildPineCacheKeys(params: {
   bars: MarketBar[];
 }): { slotKey: string; cacheKey: string } {
   const safeBars = Array.isArray(params.bars) ? params.bars : [];
-  const slotKey = `${params.strategyId.trim()}|${params.sourceHash}|${params.symbol.trim().toUpperCase()}|${params.timeframe.trim().toLowerCase()}|${params.alertMode.trim().toLowerCase()}`;
+  const slotKey = `${String(params.strategyId ?? "").trim()}|${String(params.sourceHash ?? "").trim()}|${String(params.symbol ?? "").trim().toUpperCase()}|${String(params.timeframe ?? "").trim().toLowerCase()}|${String(params.alertMode ?? "").trim().toLowerCase()}`;
   const cacheKey = sha256Hex(`${slotKey}|${safeBars.length}|${fingerprintBars(safeBars)}`);
   return { slotKey, cacheKey };
 }

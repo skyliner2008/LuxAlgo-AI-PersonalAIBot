@@ -157,7 +157,7 @@ object IndicatorEngine {
     ): ChartIndicatorBundle {
         if (rawBars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
         val bars = sanitizeBarsForIndicators(rawBars)
-        if (bars.size < 5) return ChartIndicatorBundle()
+        if (bars.size < 5 || activeIds.isEmpty()) return ChartIndicatorBundle()
 
         val n = bars.size
         val closes = ArrayList<Double>(n)
@@ -223,7 +223,7 @@ object IndicatorEngine {
             lines += OverlayLineSeries("psar", "PSAR", sar, 0xFFF59E0B, isDots = true, perBarColors = cols)
             legend += "PSAR" to 0xFFF59E0B
         }
-        fun safeMid(a: Double, b: Double): Double? = (a * 0.5 + b * 0.5).takeIf { it.isFinite() }
+        fun safeMid(a: Double, b: Double): Double? = (a * 0.5 + b * 0.5).takeIf { it.isFinite() }?.let { if (it == 0.0) 0.0 else it }
         if ("donchian" in activeIds) {
             val up = IndicatorMath.highest(highs, 20)
             val lo = IndicatorMath.lowest(lows, 20)
@@ -242,11 +242,11 @@ object IndicatorEngine {
             val a = IndicatorMath.atr(bars, 10)
             val up = List(bars.size) { i ->
                 val b = basis[i]; val r = a[i]
-                if (b != null && r != null) (b + 2.0 * r).takeIf { it.isFinite() } else null
+                if (b != null && r != null) (b + 2.0 * r).takeIf { it.isFinite() }?.let { if (it == 0.0) 0.0 else it } else null
             }
             val lo = List(bars.size) { i ->
                 val b = basis[i]; val r = a[i]
-                if (b != null && r != null) (b - 2.0 * r).takeIf { it.isFinite() } else null
+                if (b != null && r != null) (b - 2.0 * r).takeIf { it.isFinite() }?.let { if (it == 0.0) 0.0 else it } else null
             }
             lines += OverlayLineSeries("kc-basis", "KC Basis", basis, 0xFFA855F7, 1.2f, dashed = true)
             lines += OverlayLineSeries("kc-up", "KC Upper", up, 0xFFC084FC, 1.3f)
