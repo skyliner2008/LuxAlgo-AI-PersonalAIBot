@@ -86,12 +86,13 @@ internal object MemoryRecallHelper {
         nowMs: Long = 0L,
     ): List<MemorySearchHit> {
         if (limit <= 0 || facts.isEmpty()) return emptyList()
-        val direct = MemoryCurationHelper.rankKeywordMatches(facts, query, limit, nowMs = nowMs)
-        val tokens = query.trim().split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")).filter { it.length >= 2 }
+        val cleanQuery = ZERO_WIDTH_BIDI_RE.replace(query, "").trim()
+        val direct = MemoryCurationHelper.rankKeywordMatches(facts, cleanQuery, limit, nowMs = nowMs)
+        val tokens = cleanQuery.split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")).filter { it.length >= 2 }
         val extraAliases = tokens
             .flatMap { expandSymbolAliases(it) }
             .map { it.lowercase() }
-            .filter { it.length >= 3 && !query.lowercase().contains(it) }
+            .filter { it.length >= 3 && !cleanQuery.lowercase().contains(it) }
             .distinct()
         if (extraAliases.isEmpty()) return direct
         val seenIds = direct.mapTo(hashSetOf()) { it.id }
@@ -125,7 +126,7 @@ internal object MemoryRecallHelper {
                     nowMs = nowMs,
                     sourceRole = row.sourceRole,
                 )
-                val upper = row.content.uppercase()
+                val upper = ZERO_WIDTH_BIDI_RE.replace(row.content, "").uppercase()
                 val boosted = if (aliases.isNotEmpty() && aliases.any { upper.contains(it) }) {
                     (base * 1.15f).coerceAtMost(1.5f)
                 } else {

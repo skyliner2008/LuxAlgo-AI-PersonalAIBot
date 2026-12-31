@@ -66,5 +66,16 @@ class MemoryRecallHelperTest {
             limit = Int.MAX_VALUE,
         )
         assertEquals(2L, mergedMax.first().id)
+
+        val boosted = MemoryRecallHelper.boostRowsForActiveSymbol(
+            rows = listOf(
+                ArchivalFactRow(id = 10L, content = "Generic moving average note", sourceRole = "reflection", timestamp = 1_000L, importance = 0.7),
+                ArchivalFactRow(id = 11L, content = "G\u200B\u2060OLD liquidity sweep", sourceRole = "reflection", timestamp = 1_000L, importance = 0.68),
+            ),
+            activeSymbol = "OANDA:XAUUSD",
+            nowMs = 1_000L,
+            limit = 2,
+        )
+        assertTrue(boosted.first().first.contains("liquidity"))
     }
 }

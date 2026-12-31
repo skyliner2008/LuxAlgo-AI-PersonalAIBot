@@ -192,6 +192,7 @@ function extractTimeframeFromText(text: string): string {
  * Returns null for ambiguous, mixed (both bull & bear), negated meta-rules, or symbol-less notes.
  */
 export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryBiasSignature | null {
+  if (typeof text !== "string") return null;
   const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean || META_NEGATION_PATTERN.test(clean)) return null;
 
@@ -200,7 +201,7 @@ export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryB
   if (isBull === isBear) return null;
 
   const explicitSymbol = extractSymbolFromText(clean);
-  const cleanFallback = fallbackSymbol.replace(ZERO_WIDTH_BIDI_RE, "").trim();
+  const cleanFallback = typeof fallbackSymbol === "string" ? fallbackSymbol.replace(ZERO_WIDTH_BIDI_RE, "").trim() : "";
   const fallback = cleanFallback ? normalizeMemorySymbol(cleanFallback) : "";
   const symbol = explicitSymbol ?? fallback;
   if (!symbol) return null;
@@ -224,13 +225,18 @@ export function findSupersededMemoryIds(
   candidate: Pick<AgentMemoryNote, "category" | "symbol" | "content"> & { id?: string },
   existing: AgentMemoryNote[],
 ): string[] {
+  if (!candidate || typeof candidate !== "object") return [];
   if (candidate.category !== "regime" && candidate.category !== "reflection") {
     return [];
   }
   if (!Array.isArray(existing) || existing.length === 0) {
     return [];
   }
-  if (!candidate.content.replace(ZERO_WIDTH_BIDI_RE, "").trim() || isPromptInjectionMemory(candidate.content)) {
+  if (
+    typeof candidate.content !== "string" ||
+    !candidate.content.replace(ZERO_WIDTH_BIDI_RE, "").trim() ||
+    isPromptInjectionMemory(candidate.content)
+  ) {
     return [];
   }
   const candSig = extractBiasSignature(candidate.content, candidate.symbol ?? "");
@@ -238,8 +244,10 @@ export function findSupersededMemoryIds(
 
   const superseded: string[] = [];
   for (const row of existing) {
+    if (!row || typeof row !== "object") continue;
     if (candidate.id && row.id === candidate.id) continue;
     if (row.category !== "regime" && row.category !== "reflection") continue;
+    if (typeof row.content !== "string") continue;
     const rowSig = extractBiasSignature(row.content, row.symbol ?? "");
     if (rowSig && rowSig.key === candSig.key && rowSig.bias !== candSig.bias) {
       superseded.push(row.id);
