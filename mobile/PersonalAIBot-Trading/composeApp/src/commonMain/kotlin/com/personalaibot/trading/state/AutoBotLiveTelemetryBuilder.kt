@@ -9,8 +9,15 @@ import kotlin.math.abs
  * with zero API/behavior drift (`39` stages frozen, zero new `Strings`).
  */
 internal object AutoBotLiveTelemetryBuilder {
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
+    private fun cleanToken(raw: String): String = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
+
+    private fun normalizeSide(raw: String): String =
+        if (cleanToken(raw).equals("short", ignoreCase = true)) "short" else "long"
+
     fun classifyCluster(rawSym: String): String {
-        val u = rawSym.trim().uppercase()
+        val u = cleanToken(rawSym).uppercase()
         if (u.isEmpty()) return "US_EQUITY"
         return when {
             u.endsWith("USDT") || u.contains("BTC") || u.contains("ETH") || u.contains("SOL") -> "CRYPTO_MAJOR"
@@ -30,7 +37,7 @@ internal object AutoBotLiveTelemetryBuilder {
 
     fun buildChurnEntries(cur: TradingUiState, safeNowMs: Long): List<OrderChurnEntry> = buildList {
         for (t in cur.journal.recentClosedTrades) {
-            val sym = t.symbol.trim()
+            val sym = cleanToken(t.symbol)
             if (sym.isEmpty()) continue
             val ts = t.openedAtMs.takeIf { it > 0L && it <= safeNowMs }
                 ?: t.closedAtMs.takeIf { it > 0L && it <= safeNowMs }
@@ -39,7 +46,7 @@ internal object AutoBotLiveTelemetryBuilder {
         }
         for (p in cur.positions) {
             if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) continue
-            val sym = p.symbol.trim()
+            val sym = cleanToken(p.symbol)
             if (sym.isEmpty()) continue
             val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: continue
             add(OrderChurnEntry(symbol = sym, timestampMs = ts.toDouble()))
@@ -49,16 +56,16 @@ internal object AutoBotLiveTelemetryBuilder {
     fun buildOpenHoldRecords(cur: TradingUiState, safeNowMs: Long): List<OpenPositionHoldRecord> =
         cur.positions.mapNotNull { p ->
             if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
+            val sym = cleanToken(p.symbol)
             if (sym.isEmpty()) return@mapNotNull null
             val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: return@mapNotNull null
-            OpenPositionHoldRecord(symbol = sym, side = p.side, openedAtMs = ts.toDouble())
+            OpenPositionHoldRecord(symbol = sym, side = normalizeSide(p.side), openedAtMs = ts.toDouble())
         }
 
     fun buildSectorPositions(cur: TradingUiState): List<SectorClusterPosition> =
         cur.positions.mapNotNull { p ->
             if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
+            val sym = cleanToken(p.symbol)
             if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
             if (!rawNotional.isFinite() || rawNotional <= 0.0) null
@@ -68,26 +75,25 @@ internal object AutoBotLiveTelemetryBuilder {
     fun buildBetaPositions(cur: TradingUiState): List<DirectionalBetaPosition> =
         cur.positions.mapNotNull { p ->
             if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6) return@mapNotNull null
-            val sym = p.symbol.trim()
+            val sym = cleanToken(p.symbol)
             if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
             if (!rawNotional.isFinite() || rawNotional <= 0.0) return@mapNotNull null
-            val normSide = if (p.side.trim().equals("short", ignoreCase = true)) "short" else "long"
-            DirectionalBetaPosition(notionalUsd = rawNotional, side = normSide, beta = resolveBeta(classifyCluster(sym)))
+            DirectionalBetaPosition(notionalUsd = rawNotional, side = normalizeSide(p.side), beta = resolveBeta(classifyCluster(sym)))
         }
 
     fun buildExposurePositions(cur: TradingUiState): List<PortfolioExposurePosition> =
         cur.positions.mapNotNull {
             if (!it.quantity.isFinite() || abs(it.quantity) <= 1e-6) null
             else {
-                val sym = it.symbol.trim()
+                val sym = cleanToken(it.symbol)
                 if (sym.isEmpty()) null
                 else {
                     val nv = abs(it.marketValue)
                     if (!nv.isFinite() || nv <= 0.0) null
                     else PortfolioExposurePosition(
                         symbol = sym,
-                        side = if (it.side.trim().equals("short", ignoreCase = true)) "short" else "long",
+                        side = normalizeSide(it.side),
                         notionalUsd = nv,
                     )
                 }
@@ -110,7 +116,7 @@ internal object AutoBotLiveTelemetryBuilder {
     }
 
     fun sumGrossNotionalUsd(cur: TradingUiState): Double = cur.positions.sumOf { p ->
-        if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || p.symbol.isBlank()) 0.0
+        if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || cleanToken(p.symbol).isEmpty()) 0.0
         else abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     }
 }

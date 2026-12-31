@@ -56,8 +56,11 @@ export function evaluateStage2LiveAdmission(params: {
     closedRecentPnls,
   } = params;
 
+  const stripHiddenChars = (raw: string): string =>
+    raw.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
+  const normBias = typeof bias === "string" ? stripHiddenChars(bias).toLowerCase() : "";
   if (
-    bias === "neutral" ||
+    (normBias !== "long" && normBias !== "short") ||
     !Number.isFinite(proposedQty) ||
     proposedQty <= 0 ||
     !Number.isFinite(proposedNotionalUsd) ||
@@ -71,7 +74,8 @@ export function evaluateStage2LiveAdmission(params: {
     };
   }
 
-  const upperSym = symbol.trim().toUpperCase();
+  const cleanSymbol = stripHiddenChars(symbol);
+  const upperSym = cleanSymbol.toUpperCase();
   const assetClass =
     upperSym.endsWith("USDT") || upperSym.includes("BTC") || upperSym.includes("ETH")
       ? "crypto"
@@ -128,7 +132,7 @@ export function evaluateStage2LiveAdmission(params: {
   const churnEntries: Array<{ symbol: string; timestampMs: number }> = [];
   for (const t of j?.recentTrades ?? []) {
     const ts = parseTsMs(t.openedAt) ?? parseTsMs(t.closedAt);
-    const sym = typeof t.symbol === "string" ? t.symbol.trim() : "";
+    const sym = typeof t.symbol === "string" ? stripHiddenChars(t.symbol) : "";
     if (ts !== null && sym) {
       churnEntries.push({ symbol: sym, timestampMs: ts });
     }
@@ -137,7 +141,7 @@ export function evaluateStage2LiveAdmission(params: {
   for (const p of execSnap?.positions ?? []) {
     if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
     const openedMs = parseTsMs(p.openedAt);
-    const sym = typeof p.symbol === "string" ? p.symbol.trim() : "";
+    const sym = typeof p.symbol === "string" ? stripHiddenChars(p.symbol) : "";
     if (openedMs !== null && sym) {
       const pSide = p.quantity >= 0 ? ("long" as const) : ("short" as const);
       openHoldRecords.push({ symbol: sym, side: pSide, openedAtMs: openedMs });
@@ -146,7 +150,7 @@ export function evaluateStage2LiveAdmission(params: {
   }
 
   const classifyCluster = (rawSym: string): string => {
-    const u = rawSym.trim().toUpperCase();
+    const u = stripHiddenChars(rawSym).toUpperCase();
     if (!u) return "US_EQUITY";
     if (u.endsWith("USDT") || u.includes("BTC") || u.includes("ETH") || u.includes("SOL")) return "CRYPTO_MAJOR";
     if (u.includes("XAU") || u.includes("XAG") || u.includes("GOLD") || u.includes("SILVER")) return "METALS";
@@ -159,13 +163,13 @@ export function evaluateStage2LiveAdmission(params: {
     return Number.isFinite(beta) && beta > 0 ? beta : 1.0;
   };
 
-  const activeCluster = classifyCluster(symbol);
+  const activeCluster = classifyCluster(cleanSymbol);
   const candidateBeta = resolveBeta(activeCluster);
   const sectorPositions: Array<{ cluster: string; notionalUsd: number }> = [];
   const betaPositions: Array<{ notionalUsd: number; side: "long" | "short"; beta: number }> = [];
   for (const p of execSnap?.positions ?? []) {
     if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
-    const sym = typeof p.symbol === "string" ? p.symbol.trim() : "";
+    const sym = typeof p.symbol === "string" ? stripHiddenChars(p.symbol) : "";
     if (!sym) continue;
     const fallbackPx =
       typeof p.currentPrice === "number" && Number.isFinite(p.currentPrice) && p.currentPrice > 0
@@ -209,7 +213,7 @@ export function evaluateStage2LiveAdmission(params: {
   const existingGrossNotionalUsd = sectorPositions.reduce((acc, p) => acc + p.notionalUsd, 0);
   const postOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
   const derivedLiqPrice =
-    bias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;
+    normBias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;
   const safeEquity = Number.isFinite(equity) && equity > 0 ? equity : 0;
   const safeDailyStartEquity =
     Number.isFinite(dailyStartEquity) && dailyStartEquity > 0 ? dailyStartEquity : safeEquity;
@@ -244,8 +248,8 @@ export function evaluateStage2LiveAdmission(params: {
     activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2";
 
   const admission = evaluatePreTradeAdmission({
-    symbol,
-    side: bias,
+    symbol: cleanSymbol,
+    side: normBias,
     timeframe: mc?.timeframe ?? "15m",
     entryPrice: currentPrice,
     stopLossPrice: stopLoss,
@@ -282,7 +286,7 @@ export function evaluateStage2LiveAdmission(params: {
     directionalBeta: {
       existingPositions: betaPositions,
       candidateNotionalUsd: proposedNotionalUsd,
-      candidateSide: bias,
+      candidateSide: normBias,
       candidateBeta,
     },
     gapShock:
@@ -347,7 +351,7 @@ export function evaluateStage2LiveAdmission(params: {
       safeFundingRate !== null && expectedTpEdgeBps > 0
         ? {
             assetClass,
-            side: bias,
+            side: normBias,
             expectedHoldHours: safeExpectedHoldHours,
             expectedTpBps: expectedTpEdgeBps,
             fundingRateBpsPer8h: safeFundingRate,

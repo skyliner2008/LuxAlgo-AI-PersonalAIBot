@@ -477,4 +477,54 @@ class AutoBotLiveAdmissionEdgeTest {
         assertEquals(null, res.marginBufferBand)
         assertEquals(null, res.volTargetBand)
     }
+
+    @Test
+    fun liveClusterAndBetaStripZeroWidthAndNormalizeShortSide() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val hiddenOnly = PositionItem(
+            id = "p-zw-blank",
+            symbol = "\u200B\uFEFF  ",
+            side = "long",
+            quantity = 10.0,
+            marketValue = 90_000.0,
+            openedAtMs = fixedNow - 60_000L,
+        )
+        val sanitized = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(positions = listOf(hiddenOnly)),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(sanitized)
+        assertTrue(sanitized.allowed)
+        assertEquals("CLEAR_CLUSTER_BALANCE", sanitized.sectorClusterBand)
+        assertEquals("CLEAR_BETA_BALANCE", sanitized.directionalBetaBand)
+
+        val zwCryptoShort = PositionItem(
+            id = "p-zw-eth-short",
+            symbol = "E\u200BTH\u202EUSDT",
+            side = " \u200BSHORT ",
+            quantity = 20.0,
+            marketValue = 50_000.0,
+            openedAtMs = fixedNow - 300_000L,
+        )
+        val betaPositions = AutoBotLiveTelemetryBuilder.buildBetaPositions(
+            base.copy(positions = listOf(zwCryptoShort)),
+        )
+        assertEquals(1, betaPositions.size)
+        assertEquals("short", betaPositions[0].side)
+        assertEquals(1.6, betaPositions[0].beta)
+
+        val holdRecords = AutoBotLiveTelemetryBuilder.buildOpenHoldRecords(
+            base.copy(positions = listOf(zwCryptoShort)),
+            safeNowMs = fixedNow,
+        )
+        assertEquals(1, holdRecords.size)
+        assertEquals("ETHUSDT", holdRecords[0].symbol)
+        assertEquals("short", holdRecords[0].side)
+    }
 }

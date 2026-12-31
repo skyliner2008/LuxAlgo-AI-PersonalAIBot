@@ -452,3 +452,70 @@ export async function runStage2LiveMarginTailVolEdgeAudit(): Promise<string> {
   }
   return `infSlMargin=skipped negZeroVol=skipped tail=${res.admission.tailCvarBand}`;
 }
+
+export async function runStage2LiveClusterBetaUnicodeParityAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const baseParams = {
+    symbol: "B\u200BTC\uFEFFUSDT",
+    bias: "long" as const,
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    marketContext: { timeframe: "15m", quoteTimestampMs: FIXED_NOW - 1_000, signalTimestampMs: FIXED_NOW - 1_000 },
+    journalData: null,
+    closedRecentPnls: [],
+  };
+
+  const badBias = evaluateStage2LiveAdmission({
+    ...baseParams,
+    bias: " \u200Bneutral " as "neutral",
+    execSnap: null,
+  });
+  if (badBias.admission !== null) {
+    throw new Error(`Expected hidden-char neutral bias returning null admission, got ${JSON.stringify(badBias.admission)}`);
+  }
+
+  const zwSkipped = evaluateStage2LiveAdmission({
+    ...baseParams,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "\u200B\uFEFF  ", quantity: 10, marketValue: 90_000 },
+      ],
+    },
+  });
+  if (
+    !zwSkipped.admission?.allowed ||
+    zwSkipped.admission.sectorClusterBand !== "CLEAR_CLUSTER_BALANCE" ||
+    zwSkipped.admission.directionalBetaBand !== "CLEAR_BETA_BALANCE"
+  ) {
+    throw new Error(`Expected hidden-char-only position skipped cleanly, got ${JSON.stringify(zwSkipped.admission)}`);
+  }
+
+  const zwCrowded = evaluateStage2LiveAdmission({
+    ...baseParams,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "E\u200BTH\u202EUSDT", quantity: 20, marketValue: 50_000 },
+      ],
+    },
+  });
+  if (
+    !zwCrowded.admission?.allowed ||
+    zwCrowded.admission.sectorClusterBand !== "CLUSTER_CAP_TAPER_HALF"
+  ) {
+    throw new Error(`Expected zero-width crypto position classified into CRYPTO_MAJOR taper, got ${JSON.stringify(zwCrowded.admission)}`);
+  }
+  return `zwBias=null zwSym=skipped zwCluster=${zwCrowded.admission.sectorClusterBand}`;
+}

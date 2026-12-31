@@ -321,6 +321,7 @@ import {
   runStage2LiveSpreadSessionEdgeAudit,
   runStage2LiveAtrSpreadSlippageEdgeAudit,
   runStage2LiveMarginTailVolEdgeAudit,
+  runStage2LiveClusterBetaUnicodeParityAudit,
 } from "./live-admission-edge-qa.js";
 
 export async function runAllStage2LiveAdmissionAudits(
@@ -349,6 +350,7 @@ export async function runAllStage2LiveAdmissionAudits(
   await check("AgentsE2E", "Stage 2 Live Spread Cost & Session Liquidity Overflow/NowMs Edge Parity", runStage2LiveSpreadSessionEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live ATR Shock, Spread Velocity & Slippage Baseline Edge Parity", runStage2LiveAtrSpreadSlippageEdgeAudit);
   await check("AgentsE2E", "Stage 2 Live Margin Buffer, Tail CVaR & Vol Target Infinity/NegZero Parity", runStage2LiveMarginTailVolEdgeAudit);
+  await check("AgentsE2E", "Stage 2 Live Sector Cluster & Directional Beta Unicode/Side Parity", runStage2LiveClusterBetaUnicodeParityAudit);
 }
 
 export {
@@ -371,4 +373,5 @@ export {
   runStage2LiveSpreadSessionEdgeAudit,
   runStage2LiveAtrSpreadSlippageEdgeAudit,
   runStage2LiveMarginTailVolEdgeAudit,
+  runStage2LiveClusterBetaUnicodeParityAudit,
 };

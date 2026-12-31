@@ -280,4 +280,5 @@ export {
   runStage2LiveSpreadSessionEdgeAudit,
   runStage2LiveAtrSpreadSlippageEdgeAudit,
   runStage2LiveMarginTailVolEdgeAudit,
+  runStage2LiveClusterBetaUnicodeParityAudit,
 } from "./live-admission-edge-ext-qa.js";
