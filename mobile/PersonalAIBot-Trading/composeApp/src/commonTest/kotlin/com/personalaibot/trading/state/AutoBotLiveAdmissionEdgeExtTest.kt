@@ -213,6 +213,19 @@ class AutoBotLiveAdmissionEdgeExtTest {
         assertNotNull(res)
         assertEquals(null, res.marginBufferBand)
         assertEquals(null, res.volTargetBand)
+
+        val zeroSl = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(activeTimeframe = " 1\u200B\u20605m "),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 0.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(zeroSl)
+        assertEquals(null, zeroSl.marginBufferBand)
+        assertNotNull(zeroSl.slippageBudgetBand)
     }
 
     @Test

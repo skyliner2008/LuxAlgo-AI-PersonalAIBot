@@ -176,7 +176,8 @@ export function evaluateStage2LiveAdmission(params: {
   const candidateBeta = resolveBeta(activeCluster);
   const sectorPositions: Array<{ cluster: string; notionalUsd: number }> = [];
   const betaPositions: Array<{ notionalUsd: number; side: "long" | "short"; beta: number }> = [];
-  for (const p of execSnap?.positions ?? []) {
+  for (const p of Array.isArray(execSnap?.positions) ? execSnap.positions : []) {
+    if (!p || typeof p !== "object") continue;
     if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
     const sym = typeof p.symbol === "string" ? stripHiddenChars(p.symbol) : "";
     if (!sym) continue;
@@ -258,10 +259,11 @@ export function evaluateStage2LiveAdmission(params: {
   const depthTier =
     activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2";
 
+  const cleanTimeframe = typeof mc?.timeframe === "string" ? stripHiddenChars(mc.timeframe) || "15m" : "15m";
   const admission = evaluatePreTradeAdmission({
     symbol: cleanSymbol,
     side: normBias,
-    timeframe: mc?.timeframe ?? "15m",
+    timeframe: cleanTimeframe,
     entryPrice: currentPrice,
     stopLossPrice: stopLoss,
     takeProfitPrice: takeProfit,
@@ -324,8 +326,8 @@ export function evaluateStage2LiveAdmission(params: {
     slippageBudget:
       expectedTpEdgeBps > 0
         ? {
-            entrySlippageBps: estSideSlippageBps,
-            exitSlippageBps: estSideSlippageBps,
+            entrySlippageBps: safeHalfSpreadBps,
+            exitSlippageBps: safeHalfSpreadBps,
             expectedTpEdgeBps,
             roundTripFeeBps: 8,
           }

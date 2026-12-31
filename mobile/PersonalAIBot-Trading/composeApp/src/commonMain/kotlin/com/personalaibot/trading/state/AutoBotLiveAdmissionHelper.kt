@@ -133,7 +133,7 @@ internal object AutoBotLiveAdmissionHelper {
             .map { if (it == 0.0) 0.0 else it }
         val churnEntries = AutoBotLiveTelemetryBuilder.buildChurnEntries(cur, safeNowMs)
         val openHoldRecords = AutoBotLiveTelemetryBuilder.buildOpenHoldRecords(cur, safeNowMs)
-        val activeCluster = AutoBotLiveTelemetryBuilder.classifyCluster(cur.activeDisplaySymbol)
+        val activeCluster = AutoBotLiveTelemetryBuilder.classifyCluster(cleanDisplaySymbol)
         val candidateBeta = AutoBotLiveTelemetryBuilder.resolveBeta(activeCluster)
         val sectorPositions = AutoBotLiveTelemetryBuilder.buildSectorPositions(cur)
         val betaPositions = AutoBotLiveTelemetryBuilder.buildBetaPositions(cur)
@@ -170,11 +170,12 @@ internal object AutoBotLiveAdmissionHelper {
             .filter { it.isFinite() }
             .map { if (it == 0.0) 0.0 else it }
 
+        val cleanTimeframe = AutoBotLiveTelemetryBuilder.cleanToken(cur.activeTimeframe).ifBlank { "15m" }
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(
                 symbol = cleanDisplaySymbol,
                 side = normBias,
-                timeframe = cur.activeTimeframe,
+                timeframe = cleanTimeframe,
                 entryPrice = cur.activePrice,
                 stopLossPrice = slPrice,
                 takeProfitPrice = tpPrice,
@@ -274,6 +275,8 @@ internal object AutoBotLiveAdmissionHelper {
                     safeEquity > 0.0 &&
                     cur.activePrice.isFinite() &&
                     cur.activePrice > 0.0 &&
+                    slPct.isFinite() &&
+                    slPct > 0.0 &&
                     slPrice.isFinite() &&
                     slPrice > 0.0 &&
                     postOrderMarginUsedUsd.isFinite() &&

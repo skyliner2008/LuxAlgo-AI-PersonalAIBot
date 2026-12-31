@@ -161,11 +161,14 @@ export async function runStage2LiveMarginTailVolEdgeAudit(): Promise<string> {
     atrValue: 200,
     assetSlippageBps: 2,
     nowMs: FIXED_NOW,
-    execSnap: null,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [null as unknown as { symbol: string; quantity: number }],
+    },
     journalData: null,
     closedRecentPnls: [-0, Number.NaN, 1e-320],
     marketContext: {
-      timeframe: "15m",
+      timeframe: " 1\u200B\u20605m ",
       quoteTimestampMs: FIXED_NOW - 1_000,
       signalTimestampMs: FIXED_NOW - 1_000,
       realizedAnnualVolPct: -0,
