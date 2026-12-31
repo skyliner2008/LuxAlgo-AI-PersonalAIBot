@@ -292,9 +292,10 @@ export function rankAgentMemories(
       const exempt = isCoreExemptMemoryCategory(note.category);
       const recencyWeight = computeRecencyWeight(timestampMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, exempt);
       const baseWeight = note.category === "playbook" ? 1.0 : note.category === "mistake" ? 0.9 : 0.8;
-      const noteSym = note.symbol?.trim() ? normalizeMemorySymbol(note.symbol) : "";
-      const contentUpper = note.content.toUpperCase();
-      const contentMatchedSym = activeSymbol && !noteSym ? extractSymbolFromText(note.content) : null;
+      const noteSym = typeof note.symbol === "string" && note.symbol.trim() ? normalizeMemorySymbol(note.symbol) : "";
+      const cleanContent = note.content.replace(ZERO_WIDTH_BIDI_RE, "");
+      const contentUpper = cleanContent.toUpperCase();
+      const contentMatchedSym = activeSymbol && !noteSym ? extractSymbolFromText(cleanContent) : null;
       const isAliasMatch =
         activeSymbol !== "" &&
         (noteSym === activeSymbol ||

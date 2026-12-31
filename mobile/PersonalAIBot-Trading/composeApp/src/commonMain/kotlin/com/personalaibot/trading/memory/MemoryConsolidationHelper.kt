@@ -214,12 +214,13 @@ object MemoryCurationHelper {
     ): List<MemorySearchHit> {
         if (limit <= 0) return emptyList()
         val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
-        val tokens = query.lowercase()
+        val cleanQuery = query.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().lowercase()
+        val tokens = cleanQuery
             .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
             .distinct()
-        if (query.trim().isEmpty() || tokens.isEmpty()) {
+        if (cleanQuery.isEmpty() || tokens.isEmpty()) {
             return visible
                 .map { row ->
                     val weighted = if (nowMs > 0L) {
@@ -243,11 +244,11 @@ object MemoryCurationHelper {
                 }
         }
         return visible.mapNotNull { row ->
-            val lower = row.content.lowercase()
+            val lower = row.content.replace(ZERO_WIDTH_BIDI_REGEX, "").lowercase()
             val matched = tokens.count { lower.contains(it) }
             if (matched == 0) return@mapNotNull null
             val ratio = matched.toFloat() / tokens.size.toFloat()
-            val exactBonus = if (lower.contains(query.trim().lowercase())) 0.25f else 0f
+            val exactBonus = if (lower.contains(cleanQuery)) 0.25f else 0f
             val baseScore = (ratio * 0.75f + exactBonus + (row.importance.toFloat() * 0.1f)).coerceIn(0f, 1f)
             val score = if (nowMs > 0L) {
                 applyRecencyWeighting(baseScore, row.timestamp, nowMs, row.sourceRole)
@@ -270,6 +271,7 @@ object MemoryCurationHelper {
         keywordHits: List<MemorySearchHit>,
         limit: Int = 10,
     ): List<MemorySearchHit> {
+        if (limit <= 0) return emptyList()
         val kept = mutableListOf<MemorySearchHit>()
         val seenIds = hashSetOf<Long>()
         for (h in semanticHits + keywordHits) {

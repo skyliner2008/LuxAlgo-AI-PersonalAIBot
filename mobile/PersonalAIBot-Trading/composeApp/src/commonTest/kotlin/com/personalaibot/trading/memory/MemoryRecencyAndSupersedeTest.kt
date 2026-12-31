@@ -83,5 +83,11 @@ class MemoryRecencyAndSupersedeTest {
                 existingFacts = existing,
             ).isEmpty(),
         )
+        val zwHit = MemoryCurationHelper.rankKeywordMatches(
+            facts = listOf(ArchivalFactRow(id = 21L, content = "B\u200BTCUSDT breakout", sourceRole = "sleep-cycle", importance = 0.8)),
+            query = "BTC\u2060USDT",
+            limit = 1,
+        )
+        assertEquals(listOf(21L), zwHit.map { it.id })
     }
 }

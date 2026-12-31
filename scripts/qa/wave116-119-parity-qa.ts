@@ -341,6 +341,25 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const { formatMemoryPromptBudget, normalizeMemorySymbol, rankAgentMemories } = await import("../../packages/llm-router/src/memory-policy.js");
     const zwSym = normalizeMemorySymbol("  x\u200Bau/usd\uFEFF ");
     const nonArrRank = rankAgentMemories(null as never, { limit: 5 });
+    const zwBoosted = rankAgentMemories(
+      [
+        {
+          id: "zw-gold",
+          category: "reflection",
+          symbol: "",
+          content: "XAU\u200BUSD breakout level",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        },
+        {
+          id: "plain-spy",
+          category: "reflection",
+          symbol: "",
+          content: "SPY range bound",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        },
+      ],
+      { symbol: "XAUUSD", nowMs: Date.parse("2026-12-31T00:00:00.000Z"), limit: 2 },
+    );
     const nonArrBudget = formatMemoryPromptBudget(null as never, 200);
     const injSymBudget = formatMemoryPromptBudget(
       [
@@ -357,12 +376,13 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     if (
       zwSym !== "XAUUSD" ||
       nonArrRank.length !== 0 ||
+      zwBoosted[0]?.note.id !== "zw-gold" ||
       nonArrBudget.text !== "" ||
       injSymBudget.text !== "- [playbook:XAUUSDfake] Risk max 1% per trade"
     ) {
-      throw new Error(`Memory symbol/non-array parity mismatch: ${JSON.stringify({ zwSym, nonArrRank: nonArrRank.length, nonArrBudget, injSymBudget })}`);
+      throw new Error(`Memory symbol/non-array parity mismatch: ${JSON.stringify({ zwSym, nonArrRank: nonArrRank.length, zwBoostedTop: zwBoosted[0]?.note.id, nonArrBudget, injSymBudget })}`);
     }
-    return `zwSym=XAUUSD nonArrRank=0 nonArrBudget=empty injSym=clean`;
+    return `zwSym=XAUUSD zwBoost=zw-gold nonArrRank=0 nonArrBudget=empty injSym=clean`;
   });
 
   await check("MarketStress", "detectMarketBarGaps NaN/Neg maxGapsReturned Boundary Parity", async () => {
