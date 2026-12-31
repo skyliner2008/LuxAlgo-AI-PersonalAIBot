@@ -56,4 +56,13 @@ class MarketProviderCircuitBreakerTest {
         assertEquals("NVDA", YahooMarketProvider.mapToYahooTicker("NASDAQ:NVDA"))
         assertEquals("60m", YahooMarketProvider.yahooIntervalFor("4h"))
     }
+
+    @Test
+    fun breakerNormalizesHiddenCharsAndClampsNonPositiveThreshold() {
+        val cb = MarketProviderCircuitBreaker(failureThreshold = 0, cooldownMs = -1_000L)
+        val t0 = 1_704_067_200_000L
+        assertTrue(cb.recordFailure(" bi\u200B\u2060nance ", t0))
+        assertEquals(1, cb.consecutiveFailures("BINANCE"))
+        assertFalse(cb.isOpen("BINANCE", t0))
+    }
 }

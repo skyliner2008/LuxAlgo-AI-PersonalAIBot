@@ -210,9 +210,11 @@ export function auditMarketBarSeries(
 }
 
 export function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K | undefined {
+  const safeCap = Number.isFinite(maxEntries) ? Math.max(0, Math.floor(maxEntries)) : 0;
+  if (safeCap <= 0) return undefined;
   if (map.has(key)) {
     map.delete(key);
-  } else if (map.size >= maxEntries) {
+  } else if (map.size >= safeCap) {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) {
       map.delete(oldest);
@@ -240,14 +242,16 @@ export async function fetchBinanceKlinesRest(
       const rows = (await res.json()) as BinanceKline[];
       if (!Array.isArray(rows) || rows.length === 0) continue;
       const parsed = sanitizeMarketBars(
-        rows.map((row) => ({
-          time: Number(row[0]),
-          open: Number(row[1]),
-          high: Number(row[2]),
-          low: Number(row[3]),
-          close: Number(row[4]),
-          volume: Number(row[5]),
-        })),
+        rows
+          .filter((row) => Array.isArray(row) && row.length >= 6)
+          .map((row) => ({
+            time: Number(row[0]),
+            open: Number(row[1]),
+            high: Number(row[2]),
+            low: Number(row[3]),
+            close: Number(row[4]),
+            volume: Number(row[5]),
+          })),
       );
       if (parsed.length > 0) return parsed;
       continue;

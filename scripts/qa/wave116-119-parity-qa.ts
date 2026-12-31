@@ -349,7 +349,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
   });
 
   await check("MarketStress", "detectMarketBarGaps NaN/Neg maxGapsReturned Boundary Parity", async () => {
-    const { detectMarketBarGaps } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const { detectMarketBarGaps, setBoundedMap } = await import("../../packages/engines/market-feed/src/feed-utils.js");
     const base = 1_784_150_400_000;
     const gapped = [
       { time: base, open: 100, high: 102, low: 99, close: 101, volume: 1 },
@@ -357,9 +357,21 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     ];
     const nanCap = detectMarketBarGaps(gapped, "15m", Number.NaN, Number.NaN);
     const negCap = detectMarketBarGaps(gapped, "15m", 1.5, -5);
-    if (nanCap.gapCount !== 1 || nanCap.gaps.length !== 1 || negCap.gapCount !== 1 || negCap.gaps.length !== 0) {
-      throw new Error(`detectMarketBarGaps boundary mismatch: ${JSON.stringify({ nanCap, negCap })}`);
+    const bounded = new Map<string, number>();
+    setBoundedMap(bounded, "a", 1, Number.NaN);
+    setBoundedMap(bounded, "b", 2, 0);
+    setBoundedMap(bounded, "c", 3, 1);
+    const evicted = setBoundedMap(bounded, "d", 4, 1);
+    if (
+      nanCap.gapCount !== 1 ||
+      nanCap.gaps.length !== 1 ||
+      negCap.gapCount !== 1 ||
+      negCap.gaps.length !== 0 ||
+      bounded.size !== 1 ||
+      evicted !== "c"
+    ) {
+      throw new Error(`detectMarketBarGaps/setBoundedMap boundary mismatch: ${JSON.stringify({ nanCap, negCap, size: bounded.size, evicted })}`);
     }
-    return `nanCap=1 negCap=0(count=1)`;
+    return `nanCap=1 negCap=0(count=1) mapEvict=c`;
   });
 }

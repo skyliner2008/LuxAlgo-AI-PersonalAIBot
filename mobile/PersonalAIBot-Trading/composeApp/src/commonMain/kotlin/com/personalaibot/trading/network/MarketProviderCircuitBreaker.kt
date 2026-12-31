@@ -9,29 +9,34 @@ class MarketProviderCircuitBreaker(
     private val failureThreshold: Int = DEFAULT_FAILURE_THRESHOLD,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
 ) {
+    private val safeThreshold = maxOf(1, failureThreshold)
+    private val safeCooldownMs = maxOf(0L, cooldownMs)
     private val failureCounts = mutableMapOf<String, Int>()
     private val openUntilMs = mutableMapOf<String, Long>()
 
+    private fun normalizeKey(provider: String): String =
+        MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(provider, "").trim().uppercase()
+
     fun recordSuccess(provider: String) {
-        val key = provider.trim().uppercase()
+        val key = normalizeKey(provider)
         failureCounts.remove(key)
         openUntilMs.remove(key)
     }
 
     /** Records a failure and returns true if this failure newly tripped the breaker into OPEN state. */
     fun recordFailure(provider: String, nowMs: Long = currentTimeMillis()): Boolean {
-        val key = provider.trim().uppercase()
+        val key = normalizeKey(provider)
         val count = (failureCounts[key] ?: 0) + 1
         failureCounts[key] = count
-        if (count >= failureThreshold) {
-            openUntilMs[key] = nowMs + cooldownMs
+        if (count >= safeThreshold) {
+            openUntilMs[key] = nowMs + safeCooldownMs
             return true
         }
         return false
     }
 
     fun remainingCooldownMs(provider: String, nowMs: Long = currentTimeMillis()): Long {
-        val key = provider.trim().uppercase()
+        val key = normalizeKey(provider)
         val until = openUntilMs[key] ?: return 0L
         val rem = until - nowMs
         if (rem <= 0L) {
@@ -46,7 +51,7 @@ class MarketProviderCircuitBreaker(
         remainingCooldownMs(provider, nowMs) > 0L
 
     fun consecutiveFailures(provider: String): Int =
-        failureCounts[provider.trim().uppercase()] ?: 0
+        failureCounts[normalizeKey(provider)] ?: 0
 
     fun reset() {
         failureCounts.clear()
