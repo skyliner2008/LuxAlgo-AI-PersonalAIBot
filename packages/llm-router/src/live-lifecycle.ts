@@ -342,7 +342,9 @@ export function buildReconnectSystemInstruction(
   maxCharsPerTurn = 300,
 ): string {
   const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn >= 1 ? Math.floor(maxCharsPerTurn) : 300;
-  const safeBase = typeof baseInstruction === "string" ? baseInstruction : "";
+  const safeBase = typeof baseInstruction === "string"
+    ? baseInstruction.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    : "";
   const marker = "[Session Reconnect Context";
   const markerIdx = safeBase.indexOf(marker);
   const cleanBase = (markerIdx >= 0 ? safeBase.slice(0, markerIdx) : safeBase).trimEnd();

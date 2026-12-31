@@ -131,6 +131,15 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   if (invisibleOnlyRecap !== "Base") {
     throw new Error(`Expected invisible/leading-surrogate recap stripped cleanly to Base, got ${JSON.stringify(invisibleOnlyRecap)}`);
   }
+  const zwMarkerRecap = buildReconnectSystemInstruction(
+    "Base\n\n[Session\u200B Reconnect Context — old]\n- Previous user turn: stale",
+    "new ask",
+    "new reply",
+    120,
+  );
+  if ((zwMarkerRecap.match(/\[Session Reconnect Context/g) ?? []).length !== 1 || zwMarkerRecap.includes("stale")) {
+    throw new Error(`Expected ZW-obfuscated recap marker stripped cleanly, got ${JSON.stringify(zwMarkerRecap)}`);
+  }
   const circular: Record<string, unknown> = {};
   circular.self = circular;
   const circPrev = previewJson(circular, 10);

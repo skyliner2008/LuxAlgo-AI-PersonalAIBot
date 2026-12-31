@@ -69,4 +69,19 @@ class MemoryRecencyAndSupersedeTest {
         val ranked = MemoryCurationHelper.rankKeywordMatches(facts, query = "BTCUSDT 15m", limit = 3, nowMs = nowMs)
         assertEquals(listOf(12L, 11L, 10L), ranked.map { it.id })
     }
+
+    @Test
+    fun normalizeSymbolAndSupersedeStripZeroWidthAndBidiChars() {
+        assertEquals("XAUUSD", MemoryCurationHelper.normalizeSymbol("  x\u200Bau/usd\uFEFF "))
+        assertEquals("BTCUSDT", MemoryCurationHelper.normalizeSymbol("bi\u2060nance:btc\u202Eusd"))
+        val existing = listOf(
+            ArchivalFactRow(id = 20L, content = "XAUUSD 15m SHORT bias", sourceRole = "sleep-cycle"),
+        )
+        assertTrue(
+            MemoryCurationHelper.findSupersededFactIds(
+                candidate = "\u200B\u2060\uFEFF   ",
+                existingFacts = existing,
+            ).isEmpty(),
+        )
+    }
 }

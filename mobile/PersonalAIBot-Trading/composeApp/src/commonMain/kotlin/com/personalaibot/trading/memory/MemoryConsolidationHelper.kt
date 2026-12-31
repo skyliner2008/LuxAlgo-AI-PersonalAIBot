@@ -110,7 +110,7 @@ object MemoryCurationHelper {
         sourceRole.trim().lowercase() in CORE_EXEMPT_ROLES
 
     fun normalizeSymbol(raw: String): String {
-        val stripped = raw.trim().uppercase()
+        val stripped = raw.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().uppercase()
             .substringAfter(':')
             .replace(Regex("[/\\-_\\s]"), "")
         return SYMBOL_ALIASES[stripped] ?: stripped
@@ -197,7 +197,7 @@ object MemoryCurationHelper {
         existingFacts: List<ArchivalFactRow>,
         fallbackSymbol: String = "",
     ): List<Long> {
-        if (candidate.isBlank() || isPromptInjectionText(candidate)) return emptyList()
+        if (candidate.replace(ZERO_WIDTH_BIDI_REGEX, "").isBlank() || isPromptInjectionText(candidate)) return emptyList()
         val candSig = extractBiasSignature(candidate, fallbackSymbol) ?: return emptyList()
         return existingFacts.mapNotNull { row ->
             if (row.content.startsWith(RAW_PREFIX) || isCoreExemptRole(row.sourceRole)) return@mapNotNull null
