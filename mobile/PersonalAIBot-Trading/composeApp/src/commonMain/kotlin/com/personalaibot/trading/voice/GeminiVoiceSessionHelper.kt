@@ -259,7 +259,7 @@ object GeminiVoiceSessionHelper {
         val cleanBase = (if (markerIdx >= 0) baseInstruction.substring(0, markerIdx) else baseInstruction).trimEnd()
         fun sanitize(raw: String): String {
             val cleaned = raw
-                .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), " ")
+                .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), " ")
                 .replace(Regex("\\[Session Reconnect Context[^\\]]*]?", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("-\\s*Previous\\s+(?:user|assistant)\\s+turn\\s*:", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("\\s+"), " ")

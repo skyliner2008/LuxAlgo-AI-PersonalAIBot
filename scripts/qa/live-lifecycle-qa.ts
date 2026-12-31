@@ -125,6 +125,10 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   }
 
   const fracRecap = buildReconnectSystemInstruction("Base", "hello", "world", 0.5);
+  const invisibleOnlyRecap = buildReconnectSystemInstruction("Base", "\u200E\u200F\u2060", "\uD83D\uDE80BTC", 1);
+  if (invisibleOnlyRecap !== "Base") {
+    throw new Error(`Expected invisible/leading-surrogate recap stripped cleanly to Base, got ${JSON.stringify(invisibleOnlyRecap)}`);
+  }
   const circular: Record<string, unknown> = {};
   circular.self = circular;
   const circPrev = previewJson(circular, 10);

@@ -331,12 +331,14 @@ export function buildReconnectSystemInstruction(
   maxCharsPerTurn = 300,
 ): string {
   const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn >= 1 ? Math.floor(maxCharsPerTurn) : 300;
+  const safeBase = typeof baseInstruction === "string" ? baseInstruction : "";
   const marker = "[Session Reconnect Context";
-  const markerIdx = baseInstruction.indexOf(marker);
-  const cleanBase = (markerIdx >= 0 ? baseInstruction.slice(0, markerIdx) : baseInstruction).trimEnd();
+  const markerIdx = safeBase.indexOf(marker);
+  const cleanBase = (markerIdx >= 0 ? safeBase.slice(0, markerIdx) : safeBase).trimEnd();
   const sanitize = (s: string) => {
+    if (typeof s !== "string") return "";
     const cleaned = s
-      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ")
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, " ")
       .replace(/\[Session Reconnect Context[^\]]*\]?/gi, " ")
       .replace(/-\s*Previous\s+(?:user|assistant)\s+turn\s*:/gi, " ")
       .replace(/\s+/g, " ")

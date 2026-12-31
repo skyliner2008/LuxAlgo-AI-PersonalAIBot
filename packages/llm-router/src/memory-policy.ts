@@ -59,6 +59,7 @@ function truncateSurrogateSafe(text: string, maxLen: number): string {
  * for blank or prompt-injection payloads so untrusted chat text cannot poison Layers 1/3.
  */
 export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): string | null {
+  if (typeof text !== "string") return null;
   const cleaned = text
     .replace(ZERO_WIDTH_BIDI_RE, "")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
@@ -66,7 +67,7 @@ export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): s
     .trim();
   if (!cleaned || isPromptInjectionMemory(cleaned)) return null;
   const cap = Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : 480;
-  return truncateSurrogateSafe(cleaned, cap);
+  return truncateSurrogateSafe(cleaned, cap) || null;
 }
 
 const SYMBOL_ALIASES: Record<string, string> = {

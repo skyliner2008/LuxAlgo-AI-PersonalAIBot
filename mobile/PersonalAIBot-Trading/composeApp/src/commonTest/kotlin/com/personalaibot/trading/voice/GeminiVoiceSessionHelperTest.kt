@@ -128,6 +128,14 @@ class GeminiVoiceSessionHelperTest {
 
         assertEquals("BTC", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC", "   \uFEFF\u0007  "))
         assertEquals("ทองคำ", GeminiVoiceSessionHelper.mergeTranscriptChunk("", "\uFEFFทอง\u0000คำ"))
+
+        val invisibleOnly = GeminiVoiceSessionHelper.buildReconnectSystemInstruction(
+            baseInstruction = "Base",
+            lastUserTurn = "\u200E\u200F\u2060",
+            lastAiTurn = "🚀BTC",
+            maxCharsPerTurn = 1,
+        )
+        assertEquals("Base", invisibleOnly)
     }
 
     @Test
