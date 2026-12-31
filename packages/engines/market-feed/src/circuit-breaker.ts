@@ -88,7 +88,9 @@ export class MarketProviderCircuitBreaker {
   }
 
   consecutiveFailures(provider: string): number {
-    return this.failureCounts.get(this.normalize(provider)) ?? 0;
+    const key = this.normalize(provider);
+    if (!key) return 0;
+    return this.failureCounts.get(key) ?? 0;
   }
 
   getSnapshot(nowMs = Date.now()): Record<string, ProviderHealthEntry> {

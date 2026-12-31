@@ -199,6 +199,13 @@ function asNum(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+function roundOrNull(v: unknown, decimals: number): number | null {
+  const n = asNum(v);
+  if (n === null) return null;
+  const r = Number(n.toFixed(decimals));
+  return Number.isFinite(r) ? r : null;
+}
+
 export function toTvResolution(tf: Timeframe): string {
   switch (tf) {
     case "1m":
@@ -217,7 +224,12 @@ export function toTvResolution(tf: Timeframe): string {
 }
 
 export function packTvMessage(payload: Record<string, unknown>): string {
-  const json = JSON.stringify(payload);
+  let json = "{}";
+  try {
+    json = JSON.stringify(payload) ?? "{}";
+  } catch {
+    json = "{}";
+  }
   return `~m~${json.length}~m~${json}`;
 }
 
@@ -248,15 +260,15 @@ export function parseTvScannerRow(row: { s?: string; d?: unknown[] }, market: Tr
     high: asNum(d[5]),
     low: asNum(d[6]),
     volume: asNum(d[7]),
-    changePct: asNum(d[8]) !== null ? Number((asNum(d[8]) as number).toFixed(2)) : null,
-    rsi: asNum(d[9]) !== null ? Number((asNum(d[9]) as number).toFixed(2)) : null,
-    macd: asNum(d[10]) !== null ? Number((asNum(d[10]) as number).toFixed(4)) : null,
-    macdSignal: asNum(d[11]) !== null ? Number((asNum(d[11]) as number).toFixed(4)) : null,
-    ema20: asNum(d[12]) !== null ? Number((asNum(d[12]) as number).toFixed(2)) : null,
-    ema50: asNum(d[13]) !== null ? Number((asNum(d[13]) as number).toFixed(2)) : null,
-    ema200: asNum(d[14]) !== null ? Number((asNum(d[14]) as number).toFixed(2)) : null,
-    adx: asNum(d[15]) !== null ? Number((asNum(d[15]) as number).toFixed(2)) : null,
-    atr: asNum(d[16]) !== null ? Number((asNum(d[16]) as number).toFixed(4)) : null,
+    changePct: roundOrNull(d[8], 2),
+    rsi: roundOrNull(d[9], 2),
+    macd: roundOrNull(d[10], 4),
+    macdSignal: roundOrNull(d[11], 4),
+    ema20: roundOrNull(d[12], 2),
+    ema50: roundOrNull(d[13], 2),
+    ema200: roundOrNull(d[14], 2),
+    adx: roundOrNull(d[15], 2),
+    atr: roundOrNull(d[16], 4),
     recommendAll: recommendAll !== null ? Number(recommendAll.toFixed(3)) : null,
     recommendMa: recommendMa !== null ? Number(recommendMa.toFixed(3)) : null,
     recommendOsc: recommendOsc !== null ? Number(recommendOsc.toFixed(3)) : null,
