@@ -68,8 +68,10 @@ export interface DepthImpactGuardResult {
   riskMultiplier: number;
 }
 
+const DEPTH_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 function normalizeTier(raw: string): LiquidityTier {
-  const t = raw.trim().toUpperCase();
+  const t = (typeof raw === "string" ? raw : "").replace(DEPTH_HIDDEN_CHARS_RE, "").trim().toUpperCase();
   if (t === "TIER_1" || t === "TIER_2" || t === "TIER_3") return t;
   return "TIER_2";
 }
@@ -113,7 +115,11 @@ export function evaluateDepthImpactGuard(input: DepthImpactGuardInput): DepthImp
     Number.isFinite(input.orderNotionalUsd) && input.orderNotionalUsd > 0 ? input.orderNotionalUsd : 0;
   const cleanDepth =
     Number.isFinite(input.topOfBookDepthUsd) && input.topOfBookDepthUsd > 0 ? input.topOfBookDepthUsd : 0;
-  const isLimit = (input.orderType ?? "market").trim().toLowerCase() === "limit";
+  const isLimit =
+    (typeof input.orderType === "string" ? input.orderType : "market")
+      .replace(DEPTH_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toLowerCase() === "limit";
   const isReduceOnly = input.isReduceOnly === true;
   const autoCap = input.autoCapToMaxDepth === true;
 

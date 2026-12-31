@@ -56,10 +56,13 @@ data class DepthImpactGuardResult(
 internal object QuantDepthImpactGuard {
     const val DEFAULT_TAPER_MULTIPLIER = 0.5
 
-    private fun normalizeTier(raw: String): String = when (val t = raw.trim().uppercase()) {
-        "TIER_1", "TIER_2", "TIER_3" -> t
-        else -> "TIER_2"
-    }
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
+    private fun normalizeTier(raw: String): String =
+        when (val t = HIDDEN_CHARS_RE.replace(raw, "").trim().uppercase()) {
+            "TIER_1", "TIER_2", "TIER_3" -> t
+            else -> "TIER_2"
+        }
 
     fun resolveLiquidityTierProfile(tier: String): LiquidityTierProfile = when (normalizeTier(tier)) {
         "TIER_1" -> LiquidityTierProfile("TIER_1", 1.0, 8.0, 0.25, 6.0, 15.0)
@@ -80,7 +83,7 @@ internal object QuantDepthImpactGuard {
         } else {
             0.0
         }
-        val isLimit = input.orderType.trim().lowercase() == "limit"
+        val isLimit = HIDDEN_CHARS_RE.replace(input.orderType, "").trim().lowercase() == "limit"
         val halfSpreadBps = input.halfSpreadBps?.takeIf { it.isFinite() && it >= 0.0 } ?: profile.halfSpreadBps
         val maxDepthShare = input.maxDepthShare?.takeIf { it.isFinite() && it > 0.0 && it <= 1.0 } ?: profile.maxDepthShare
         val taperImpactBps = input.taperImpactBps?.takeIf { it.isFinite() && it > 0.0 } ?: profile.taperImpactBps
