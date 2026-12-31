@@ -108,11 +108,12 @@ export function scheduleHostPendingTurnDrain(
 ): void {
   if (host.getPendingTurn() !== p) return;
   if (p.drainTimer) clearTimeout(p.drainTimer);
+  const safeDrainMs = Number.isFinite(drainMs) && drainMs >= 0 ? drainMs : 0;
   p.drainTimer = setTimeout(() => {
     if (host.getPendingTurn() === p) {
       finishHostPendingTurn(host, p, reason);
     }
-  }, drainMs);
+  }, safeDrainMs);
 }
 
 export async function openHostLiveInteractionsWs(

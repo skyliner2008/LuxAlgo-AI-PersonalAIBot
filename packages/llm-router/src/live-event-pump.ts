@@ -135,7 +135,15 @@ export async function runLiveInteractionsEventPump(params: {
       }
       if (evType === "error") {
         const errObj = event.error as { code?: string; message?: string } | undefined;
-        const msg = `${errObj?.code ?? "live_error"}: ${errObj?.message ?? JSON.stringify(event)}`;
+        let fallbackEv = "error";
+        if (!errObj?.message) {
+          try {
+            fallbackEv = JSON.stringify(event) ?? "error";
+          } catch {
+            fallbackEv = "error";
+          }
+        }
+        const msg = `${errObj?.code ?? "live_error"}: ${errObj?.message ?? fallbackEv}`;
         console.warn(`[GeminiLive] Server error (${activeModel}): ${msg}`);
         onError(msg);
         continue;
@@ -270,7 +278,9 @@ export async function executeLiveTurnTask(params: {
 }): Promise<LlmTurnResult> {
   const started = performance.now();
   const { settings, systemInstruction, prompt, tools, multimodal, tpm } = params;
-  tpm.setLimitTpm(settings.liveTpmLimit || 65_000);
+  tpm.setLimitTpm(
+    Number.isFinite(settings.liveTpmLimit) && settings.liveTpmLimit > 0 ? settings.liveTpmLimit : 65_000,
+  );
 
   const estimatedTokens = tpm.estimateTurnTokens({
     text: prompt,
@@ -290,7 +300,10 @@ export async function executeLiveTurnTask(params: {
     const lang = multimodal?.lang ?? (/[\u0E00-\u0E7F]/.test(prompt) ? "th" : "en");
     await params.ensureConnected(settings, systemInstruction, lang);
 
-    const idleTimeoutMs = params.timeoutMs ?? 28_000;
+    const idleTimeoutMs =
+      params.timeoutMs !== undefined && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+        ? params.timeoutMs
+        : 28_000;
     const maxTurnMs = Math.max(120_000, idleTimeoutMs * 3);
     const baseUsage = params.getCumulativeSessionTokens();
 

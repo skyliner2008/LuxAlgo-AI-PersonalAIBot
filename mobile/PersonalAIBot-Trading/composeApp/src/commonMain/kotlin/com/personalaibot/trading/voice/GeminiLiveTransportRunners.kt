@@ -271,7 +271,10 @@ internal object GeminiLiveTransportRunners {
         if (createResp.status.value !in 200..299) {
             throw IllegalStateException("HTTP ${createResp.status.value}: ${createRaw.take(180)}")
         }
-        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(hooks.json, createRaw)?.get("id") as? JsonPrimitive)?.contentOrNull
+        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(hooks.json, createRaw)?.get("id") as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Missing interaction id")
 
         val pendingUser = StringBuilder()
