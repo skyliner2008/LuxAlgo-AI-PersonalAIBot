@@ -159,11 +159,11 @@ class MarketBarStitchTest {
 
     @Test
     fun feedCacheKeyAndTtlHandleBlankPrefixAndMixedCaseBoundaries() {
-        assertEquals("", MarketBarFetchHelper.feedCacheKey("   ", "15m"))
+        assertEquals("", MarketBarFetchHelper.feedCacheKey("   \u200B\uFEFF", "15m"))
         assertEquals("", MarketBarFetchHelper.feedCacheKey("BINANCE:", "1m"))
-        assertEquals("BTCUSDT:1m", MarketBarFetchHelper.feedCacheKey(":btcusdt", " 1M "))
-        assertEquals("OANDA:XAUUSD:15m", MarketBarFetchHelper.feedCacheKey(" oanda : xau/usd ", " 15M "))
-        assertEquals(15_000L, MarketBarFetchHelper.feedCacheTtlMs(" 1M "))
+        assertEquals("BTCUSDT:1m", MarketBarFetchHelper.feedCacheKey(":btcusdt", " 1\u200BM "))
+        assertEquals("OANDA:XAUUSD:15m", MarketBarFetchHelper.feedCacheKey(" oanda : xau\u200B/usd ", " 1\u20605M "))
+        assertEquals(15_000L, MarketBarFetchHelper.feedCacheTtlMs(" 1\u200BM "))
         assertEquals(30_000L, MarketBarFetchHelper.feedCacheTtlMs("5m"))
         assertEquals(60_000L, MarketBarFetchHelper.feedCacheTtlMs("15m"))
         assertEquals(120_000L, MarketBarFetchHelper.feedCacheTtlMs("4h"))

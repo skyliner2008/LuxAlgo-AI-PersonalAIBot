@@ -275,8 +275,10 @@ export function computeFeedChangePct(bars: MarketBar[], currentPrice: number): n
   return Number.isFinite(rounded) ? (rounded === 0 ? 0 : rounded) : 0;
 }
 
+const FEED_HIDDEN_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 export function feedCacheTtlMs(timeframe: Timeframe): number {
-  const tf = String(timeframe ?? "").trim().toLowerCase();
+  const tf = String(timeframe ?? "").replace(FEED_HIDDEN_CHARS_RE, "").trim().toLowerCase();
   switch (tf) {
     case "1m":
       return 15_000;
@@ -290,7 +292,13 @@ export function feedCacheTtlMs(timeframe: Timeframe): number {
 }
 
 export function normalizeFeedSymbol(raw: string): string {
-  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, "").replace(/^:+/, "");
+  if (typeof raw !== "string") return "";
+  const trimmed = raw
+    .replace(FEED_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/^:+/, "");
   if (!trimmed) return "";
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0) {
@@ -305,7 +313,7 @@ export function normalizeFeedSymbol(raw: string): string {
 export function feedCacheKey(symbol: string, timeframe: Timeframe): string {
   const norm = normalizeFeedSymbol(symbol);
   if (!norm) return "";
-  const tf = String(timeframe ?? "").trim().toLowerCase();
+  const tf = String(timeframe ?? "").replace(FEED_HIDDEN_CHARS_RE, "").trim().toLowerCase();
   return tf ? `${norm}:${tf}` : norm;
 }
 

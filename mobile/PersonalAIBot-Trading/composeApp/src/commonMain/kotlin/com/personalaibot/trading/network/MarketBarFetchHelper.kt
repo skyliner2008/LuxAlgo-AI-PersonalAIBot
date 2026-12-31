@@ -103,8 +103,10 @@ internal object MarketBarFetchHelper {
         return if (!rounded.isFinite() || rounded == 0.0) 0.0 else rounded
     }
 
+    private val HIDDEN_CHARS_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
     /** Exact parity with Web `feedCacheTtlMs`. */
-    fun feedCacheTtlMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
+    fun feedCacheTtlMs(timeframe: String): Long = when (HIDDEN_CHARS_RE.replace(timeframe, "").trim().lowercase()) {
         "1m" -> 15_000L
         "5m" -> 30_000L
         "15m" -> 60_000L
@@ -113,7 +115,7 @@ internal object MarketBarFetchHelper {
 
     /** Exact parity with Web `feedCacheKey` (returns empty string for blank/prefix-only symbols). */
     fun feedCacheKey(symbol: String, timeframe: String): String {
-        val trimmed = symbol.trim().uppercase().replace(Regex("\\s+"), "").trimStart(':')
+        val trimmed = HIDDEN_CHARS_RE.replace(symbol, "").trim().uppercase().replace(Regex("\\s+"), "").trimStart(':')
         if (trimmed.isEmpty()) return ""
         val colonIdx = trimmed.indexOf(':')
         val norm = if (colonIdx > 0) {
@@ -124,7 +126,7 @@ internal object MarketBarFetchHelper {
             trimmed.replace("/", "")
         }
         if (norm.isEmpty()) return ""
-        val tf = timeframe.trim().lowercase()
+        val tf = HIDDEN_CHARS_RE.replace(timeframe, "").trim().lowercase()
         return if (tf.isNotEmpty()) "$norm:$tf" else norm
     }
 
