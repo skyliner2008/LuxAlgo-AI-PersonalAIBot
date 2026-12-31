@@ -152,6 +152,7 @@ export function detectMarketBarGaps(
     };
   }
   const safeMult = Number.isFinite(maxGapMultiplier) ? Math.max(1.01, maxGapMultiplier) : 1.5;
+  const safeMaxGaps = Number.isFinite(maxGapsReturned) ? Math.max(0, Math.floor(maxGapsReturned)) : 20;
   const threshold = expectedIntervalMs * safeMult;
   let gapCount = 0;
   let totalMissingBars = 0;
@@ -162,11 +163,12 @@ export function detectMarketBarGaps(
     const curr = clean[i]!;
     const deltaMs = curr.time - prev.time;
     if (deltaMs > threshold) {
-      const missingBars = Math.max(1, Math.round(deltaMs / expectedIntervalMs) - 1);
+      const rawMiss = Math.round(deltaMs / expectedIntervalMs) - 1;
+      const missingBars = Number.isFinite(rawMiss) ? Math.max(1, rawMiss) : 1;
       gapCount++;
       totalMissingBars += missingBars;
       if (missingBars > maxGapBars) maxGapBars = missingBars;
-      if (gaps.length < maxGapsReturned) {
+      if (gaps.length < safeMaxGaps) {
         gaps.push({ fromTime: prev.time, toTime: curr.time, missingBars, deltaMs });
       }
     }

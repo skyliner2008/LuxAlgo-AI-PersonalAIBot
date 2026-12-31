@@ -228,4 +228,18 @@ class MarketBarStitchTest {
         assertEquals(0.0, clean.first().volume)
         assertEquals(0.0.toBits(), clean.first().volume.toBits())
     }
+
+    @Test
+    fun detectBarGapsSurvivesHugeDeltaOverflowAndNegativeMaxGaps() {
+        val base = 1_000L
+        val hugeGap = listOf(
+            MarketBar(time = base, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 1.0),
+            MarketBar(time = base + 5_000L * 86_400_000L, open = 100.0, high = 102.0, low = 99.0, close = 101.0, volume = 1.0),
+        )
+        val report = MarketBarNormalizer.detectBarGaps(hugeGap, expectedIntervalMs = 1L, maxGapsReturned = -3)
+        assertEquals(1, report.gapCount)
+        assertEquals(1_000_000, report.maxGapBars)
+        assertEquals(0, report.gaps.size)
+        assertTrue(report.continuityRatio in 0.0..1.0)
+    }
 }

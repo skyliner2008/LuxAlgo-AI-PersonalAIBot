@@ -322,4 +322,19 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `zwSym=XAUUSD nonArrRank=0 nonArrBudget=empty`;
   });
+
+  await check("MarketStress", "detectMarketBarGaps NaN/Neg maxGapsReturned Boundary Parity", async () => {
+    const { detectMarketBarGaps } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const base = 1_784_150_400_000;
+    const gapped = [
+      { time: base, open: 100, high: 102, low: 99, close: 101, volume: 1 },
+      { time: base + 4 * 900_000, open: 100, high: 102, low: 99, close: 101, volume: 1 },
+    ];
+    const nanCap = detectMarketBarGaps(gapped, "15m", Number.NaN, Number.NaN);
+    const negCap = detectMarketBarGaps(gapped, "15m", 1.5, -5);
+    if (nanCap.gapCount !== 1 || nanCap.gaps.length !== 1 || negCap.gapCount !== 1 || negCap.gaps.length !== 0) {
+      throw new Error(`detectMarketBarGaps boundary mismatch: ${JSON.stringify({ nanCap, negCap })}`);
+    }
+    return `nanCap=1 negCap=0(count=1)`;
+  });
 }

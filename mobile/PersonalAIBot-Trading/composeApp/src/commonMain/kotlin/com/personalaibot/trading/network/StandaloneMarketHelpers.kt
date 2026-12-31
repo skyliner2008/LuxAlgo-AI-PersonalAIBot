@@ -123,9 +123,10 @@ object MarketBarNormalizer {
             )
         }
         val safeMult = if (maxGapMultiplier.isFinite()) maxOf(1.01, maxGapMultiplier) else 1.5
+        val safeMaxGaps = maxOf(0, maxGapsReturned)
         val threshold = expectedIntervalMs * safeMult
         var gapCount = 0
-        var totalMissingBars = 0
+        var totalMissingBars = 0L
         var maxGapBars = 0
         val gaps = mutableListOf<BarContinuityGap>()
         for (i in 1 until clean.size) {
@@ -133,11 +134,12 @@ object MarketBarNormalizer {
             val curr = clean[i]
             val deltaMs = curr.time - prev.time
             if (deltaMs.toDouble() > threshold) {
-                val missingBars = maxOf(1, (deltaMs.toDouble() / expectedIntervalMs.toDouble()).roundToInt() - 1)
+                val rawRatio = (deltaMs.toDouble() / expectedIntervalMs.toDouble()) - 1.0
+                val missingBars = if (rawRatio.isFinite()) rawRatio.coerceIn(1.0, 1_000_000.0).roundToInt() else 1
                 gapCount++
-                totalMissingBars += missingBars
+                totalMissingBars += missingBars.toLong()
                 if (missingBars > maxGapBars) maxGapBars = missingBars
-                if (gaps.size < maxGapsReturned) {
+                if (gaps.size < safeMaxGaps) {
                     gaps += BarContinuityGap(
                         fromTime = prev.time,
                         toTime = curr.time,
@@ -147,13 +149,14 @@ object MarketBarNormalizer {
                 }
             }
         }
-        val denom = clean.size + totalMissingBars
-        val ratio = if (denom > 0) ((clean.size.toDouble() / denom.toDouble()) * 10_000.0).roundToInt() / 10_000.0 else 1.0
+        val cappedTotalMissing = totalMissingBars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val denom = clean.size.toLong() + totalMissingBars
+        val ratio = if (denom > 0L) ((clean.size.toDouble() / denom.toDouble()) * 10_000.0).roundToInt() / 10_000.0 else 1.0
         return BarContinuityReport(
             totalBars = clean.size,
             expectedIntervalMs = expectedIntervalMs,
             gapCount = gapCount,
-            totalMissingBars = totalMissingBars,
+            totalMissingBars = cappedTotalMissing,
             maxGapBars = maxGapBars,
             continuityRatio = ratio,
             gaps = gaps,
