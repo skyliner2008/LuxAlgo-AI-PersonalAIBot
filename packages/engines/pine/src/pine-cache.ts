@@ -61,7 +61,7 @@ export function fingerprintBars(bars: MarketBar[]): string {
   return h.digest("hex");
 }
 
-const PINE_HIDDEN_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const PINE_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export function buildPineCacheKeys(params: {
   strategyId: string;

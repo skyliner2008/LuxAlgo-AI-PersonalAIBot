@@ -7,11 +7,10 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -23,6 +22,8 @@ internal class YahooMarketProvider(
     private val json: Json,
 ) {
     suspend fun fetchBars(yahooSym: String, timeframe: String): List<MarketBar> {
+        val cleanSym = HIDDEN_CHARS_RE.replace(yahooSym, "").trim()
+        if (cleanSym.isEmpty()) return emptyList()
         val interval = yahooIntervalFor(timeframe)
         val range = when (timeframe) {
             "1m" -> "5d"
@@ -35,7 +36,7 @@ internal class YahooMarketProvider(
             "1w" -> "10y"
             else -> "1mo"
         }
-        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
+        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$cleanSym") {
             parameter("interval", interval)
             parameter("range", range)
             header("User-Agent", "Mozilla/5.0")
@@ -49,8 +50,10 @@ internal class YahooMarketProvider(
         period1Sec: Long,
         period2Sec: Long,
     ): List<MarketBar> {
+        val cleanSym = HIDDEN_CHARS_RE.replace(yahooSym, "").trim()
+        if (cleanSym.isEmpty() || period1Sec <= 0L || period2Sec < period1Sec) return emptyList()
         val interval = yahooIntervalFor(timeframe)
-        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSym") {
+        val raw = client.get("https://query1.finance.yahoo.com/v8/finance/chart/$cleanSym") {
             parameter("interval", interval)
             parameter("period1", period1Sec)
             parameter("period2", period2Sec)
@@ -61,16 +64,16 @@ internal class YahooMarketProvider(
 
     private fun parseChartBars(raw: String, timeframe: String): List<MarketBar> {
         val root = (json.parseToJsonElement(raw) as? JsonObject) ?: return emptyList()
-        val result = (root["chart"] as? JsonObject)?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+        val result = (((root["chart"] as? JsonObject)?.get("result") as? JsonArray)?.firstOrNull() as? JsonObject)
             ?: return emptyList()
-        val timestamps = result["timestamp"]?.jsonArray ?: return emptyList()
-        val quote = (result["indicators"] as? JsonObject)?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+        val timestamps = result["timestamp"] as? JsonArray ?: return emptyList()
+        val quote = (((result["indicators"] as? JsonObject)?.get("quote") as? JsonArray)?.firstOrNull() as? JsonObject)
             ?: return emptyList()
-        val opens = quote["open"]?.jsonArray ?: return emptyList()
-        val highs = quote["high"]?.jsonArray ?: return emptyList()
-        val lows = quote["low"]?.jsonArray ?: return emptyList()
-        val closes = quote["close"]?.jsonArray ?: return emptyList()
-        val vols = quote["volume"]?.jsonArray
+        val opens = quote["open"] as? JsonArray ?: return emptyList()
+        val highs = quote["high"] as? JsonArray ?: return emptyList()
+        val lows = quote["low"] as? JsonArray ?: return emptyList()
+        val closes = quote["close"] as? JsonArray ?: return emptyList()
+        val vols = quote["volume"] as? JsonArray
 
         val out = ArrayList<MarketBar>(timestamps.size)
         for (i in timestamps.indices) {
