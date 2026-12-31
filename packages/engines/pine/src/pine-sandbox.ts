@@ -72,6 +72,7 @@ export function resolvePineExecutionBudget(params: {
  * memory/AST budgets while preserving exact runtime behavior.
  */
 export function compactLargePineSource(source: string): string {
+  if (typeof source !== "string") return "";
   if (source.length < 200_000) return source;
   const lines = source.split(/\r?\n/);
   const out: string[] = [];

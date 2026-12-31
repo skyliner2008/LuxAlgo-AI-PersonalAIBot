@@ -19,6 +19,7 @@ class MarketProviderCircuitBreaker(
 
     fun recordSuccess(provider: String) {
         val key = normalizeKey(provider)
+        if (key.isEmpty()) return
         failureCounts.remove(key)
         openUntilMs.remove(key)
     }
@@ -26,10 +27,12 @@ class MarketProviderCircuitBreaker(
     /** Records a failure and returns true if this failure newly tripped the breaker into OPEN state. */
     fun recordFailure(provider: String, nowMs: Long = currentTimeMillis()): Boolean {
         val key = normalizeKey(provider)
+        if (key.isEmpty()) return false
         val count = (failureCounts[key] ?: 0) + 1
         failureCounts[key] = count
         if (count >= safeThreshold) {
-            openUntilMs[key] = nowMs + safeCooldownMs
+            val safeNow = maxOf(0L, nowMs)
+            openUntilMs[key] = if (Long.MAX_VALUE - safeCooldownMs < safeNow) Long.MAX_VALUE else safeNow + safeCooldownMs
             return true
         }
         return false
@@ -37,8 +40,9 @@ class MarketProviderCircuitBreaker(
 
     fun remainingCooldownMs(provider: String, nowMs: Long = currentTimeMillis()): Long {
         val key = normalizeKey(provider)
+        if (key.isEmpty()) return 0L
         val until = openUntilMs[key] ?: return 0L
-        val rem = until - nowMs
+        val rem = until - maxOf(0L, nowMs)
         if (rem <= 0L) {
             openUntilMs.remove(key)
             failureCounts.remove(key)
@@ -50,8 +54,10 @@ class MarketProviderCircuitBreaker(
     fun isOpen(provider: String, nowMs: Long = currentTimeMillis()): Boolean =
         remainingCooldownMs(provider, nowMs) > 0L
 
-    fun consecutiveFailures(provider: String): Int =
-        failureCounts[normalizeKey(provider)] ?: 0
+    fun consecutiveFailures(provider: String): Int {
+        val key = normalizeKey(provider)
+        return if (key.isEmpty()) 0 else (failureCounts[key] ?: 0)
+    }
 
     fun reset() {
         failureCounts.clear()
