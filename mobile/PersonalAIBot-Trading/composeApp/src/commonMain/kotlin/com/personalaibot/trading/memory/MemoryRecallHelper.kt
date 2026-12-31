@@ -303,11 +303,14 @@ internal object MemoryRecallHelper {
         maxEdges: Int = 3,
     ): String {
         if (maxEdges <= 0 || edges.isEmpty()) return ""
+        val cleanNode = ZERO_WIDTH_BIDI_RE.replace(nodeName, "").trim()
         val bestByKey = linkedMapOf<String, Triple<String, String, Double>>()
         for (e in edges) {
-            val rel = e.relation.trim()
-            val other = (if (e.sourceName.equals(nodeName, ignoreCase = true)) e.targetName else e.sourceName).trim()
-            if (rel.isEmpty() || other.isEmpty() || other.equals(nodeName, ignoreCase = true) || !e.weight.isFinite()) continue
+            val rel = ZERO_WIDTH_BIDI_RE.replace(e.relation, "").trim()
+            val src = ZERO_WIDTH_BIDI_RE.replace(e.sourceName, "").trim()
+            val tgt = ZERO_WIDTH_BIDI_RE.replace(e.targetName, "").trim()
+            val other = if (src.equals(cleanNode, ignoreCase = true)) tgt else src
+            if (rel.isEmpty() || other.isEmpty() || other.equals(cleanNode, ignoreCase = true) || !e.weight.isFinite()) continue
             val key = "${rel.lowercase()}|${other.lowercase()}"
             val prev = bestByKey[key]
             if (prev == null || e.weight > prev.third) {
@@ -383,7 +386,9 @@ internal object MemoryRecallHelper {
                 used += sep + line.length
             } else if (isCore && maxChars - used - sep > prefix.length + 12) {
                 val avail = maxChars - used - sep - prefix.length - 3
-                out.add("$prefix${clean.take(avail).trim()}...")
+                var cut = clean.take(avail)
+                if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
+                out.add("$prefix${cut.trim()}...")
                 coreIncluded += 1
                 truncatedCount += 1
                 used = maxChars

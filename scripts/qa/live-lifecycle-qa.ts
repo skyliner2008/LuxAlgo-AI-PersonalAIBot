@@ -106,6 +106,10 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
 
   // Tool-call timeout / non-JSON error recovery & buffer release
   const nullRelease = releasePendingTurnOnToolError(null);
+  const nullBarge = flushPendingTurnOnBargeIn(null);
+  if (nullBarge.droppedAudioChunks !== 0 || nullBarge.droppedTextChunks !== 0 || nullBarge.droppedTranscriptEntries !== 0) {
+    throw new Error(`Expected null flushPendingTurnOnBargeIn returning zeros, got ${JSON.stringify(nullBarge)}`);
+  }
   fakeTurn.audioChunksB64.push("x");
   fakeTurn.textChunks.push("partial");
   fakeTurn.toolMap.set("call-1", { name: "market_get_bars", args: {}, startedAtMs: Date.now() });

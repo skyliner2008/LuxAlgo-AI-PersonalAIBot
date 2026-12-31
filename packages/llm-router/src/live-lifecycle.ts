@@ -147,11 +147,14 @@ export function flushAudioBufferOnBargeIn(audioChunksB64: string[]): number {
  * Full turn-continuity barge-in flush: drops queued PCM chunks, clears stale partial
  * text/transcript buffers, and cancels any pending drain/idle/hard timers.
  */
-export function flushPendingTurnOnBargeIn(p: PendingTurn): {
+export function flushPendingTurnOnBargeIn(p: PendingTurn | null | undefined): {
   droppedAudioChunks: number;
   droppedTextChunks: number;
   droppedTranscriptEntries: number;
 } {
+  if (!p) {
+    return { droppedAudioChunks: 0, droppedTextChunks: 0, droppedTranscriptEntries: 0 };
+  }
   const droppedAudioChunks = flushAudioBufferOnBargeIn(p.audioChunksB64);
   const droppedTextChunks = p.textChunks.length;
   const droppedTranscriptEntries = p.transcriptMap.size;

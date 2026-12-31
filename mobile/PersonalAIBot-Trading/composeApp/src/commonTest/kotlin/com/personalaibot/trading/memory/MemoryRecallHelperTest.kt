@@ -78,4 +78,29 @@ class MemoryRecallHelperTest {
         )
         assertTrue(boosted.first().first.contains("liquidity"))
     }
+
+    @Test
+    fun dedupeGraphEdgesStripsZeroWidthAndPromptBudgetIsSurrogateSafe() {
+        val formatted = MemoryRecallHelper.dedupeAndFormatGraphEdges(
+            nodeName = "BTC\u200BUSDT",
+            edges = listOf(
+                GraphEdgeView(sourceName = "BTCUSDT", targetName = "LIQ\u2060UIDITY", relation = "SWEE\u200BPS", weight = 1.0),
+                GraphEdgeView(sourceName = "BTCUSDT", targetName = "LIQUIDITY", relation = "SWEEPS", weight = 2.0),
+            ),
+            maxEdges = 3,
+        )
+        assertEquals("SWEEPS → LIQUIDITY (2.0)", formatted)
+
+        val coreWithEmoji = "12345678901234567890\uD83D\uDE80trailing rule text"
+        val budget = MemoryRecallHelper.buildMemoryPromptBudget(
+            coreLines = listOf(coreWithEmoji),
+            archivalLines = emptyList(),
+            maxChars = 33, // prefix "- [core] " (9) + 21 + "..." (3) = 33 -> cuts right on high surrogate
+        )
+        assertEquals(1, budget.truncatedCount)
+        val hasLoneHigh = budget.text.indices.any { i ->
+            budget.text[i].isHighSurrogate() && (i + 1 >= budget.text.length || !budget.text[i + 1].isLowSurrogate())
+        }
+        assertTrue(!hasLoneHigh)
+    }
 }
