@@ -1,15 +1,12 @@
 import type { FeedMode, KernelEventBus, MarketBar, PriceTick, SymbolSpec, Timeframe } from "@luxalgo-ai/shared";
-import { timeframeToMs } from "@luxalgo-ai/shared";
 import {
   SYMBOL_CATALOG,
   findSymbolSpec,
   getDefaultSymbolForMode,
-  stepSyntheticTick,
 } from "./synthetic.js";
 import { loadProviderBars } from "./feed-loader.js";
 import {
   MarketProviderCircuitBreaker,
-  PROVIDER_BINANCE,
   PROVIDER_TRADINGVIEW_SCAN,
   type ProviderHealthEntry,
 } from "./circuit-breaker.js";
@@ -17,25 +14,26 @@ import {
   fetchTradingViewQuotes,
   fetchTradingViewScreener,
   inferTradingViewSymbol,
-  resolveKnownTradingViewShorthand,
   searchTradingViewSymbols,
   type TradingViewMarket,
   type TradingViewQuote,
 } from "./tradingview.js";
-
+import {
+  pulseMarketFeedSymbol,
+  resolveFeedSymbolSpec,
+  type CachedBarSeries,
+} from "./feed-pulse.js";
 import {
   MAX_BARS_CACHE,
   MAX_CUSTOM_SYMBOLS_ENTRIES,
   MAX_BAR_CACHE_ENTRIES,
   MAX_LAST_PRICES_ENTRIES,
   MAX_TV_QUOTE_CACHE_ENTRIES,
-  applyTradingViewQuotePulse,
   computeFeedChangePct,
   feedCacheKey,
   normalizeFeedSymbol,
   feedCacheTtlMs,
   fetchBinanceKlinesRest,
-  mergeIncomingBinanceBars,
   setBoundedMap,
 } from "./feed-utils.js";
 
@@ -52,11 +50,6 @@ export {
   type BarContinuityGap,
   type BarContinuityReport,
 } from "./feed-utils.js";
-
-interface CachedBarSeries {
-  at: number;
-  bars: MarketBar[];
-}
 
 export interface MarketFeedOptions {
   bus: KernelEventBus;
@@ -175,20 +168,11 @@ export class MarketFeedHub {
       }
     }
     if (next.symbol) {
-      const requested = next.symbol.trim().toUpperCase();
-      const shorthandTv =
-        !this.customSymbols.has(requested) &&
-        !SYMBOL_CATALOG.some((s) => s.symbol === requested) &&
-        !requested.includes(":")
-          ? resolveKnownTradingViewShorthand(requested)
-          : null;
-      const spec =
-        this.customSymbols.get(requested) ??
-        (shorthandTv
-          ? findSymbolSpec(shorthandTv)
-          : next.feedMode === "tradingview" && !requested.includes(":")
-            ? findSymbolSpec(inferTradingViewSymbol(requested))
-            : findSymbolSpec(requested));
+      const spec = resolveFeedSymbolSpec({
+        rawSymbol: next.symbol,
+        ...(next.feedMode ? { feedMode: next.feedMode } : {}),
+        customSymbols: this.customSymbols,
+      });
       this.activeSymbol = spec.symbol;
       this.mode = next.feedMode ?? spec.feedMode;
       if (!SYMBOL_CATALOG.some((s) => s.symbol === spec.symbol)) {
@@ -225,13 +209,10 @@ export class MarketFeedHub {
   async getBars(symbol: string, timeframe: Timeframe = this.activeTimeframe, limit = 300): Promise<MarketBar[]> {
     const upper = normalizeFeedSymbol(symbol);
     if (!upper) return [];
-    const shorthandTv =
-      !this.customSymbols.has(upper) &&
-      !SYMBOL_CATALOG.some((s) => s.symbol === upper) &&
-      !upper.includes(":")
-        ? resolveKnownTradingViewShorthand(upper)
-        : null;
-    const spec = this.customSymbols.get(shorthandTv ?? upper) ?? findSymbolSpec(shorthandTv ?? upper);
+    const spec = resolveFeedSymbolSpec({
+      rawSymbol: upper,
+      customSymbols: this.customSymbols,
+    });
     const key = this.cacheKey(spec.symbol, timeframe);
     const clampedLimit = Number.isFinite(limit) ? Math.min(Math.max(10, Math.floor(limit)), MAX_BARS_CACHE) : 300;
     const cached = this.barCache.get(key);
@@ -321,71 +302,21 @@ export class MarketFeedHub {
     const timeframe = this.activeTimeframe;
     const spec = this.customSymbols.get(symbol) ?? findSymbolSpec(symbol);
     const key = this.cacheKey(symbol, timeframe);
-
-    let cachedEntry = this.barCache.get(key);
-    let bars = cachedEntry?.bars;
-    if (!bars || bars.length === 0) {
-      bars = await this.getBars(symbol, timeframe, 300);
-      if (bars.length === 0) return;
-      cachedEntry = this.barCache.get(key);
-    }
-    if (cachedEntry) {
-      cachedEntry.at = Date.now();
-    }
-
-    const currentSource =
-      this.dataSourceByKey.get(key) ??
-      (spec.feedMode === "crypto-live"
-        ? "binance-live"
-        : spec.feedMode === "tradingview"
-          ? "tradingview-live"
-          : "synthetic-us");
-
-    // 1. TradingView Live Polling (every 3s via Scanner API -> updates active candle live!)
-    if (spec.feedMode === "tradingview" && currentSource.startsWith("tradingview")) {
-      const now = Date.now();
-      if (now - this.lastTvPulseAt < 3000) return;
-      this.lastTvPulseAt = now;
-      const quote = await this.getTradingViewTa(symbol);
-      if (!quote) return;
-      const { tick, closedBar } = applyTradingViewQuotePulse({
-        bars, quote, symbol, timeframe, source: currentSource, now,
-      });
-      setBoundedMap(this.lastPrices, symbol, tick, MAX_LAST_PRICES_ENTRIES);
-      this.bus.emit("tick", tick);
-      if (closedBar) this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
-      return;
-    }
-
-    // 2. Binance Live Crypto Polling
-    if (spec.feedMode === "crypto-live" && currentSource === "binance-live") {
-      if (this.circuitBreaker.isOpen(PROVIDER_BINANCE)) return;
-      const latest = await this.fetchBinanceKlines(symbol, timeframe, 3);
-      if (latest && latest.length > 0) {
-        this.circuitBreaker.recordSuccess(PROVIDER_BINANCE);
-        const closedBar = mergeIncomingBinanceBars(bars, latest);
-        this.emitTick(symbol, timeframe, bars[bars.length - 1]!, bars, "binance-live");
-        if (closedBar) this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
-        return;
-      }
-      this.circuitBreaker.recordFailure(PROVIDER_BINANCE);
-      return;
-    }
-
-    // 3. Synthetic US or offline fallback tick
-    const tfMs = timeframeToMs(timeframe);
-    const prevLast = bars[bars.length - 1]!;
-    const { bar: nextBar, closedBar } = stepSyntheticTick(spec, prevLast, tfMs, Date.now());
-    if (closedBar) {
-      bars[bars.length - 1] = closedBar;
-      bars.push(nextBar);
-      if (bars.length > MAX_BARS_CACHE) bars.shift();
-      this.emitTick(symbol, timeframe, nextBar, bars, currentSource);
-      this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
-    } else {
-      bars[bars.length - 1] = nextBar;
-      this.emitTick(symbol, timeframe, nextBar, bars, currentSource);
-    }
+    this.lastTvPulseAt = await pulseMarketFeedSymbol({
+      symbol,
+      timeframe,
+      spec,
+      key,
+      bus: this.bus,
+      barCache: this.barCache,
+      lastPrices: this.lastPrices,
+      dataSourceByKey: this.dataSourceByKey,
+      circuitBreaker: this.circuitBreaker,
+      lastTvPulseAt: this.lastTvPulseAt,
+      getBars: (s, tf, lim) => this.getBars(s, tf, lim),
+      getTradingViewTa: (s) => this.getTradingViewTa(s),
+      emitTick: (s, tf, b, bs, src) => this.emitTick(s, tf, b, bs, src),
+    });
   }
 
   private async fetchBinanceKlines(symbol: string, timeframe: Timeframe, limit: number): Promise<MarketBar[] | null> {
