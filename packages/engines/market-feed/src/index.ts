@@ -137,13 +137,15 @@ export class MarketFeedHub {
   }
 
   registerCustomSymbol(spec: SymbolSpec): void {
-    const upper = spec.symbol.toUpperCase();
+    const upper = normalizeFeedSymbol(spec.symbol);
+    if (!upper) return;
     if (SYMBOL_CATALOG.some((s) => s.symbol === upper)) return;
     setBoundedMap(this.customSymbols, upper, { ...spec, symbol: upper }, MAX_CUSTOM_SYMBOLS_ENTRIES);
   }
 
   getLastPrice(symbol: string): number | undefined {
-    const upper = symbol.toUpperCase();
+    const upper = normalizeFeedSymbol(symbol);
+    if (!upper) return undefined;
     const direct = this.lastPrices.get(upper)?.price;
     if (direct !== undefined) return direct;
     // Also match stripped ticker (e.g. "NVDA" matches "NASDAQ:NVDA")
@@ -221,7 +223,8 @@ export class MarketFeedHub {
   }
 
   async getBars(symbol: string, timeframe: Timeframe = this.activeTimeframe, limit = 300): Promise<MarketBar[]> {
-    const upper = symbol.trim().toUpperCase();
+    const upper = normalizeFeedSymbol(symbol);
+    if (!upper) return [];
     const shorthandTv =
       !this.customSymbols.has(upper) &&
       !SYMBOL_CATALOG.some((s) => s.symbol === upper) &&
@@ -230,7 +233,7 @@ export class MarketFeedHub {
         : null;
     const spec = this.customSymbols.get(shorthandTv ?? upper) ?? findSymbolSpec(shorthandTv ?? upper);
     const key = this.cacheKey(spec.symbol, timeframe);
-    const clampedLimit = Math.min(Math.max(10, limit), MAX_BARS_CACHE);
+    const clampedLimit = Number.isFinite(limit) ? Math.min(Math.max(10, Math.floor(limit)), MAX_BARS_CACHE) : 300;
     const cached = this.barCache.get(key);
     const ttlMs = this.cacheTtlMs(timeframe);
     if (
@@ -265,6 +268,7 @@ export class MarketFeedHub {
 
   async getTradingViewTa(rawSymbol?: string): Promise<TradingViewQuote | null> {
     const tvSymbol = inferTradingViewSymbol(rawSymbol ?? this.activeSymbol);
+    if (!tvSymbol) return null;
     const cached = this.tvQuoteCache.get(tvSymbol);
     if (cached && Date.now() - cached.at < 4000) return cached.quote;
     if (this.circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {
@@ -347,7 +351,7 @@ export class MarketFeedHub {
       const { tick, closedBar } = applyTradingViewQuotePulse({
         bars, quote, symbol, timeframe, source: currentSource, now,
       });
-      this.lastPrices.set(symbol, tick);
+      setBoundedMap(this.lastPrices, symbol, tick, MAX_LAST_PRICES_ENTRIES);
       this.bus.emit("tick", tick);
       if (closedBar) this.bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
       return;
