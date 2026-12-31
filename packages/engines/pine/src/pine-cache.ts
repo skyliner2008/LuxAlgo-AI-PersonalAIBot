@@ -60,6 +60,8 @@ export function fingerprintBars(bars: MarketBar[]): string {
   return h.digest("hex");
 }
 
+const PINE_HIDDEN_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 export function buildPineCacheKeys(params: {
   strategyId: string;
   sourceHash: string;
@@ -69,7 +71,8 @@ export function buildPineCacheKeys(params: {
   bars: MarketBar[];
 }): { slotKey: string; cacheKey: string } {
   const safeBars = Array.isArray(params.bars) ? params.bars : [];
-  const slotKey = `${String(params.strategyId ?? "").trim()}|${String(params.sourceHash ?? "").trim()}|${String(params.symbol ?? "").trim().toUpperCase()}|${String(params.timeframe ?? "").trim().toLowerCase()}|${String(params.alertMode ?? "").trim().toLowerCase()}`;
+  const clean = (v: unknown) => String(v ?? "").replace(PINE_HIDDEN_CHARS_RE, "").trim();
+  const slotKey = `${clean(params.strategyId)}|${clean(params.sourceHash)}|${clean(params.symbol).toUpperCase()}|${clean(params.timeframe).toLowerCase()}|${clean(params.alertMode).toLowerCase()}`;
   const cacheKey = sha256Hex(`${slotKey}|${safeBars.length}|${fingerprintBars(safeBars)}`);
   return { slotKey, cacheKey };
 }
@@ -90,7 +93,7 @@ export class PineResultCache {
   private slotSupersedes = 0;
 
   get(cacheKey: string, now = Date.now()): PineRunResult | null {
-    if (!cacheKey || !cacheKey.trim()) return null;
+    if (typeof cacheKey !== "string" || !cacheKey.trim()) return null;
     const hit = this.resultCache.get(cacheKey);
     if (!hit) return null;
     const safeNow = Number.isFinite(now) ? now : Date.now();
@@ -115,7 +118,7 @@ export class PineResultCache {
   }
 
   set(cacheKey: string, slotKey: string, result: PineRunResult, now = Date.now()): void {
-    if (!cacheKey || !cacheKey.trim() || !slotKey || !slotKey.trim()) return;
+    if (typeof cacheKey !== "string" || !cacheKey.trim() || typeof slotKey !== "string" || !slotKey.trim()) return;
     const safeNow = Number.isFinite(now) ? now : Date.now();
     this.pruneExpired(safeNow);
     // Supersede stale bar-fingerprint entries for the same (strategy, sourceHash, symbol, tf, alertMode)

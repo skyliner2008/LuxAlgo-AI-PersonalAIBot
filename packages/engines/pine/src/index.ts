@@ -46,8 +46,10 @@ export function sanitizePineKlines(bars: MarketBar[], tfMs: number): SanitizedPi
   const safeTfMs = Number.isFinite(tfMs) && tfMs >= 1 ? Math.floor(tfMs) : 60_000;
   const out: SanitizedPineKline[] = [];
   for (let i = 0; i < bars.length; i++) {
-    const b = bars[i]!;
+    const b = bars[i];
     if (
+      !b ||
+      typeof b !== "object" ||
       !Number.isFinite(b.time) ||
       !Number.isFinite(b.open) ||
       !Number.isFinite(b.high) ||

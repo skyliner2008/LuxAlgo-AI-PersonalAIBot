@@ -29,7 +29,7 @@ internal object MarketBarFetchHelper {
     ): Pair<List<MarketBar>, String>? {
         val t0 = currentTimeMillis()
         val safeLimit = limit.coerceIn(1, MarketBarNormalizer.MAX_BAR_DEPTH)
-        val upper = symbol.uppercase().trim()
+        val upper = HIDDEN_CHARS_RE.replace(symbol, "").uppercase().trim()
         val bare = upper.substringAfter(":")
         AppLog.d(LogTags.MARKET, "fetchLiveBars start | symbol=$upper tf=$timeframe limit=$safeLimit")
 
@@ -142,7 +142,7 @@ internal object MarketBarFetchHelper {
         if (beforeTimeMs <= 0L) return emptyList()
         val safeLimit = limit.coerceIn(1, MarketBarNormalizer.MAX_BAR_DEPTH)
         val t0 = currentTimeMillis()
-        val upper = symbol.uppercase().trim()
+        val upper = HIDDEN_CHARS_RE.replace(symbol, "").uppercase().trim()
         val bare = upper.substringAfter(":")
         if (GeminiRoutingConfig.isCryptoSymbol(upper, bare) && !breaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_BINANCE)) {
             val binanceSym = GeminiRoutingConfig.toBinanceSymbol(bare)

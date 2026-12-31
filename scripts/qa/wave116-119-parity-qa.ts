@@ -205,7 +205,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const fpNeg = fingerprintBars(negZero);
     const fpNf = fingerprintBars(nfBars);
     const fpNull = fingerprintBars([null as never]);
-    const kUpper = buildPineCacheKeys({ strategyId: " s1 ", sourceHash: "abc", symbol: " btcusdt ", timeframe: " 15M ", alertMode: " CLOSE ", bars: posZero });
+    const kUpper = buildPineCacheKeys({ strategyId: " s1 ", sourceHash: "abc", symbol: " b\u200B\u2060tcusdt ", timeframe: " 1\u200B5M ", alertMode: " CLOSE ", bars: posZero });
     const kLower = buildPineCacheKeys({ strategyId: "s1", sourceHash: "abc", symbol: "BTCUSDT", timeframe: "15m", alertMode: "close", bars: negZero });
     const cache = new PineResultCache();
     const now = Date.now();
@@ -280,7 +280,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const { sanitizePineKlines } = await import("../../packages/engines/pine/src/index.js");
     const nonArr = sanitizePineKlines(null as never, 60_000);
     const fracTf = sanitizePineKlines(
-      [{ time: 1_000.9, open: 100, high: 95, low: 108, close: 102, volume: -0 }],
+      [null as never, { time: 1_000.9, open: 100, high: 95, low: 108, close: 102, volume: -0 }],
       0.5,
     );
     if (
