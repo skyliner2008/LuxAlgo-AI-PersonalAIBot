@@ -278,7 +278,7 @@ export function clearPendingTurnTimers(p: PendingTurn): void {
 }
 
 export function resolveTurnText(p: PendingTurn): string {
-  const hiddenRe = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  const hiddenRe = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
   const transcriptText = Array.from(p.transcriptMap.values())
     .map((s) => (typeof s === "string" ? s.replace(hiddenRe, "").trim() : ""))
     .filter(Boolean)
@@ -348,7 +348,7 @@ export function buildReconnectSystemInstruction(
 ): string {
   const cap = Number.isFinite(maxCharsPerTurn) && maxCharsPerTurn >= 1 ? Math.floor(maxCharsPerTurn) : 300;
   const safeBase = typeof baseInstruction === "string"
-    ? baseInstruction.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    ? baseInstruction.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
     : "";
   const marker = "[Session Reconnect Context";
   const markerIdx = safeBase.indexOf(marker);
