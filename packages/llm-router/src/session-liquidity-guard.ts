@@ -81,7 +81,7 @@ export function evaluateSessionLiquidityGuard(
     typeof input.assetClass === "string"
       ? input.assetClass.replace(SESSION_HIDDEN_CHARS_RE, "").trim().toLowerCase()
       : "";
-  if (!asset || !Number.isFinite(input.nowMs) || input.nowMs <= 0) {
+  if (!asset || !Number.isFinite(input.nowMs) || input.nowMs <= 0 || input.nowMs > 8.64e15) {
     return {
       allowed: false,
       band: "INVALID_SESSION_LIQUIDITY_INPUT",

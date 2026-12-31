@@ -9,6 +9,7 @@ object FundingCarryGuard {
     const val DEFAULT_TAPER_BPS = 10.0
     const val DEFAULT_BLOCK_BPS = 30.0
     const val DEFAULT_TAPER_SCALE = 0.5
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     data class Input(
         val side: String,
@@ -56,7 +57,7 @@ object FundingCarryGuard {
         }
 
         val normalizedSide = input.side
-            .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            .replace(HIDDEN_CHARS_RE, "")
             .trim()
             .lowercase()
         if (

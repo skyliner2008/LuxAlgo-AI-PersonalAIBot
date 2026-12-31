@@ -58,7 +58,7 @@ object SessionLiquidityGuard {
         }
 
         val asset = input.assetClass.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
-        if (asset.isEmpty() || !input.nowMs.isFinite() || input.nowMs <= 0.0) {
+        if (asset.isEmpty() || !input.nowMs.isFinite() || input.nowMs <= 0.0 || input.nowMs > 8.64e15) {
             return Result(
                 allowed = false,
                 band = "INVALID_SESSION_LIQUIDITY_INPUT",
