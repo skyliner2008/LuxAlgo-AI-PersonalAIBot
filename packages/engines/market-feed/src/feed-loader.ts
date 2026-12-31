@@ -127,7 +127,8 @@ export async function loadProviderBars(params: {
         const quotes = !circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)
           ? await tvQuotesFn([spec.symbol]).catch(() => [])
           : [];
-        const usableQuote = isUsableFallbackQuote(quotes[0]) ? quotes[0] : null;
+        const firstQuote = Array.isArray(quotes) ? quotes[0] : null;
+        const usableQuote = isUsableFallbackQuote(firstQuote) ? firstQuote : null;
         if (usableQuote) {
           circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
         } else if (!circuitBreaker.isOpen(PROVIDER_TRADINGVIEW_SCAN)) {

@@ -28,12 +28,17 @@ export interface CachedBarSeries {
   bars: MarketBar[];
 }
 
+const PULSE_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export function resolveFeedSymbolSpec(params: {
   rawSymbol: string;
   feedMode?: FeedMode;
   customSymbols: Map<string, SymbolSpec>;
 }): SymbolSpec {
-  const requested = params.rawSymbol.trim().toUpperCase();
+  const requested = (typeof params.rawSymbol === "string" ? params.rawSymbol : "")
+    .replace(PULSE_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase();
   const shorthandTv =
     !params.customSymbols.has(requested) &&
     !SYMBOL_CATALOG.some((s) => s.symbol === requested) &&
@@ -110,7 +115,8 @@ export async function pulseMarketFeedSymbol(params: {
     if (latest && latest.length > 0) {
       circuitBreaker.recordSuccess(PROVIDER_BINANCE);
       const closedBar = mergeIncomingBinanceBars(bars, latest);
-      params.emitTick(symbol, timeframe, bars[bars.length - 1]!, bars, "binance-live");
+      const tail = bars[bars.length - 1];
+      if (tail) params.emitTick(symbol, timeframe, tail, bars, "binance-live");
       if (closedBar) bus.emit("barClosed", { symbol, timeframe, bar: closedBar, bars: bars.slice() });
       return lastTvPulseAt;
     }
