@@ -150,7 +150,7 @@ export function detectMarketBarGaps(
   if (clean.length <= 1 || !Number.isFinite(expectedIntervalMs) || expectedIntervalMs <= 0) {
     return {
       totalBars: clean.length,
-      expectedIntervalMs: Math.max(0, expectedIntervalMs),
+      expectedIntervalMs: Number.isFinite(expectedIntervalMs) ? Math.max(0, expectedIntervalMs) : 0,
       gapCount: 0,
       totalMissingBars: 0,
       maxGapBars: 0,
@@ -328,10 +328,20 @@ export function applyTradingViewQuotePulse(params: {
   const { bars, quote, symbol, timeframe, source, now } = params;
   const tfMs = timeframeToMs(timeframe);
   const bucket = Math.floor(now / tfMs) * tfMs;
-  const prevLast = bars[bars.length - 1]!;
+  const prevLast = bars[bars.length - 1];
   let closedBar: MarketBar | undefined;
 
-  if (bucket > prevLast.time && now - prevLast.time < tfMs * 6) {
+  if (!prevLast || typeof prevLast !== "object" || !Number.isFinite(prevLast.time)) {
+    const fresh: MarketBar = {
+      time: bucket,
+      open: quote.close,
+      high: quote.close,
+      low: quote.close,
+      close: quote.close,
+      volume: 0,
+    };
+    bars.push(fresh);
+  } else if (bucket > prevLast.time && now - prevLast.time < tfMs * 6) {
     closedBar = prevLast;
     const fresh: MarketBar = {
       time: bucket,

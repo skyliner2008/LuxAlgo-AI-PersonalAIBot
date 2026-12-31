@@ -173,7 +173,7 @@ object MarketBarNormalizer {
 
     const val MAX_BAR_DEPTH = 3_000
 
-    private val HIDDEN_TF_CHARS_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    internal val HIDDEN_TF_CHARS_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     fun timeframeToIntervalMs(timeframe: String): Long = when (HIDDEN_TF_CHARS_RE.replace(timeframe, "").trim().lowercase()) {
         "1m" -> 60_000L
@@ -279,7 +279,10 @@ internal object GeminiRoutingConfig {
     private val CRYPTO_USD_SET = setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
 
     fun normalizeCanonicalSymbol(raw: String): String {
-        val clean = raw.trim().uppercase().replace(Regex("\\s+"), "")
+        val clean = MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(raw, "")
+            .trim()
+            .uppercase()
+            .replace(Regex("\\s+"), "")
         if (clean.isEmpty()) return ""
         val colonIdx = clean.indexOf(':')
         return if (colonIdx > 0) {
