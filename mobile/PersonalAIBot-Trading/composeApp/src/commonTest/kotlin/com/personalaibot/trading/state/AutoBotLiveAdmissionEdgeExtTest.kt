@@ -430,5 +430,24 @@ class AutoBotLiveAdmissionEdgeExtTest {
         val beta = AutoBotLiveTelemetryBuilder.buildBetaPositions(base.copy(positions = listOf(inferredShort)))
         assertEquals(1, beta.size)
         assertEquals("short", beta[0].side)
+
+        assertEquals("BTCUSDT", AutoBotLiveTelemetryBuilder.cleanToken("B\u0000TC\u001F\u007FUSDT"))
+
+        val overflowMargin = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                positions = listOf(
+                    PositionItem(id = "p-huge", symbol = "AAPL", side = "long", quantity = 1.0, marketValue = 1e308),
+                ),
+            ),
+            bias = "long",
+            notionalUsd = 1e308,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(overflowMargin)
+        assertFalse(overflowMargin.allowed)
+        assertNotNull(overflowMargin.marginBufferBand)
     }
 }

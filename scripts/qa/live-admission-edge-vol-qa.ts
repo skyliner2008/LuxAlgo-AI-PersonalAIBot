@@ -263,5 +263,23 @@ export async function runStage2LiveClusterBetaUnicodeParityAudit(): Promise<stri
   ) {
     throw new Error(`Expected zero-width crypto position classified into CRYPTO_MAJOR taper, got ${JSON.stringify(zwCrowded.admission)}`);
   }
-  return `zwBias=null zwSym=skipped zwCluster=${zwCrowded.admission.sectorClusterBand}`;
+  const overflowMargin = evaluateStage2LiveAdmission({
+    ...baseParams,
+    proposedNotionalUsd: 1e308,
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "AAPL", quantity: 1, marketValue: 1e308 },
+      ],
+    },
+  });
+  if (
+    overflowMargin.admission === null ||
+    overflowMargin.admission.allowed ||
+    overflowMargin.admission.marginBufferBand === null
+  ) {
+    throw new Error(`Expected huge postOrderMarginUsedUsd clamped to MAX_VALUE & blocked by marginBuffer, got ${JSON.stringify(overflowMargin.admission)}`);
+  }
+
+  return `zwBias=null zwSym=skipped zwCluster=${zwCrowded.admission.sectorClusterBand} overflowMargin=blocked`;
 }

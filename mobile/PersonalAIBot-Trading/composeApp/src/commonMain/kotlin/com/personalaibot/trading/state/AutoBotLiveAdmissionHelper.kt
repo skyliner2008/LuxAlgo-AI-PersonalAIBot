@@ -167,7 +167,8 @@ internal object AutoBotLiveAdmissionHelper {
         val cleanRealizedVolPct = realizedAnnualVolPct?.takeIf { it.isFinite() && it > 0.0 }
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
         val existingGrossNotionalUsd = AutoBotLiveTelemetryBuilder.sumGrossNotionalUsd(cur)
-        val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
+        val rawPostOrderMarginUsedUsd = existingGrossNotionalUsd + notionalUsd
+        val postOrderMarginUsedUsd = (if (rawPostOrderMarginUsedUsd.isFinite()) rawPostOrderMarginUsedUsd else Double.MAX_VALUE) / safeLev
         val derivedLiqPrice = if (normBias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
         val closedReturnsPct = cur.journal.recentClosedTrades
             .map { it.returnPct }

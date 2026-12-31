@@ -234,7 +234,10 @@ export function evaluateStage2LiveAdmission(params: {
     return Number.isFinite(next) ? next : Number.MAX_VALUE;
   }, 0);
   const existingGrossNotionalUsd = Number.isFinite(rawGrossNotionalUsd) && rawGrossNotionalUsd >= 0 ? rawGrossNotionalUsd : 0;
-  const postOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
+  const rawPostOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
+  const postOrderMarginUsedUsd = Number.isFinite(rawPostOrderMarginUsedUsd)
+    ? rawPostOrderMarginUsedUsd
+    : Number.MAX_VALUE;
   const derivedLiqPrice =
     normBias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;
   const safeEquity = Number.isFinite(equity) && equity > 0 ? equity : 0;

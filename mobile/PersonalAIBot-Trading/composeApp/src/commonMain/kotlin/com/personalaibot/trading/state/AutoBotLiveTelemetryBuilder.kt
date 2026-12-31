@@ -9,7 +9,7 @@ import kotlin.math.abs
  * with zero API/behavior drift (`39` stages frozen, zero new `Strings`).
  */
 internal object AutoBotLiveTelemetryBuilder {
-    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     internal fun cleanToken(raw: String): String = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
 

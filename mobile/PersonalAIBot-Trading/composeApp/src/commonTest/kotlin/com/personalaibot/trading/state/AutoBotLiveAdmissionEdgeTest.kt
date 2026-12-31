@@ -150,7 +150,8 @@ class AutoBotLiveAdmissionEdgeTest {
             marginLeverage = 1.0,
         )
         assertNotNull(overflowMargin)
-        assertEquals(null, overflowMargin.marginBufferBand)
+        assertFalse(overflowMargin.allowed)
+        assertNotNull(overflowMargin.marginBufferBand)
 
         val badLiq = AutoBotLiveAdmissionHelper.evaluate(
             cur = base.copy(activePrice = 1.5e308), // 1.5e308 * 1.5 overflows to Infinity

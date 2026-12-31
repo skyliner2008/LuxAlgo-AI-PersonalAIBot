@@ -249,8 +249,12 @@ export async function runStage2LiveMarginCvarEdgeAudit(): Promise<string> {
       signalTimestampMs: FIXED_NOW - 1_000,
     },
   });
-  if (badMargin.admission === null || badMargin.admission.marginBufferBand !== null) {
-    throw new Error(`Expected overflowed postOrderMarginUsedUsd to skip marginBuffer, got ${JSON.stringify(badMargin.admission)}`);
+  if (
+    badMargin.admission === null ||
+    badMargin.admission.allowed ||
+    badMargin.admission.marginBufferBand !== "MARGIN_BUFFER_BLOCKED"
+  ) {
+    throw new Error(`Expected overflowed postOrderMarginUsedUsd clamped to MAX_VALUE & blocked by marginBuffer, got ${JSON.stringify(badMargin.admission)}`);
   }
 
   const zeroEq = evaluateStage2LiveAdmission({
