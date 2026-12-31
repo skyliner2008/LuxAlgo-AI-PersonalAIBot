@@ -57,9 +57,11 @@ object MemoryCurationHelper {
 
     private val ZERO_WIDTH_BIDI_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
+    private val ASCII_CTRL_REGEX = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]")
+
     /** Exact parity with Web `isPromptInjectionMemory`. */
     fun isPromptInjectionText(text: String): Boolean {
-        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
+        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim()
         if (clean.isEmpty()) return false
         return PROMPT_INJECTION_REGEXES.any { it.containsMatchIn(clean) }
     }
@@ -164,7 +166,7 @@ object MemoryCurationHelper {
      * Returns null for mixed, ambiguous, negated meta-rules, or symbol-less statements.
      */
     fun extractBiasSignature(text: String, fallbackSymbol: String = ""): BiasSignature? {
-        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
+        val clean = text.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim()
         if (clean.isEmpty() || META_NEGATION_REGEX.containsMatchIn(clean)) return null
         val isBull = BULLISH_EN_REGEX.containsMatchIn(clean) || BULLISH_TH_REGEX.containsMatchIn(clean)
         val isBear = BEARISH_EN_REGEX.containsMatchIn(clean) || BEARISH_TH_REGEX.containsMatchIn(clean)
