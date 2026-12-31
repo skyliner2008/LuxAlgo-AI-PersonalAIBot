@@ -186,7 +186,7 @@ class AutoBotLiveAdmissionEdgeExtTest {
             tpPct = 2.5,
             atrPct = 0.4,
             nowMs = fixedNow,
-            baselineSpreadsBps = listOf(Double.NaN, -1.0, 0.0),
+            baselineSpreadsBps = listOf(Double.NaN, -1.0, 0.0, 1e-320),
         )
         assertNotNull(res)
         assertTrue(res.allowed)

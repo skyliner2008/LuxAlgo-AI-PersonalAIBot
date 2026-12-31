@@ -128,8 +128,8 @@ export async function runStage2LiveAtrSpreadSlippageEdgeAudit(): Promise<string>
       quoteTimestampMs: FIXED_NOW - 1_000,
       signalTimestampMs: FIXED_NOW - 1_000,
       spreadBps: -0,
-      baselineAtrs: [Number.NaN, -5, 0, Number.POSITIVE_INFINITY],
-      baselineSpreadsBps: [Number.NaN, -2, 0],
+      baselineAtrs: [Number.NaN, -5, 0, Number.POSITIVE_INFINITY, 1e-320],
+      baselineSpreadsBps: [Number.NaN, -2, 0, 1e-320],
     },
   });
   if (

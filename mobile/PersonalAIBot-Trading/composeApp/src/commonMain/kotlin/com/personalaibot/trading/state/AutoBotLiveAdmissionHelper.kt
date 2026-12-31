@@ -142,7 +142,10 @@ internal object AutoBotLiveAdmissionHelper {
         val tpPrice = if (normBias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
 
         val baselineAtrs = AutoBotLiveTelemetryBuilder.buildBaselineAtrs(cur)
-        val cleanBaselineSpreads = baselineSpreadsBps.filter { it.isFinite() && it > 0.0 }
+            .filter { !atrValue.isFinite() || atrValue <= 0.0 || (atrValue / it).isFinite() }
+        val cleanBaselineSpreads = baselineSpreadsBps.filter {
+            it.isFinite() && it > 0.0 && (spreadBps == null || !spreadBps.isFinite() || (spreadBps / it).isFinite())
+        }
         val baseSlippageBps = when (assetClass) {
             "crypto" -> 3.0
             "metals" -> 2.5

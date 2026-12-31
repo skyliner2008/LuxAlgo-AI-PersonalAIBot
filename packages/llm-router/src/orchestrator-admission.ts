@@ -198,10 +198,19 @@ export function evaluateStage2LiveAdmission(params: {
   }
 
   const cleanBaselineAtrs = Array.isArray(mc?.baselineAtrs)
-    ? mc.baselineAtrs.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+    ? mc.baselineAtrs.filter(
+        (v): v is number =>
+          typeof v === "number" && Number.isFinite(v) && v > 0 && (safeAtrValue <= 0 || Number.isFinite(safeAtrValue / v)),
+      )
     : [];
   const cleanBaselineSpreads = Array.isArray(mc?.baselineSpreadsBps)
-    ? mc.baselineSpreadsBps.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+    ? mc.baselineSpreadsBps.filter(
+        (v): v is number =>
+          typeof v === "number" &&
+          Number.isFinite(v) &&
+          v > 0 &&
+          (derivedSpreadBps === null || !Number.isFinite(derivedSpreadBps) || Number.isFinite(derivedSpreadBps / v)),
+      )
     : [];
 
   const rawTpEdgeBps =
