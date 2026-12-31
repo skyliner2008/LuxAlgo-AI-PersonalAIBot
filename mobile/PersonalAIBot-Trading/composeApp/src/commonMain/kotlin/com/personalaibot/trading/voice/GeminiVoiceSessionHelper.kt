@@ -152,7 +152,7 @@ object GeminiVoiceSessionHelper {
      */
     fun isTransientNetworkDrop(message: String?): Boolean {
         val m = message
-            ?.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            ?.replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
             ?.lowercase()
             ?.trim()
             ?: return false

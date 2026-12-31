@@ -24,7 +24,7 @@ internal object MemoryRecallHelper {
         listOf("USDJPY", "FX:USDJPY", "USD/JPY", "OANDA:USDJPY"),
     )
 
-    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
     private val SEP_RE = Regex("[/\\-_\\s]+")
 
     /**

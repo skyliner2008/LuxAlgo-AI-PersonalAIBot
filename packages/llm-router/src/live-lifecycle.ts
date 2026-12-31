@@ -297,7 +297,7 @@ export function resolveTurnText(p: PendingTurn): string {
  */
 export function isTransientLiveNetworkDrop(message: string | null | undefined): boolean {
   const m = (typeof message === "string" ? message : "")
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
     .toLowerCase()
     .trim();
   if (!m) return false;
