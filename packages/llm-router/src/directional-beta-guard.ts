@@ -15,6 +15,7 @@
 export const DIRECTIONAL_BETA_DEFAULT_TAPER_PCT = 120.0;
 export const DIRECTIONAL_BETA_DEFAULT_BLOCK_PCT = 180.0;
 export const DIRECTIONAL_BETA_DEFAULT_TAPER_SCALE = 0.5;
+const BETA_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type DirectionalBetaBand =
   | "EXIT_EXEMPT"
@@ -88,7 +89,10 @@ export function evaluateDirectionalBetaGuard(input: DirectionalBetaInput): Direc
   const taperPct = input.taperNetBetaPct ?? DIRECTIONAL_BETA_DEFAULT_TAPER_PCT;
   const blockPct = input.blockNetBetaPct ?? DIRECTIONAL_BETA_DEFAULT_BLOCK_PCT;
   const candBeta = input.candidateBeta ?? 1.0;
-  const candSide = input.candidateSide.trim().toLowerCase();
+  const candSide =
+    typeof input.candidateSide === "string"
+      ? input.candidateSide.replace(BETA_HIDDEN_CHARS_RE, "").trim().toLowerCase()
+      : "";
 
   const invalid = (): DirectionalBetaResult => ({
     allowed: false,
@@ -120,7 +124,10 @@ export function evaluateDirectionalBetaGuard(input: DirectionalBetaInput): Direc
   let currentNetBetaUsd = 0;
   for (const pos of input.existingPositions) {
     const beta = pos.beta ?? 1.0;
-    const side = pos.side.trim().toLowerCase();
+    const side =
+      typeof pos.side === "string"
+        ? pos.side.replace(BETA_HIDDEN_CHARS_RE, "").trim().toLowerCase()
+        : "";
     if (
       !Number.isFinite(pos.notionalUsd) ||
       pos.notionalUsd < 0 ||
@@ -137,6 +144,14 @@ export function evaluateDirectionalBetaGuard(input: DirectionalBetaInput): Direc
   const postNetBetaUsd = currentNetBetaUsd + candSign * input.candidateNotionalUsd * candBeta;
   const currentNetBetaPct = (currentNetBetaUsd / input.equity) * 100.0;
   const postNetBetaPct = (postNetBetaUsd / input.equity) * 100.0;
+  if (
+    !Number.isFinite(currentNetBetaUsd) ||
+    !Number.isFinite(postNetBetaUsd) ||
+    !Number.isFinite(currentNetBetaPct) ||
+    !Number.isFinite(postNetBetaPct)
+  ) {
+    return invalid();
+  }
 
   if (Math.abs(postNetBetaPct) < Math.abs(currentNetBetaPct) - 1e-9) {
     return {

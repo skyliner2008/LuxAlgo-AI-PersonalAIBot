@@ -138,6 +138,20 @@ export function evaluateMarginBufferGuard(input: MarginBufferInput): MarginBuffe
       ? input.liquidationPrice - input.entryPrice
       : input.entryPrice - input.liquidationPrice;
   const liqBufferMultiple = liquidationDistance <= 0 ? 0 : liquidationDistance / stopDistance;
+  if (!Number.isFinite(utilizationPct) || !Number.isFinite(liqBufferMultiple)) {
+    return {
+      allowed: false,
+      band: "INVALID_MARGIN_INPUT",
+      reason: "INVALID_MARGIN_PARAMS",
+      utilizationPct: 0,
+      stopDistance: 0,
+      liquidationDistance: 0,
+      liqBufferMultiple: 0,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
 
   if (utilizationPct > MARGIN_BUFFER_BLOCK_UTIL_PCT) {
     return {

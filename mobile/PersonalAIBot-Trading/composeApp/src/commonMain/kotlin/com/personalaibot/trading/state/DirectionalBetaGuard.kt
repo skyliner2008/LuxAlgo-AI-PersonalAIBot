@@ -43,6 +43,7 @@ internal object QuantDirectionalBetaGuard {
     const val DEFAULT_TAPER_PCT = 120.0
     const val DEFAULT_BLOCK_PCT = 180.0
     const val DEFAULT_TAPER_SCALE = 0.5
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     fun evaluateDirectionalBetaGuard(input: DirectionalBetaInput): DirectionalBetaResult {
         val safeBase = if (input.baseRiskMultiplier.isFinite() && input.baseRiskMultiplier >= 0.0) {
@@ -76,7 +77,7 @@ internal object QuantDirectionalBetaGuard {
             exemptedExit = false,
         )
 
-        val candSide = input.candidateSide.trim().lowercase()
+        val candSide = input.candidateSide.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
         if (
             !input.equity.isFinite() ||
             input.equity <= 0.0 ||
@@ -95,7 +96,7 @@ internal object QuantDirectionalBetaGuard {
 
         var currentNetBetaUsd = 0.0
         for (pos in input.existingPositions) {
-            val side = pos.side.trim().lowercase()
+            val side = pos.side.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
             if (
                 !pos.notionalUsd.isFinite() ||
                 pos.notionalUsd < 0.0 ||
@@ -112,6 +113,14 @@ internal object QuantDirectionalBetaGuard {
         val postNetBetaUsd = currentNetBetaUsd + candSign * input.candidateNotionalUsd * input.candidateBeta
         val currentNetBetaPct = (currentNetBetaUsd / input.equity) * 100.0
         val postNetBetaPct = (postNetBetaUsd / input.equity) * 100.0
+        if (
+            !currentNetBetaUsd.isFinite() ||
+            !postNetBetaUsd.isFinite() ||
+            !currentNetBetaPct.isFinite() ||
+            !postNetBetaPct.isFinite()
+        ) {
+            return invalid()
+        }
 
         if (abs(postNetBetaPct) < abs(currentNetBetaPct) - 1e-9) {
             return DirectionalBetaResult(

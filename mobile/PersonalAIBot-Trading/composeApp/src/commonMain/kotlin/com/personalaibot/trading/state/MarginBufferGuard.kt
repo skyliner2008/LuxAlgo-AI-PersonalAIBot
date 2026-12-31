@@ -40,6 +40,7 @@ internal object QuantMarginBufferGuard {
     const val TAPER_LIQ_MULTIPLE = 2.0
     const val BLOCK_LIQ_MULTIPLE = 1.25
     const val DEFAULT_TAPER_SCALE = 0.5
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     fun evaluateMarginBufferGuard(input: MarginBufferInput): MarginBufferResult {
         val safeBase = if (input.baseRiskMultiplier.isFinite() && input.baseRiskMultiplier >= 0.0) {
@@ -108,7 +109,7 @@ internal object QuantMarginBufferGuard {
 
         val utilizationPct = (input.postOrderMarginUsedUsd / input.equityUsd) * 100.0
         val cleanSide = input.side
-            .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            .replace(HIDDEN_CHARS_RE, "")
             .trim()
             .lowercase()
         val liquidationDistance = if (cleanSide == "short") {
@@ -117,6 +118,20 @@ internal object QuantMarginBufferGuard {
             input.entryPrice - input.liquidationPrice
         }
         val liqBufferMultiple = if (liquidationDistance <= 0.0) 0.0 else liquidationDistance / stopDistance
+        if (!utilizationPct.isFinite() || !liqBufferMultiple.isFinite()) {
+            return MarginBufferResult(
+                allowed = false,
+                band = "INVALID_MARGIN_INPUT",
+                reason = "INVALID_MARGIN_PARAMS",
+                utilizationPct = 0.0,
+                stopDistance = 0.0,
+                liquidationDistance = 0.0,
+                liqBufferMultiple = 0.0,
+                scaleFactor = 0.0,
+                riskMultiplier = 0.0,
+                exemptedExit = false,
+            )
+        }
 
         if (utilizationPct > BLOCK_UTIL_PCT) {
             return MarginBufferResult(
