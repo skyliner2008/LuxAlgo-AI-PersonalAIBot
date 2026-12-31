@@ -137,7 +137,12 @@ export async function executeAndRecordLiveToolCall(params: {
     });
   }
   const compactLimit = params.compactMode ? 900 : 2800;
-  const rawSerialized = JSON.stringify(result);
+  let rawSerialized: string;
+  try {
+    rawSerialized = JSON.stringify(result) ?? "null";
+  } catch {
+    rawSerialized = String(result ?? "");
+  }
   const trimmed =
     rawSerialized.length > compactLimit
       ? { truncated: true, preview: rawSerialized.slice(0, compactLimit) }
@@ -353,7 +358,9 @@ export async function mintBrowserWebRtcSession(params: {
   webrtcUrl: string;
   notice: string | null;
 }> {
-  const apiKey = params.settings.geminiApiKey.trim();
+  const apiKey = (typeof params.settings.geminiApiKey === "string" ? params.settings.geminiApiKey : "")
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .trim();
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is required to mint a Browser WebRTC Gemini Live session token.");
   }

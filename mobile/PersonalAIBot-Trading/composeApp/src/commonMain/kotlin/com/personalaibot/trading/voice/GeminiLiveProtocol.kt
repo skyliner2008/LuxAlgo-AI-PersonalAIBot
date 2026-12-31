@@ -30,6 +30,8 @@ internal object GeminiLiveProtocol {
     const val LIVE_INTERACTIONS_CREATE_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
     const val LIVE_INTERACTIONS_WS_URL = "wss://generativelanguage.googleapis.com/v1beta/interactions/live"
     const val LIVE_INTERACTION_COMPLETE_JSON = """{"event_type":"interaction.complete"}"""
+    private val ZW_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    private val WS_RE = Regex("\\s+")
 
     data class EchoGateResult(
         val frameToSend: ByteArray,
@@ -181,7 +183,8 @@ internal object GeminiLiveProtocol {
         for (p in parts) {
             val po = p as? JsonObject ?: continue
             val inline = po["inlineData"] as? JsonObject
-            val b64Audio = (inline?.get("data") as? JsonPrimitive)?.contentOrNull
+            val rawAudio = (inline?.get("data") as? JsonPrimitive)?.contentOrNull
+            val b64Audio = if (rawAudio != null && rawAudio.contains(",")) rawAudio.substringAfter(",") else rawAudio
             if (!b64Audio.isNullOrEmpty()) {
                 val pcm24k = runCatching { Base64.decode(b64Audio) }.getOrNull()
                 if (pcm24k != null && !GeminiVoiceSessionHelper.isSilentTinyChunk(pcm24k)) {
@@ -202,10 +205,9 @@ internal object GeminiLiveProtocol {
     }
 
     fun extractLiveError(event: JsonObject, defaultMessage: String = "Live error"): Pair<String, String> {
-        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
         val errObj = event["error"] as? JsonObject
-        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull?.replace(zwRe, "")?.trim().orEmpty().ifEmpty { "error" }
-        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull?.replace(zwRe, " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty().ifEmpty { defaultMessage }
+        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull?.replace(ZW_RE, "")?.trim().orEmpty().ifEmpty { "error" }
+        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull?.replace(ZW_RE, " ")?.replace(WS_RE, " ")?.trim().orEmpty().ifEmpty { defaultMessage }
         return code to msg
     }
 
@@ -218,11 +220,10 @@ internal object GeminiLiveProtocol {
         rawError: String?,
         maxLen: Int = 240,
     ): Map<String, String> {
-        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
-        val safeTool = toolName.replace(zwRe, "").trim().ifEmpty { "unknown_tool" }
+        val safeTool = toolName.replace(ZW_RE, "").trim().ifEmpty { "unknown_tool" }
         val cleaned = (rawError ?: "")
-            .replace(zwRe, " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(ZW_RE, " ")
+            .replace(WS_RE, " ")
             .trim()
         val cap = if (maxLen > 0) maxLen else 240
         val src = cleaned.ifEmpty { "Tool execution failed" }
