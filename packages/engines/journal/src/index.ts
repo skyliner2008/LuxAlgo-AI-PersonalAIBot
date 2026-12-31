@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   buildRoundTrips,
@@ -18,17 +17,22 @@ import {
   type TradeAnnotations,
   type TradeMetrics,
 } from "@luxalgo/journal-core";
-import { FORMATS, parseAuto } from "@luxalgo/journal-importers";
+import { FORMATS } from "@luxalgo/journal-importers";
 import { openSqlite, type ExecutionFillEvent, type KernelEventBus, type NodeSqliteDatabase } from "@luxalgo-ai/shared";
 import {
   exportJournalBackup,
   formatExecutionsCsv,
   hashExecution,
-  hashImportedExecution,
   type AnnotationRow,
   type ExecutionRow,
   type JournalBackupData,
 } from "./journal-codec.js";
+import {
+  importJournalStatement,
+  restoreJournalBackup,
+  type JournalImportResult,
+  type JournalRestorePayload,
+} from "./journal-io.js";
 
 export interface JournalOverview {
   metrics: TradeMetrics;
@@ -141,102 +145,16 @@ export class JournalEngineService {
     return { inserted };
   }
 
-  importStatement(csvContent: string, accountId = "imported"): {
-    formatId: string | null;
-    formatName: string | null;
-    parsedCount: number;
-    insertedCount: number;
-    duplicateCount: number;
-    errors: string[];
-  } {
-    if (!csvContent.trim()) {
-      return {
-        formatId: null,
-        formatName: null,
-        parsedCount: 0,
-        insertedCount: 0,
-        duplicateCount: 0,
-        errors: ["CSV statement content is empty."],
-      };
-    }
-
-    const parsed = parseAuto(csvContent, {});
-    if (!parsed) {
-      return {
-        formatId: null,
-        formatName: null,
-        parsedCount: 0,
-        insertedCount: 0,
-        duplicateCount: 0,
-        errors: ["Could not auto-detect statement format. Supported: TradingView, MT4/MT5, IBKR, ThinkorSwim, TradeZella, Tradervue, TopstepX, NinjaTrader, Tradovate, Webull, Hyperliquid, etc."],
-      };
-    }
-
-    let insertedCount = 0;
-    let duplicateCount = 0;
-    const batchOccurrence = new Map<string, number>();
-    const stmt = this.db.prepare(
-      `INSERT OR IGNORE INTO executions
-        (id, account_id, symbol, side, quantity, price, fee, executed_at, asset_class, source, content_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-
-    for (const ex of parsed.executions) {
-      const symbol = ex.symbol.trim().toUpperCase();
-      const fee = Number.isFinite(ex.fee) ? ex.fee : 0;
-      const baseKey = `${symbol}|${ex.side}|${ex.quantity}|${ex.price}|${fee}|${ex.executedAt}|${ex.importMetadata?.id ?? ""}`;
-      const seenCount = batchOccurrence.get(baseKey) ?? 0;
-      batchOccurrence.set(baseKey, seenCount + 1);
-      const occ = ex.occurrence !== undefined ? ex.occurrence : seenCount;
-
-      const id = `imp-${randomUUID()}`;
-      const hash = hashImportedExecution(
-        accountId,
-        {
-          symbol,
-          side: ex.side,
-          quantity: ex.quantity,
-          price: ex.price,
-          fee,
-          executedAt: ex.executedAt,
-          ...(ex.importMetadata?.id ? { importId: ex.importMetadata.id } : {}),
-        },
-        occ,
-      );
-      const r = stmt.run(
-        id,
-        accountId,
-        symbol,
-        ex.side,
-        ex.quantity,
-        ex.price,
-        fee,
-        ex.executedAt,
-        ex.assetClass ?? null,
-        "import",
-        hash,
-      );
-      if (Number(r.changes) > 0) insertedCount += 1;
-      else duplicateCount += 1;
-    }
-
-    if (insertedCount > 0) {
+  importStatement(csvContent: string, accountId = "imported"): JournalImportResult {
+    const result = importJournalStatement(this.db, csvContent, accountId);
+    if (result.insertedCount > 0) {
       const ov = this.getOverview();
       this.bus.emit("journalUpdated", {
         totalTrades: ov.metrics.totalTrades,
         edgeScore: ov.edgeScore.score,
       });
     }
-
-    const fmtInfo = FORMATS.find((f) => f.id === parsed.format);
-    return {
-      formatId: parsed.format,
-      formatName: fmtInfo?.label ?? parsed.format,
-      parsedCount: parsed.executions.length,
-      insertedCount,
-      duplicateCount,
-      errors: parsed.errors ?? [],
-    };
+    return result;
   }
 
   /**
@@ -370,94 +288,24 @@ export class JournalEngineService {
   }
 
   restoreBackupData(
-    data: {
-      initialBalance?: number;
-      executions?: Array<{
-        id: string;
-        accountId: string;
-        symbol: string;
-        side: "buy" | "sell";
-        quantity: number;
-        price: number;
-        fee?: number;
-        executedAt: string;
-        assetClass?: string | null;
-        source?: "sync" | "import" | "manual";
-      }>;
-      annotations?: Array<{
-        tradeKey: string;
-        note?: string | null;
-        tags?: string[] | null;
-        mistakes?: string[] | null;
-        playbook?: string | null;
-        rating?: number | null;
-        stopLoss?: number | null;
-        profitTarget?: number | null;
-        reviewed?: boolean;
-      }>;
-    },
+    data: JournalRestorePayload,
     options?: { replaceExisting?: boolean },
   ): { restoredExecutions: number; restoredAnnotations: number } {
-    if (options?.replaceExisting) {
-      this.db.exec("DELETE FROM executions; DELETE FROM trade_annotations;");
-    }
     if (data.initialBalance && data.initialBalance > 0) {
       this.initialBalance = data.initialBalance;
     }
-
-    let restoredExecutions = 0;
-    const stmt = this.db.prepare(
-      `INSERT OR IGNORE INTO executions
-        (id, account_id, symbol, side, quantity, price, fee, executed_at, asset_class, source, content_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    const result = restoreJournalBackup(
+      this.db,
+      data,
+      (tradeKey, patch) => this.saveTradeAnnotation(tradeKey, patch),
+      options,
     );
-    for (const ex of data.executions ?? []) {
-      const hash = hashExecution({
-        id: ex.id,
-        accountId: ex.accountId,
-        symbol: ex.symbol,
-        side: ex.side,
-        quantity: ex.quantity,
-        price: ex.price,
-        executedAt: ex.executedAt,
-      });
-      const r = stmt.run(
-        ex.id,
-        ex.accountId,
-        ex.symbol.toUpperCase(),
-        ex.side,
-        ex.quantity,
-        ex.price,
-        ex.fee ?? 0,
-        ex.executedAt,
-        ex.assetClass ?? null,
-        ex.source ?? "import",
-        hash,
-      );
-      if (Number(r.changes) > 0) restoredExecutions += 1;
-    }
-
-    let restoredAnnotations = 0;
-    for (const ann of data.annotations ?? []) {
-      this.saveTradeAnnotation(ann.tradeKey, {
-        ...(ann.note !== null && ann.note !== undefined ? { note: ann.note } : {}),
-        ...(ann.tags ? { tags: ann.tags } : {}),
-        ...(ann.mistakes ? { mistakes: ann.mistakes } : {}),
-        ...(ann.playbook ? { playbook: ann.playbook } : {}),
-        ...(ann.rating !== null && ann.rating !== undefined ? { rating: ann.rating } : {}),
-        ...(ann.stopLoss !== null && ann.stopLoss !== undefined ? { stopLoss: ann.stopLoss } : {}),
-        ...(ann.profitTarget !== null && ann.profitTarget !== undefined ? { profitTarget: ann.profitTarget } : {}),
-        ...(ann.reviewed !== undefined ? { reviewed: ann.reviewed } : {}),
-      });
-      restoredAnnotations += 1;
-    }
-
     const ov = this.getOverview();
     this.bus.emit("journalUpdated", {
       totalTrades: ov.metrics.totalTrades,
       edgeScore: ov.edgeScore.score,
     });
-    return { restoredExecutions, restoredAnnotations };
+    return result;
   }
 
   close(): void {
