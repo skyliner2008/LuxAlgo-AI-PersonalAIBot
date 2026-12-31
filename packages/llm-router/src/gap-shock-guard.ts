@@ -102,6 +102,17 @@ export function evaluateGapShockGuard(input: GapShockInput): GapShockResult {
   }
 
   const gapAtrMultiple = Math.abs(input.openPrice - input.prevClose) / input.atr;
+  if (!Number.isFinite(gapAtrMultiple)) {
+    return {
+      allowed: false,
+      band: "INVALID_GAP_SHOCK_INPUT",
+      reason: "INVALID_GAP_SHOCK_PARAMS",
+      gapAtrMultiple: Number.NaN,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
 
   if (gapAtrMultiple > blockMultiple) {
     return {

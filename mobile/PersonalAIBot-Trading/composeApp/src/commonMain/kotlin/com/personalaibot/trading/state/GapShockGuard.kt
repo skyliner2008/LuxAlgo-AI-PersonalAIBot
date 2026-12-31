@@ -82,6 +82,17 @@ object GapShockGuard {
         }
 
         val gapAtrMultiple = abs(input.openPrice - input.prevClose) / input.atr
+        if (!gapAtrMultiple.isFinite()) {
+            return Result(
+                allowed = false,
+                band = "INVALID_GAP_SHOCK_INPUT",
+                reason = "INVALID_GAP_SHOCK_PARAMS",
+                gapAtrMultiple = Double.NaN,
+                scaleFactor = 0.0,
+                riskMultiplier = 0.0,
+                exemptedExit = false,
+            )
+        }
 
         if (gapAtrMultiple > input.blockMultiple) {
             return Result(

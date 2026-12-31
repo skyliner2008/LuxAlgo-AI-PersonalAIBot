@@ -109,6 +109,20 @@ export function evaluateAtrShockGuard(input: AtrShockInput): AtrShockResult {
     };
   }
 
+  if (!Array.isArray(input.baselineAtrs)) {
+    return {
+      allowed: false,
+      band: "INVALID_ATR_INPUT",
+      reason: "INVALID_ATR_PARAMS",
+      baselineMedian: 0,
+      expansionRatio: 0,
+      sampleCount: 0,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
+
   for (const v of input.baselineAtrs) {
     if (!Number.isFinite(v) || v <= 0) {
       return {
