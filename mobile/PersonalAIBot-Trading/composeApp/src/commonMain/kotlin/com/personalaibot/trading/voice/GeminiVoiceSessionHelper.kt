@@ -128,7 +128,7 @@ object GeminiVoiceSessionHelper {
         closeCode: Short?,
         maxAttempts: Int = MAX_RECONNECT_ATTEMPTS,
     ): Boolean {
-        if (stopping || attemptsUsed >= maxAttempts) return false
+        if (stopping || maxAttempts <= 0 || maxOf(0, attemptsUsed) >= maxAttempts) return false
         if (reconnectRequested) return true
         // 1001 Going Away, 1006 Abnormal Closure, 1011 Internal Error, 1012 Service Restart
         return closeCode == 1001.toShort() ||
@@ -152,7 +152,7 @@ object GeminiVoiceSessionHelper {
      */
     fun isTransientNetworkDrop(message: String?): Boolean {
         val m = message
-            ?.replace(Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
+            ?.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
             ?.lowercase()
             ?.trim()
             ?: return false

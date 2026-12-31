@@ -134,8 +134,8 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const circPrev = previewJson(circular, 10);
   const undefPrev = previewJson(undefined, 10);
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
-  const zwPrev = previewJson("A\u200B\u202EB", 10);
-  const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B29 qu\u200Bota exceeded (503)");
+  const zwPrev = previewJson("A\u200B\u2060\u202EB", 10);
+  const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B\u2060\u200E29 qu\u200Bota exceeded (503)");
   const emojiToolErr = normalizeLiveToolErrorPayload("\u200B\u200E\u2060\u202E", "A\uD83D\uDE80B", 2);
   const nonStrToolErr = normalizeLiveToolErrorPayload(null as unknown as string, "err");
   if (nonStrToolErr.tool !== "unknown_tool") {
