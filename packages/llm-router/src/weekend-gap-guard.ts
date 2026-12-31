@@ -87,7 +87,7 @@ export function resolveWeekendGapAssetClass(
   if (explicit === "crypto" || explicit === "fx" || explicit === "metals" || explicit === "equity") {
     return explicit;
   }
-  const raw = (symbol ?? "").trim().toUpperCase();
+  const raw = (typeof symbol === "string" ? symbol : "").trim().toUpperCase();
   const colonIdx = raw.lastIndexOf(":");
   const bare = (colonIdx >= 0 ? raw.slice(colonIdx + 1) : raw).replace(/[^A-Z0-9]/g, "");
   if (bare.length === 0) return "equity";
@@ -145,7 +145,7 @@ export function evaluateWeekendGapGuard(input: WeekendGapInput): WeekendGapResul
     };
   }
 
-  if (!Number.isFinite(input.nowMs) || input.nowMs < 0) {
+  if (!Number.isFinite(input.nowMs) || input.nowMs < 0 || input.nowMs > 8.64e15) {
     return {
       allowed: false,
       band: "INVALID_WEEKEND_INPUT",

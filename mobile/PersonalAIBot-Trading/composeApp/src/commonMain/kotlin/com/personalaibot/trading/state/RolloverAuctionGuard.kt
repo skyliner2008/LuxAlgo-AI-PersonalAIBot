@@ -51,7 +51,9 @@ internal object QuantRolloverAuctionGuard {
     private const val MS_PER_HOUR = 3_600_000L
     private const val MS_PER_DAY = 86_400_000L
 
-    private fun normalizeAssetClass(raw: String): String = when (val c = raw.trim().lowercase()) {
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+
+    private fun normalizeAssetClass(raw: String): String = when (val c = HIDDEN_CHARS_RE.replace(raw, "").trim().lowercase()) {
         "fx", "metals", "equity", "crypto" -> c
         else -> "equity"
     }

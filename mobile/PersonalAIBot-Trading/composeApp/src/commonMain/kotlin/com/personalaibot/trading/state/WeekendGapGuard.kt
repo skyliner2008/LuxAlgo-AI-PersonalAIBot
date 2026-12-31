@@ -121,7 +121,7 @@ internal object QuantWeekendGapGuard {
             )
         }
 
-        if (input.nowMs < 0L) {
+        if (input.nowMs < 0L || input.nowMs > 8_640_000_000_000_000L) {
             return WeekendGapResult(
                 allowed = false,
                 band = "INVALID_WEEKEND_INPUT",

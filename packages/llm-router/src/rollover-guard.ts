@@ -54,8 +54,10 @@ export interface RolloverAuctionGuardResult {
   riskMultiplier: number;
 }
 
+const ROLLOVER_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 function normalizeAssetClass(raw: string): RolloverAssetClass {
-  const c = raw.trim().toLowerCase();
+  const c = (typeof raw === "string" ? raw : "").replace(ROLLOVER_HIDDEN_CHARS_RE, "").trim().toLowerCase();
   if (c === "fx" || c === "metals" || c === "equity" || c === "crypto") return c;
   return "equity";
 }
