@@ -250,7 +250,7 @@ export function previewJson(value: unknown, maxLen = 420): string {
   } catch {
     s = String(value);
   }
-  s = s.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "");
+  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "");
   if (s.length <= cap) return s;
   let end = cap;
   const last = s.charCodeAt(end - 1);

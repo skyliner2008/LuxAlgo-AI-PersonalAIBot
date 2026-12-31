@@ -112,7 +112,7 @@ object MemoryCurationHelper {
         sourceRole.trim().lowercase() in CORE_EXEMPT_ROLES
 
     fun normalizeSymbol(raw: String): String {
-        val stripped = raw.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().uppercase()
+        val stripped = raw.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().uppercase()
             .substringAfter(':')
             .replace(Regex("[/\\-_\\s]"), "")
         return SYMBOL_ALIASES[stripped] ?: stripped

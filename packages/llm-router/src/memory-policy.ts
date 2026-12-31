@@ -34,6 +34,7 @@ const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
 ];
 
 const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const ASCII_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 /**
  * Detects prompt-injection / guardrail-bypass attempts in untrusted chat/extracted memory text
@@ -104,7 +105,7 @@ const SYMBOL_ALIAS_GROUPS: readonly (readonly string[])[] = [
  */
 export function expandMemorySymbolAliases(raw: string): string[] {
   if (typeof raw !== "string") return [];
-  const clean = raw.replace(ZERO_WIDTH_BIDI_RE, "").trim();
+  const clean = raw.replace(ZERO_WIDTH_BIDI_RE, "").replace(ASCII_CTRL_RE, "").trim();
   if (!clean) return [];
   const upper = clean.toUpperCase();
   const stripped = upper.replace(/^[^:]+:/, "").replace(/[\/\-_\s]/g, "");
@@ -134,6 +135,7 @@ const TIMEFRAME_ALIASES: Record<string, string> = {
 export function normalizeMemorySymbol(raw: string): string {
   const stripped = String(raw ?? "")
     .replace(ZERO_WIDTH_BIDI_RE, "")
+    .replace(ASCII_CTRL_RE, "")
     .trim()
     .toUpperCase()
     .replace(/^[^:]+:/, "")
@@ -281,7 +283,10 @@ export function rankAgentMemories(
   const rawLimit = options?.limit;
   const limit = rawLimit === undefined ? 6 : Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
   if (limit <= 0 || !Array.isArray(notes) || notes.length === 0) return [];
-  const rawSymbol = typeof options?.symbol === "string" ? options.symbol.replace(ZERO_WIDTH_BIDI_RE, "").trim() : "";
+  const rawSymbol =
+    typeof options?.symbol === "string"
+      ? options.symbol.replace(ZERO_WIDTH_BIDI_RE, "").replace(ASCII_CTRL_RE, "").trim()
+      : "";
   const sanitizedSymbol = rawSymbol.replace(/[^\p{L}\p{N}:/_\-\s]/gu, "").trim();
   const activeSymbol = sanitizedSymbol ? normalizeMemorySymbol(sanitizedSymbol) : "";
   const activeAliases = activeSymbol
@@ -299,7 +304,7 @@ export function rankAgentMemories(
       const recencyWeight = computeRecencyWeight(timestampMs, nowMs, MARKET_VIEW_HALF_LIFE_DAYS, exempt);
       const baseWeight = note.category === "playbook" ? 1.0 : note.category === "mistake" ? 0.9 : 0.8;
       const noteSym = typeof note.symbol === "string" && note.symbol.trim() ? normalizeMemorySymbol(note.symbol) : "";
-      const cleanContent = note.content.replace(ZERO_WIDTH_BIDI_RE, "");
+      const cleanContent = note.content.replace(ZERO_WIDTH_BIDI_RE, "").replace(ASCII_CTRL_RE, "");
       const contentUpper = cleanContent.toUpperCase();
       const contentMatchedSym = activeSymbol && !noteSym ? extractSymbolFromText(cleanContent) : null;
       const isAliasMatch =
