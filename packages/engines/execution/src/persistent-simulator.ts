@@ -3,23 +3,12 @@ import {
   simulatedBars,
   type PortBar,
   type PortBarRequest,
-  type PortCapabilities,
   type PortEquity,
   type PortOrder,
   type PortPosition,
   type PriceAnchor,
-  type SimulatorPort,
 } from "@luxalgo/trade-relay";
 import { type NodeSqliteDatabase } from "@luxalgo-ai/shared";
-import { resolveCarryAssetClass } from "./carry-math.js";
-import {
-  getInstrumentPrecisionSpec,
-  normalizeOrderPrecisionWithSpec,
-  roundPriceToTickSize,
-  roundQuantityToLotStep,
-  type InstrumentPrecisionSpec,
-  type OrderPrecisionResult,
-} from "./instrument-precision.js";
 import {
   MAX_ANCHORS_PER_SYMBOL,
   buildPersistedSimSnapshot,
@@ -34,59 +23,6 @@ import {
   type SimOrder,
   type SimPosition,
 } from "./simulator-helpers.js";
-
-export * from "./carry-math.js";
-export * from "./bracket-math.js";
-export * from "./trailing-ratchet.js";
-export * from "./instrument-precision.js";
-
-export interface PersistentSimulatorOptions {
-  id: string;
-  dbPath: string;
-  startingEquity: number;
-  defaultFillPrice: number;
-  currency: string;
-  /** When true, market/stop/trailing_stop fills apply adverse asset-class liquidity slippage (Crypto 3bp, Metals 2.5bp, FX 1bp, Equity 2bp). */
-  enableLiquiditySlippage?: boolean;
-  /** When true, bracket orders split TP into 50% TP1 (moves SL to +8bp breakeven on remaining 50%) + 50% TP2 runner. */
-  enablePartialTp1Runner?: boolean;
-  /** When true, `applyCarryCosts(nowMs)` debits/credits 8h crypto funding & 22:00 UTC triple-Wednesday FX/metals swap. */
-  enableCarryCosts?: boolean;
-  /** When true, `placeOrder`/`modifyOrder`/`applyFill` enforce deterministic asset-class tick-size, lot-step & `$10` min-notional rounding. */
-  enableInstrumentPrecision?: boolean;
-  onFill?: (order: PortOrder) => void;
-}
-
-/** Resolves asset-class tick-size, lot-step & min-notional spec (exact parity with Mobile `QuantPaperEngine`). */
-export function resolveInstrumentPrecision(rawSymbol: string): InstrumentPrecisionSpec {
-  return getInstrumentPrecisionSpec(resolveCarryAssetClass(rawSymbol));
-}
-
-/** Rounds price to nearest instrument tick using half-up parity with Kotlin. */
-export function roundPriceToTick(rawSymbol: string, price: number): number {
-  return roundPriceToTickSize(price, resolveInstrumentPrecision(rawSymbol));
-}
-
-/** Floors quantity to instrument lot-step with exact IEEE-754 parity with Kotlin. */
-export function roundQuantityToLot(rawSymbol: string, quantity: number): number {
-  return roundQuantityToLotStep(quantity, resolveInstrumentPrecision(rawSymbol));
-}
-
-/** Validates & normalizes order price, quantity, and min-notional before admission. */
-export function normalizeOrderPrecision(
-  rawSymbol: string,
-  rawQuantity: number,
-  rawPrice: number,
-): OrderPrecisionResult {
-  return normalizeOrderPrecisionWithSpec(resolveInstrumentPrecision(rawSymbol), rawQuantity, rawPrice);
-}
-
-export interface ModifyOrderPatch {
-  limitPrice?: number;
-  stopPrice?: number;
-  quantity?: number;
-}
-
 import {
   applySimTrailingRatchet,
   computeSimCarryDelta,
@@ -95,31 +31,20 @@ import {
   type TrailingRatchetSyncOptions,
   type TrailingRatchetSyncResult,
 } from "./simulator-runtime-ops.js";
+import {
+  SIMULATOR_CAPABILITIES,
+  roundPriceToTick,
+  roundQuantityToLot,
+  type ModifyOrderPatch,
+  type PersistentSimulatorOptions,
+  type PersistentSimulatorPort,
+} from "./simulator-types.js";
 
-export type { TrailingRatchetSyncOptions, TrailingRatchetSyncResult };
-
-export type PersistentSimulatorPort = SimulatorPort & {
-  reset: (newStartingEquity?: number) => void;
-  getStartingEquity: () => number;
-  modifyOrder: (orderId: string, patch: ModifyOrderPatch) => PortOrder;
-  getRawOrderMeta: (orderId: string) => { parentId?: string; ocoSiblingId?: string } | undefined;
-  applyCarryCosts: (nowMs: number, seedFromMs?: number) => number;
-  getCarryAccruedUsd: () => number;
-  applyTrailingRatchet: (
-    symbol: string,
-    atrValue: number,
-    ratchetOptions?: TrailingRatchetSyncOptions,
-  ) => TrailingRatchetSyncResult[];
-  closeDb: () => void;
-};
-
-const CAPABILITIES: PortCapabilities = {
-  orderTypes: ["market", "limit", "stop", "stop_limit", "trailing_stop"],
-  brackets: true,
-  trailing: true,
-  notionalMarket: true,
-  fractional: true,
-};
+export * from "./carry-math.js";
+export * from "./bracket-math.js";
+export * from "./trailing-ratchet.js";
+export * from "./instrument-precision.js";
+export * from "./simulator-types.js";
 
 export function createPersistentSimulator(options: PersistentSimulatorOptions): PersistentSimulatorPort {
   const positions = new Map<string, SimPosition>();
@@ -267,7 +192,7 @@ export function createPersistentSimulator(options: PersistentSimulatorOptions): 
     id: options.id,
     broker: "simulator",
     environment: "simulated",
-    capabilities: () => ({ ...CAPABILITIES, orderTypes: [...CAPABILITIES.orderTypes] }),
+    capabilities: () => ({ ...SIMULATOR_CAPABILITIES, orderTypes: [...SIMULATOR_CAPABILITIES.orderTypes] }),
 
     placeOrder: async (request) => {
       const existingId = byClientId.get(request.clientOrderId);
