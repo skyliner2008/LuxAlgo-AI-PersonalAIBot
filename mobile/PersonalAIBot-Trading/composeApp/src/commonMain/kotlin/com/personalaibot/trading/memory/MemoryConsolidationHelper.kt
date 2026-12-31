@@ -181,7 +181,7 @@ object MemoryCurationHelper {
                 clean.contains("อีเธอเรียม") -> "ETHUSDT"
                 else -> null
             }
-        val cleanFallback = fallbackSymbol.replace(ZERO_WIDTH_BIDI_REGEX, "").trim()
+        val cleanFallback = fallbackSymbol.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim()
         val symbol = explicitSymbol ?: cleanFallback.takeIf { it.isNotEmpty() }?.let { normalizeSymbol(it) } ?: return null
 
         val tfRaw = TIMEFRAME_REGEX.find(clean)?.groupValues?.getOrNull(1)?.lowercase()
@@ -199,7 +199,7 @@ object MemoryCurationHelper {
         existingFacts: List<ArchivalFactRow>,
         fallbackSymbol: String = "",
     ): List<Long> {
-        if (candidate.replace(ZERO_WIDTH_BIDI_REGEX, "").isBlank() || isPromptInjectionText(candidate)) return emptyList()
+        if (candidate.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").isBlank() || isPromptInjectionText(candidate)) return emptyList()
         val candSig = extractBiasSignature(candidate, fallbackSymbol) ?: return emptyList()
         return existingFacts.mapNotNull { row ->
             if (row.content.startsWith(RAW_PREFIX) || isCoreExemptRole(row.sourceRole)) return@mapNotNull null
@@ -216,7 +216,7 @@ object MemoryCurationHelper {
     ): List<MemorySearchHit> {
         if (limit <= 0) return emptyList()
         val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
-        val cleanQuery = query.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().lowercase()
+        val cleanQuery = query.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().lowercase()
         val tokens = cleanQuery
             .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
             .map { it.trim() }
@@ -246,7 +246,7 @@ object MemoryCurationHelper {
                 }
         }
         return visible.mapNotNull { row ->
-            val lower = row.content.replace(ZERO_WIDTH_BIDI_REGEX, "").lowercase()
+            val lower = row.content.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").lowercase()
             val matched = tokens.count { lower.contains(it) }
             if (matched == 0) return@mapNotNull null
             val ratio = matched.toFloat() / tokens.size.toFloat()
@@ -288,7 +288,7 @@ object MemoryCurationHelper {
 
     /** Normalizes whitespace, zero-width/bidi chars & casing for duplicate fact prevention. */
     fun normalizeFactText(text: String): String =
-        text.replace(ZERO_WIDTH_BIDI_REGEX, "").trim().lowercase().replace(Regex("\\s+"), " ")
+        text.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().lowercase().replace(Regex("\\s+"), " ")
 
     private fun tokenizeForSimilarity(text: String): Set<String> =
         normalizeFactText(text)
