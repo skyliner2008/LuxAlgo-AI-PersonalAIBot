@@ -2,12 +2,6 @@ package com.personalaibot.trading.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +22,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -306,99 +297,39 @@ fun VelaCandlestickChart(
                     )
                 }
 
-                // Crisp Compact Floating Labels for OB/Liquidity Walls & BOS/CHoCH (aligned to price Y!)
-                if (showOverlays) {
-                    VelaPlotOverlayLabels(
-                        indicatorBundle = indicatorBundle,
-                        startIdx = startIdx,
-                        visibleBarCount = visibleBars.size,
-                        priceHigh = priceHigh,
-                        priceLow = priceLow,
-                        priceRange = priceRange,
-                        plotPxHeight = plotPxHeight,
-                        plotPxWidth = plotPxWidth,
-                    )
-                }
-
-                // Active Price-Alert & Live Paper Position Pills on left side of main plot
-                if (drawableAlerts.isNotEmpty() || positionLines.isNotEmpty()) {
-                    VelaPlotLeftPills(
-                        positionLines = positionLines,
-                        drawableAlerts = drawableAlerts,
-                        priceHigh = priceHigh,
-                        priceRange = priceRange,
-                        plotPxHeight = plotPxHeight,
-                        decimals = decimals,
-                    )
-                }
-
-                // Top-Left Active Indicator Legend Chips OR Upgraded Crosshair OHLCV + Time HUD
-                VelaCrosshairHudOrLegend(
+                VelaPlotChrome(
+                    showOverlays = showOverlays,
+                    indicatorBundle = indicatorBundle,
+                    startIdx = startIdx,
+                    visibleBarCount = visibleBars.size,
+                    priceHigh = priceHigh,
+                    priceLow = priceLow,
+                    priceRange = priceRange,
+                    plotPxHeight = plotPxHeight,
+                    plotPxWidth = plotPxWidth,
+                    positionLines = positionLines,
+                    drawableAlerts = drawableAlerts,
+                    decimals = decimals,
+                    crosshairActive = crosshairActive,
                     crosshairIndex = crosshairIndex,
                     crosshairPrice = crosshairPrice,
                     bars = bars,
                     timeframe = timeframe,
-                    decimals = decimals,
                     showInlineLegendChips = showInlineLegendChips,
-                    showOverlays = showOverlays,
-                    indicatorBundle = indicatorBundle,
+                    isManualY = isManualY,
+                    autoLabel = autoLabel,
                     onQuickAlertAtPrice = onQuickAlertAtPrice,
                     onOpenIndicators = onOpenIndicators,
+                    onClearCrosshair = {
+                        crosshairActive = false
+                        crosshairIndex = null
+                        crosshairPrice = null
+                    },
+                    onResetYScale = {
+                        priceZoomScale = 1f
+                        pricePanRatio = 0f
+                    },
                 )
-
-                // Top-Right Circular Close Button to exit Crosshair Scrub Mode (Vela-style)
-                if (crosshairActive && crosshairIndex != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 6.dp, end = 8.dp)
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xE6141923))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                            .clickable {
-                                crosshairActive = false
-                                crosshairIndex = null
-                                crosshairPrice = null
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close crosshair",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                // Bottom-left Signature Emblem
-                PersonalBotEmblem(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 8.dp)
-                        .size(20.dp),
-                    color = Color.White.copy(alpha = 0.72f),
-                )
-
-                // Manual Y-scale Auto Reset Pill
-                if (isManualY) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(VelaColors.SurfaceElevated)
-                            .border(1.dp, VelaColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                            .clickable {
-                                priceZoomScale = 1f
-                                pricePanRatio = 0f
-                            }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(autoLabel, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = VelaColors.AccentCyan)
-                    }
-                }
             }
 
             // RIGHT PRICE AXIS (Dedicated Vertical Drag Zone to Zoom/Scale Candles Vertically!)
