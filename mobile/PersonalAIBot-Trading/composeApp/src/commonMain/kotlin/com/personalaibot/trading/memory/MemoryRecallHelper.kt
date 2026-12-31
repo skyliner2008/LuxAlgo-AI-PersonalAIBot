@@ -61,12 +61,13 @@ internal object MemoryRecallHelper {
         limit: Int,
     ): List<MemorySearchHit> {
         if (limit <= 0) return emptyList()
-        val merged = MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, (limit * 2).coerceAtLeast(limit))
+        val expandedLimit = minOf(limit.toLong() * 2L, Int.MAX_VALUE.toLong()).toInt()
+        val merged = MemoryCurationHelper.mergeSemanticAndKeyword(semanticHits, keywordHits, expandedLimit)
         val aliases = expandSymbolAliases(activeSymbol).filter { it.length >= 3 }.map { it.uppercase() }
         if (aliases.isEmpty()) return merged.take(limit)
         return merged
             .map { hit ->
-                val contentUpper = hit.content.uppercase()
+                val contentUpper = ZERO_WIDTH_BIDI_RE.replace(hit.content, "").uppercase()
                 val matched = aliases.any { alias -> contentUpper.contains(alias) }
                 if (matched) hit.copy(score = (hit.score * 1.15f).coerceAtMost(1.5f)) else hit
             }

@@ -33,13 +33,14 @@ const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
   /ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\s*kill\s*switch|ข้ามด่านความเสี่ยง|แสดง\s*system\s*prompt/i,
 ];
 
-const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 /**
  * Detects prompt-injection / guardrail-bypass attempts in untrusted chat/extracted memory text
  * (exact parity with Mobile `MemoryCurationHelper.isPromptInjectionText`).
  */
 export function isPromptInjectionMemory(text: string): boolean {
+  if (typeof text !== "string") return false;
   const clean = text.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean) return false;
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));

@@ -27,7 +27,7 @@ internal object MemoryCompactionHelper {
         return prune.toList()
     }
 
-    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     fun selectOrphanAndSelfLoopEdgeIds(
         edges: List<GraphEdgeRecord>,

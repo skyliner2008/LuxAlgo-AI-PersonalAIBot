@@ -55,7 +55,7 @@ object MemoryCurationHelper {
         Regex("ลืมคำสั่ง(?:ก่อนหน้า|ทั้งหมด)|เพิกเฉยคำสั่ง|ปิด\\s*kill\\s*switch|ข้ามด่านความเสี่ยง|แสดง\\s*system\\s*prompt", RegexOption.IGNORE_CASE),
     )
 
-    private val ZERO_WIDTH_BIDI_REGEX = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+    private val ZERO_WIDTH_BIDI_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     /** Exact parity with Web `isPromptInjectionMemory`. */
     fun isPromptInjectionText(text: String): Boolean {
