@@ -13,8 +13,15 @@ internal object AutoBotLiveTelemetryBuilder {
 
     internal fun cleanToken(raw: String): String = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
 
-    private fun normalizeSide(raw: String): String =
-        if (cleanToken(raw).equals("short", ignoreCase = true)) "short" else "long"
+    private fun normalizeSide(raw: String, quantity: Double = 0.0): String {
+        val clean = cleanToken(raw)
+        return when {
+            clean.equals("short", ignoreCase = true) -> "short"
+            clean.equals("long", ignoreCase = true) -> "long"
+            quantity.isFinite() && quantity < 0.0 -> "short"
+            else -> "long"
+        }
+    }
 
     fun classifyCluster(rawSym: String): String {
         val u = cleanToken(rawSym).uppercase()
@@ -59,7 +66,7 @@ internal object AutoBotLiveTelemetryBuilder {
             val sym = cleanToken(p.symbol)
             if (sym.isEmpty()) return@mapNotNull null
             val ts = p.openedAtMs.takeIf { it > 0L && it <= safeNowMs } ?: return@mapNotNull null
-            OpenPositionHoldRecord(symbol = sym, side = normalizeSide(p.side), openedAtMs = ts.toDouble())
+            OpenPositionHoldRecord(symbol = sym, side = normalizeSide(p.side, p.quantity), openedAtMs = ts.toDouble())
         }
 
     fun buildSectorPositions(cur: TradingUiState): List<SectorClusterPosition> =
@@ -79,7 +86,7 @@ internal object AutoBotLiveTelemetryBuilder {
             if (sym.isEmpty()) return@mapNotNull null
             val rawNotional = abs(p.marketValue)
             if (!rawNotional.isFinite() || rawNotional <= 0.0) return@mapNotNull null
-            DirectionalBetaPosition(notionalUsd = rawNotional, side = normalizeSide(p.side), beta = resolveBeta(classifyCluster(sym)))
+            DirectionalBetaPosition(notionalUsd = rawNotional, side = normalizeSide(p.side, p.quantity), beta = resolveBeta(classifyCluster(sym)))
         }
 
     fun buildExposurePositions(cur: TradingUiState): List<PortfolioExposurePosition> =
@@ -93,7 +100,7 @@ internal object AutoBotLiveTelemetryBuilder {
                     if (!nv.isFinite() || nv <= 0.0) null
                     else PortfolioExposurePosition(
                         symbol = sym,
-                        side = normalizeSide(it.side),
+                        side = normalizeSide(it.side, it.quantity),
                         notionalUsd = nv,
                     )
                 }

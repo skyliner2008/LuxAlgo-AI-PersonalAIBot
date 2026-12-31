@@ -253,7 +253,7 @@ export async function runStage2LiveClusterBetaUnicodeParityAudit(): Promise<stri
     execSnap: {
       equity: { equity: 100_000 },
       positions: [
-        { symbol: "E\u200BTH\u202EUSDT", quantity: 20, marketValue: 50_000 },
+        { symbol: "E\u200B\u0000TH\u202EUSDT", quantity: 20, marketValue: 50_000 },
       ],
     },
   });

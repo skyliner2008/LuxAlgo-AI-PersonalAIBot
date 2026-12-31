@@ -57,7 +57,7 @@ export function evaluateStage2LiveAdmission(params: {
   } = params;
 
   const stripHiddenChars = (raw: string): string =>
-    raw.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
+    raw.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
   const normBias = typeof bias === "string" ? stripHiddenChars(bias).toLowerCase() : "";
   if (
     (normBias !== "long" && normBias !== "short") ||

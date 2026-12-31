@@ -418,5 +418,17 @@ class AutoBotLiveAdmissionEdgeExtTest {
         )
         assertTrue(sum.isFinite())
         assertEquals(Double.MAX_VALUE, sum)
+
+        val inferredShort = PositionItem(
+            id = "p-neg-qty",
+            symbol = "ETHUSDT",
+            side = "",
+            quantity = -2.0,
+            marketValue = 6_000.0,
+            openedAtMs = fixedNow - 60_000L,
+        )
+        val beta = AutoBotLiveTelemetryBuilder.buildBetaPositions(base.copy(positions = listOf(inferredShort)))
+        assertEquals(1, beta.size)
+        assertEquals("short", beta[0].side)
     }
 }
