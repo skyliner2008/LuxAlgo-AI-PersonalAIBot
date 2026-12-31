@@ -60,7 +60,7 @@ internal class YahooMarketProvider(
     }
 
     private fun parseChartBars(raw: String, timeframe: String): List<MarketBar> {
-        val root = json.parseToJsonElement(raw).jsonObject
+        val root = (json.parseToJsonElement(raw) as? JsonObject) ?: return emptyList()
         val result = (root["chart"] as? JsonObject)?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
             ?: return emptyList()
         val timestamps = result["timestamp"]?.jsonArray ?: return emptyList()
@@ -91,9 +91,12 @@ internal class YahooMarketProvider(
     }
 
     companion object {
+        private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
         fun mapToYahooTicker(upper: String): String {
-            val exch = if (upper.contains(":")) upper.substringBefore(":") else ""
-            val bare = upper.substringAfter(":")
+            val clean = HIDDEN_CHARS_RE.replace(upper, "").trim().uppercase()
+            val exch = if (clean.contains(":")) clean.substringBefore(":") else ""
+            val bare = clean.substringAfter(":")
             return when {
                 bare == "XAUUSD" || bare == "GOLD" -> "GC=F"
                 bare == "XAGUSD" -> "SI=F"
@@ -112,7 +115,7 @@ internal class YahooMarketProvider(
             }
         }
 
-        fun yahooIntervalFor(timeframe: String): String = when (timeframe) {
+        fun yahooIntervalFor(timeframe: String): String = when (HIDDEN_CHARS_RE.replace(timeframe, "").trim().lowercase()) {
             "1m" -> "1m"
             "3m", "5m" -> "5m"
             "15m" -> "15m"

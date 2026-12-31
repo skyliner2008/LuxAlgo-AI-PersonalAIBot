@@ -391,4 +391,27 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `nanCap=1 negCap=0(count=1) mapEvict=c`;
   });
+
+  await check("PineTS", "mapPineRunOutput Non-Finite Drawing Coordinate Guards", async () => {
+    const { mapPineRunOutput } = await import("../../packages/engines/pine/src/pine-output-mapper.js");
+    const res = mapPineRunOutput(
+      "test-nf",
+      { symbol: "BTCUSDT", timeframe: "15m", bars: [{ time: 1000, open: 100, high: 102, low: 99, close: 101, volume: 1 }] },
+      {
+        plots: {
+          __boxes__: { data: [{ value: [{ left: Number.NaN, right: Number.POSITIVE_INFINITY, top: 102, bottom: 99, border_width: Number.NaN }] as never }] },
+          __lines__: { data: [{ value: [{ x1: Number.NaN, x2: Number.NEGATIVE_INFINITY, y1: 100, y2: 101, width: Number.POSITIVE_INFINITY }] as never }] },
+          __labels__: { data: [{ value: [{ x: Number.NaN, y: 101, text: "hi" }] as never }] },
+        },
+      },
+      Date.now(),
+    );
+    const b = res.boxes[0]!;
+    const l = res.lines[0]!;
+    const lb = res.labels[0]!;
+    if (b.left !== 0 || b.right !== 0 || b.borderWidth !== 1 || l.x1 !== 0 || l.x2 !== 0 || l.width !== 1 || lb.x !== 0) {
+      throw new Error(`mapPineRunOutput non-finite guard mismatch: ${JSON.stringify({ b, l, lb })}`);
+    }
+    return `box=0/0/1 line=0/0/1 label=0`;
+  });
 }

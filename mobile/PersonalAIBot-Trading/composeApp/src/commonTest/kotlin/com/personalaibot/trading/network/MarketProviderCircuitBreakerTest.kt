@@ -54,7 +54,10 @@ class MarketProviderCircuitBreakerTest {
         assertEquals("PTT.BK", YahooMarketProvider.mapToYahooTicker("SET:PTT"))
         assertEquals("BTC-USD", YahooMarketProvider.mapToYahooTicker("BINANCE:BTCUSDT"))
         assertEquals("NVDA", YahooMarketProvider.mapToYahooTicker("NASDAQ:NVDA"))
+        assertEquals("GC=F", YahooMarketProvider.mapToYahooTicker(" oanda:xau\u200B\u2060usd "))
+        assertEquals("EURUSD=X", YahooMarketProvider.mapToYahooTicker("fx\u202E:eurusd"))
         assertEquals("60m", YahooMarketProvider.yahooIntervalFor("4h"))
+        assertEquals("60m", YahooMarketProvider.yahooIntervalFor(" 4\u200BH "))
     }
 
     @Test

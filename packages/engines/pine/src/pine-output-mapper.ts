@@ -73,6 +73,10 @@ export interface RawPineContext {
   warnings?: Array<{ message: string; bar?: number }>;
 }
 
+function safeFinite(raw: unknown, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
+
 function mapXLoc(raw: unknown): "bar_index" | "bar_time" {
   return raw === "bt" || raw === "bar_time" ? "bar_time" : "bar_index";
 }
@@ -233,14 +237,14 @@ export function mapPineRunOutput(
     .map((b, idx) => ({
       id: `box-${b.id ?? idx}`,
       xloc: mapXLoc(b.xloc),
-      left: Number(b.left ?? 0),
+      left: safeFinite(b.left, 0),
       top: Number(b.top),
-      right: Number(b.right ?? 0),
+      right: safeFinite(b.right, 0),
       bottom: Number(b.bottom),
       extend: mapExtend(b.extend),
       ...(typeof b.bgcolor === "string" && b.bgcolor ? { bgColor: b.bgcolor } : {}),
       ...(typeof b.border_color === "string" && b.border_color ? { borderColor: b.border_color } : {}),
-      borderWidth: typeof b.border_width === "number" ? b.border_width : 1,
+      borderWidth: safeFinite(b.border_width, 1),
       borderStyle: mapLineStyle(b.border_style),
       ...(typeof b.text === "string" && b.text ? { text: b.text } : {}),
       ...(typeof b.text_color === "string" && b.text_color ? { textColor: b.text_color } : {}),
@@ -255,13 +259,13 @@ export function mapPineRunOutput(
     .map((l, idx) => ({
       id: `line-${l.id ?? idx}`,
       xloc: mapXLoc(l.xloc),
-      x1: Number(l.x1 ?? 0),
+      x1: safeFinite(l.x1, 0),
       y1: Number(l.y1),
-      x2: Number(l.x2 ?? 0),
+      x2: safeFinite(l.x2, 0),
       y2: Number(l.y2),
       extend: mapExtend(l.extend),
       ...(typeof l.color === "string" && l.color ? { color: l.color } : {}),
-      width: typeof l.width === "number" ? l.width : 1,
+      width: safeFinite(l.width, 1),
       style: mapLineStyle(l.style),
     }));
 
@@ -271,7 +275,7 @@ export function mapPineRunOutput(
     .map((lb, idx) => ({
       id: `label-${lb.id ?? idx}`,
       xloc: mapXLoc(lb.xloc),
-      x: Number(lb.x ?? 0),
+      x: safeFinite(lb.x, 0),
       y: Number(lb.y),
       yloc: mapYLoc(lb.yloc),
       ...(typeof lb.text === "string" ? { text: lb.text } : {}),
