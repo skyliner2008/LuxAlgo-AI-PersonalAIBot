@@ -91,7 +91,10 @@ class AutoBotLiveAdmissionEdgeExtTest {
 
         val negZeroTrades = base.journal.recentClosedTrades.map { it.copy(netPnlUsd = -0.0) }
         val cleanStreak = AutoBotLiveAdmissionHelper.evaluate(
-            cur = base.copy(journal = base.journal.copy(recentClosedTrades = negZeroTrades)),
+            cur = base.copy(
+                journal = base.journal.copy(recentClosedTrades = negZeroTrades),
+                riskHud = base.riskHud.copy(dailyHeadroom = Double.NaN),
+            ),
             bias = "long",
             notionalUsd = 10_000.0,
             slPct = 1.0,

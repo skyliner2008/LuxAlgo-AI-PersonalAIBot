@@ -311,6 +311,7 @@ export async function runStage2LiveDrawdownLossStreakEdgeAudit(): Promise<string
 
   const negZeroStreak = evaluateStage2LiveAdmission({
     ...baseParams,
+    nowMs: FIXED_NOW + 0.9,
     closedRecentPnls: [-0, Number.NaN, 100],
   });
   if (!negZeroStreak.admission?.allowed || negZeroStreak.admission.lossStreakBand === null || negZeroStreak.admission.drawdownVelocityBand === null) {

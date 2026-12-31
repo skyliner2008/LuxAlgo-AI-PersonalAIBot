@@ -104,7 +104,7 @@ export function evaluateStage2LiveAdmission(params: {
           : rawMidSpreadBps
         : null;
   const safeAtrValue = Number.isFinite(atrValue) && atrValue > 0 ? atrValue : 0;
-  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) : Date.now();
   const safeOpenPrice =
     typeof mc?.openPrice === "number" && Number.isFinite(mc.openPrice) && mc.openPrice > 0 ? mc.openPrice : null;
   const safePrevClose =
@@ -294,7 +294,7 @@ export function evaluateStage2LiveAdmission(params: {
     roundTripSlippageBps: safeAssetSlippageBps,
     sessionLiquidity: { assetClass },
     drawdownVelocity:
-      safeEquity > 0
+      safeEquity > 0 && Number.isFinite(elapsedHours) && elapsedHours > 0
         ? {
             peakEquity: Math.max(safeEquity, safeDailyStartEquity),
             currentEquity: safeEquity,

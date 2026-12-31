@@ -120,7 +120,8 @@ internal object AutoBotLiveAdmissionHelper {
         val safeEquity = cur.equity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val dailyLimit = cur.riskGuardrails.maxDailyLossUsd.takeIf { it.isFinite() && it > 0.0 }
             ?: QuantPaperEngine.DAILY_LOSS_LIMIT_USD
-        val rawDailyStart = safeEquity + maxOf(0.0, dailyLimit - cur.riskHud.dailyHeadroom)
+        val safeDailyHeadroom = cur.riskHud.dailyHeadroom.takeIf { it.isFinite() } ?: dailyLimit
+        val rawDailyStart = safeEquity + maxOf(0.0, dailyLimit - safeDailyHeadroom)
         val safeDailyStartEquity = rawDailyStart.takeIf { it.isFinite() && it > 0.0 } ?: safeEquity
         val utcDayStart = (safeNowMs / 86_400_000L) * 86_400_000L
         val elapsedHours = maxOf(0.25, (safeNowMs - utcDayStart) / 3_600_000.0)
