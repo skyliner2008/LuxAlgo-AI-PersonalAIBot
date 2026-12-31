@@ -27,14 +27,19 @@ internal object MemoryCompactionHelper {
         return prune.toList()
     }
 
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+
     fun selectOrphanAndSelfLoopEdgeIds(
         edges: List<GraphEdgeRecord>,
         validNodeNames: Set<String>,
     ): List<Long> {
-        val normValid = validNodeNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val normValid = validNodeNames
+            .map { it.replace(ZERO_WIDTH_BIDI_RE, "").trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
         return edges.mapNotNull { e ->
-            val s = e.sourceName.trim().lowercase()
-            val t = e.targetName.trim().lowercase()
+            val s = e.sourceName.replace(ZERO_WIDTH_BIDI_RE, "").trim().lowercase()
+            val t = e.targetName.replace(ZERO_WIDTH_BIDI_RE, "").trim().lowercase()
             if (s.isEmpty() || t.isEmpty() || s == t || s !in normValid || t !in normValid) e.id else null
         }
     }
@@ -104,15 +109,17 @@ internal object MemoryConsolidationHelper {
     )
 
     fun extractKeywords(text: String, activeSymbol: String): List<String> {
+        val zwRe = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val cleanText = text.replace(zwRe, "")
         val out = mutableListOf<String>()
-        val bareAsset = activeSymbol.substringAfter(":").trim().lowercase()
+        val bareAsset = activeSymbol.replace(zwRe, "").substringAfter(":").trim().lowercase()
         if (bareAsset.length >= 2) out.add(bareAsset)
 
-        Regex("[a-zA-Z0-9]{2,}").findAll(text.lowercase()).forEach { m ->
+        Regex("[a-zA-Z0-9]{2,}").findAll(cleanText.lowercase()).forEach { m ->
             val w = m.value
             if (w !in EN_STOP_WORDS && !w.all { it.isDigit() }) out.add(w)
         }
-        Regex("[\\u0E00-\\u0E7F]{2,}").findAll(text).forEach { m ->
+        Regex("[\\u0E00-\\u0E7F]{2,}").findAll(cleanText).forEach { m ->
             val seg = m.value
             if (seg.length in 2..8 && seg !in TH_STOP_WORDS) {
                 out.add(seg)

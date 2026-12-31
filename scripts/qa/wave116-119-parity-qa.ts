@@ -311,4 +311,15 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     }
     return `nonArr=0 nullDropped=ok dupLatest=102 negZeroVol=+0`;
   });
+
+  await check("AgentsE2E", "normalizeMemorySymbol Zero-Width & Non-Array Recall Boundary Parity", async () => {
+    const { formatMemoryPromptBudget, normalizeMemorySymbol, rankAgentMemories } = await import("../../packages/llm-router/src/memory-policy.js");
+    const zwSym = normalizeMemorySymbol("  x\u200Bau/usd\uFEFF ");
+    const nonArrRank = rankAgentMemories(null as never, { limit: 5 });
+    const nonArrBudget = formatMemoryPromptBudget(null as never, 200);
+    if (zwSym !== "XAUUSD" || nonArrRank.length !== 0 || nonArrBudget.text !== "") {
+      throw new Error(`Memory symbol/non-array parity mismatch: ${JSON.stringify({ zwSym, nonArrRank: nonArrRank.length, nonArrBudget })}`);
+    }
+    return `zwSym=XAUUSD nonArrRank=0 nonArrBudget=empty`;
+  });
 }

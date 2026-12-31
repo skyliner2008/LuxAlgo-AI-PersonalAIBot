@@ -126,7 +126,8 @@ const TIMEFRAME_ALIASES: Record<string, string> = {
 };
 
 export function normalizeMemorySymbol(raw: string): string {
-  const stripped = raw
+  const stripped = String(raw ?? "")
+    .replace(ZERO_WIDTH_BIDI_RE, "")
     .trim()
     .toUpperCase()
     .replace(/^[^:]+:/, "")
@@ -262,7 +263,7 @@ export function rankAgentMemories(
   const nowMs = typeof rawNowMs === "number" && Number.isFinite(rawNowMs) && rawNowMs > 0 ? rawNowMs : Date.now();
   const rawLimit = options?.limit;
   const limit = rawLimit === undefined ? 6 : Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
-  if (limit <= 0 || notes.length === 0) return [];
+  if (limit <= 0 || !Array.isArray(notes) || notes.length === 0) return [];
   const rawSymbol = options?.symbol?.trim() ?? "";
   const sanitizedSymbol = rawSymbol.replace(/[^\p{L}\p{N}:/_\-\s]/gu, "").trim();
   const activeSymbol = sanitizedSymbol ? normalizeMemorySymbol(sanitizedSymbol) : "";
@@ -329,7 +330,7 @@ export function formatMemoryPromptBudget(
   maxChars: number,
   options?: { symbol?: string; nowMs?: number; limit?: number },
 ): MemoryPromptBudgetResult {
-  if (!Number.isFinite(maxChars) || maxChars <= 0 || notes.length === 0) {
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || !Array.isArray(notes) || notes.length === 0) {
     return { text: "", includedIds: [], coreIncluded: 0, truncatedCount: 0, droppedForBudget: 0 };
   }
   const budget = Math.floor(maxChars);

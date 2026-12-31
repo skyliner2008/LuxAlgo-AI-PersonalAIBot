@@ -112,4 +112,18 @@ class MemorySleepCompactionAuditTest {
         assertEquals(listOf(5L, 4L, 3L, 2L, 1L), toPrune)
         assertFalse(toPrune.contains(25L))
     }
+
+    @Test
+    fun zeroWidthSelfLoopPrunedAndKeywordsStrippedCleanly() {
+        val valid = setOf("B\u200BTCUSDT", "smc")
+        val edges = listOf(
+            GraphEdgeRecord(1L, "btcusdt", "b\u200Btc\u202Eusdt", "zw_self_loop", 0.9),
+            GraphEdgeRecord(2L, "btcusdt", "smc", "valid", 0.9),
+        )
+        assertEquals(listOf(1L), MemoryCurationHelper.selectOrphanAndSelfLoopEdgeIds(edges, valid))
+
+        val kws = MemoryConsolidationHelper.extractKeywords("ดูแนว\u200Bรับสำคัญ", "OANDA:X\u200BAUUSD")
+        assertTrue(kws.contains("xauusd"))
+        assertTrue(kws.contains("แนวรับ") || kws.any { it.contains("แนวรับ") })
+    }
 }
