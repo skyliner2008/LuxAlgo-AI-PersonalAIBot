@@ -396,6 +396,18 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
 
   await check("PineTS", "mapPineRunOutput Non-Finite Drawing Coordinate Guards", async () => {
     const { mapPineRunOutput } = await import("../../packages/engines/pine/src/pine-output-mapper.js");
+    const { resolvePineExecutionBudget } = await import("../../packages/engines/pine/src/pine-sandbox.js");
+    let nanBarsBlocked = false;
+    try {
+      resolvePineExecutionBudget({
+        strategyId: "test",
+        source: "plot(close)",
+        hasCustomSource: false,
+        barsCount: Number.NaN,
+      });
+    } catch {
+      nanBarsBlocked = true;
+    }
     const res = mapPineRunOutput(
       "test-nf",
       { symbol: "BTCUSDT", timeframe: "15m", bars: [{ time: 1000, open: 100, high: 102, low: 99, close: 101, volume: 1 }] },
@@ -411,9 +423,9 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const b = res.boxes[0]!;
     const l = res.lines[0]!;
     const lb = res.labels[0]!;
-    if (b.left !== 0 || b.right !== 0 || b.borderWidth !== 1 || l.x1 !== 0 || l.x2 !== 0 || l.width !== 1 || lb.x !== 0) {
-      throw new Error(`mapPineRunOutput non-finite guard mismatch: ${JSON.stringify({ b, l, lb })}`);
+    if (!nanBarsBlocked || b.left !== 0 || b.right !== 0 || b.borderWidth !== 1 || l.x1 !== 0 || l.x2 !== 0 || l.width !== 1 || lb.x !== 0) {
+      throw new Error(`mapPineRunOutput/budget non-finite guard mismatch: ${JSON.stringify({ nanBarsBlocked, b, l, lb })}`);
     }
-    return `box=0/0/1 line=0/0/1 label=0`;
+    return `nanBars=blocked box=0/0/1 line=0/0/1 label=0`;
   });
 }

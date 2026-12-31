@@ -41,7 +41,7 @@ export function resolvePineExecutionBudget(params: {
   timeoutMs?: number;
 }): PineExecutionBudget {
   validatePineSourceSecurity(params.source);
-  if (params.barsCount < 5) {
+  if (!Number.isFinite(params.barsCount) || params.barsCount < 5) {
     throw new Error("Need at least 5 bars to evaluate Pine Script.");
   }
 
