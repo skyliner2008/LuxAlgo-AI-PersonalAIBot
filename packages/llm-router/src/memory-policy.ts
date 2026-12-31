@@ -44,7 +44,7 @@ export function isPromptInjectionMemory(text: string): boolean {
   if (typeof text !== "string") return false;
   const clean = text
     .replace(ZERO_WIDTH_BIDI_RE, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(ASCII_CTRL_RE, "")
     .trim();
   if (!clean) return false;
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(clean));
@@ -67,7 +67,7 @@ export function sanitizeMemoryContentForStorage(text: string, maxChars = 480): s
   if (typeof text !== "string") return null;
   const cleaned = text
     .replace(ZERO_WIDTH_BIDI_RE, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
+    .replace(ASCII_CTRL_RE, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned || isPromptInjectionMemory(cleaned)) return null;
@@ -200,7 +200,7 @@ export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryB
   if (typeof text !== "string") return null;
   const clean = text
     .replace(ZERO_WIDTH_BIDI_RE, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(ASCII_CTRL_RE, "")
     .trim();
   if (!clean || META_NEGATION_PATTERN.test(clean)) return null;
 
@@ -209,7 +209,10 @@ export function extractBiasSignature(text: string, fallbackSymbol = ""): MemoryB
   if (isBull === isBear) return null;
 
   const explicitSymbol = extractSymbolFromText(clean);
-  const cleanFallback = typeof fallbackSymbol === "string" ? fallbackSymbol.replace(ZERO_WIDTH_BIDI_RE, "").trim() : "";
+  const cleanFallback =
+    typeof fallbackSymbol === "string"
+      ? fallbackSymbol.replace(ZERO_WIDTH_BIDI_RE, "").replace(ASCII_CTRL_RE, "").trim()
+      : "";
   const fallback = cleanFallback ? normalizeMemorySymbol(cleanFallback) : "";
   const symbol = explicitSymbol ?? fallback;
   if (!symbol) return null;

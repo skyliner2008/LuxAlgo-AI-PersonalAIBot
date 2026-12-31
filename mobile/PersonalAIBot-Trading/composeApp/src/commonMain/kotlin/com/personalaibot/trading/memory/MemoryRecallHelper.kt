@@ -26,6 +26,8 @@ internal object MemoryRecallHelper {
 
     private val ZERO_WIDTH_BIDI_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
     private val SEP_RE = Regex("[/\\-_\\s]+")
+    private val TOKEN_SPLIT_RE = Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")
+    private val WS_RE = Regex("\\s+")
 
     /**
      * Expand a symbol or keyword into ordered, deduplicated, case-insensitive GraphRAG lookup candidates.
@@ -88,7 +90,7 @@ internal object MemoryRecallHelper {
         if (limit <= 0 || facts.isEmpty()) return emptyList()
         val cleanQuery = ZERO_WIDTH_BIDI_RE.replace(query, "").trim()
         val direct = MemoryCurationHelper.rankKeywordMatches(facts, cleanQuery, limit, nowMs = nowMs)
-        val tokens = cleanQuery.split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")).filter { it.length >= 2 }
+        val tokens = cleanQuery.split(TOKEN_SPLIT_RE).filter { it.length >= 2 }
         val extraAliases = tokens
             .flatMap { expandSymbolAliases(it) }
             .map { it.lowercase() }
@@ -153,7 +155,7 @@ internal object MemoryRecallHelper {
                 norm = regex.replace(norm, canonical)
             }
         }
-        return norm.replace(Regex("\\s+"), " ").trim()
+        return norm.replace(WS_RE, " ").trim()
     }
 
     fun hasAliasEquivalentFact(
@@ -179,7 +181,7 @@ internal object MemoryRecallHelper {
         val kept = mutableListOf<FiveLayerMemoryEngine.SleepFact>()
         for (fact in candidates) {
             if (kept.size >= maxCount) break
-            val clean = fact.content.trim()
+            val clean = ZERO_WIDTH_BIDI_RE.replace(fact.content, "").trim()
             if (clean.isEmpty()) continue
             if (hasAliasEquivalentFact(clean, acceptedContents, rawTranscriptPrefix)) continue
             acceptedContents += clean
