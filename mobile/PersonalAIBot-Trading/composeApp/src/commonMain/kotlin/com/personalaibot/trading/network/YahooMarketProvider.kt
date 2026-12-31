@@ -24,8 +24,9 @@ internal class YahooMarketProvider(
     suspend fun fetchBars(yahooSym: String, timeframe: String): List<MarketBar> {
         val cleanSym = HIDDEN_CHARS_RE.replace(yahooSym, "").trim()
         if (cleanSym.isEmpty()) return emptyList()
-        val interval = yahooIntervalFor(timeframe)
-        val range = when (timeframe) {
+        val normTf = HIDDEN_CHARS_RE.replace(timeframe, "").trim().lowercase()
+        val interval = yahooIntervalFor(normTf)
+        val range = when (normTf) {
             "1m" -> "5d"
             "3m", "5m" -> "1mo"
             "15m" -> "1mo"
@@ -77,16 +78,16 @@ internal class YahooMarketProvider(
 
         val out = ArrayList<MarketBar>(timestamps.size)
         for (i in timestamps.indices) {
-            val t = (timestamps[i] as? JsonPrimitive)?.longOrNull ?: continue
-            val o = (opens.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val h = (highs.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val l = (lows.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val c = (closes.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val v = (vols?.getOrNull(i) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val t = (timestamps[i] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: continue
+            val o = (opens.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            val h = (highs.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            val l = (lows.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            val c = (closes.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            val v = (vols?.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             out.add(MarketBar(time = t * 1000L, open = o, high = h, low = l, close = c, volume = v))
         }
         val clean = MarketBarNormalizer.sanitize(out)
-        return when (timeframe) {
+        return when (HIDDEN_CHARS_RE.replace(timeframe, "").trim().lowercase()) {
             "2h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 2L * 3_600_000L)
             "4h" -> MarketBarNormalizer.aggregateToTimeframe(clean, 4L * 3_600_000L)
             else -> clean

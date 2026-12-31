@@ -106,7 +106,7 @@ export async function loadProviderBars(params: {
         failureReason = "error_or_timeout";
         return null;
       });
-      const sanitized = raw && raw.length > 0 ? sanitizeMarketBars(raw) : [];
+      const sanitized = Array.isArray(raw) && raw.length > 0 ? sanitizeMarketBars(raw) : [];
       if (sanitized.length > 0) {
         circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_BARS);
         bars = sanitized;
@@ -118,7 +118,7 @@ export async function loadProviderBars(params: {
       failureReason = "circuit_open";
     }
     if (!bars || bars.length === 0) {
-      const sanitizedCache = cachedBars && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
+      const sanitizedCache = Array.isArray(cachedBars) && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
       if (sanitizedCache.length > 0) {
         bars = sanitizedCache;
         source = "tradingview-stale-cache";
@@ -146,7 +146,7 @@ export async function loadProviderBars(params: {
         failureReason = "error_or_timeout";
         return null;
       });
-      const sanitized = raw && raw.length > 0 ? sanitizeMarketBars(raw) : [];
+      const sanitized = Array.isArray(raw) && raw.length > 0 ? sanitizeMarketBars(raw) : [];
       if (sanitized.length > 0) {
         circuitBreaker.recordSuccess(PROVIDER_BINANCE);
         bars = sanitized;
@@ -158,7 +158,7 @@ export async function loadProviderBars(params: {
       failureReason = "circuit_open";
     }
     if (!bars || bars.length === 0) {
-      const sanitizedCache = cachedBars && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
+      const sanitizedCache = Array.isArray(cachedBars) && cachedBars.length > 0 ? sanitizeMarketBars(cachedBars) : [];
       if (sanitizedCache.length > 0) {
         bars = sanitizedCache;
         source = "binance-stale-cache";

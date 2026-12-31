@@ -112,7 +112,7 @@ export async function pulseMarketFeedSymbol(params: {
   if (spec.feedMode === "crypto-live" && currentSource === "binance-live") {
     if (circuitBreaker.isOpen(PROVIDER_BINANCE)) return lastTvPulseAt;
     const latest = await fetchBinanceKlinesRest(symbol, timeframe, 3);
-    if (latest && latest.length > 0) {
+    if (Array.isArray(latest) && latest.length > 0) {
       circuitBreaker.recordSuccess(PROVIDER_BINANCE);
       const closedBar = mergeIncomingBinanceBars(bars, latest);
       const tail = bars[bars.length - 1];
@@ -126,7 +126,8 @@ export async function pulseMarketFeedSymbol(params: {
 
   // 3. Synthetic US or offline fallback tick
   const tfMs = timeframeToMs(timeframe);
-  const prevLast = bars[bars.length - 1]!;
+  const prevLast = bars[bars.length - 1];
+  if (!prevLast) return lastTvPulseAt;
   const { bar: nextBar, closedBar } = stepSyntheticTick(spec, prevLast, tfMs, Date.now());
   if (closedBar) {
     bars[bars.length - 1] = closedBar;
