@@ -209,7 +209,7 @@ class GeminiVoiceSessionHelperTest {
         assertEquals("unknown_tool", res["tool"])
         assertEquals("A", res["error"])
         val zwTo = GeminiLiveProtocol.normalizeLiveToolErrorPayload(
-            toolName = "m\u200Barket",
+            toolName = "m\u200E\u2060arket",
             rawError = "req \u200B\uFEFFtimed\u202E out",
         )
         assertEquals("market", zwTo["tool"])

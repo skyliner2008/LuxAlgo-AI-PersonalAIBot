@@ -216,7 +216,7 @@ internal object GeminiLiveProtocol {
         rawError: String?,
         maxLen: Int = 240,
     ): Map<String, String> {
-        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
         val safeTool = toolName.replace(zwRe, "").trim().ifEmpty { "unknown_tool" }
         val cleaned = (rawError ?: "")
             .replace(zwRe, " ")

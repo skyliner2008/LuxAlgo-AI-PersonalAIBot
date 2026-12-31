@@ -136,7 +136,11 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
   const zwPrev = previewJson("A\u200B\u202EB", 10);
   const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B29 qu\u200Bota exceeded (503)");
-  const emojiToolErr = normalizeLiveToolErrorPayload("\u200B\u202E", "A\uD83D\uDE80B", 2);
+  const emojiToolErr = normalizeLiveToolErrorPayload("\u200B\u200E\u2060\u202E", "A\uD83D\uDE80B", 2);
+  const nonStrToolErr = normalizeLiveToolErrorPayload(null as unknown as string, "err");
+  if (nonStrToolErr.tool !== "unknown_tool") {
+    throw new Error(`Expected non-string toolName fallback to unknown_tool, got ${JSON.stringify(nonStrToolErr)}`);
+  }
   const negAttempt = computeLiveReconnectPlan(-10, "ECONNRESET", { randomValue: 0.5 });
   if (
     !fracRecap.includes("hello") ||

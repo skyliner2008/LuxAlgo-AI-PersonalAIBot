@@ -24,14 +24,17 @@ internal object MemoryRecallHelper {
         listOf("USDJPY", "FX:USDJPY", "USD/JPY", "OANDA:USDJPY"),
     )
 
+    private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+    private val SEP_RE = Regex("[/\\-_\\s]+")
+
     /**
      * Expand a symbol or keyword into ordered, deduplicated, case-insensitive GraphRAG lookup candidates.
      */
     fun expandSymbolAliases(raw: String): List<String> {
-        val clean = raw.trim()
+        val clean = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
         if (clean.isEmpty()) return emptyList()
         val upper = clean.uppercase()
-        val stripped = upper.substringAfter(':').replace("-", "").replace("/", "")
+        val stripped = SEP_RE.replace(upper.substringAfter(':'), "")
         val out = linkedSetOf<String>()
         out.add(upper)
         if (stripped.isNotEmpty()) out.add(stripped)
@@ -40,7 +43,7 @@ internal object MemoryRecallHelper {
             if (bare.isNotEmpty()) out.add(bare)
         }
         for (group in SYMBOL_ALIAS_GROUPS) {
-            val normalizedGroup = group.map { it.uppercase().substringAfter(':').replace("-", "").replace("/", "") }
+            val normalizedGroup = group.map { SEP_RE.replace(it.uppercase().substringAfter(':'), "") }
             if (upper in group || stripped in normalizedGroup) {
                 group.forEach { out.add(it) }
             }

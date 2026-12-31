@@ -99,6 +99,7 @@ const SYMBOL_ALIAS_GROUPS: readonly (readonly string[])[] = [
  * (exact parity with Mobile `MemoryRecallHelper.expandSymbolAliases`).
  */
 export function expandMemorySymbolAliases(raw: string): string[] {
+  if (typeof raw !== "string") return [];
   const clean = raw.replace(ZERO_WIDTH_BIDI_RE, "").trim();
   if (!clean) return [];
   const upper = clean.toUpperCase();

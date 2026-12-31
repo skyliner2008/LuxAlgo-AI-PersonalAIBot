@@ -22,6 +22,10 @@ class MemoryRecallHelperTest {
         assertTrue("EUR/USD" in eur)
 
         assertTrue(MemoryRecallHelper.expandSymbolAliases("   ").isEmpty())
+        assertTrue(MemoryRecallHelper.expandSymbolAliases("\u200E\u2060\uFEFF").isEmpty())
+        val zwBtc = MemoryRecallHelper.expandSymbolAliases("B\u200BTC_USDT")
+        assertTrue("BTCUSDT" in zwBtc)
+        assertTrue("BINANCE:BTCUSDT" in zwBtc)
     }
 
     @Test

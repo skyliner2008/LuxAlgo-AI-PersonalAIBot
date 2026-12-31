@@ -398,11 +398,11 @@ export function normalizeLiveToolErrorPayload(
   maxLen = 240,
 ): { ok: false; tool: string; error: string; timedOut: boolean } {
   const safeTool =
-    (toolName || "")
-      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    (typeof toolName === "string" ? toolName : "")
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
       .trim() || "unknown_tool";
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
   const cap = Number.isFinite(maxLen) && maxLen >= 1 ? Math.floor(maxLen) : 240;
   const src = cleaned || "Tool execution failed";
   let end = Math.min(src.length, cap);

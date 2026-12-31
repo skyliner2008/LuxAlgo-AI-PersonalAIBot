@@ -104,7 +104,7 @@ object GeminiVoiceSessionHelper {
      * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
      */
     fun mergeTranscriptChunk(current: String, chunk: String): String {
-        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
         val cleanCurrent = current.replace(zwRe, "")
         val cleanChunk = chunk.replace(zwRe, "")
         if (cleanChunk.isEmpty() || cleanChunk.isBlank()) return cleanCurrent
