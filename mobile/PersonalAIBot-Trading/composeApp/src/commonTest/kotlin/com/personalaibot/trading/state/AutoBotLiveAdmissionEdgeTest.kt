@@ -457,4 +457,24 @@ class AutoBotLiveAdmissionEdgeTest {
         assertEquals(null, res.spreadVelocityBand)
         assertNotNull(res.slippageBudgetBand)
     }
+
+    @Test
+    fun liveMarginBufferSkipsInfiniteStopLossAndNegZeroVolTarget() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = "short",
+            notionalUsd = 10_000.0,
+            slPct = 1e308,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            realizedAnnualVolPct = -0.0,
+            marginLeverage = -2.0,
+        )
+        assertNotNull(res)
+        assertEquals(null, res.marginBufferBand)
+        assertEquals(null, res.volTargetBand)
+    }
 }

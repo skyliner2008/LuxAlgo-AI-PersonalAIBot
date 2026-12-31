@@ -218,7 +218,10 @@ export function evaluateStage2LiveAdmission(params: {
     : [];
   const closedReturnsPct =
     safeEquity > 0
-      ? cleanClosedPnls.map((pnl) => (pnl / safeEquity) * 100).filter((r) => Number.isFinite(r))
+      ? cleanClosedPnls
+          .map((pnl) => (pnl / safeEquity) * 100)
+          .filter((r) => Number.isFinite(r))
+          .map((r) => (r === 0 ? 0 : r))
       : [];
 
   const utcDayStart = Math.floor(safeNowMs / 86_400_000) * 86_400_000;
@@ -315,8 +318,11 @@ export function evaluateStage2LiveAdmission(params: {
         : null,
     marginBuffer:
       safeEquity > 0 &&
+      Number.isFinite(currentPrice) &&
       currentPrice > 0 &&
+      Number.isFinite(stopLoss) &&
       stopLoss > 0 &&
+      Number.isFinite(stopDist) &&
       stopDist > 0 &&
       Number.isFinite(postOrderMarginUsedUsd) &&
       postOrderMarginUsedUsd >= 0 &&

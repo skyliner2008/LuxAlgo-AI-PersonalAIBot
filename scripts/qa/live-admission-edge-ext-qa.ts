@@ -413,3 +413,42 @@ export async function runStage2LiveAtrSpreadSlippageEdgeAudit(): Promise<string>
   }
   return `dirtyAtrBase=skipped dirtySpreadBase=skipped negZeroSlip=0 budget=${dirty.admission.slippageBudgetBand}`;
 }
+
+export async function runStage2LiveMarginTailVolEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const res = evaluateStage2LiveAdmission({
+    symbol: "BTCUSDT",
+    bias: "long",
+    currentPrice: 50_000,
+    stopLoss: Number.POSITIVE_INFINITY,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: 2,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [-0, Number.NaN, 1e-320],
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      realizedAnnualVolPct: -0,
+    },
+  });
+  if (
+    res.admission === null ||
+    res.admission.marginBufferBand !== null ||
+    res.admission.volTargetBand !== null ||
+    res.admission.tailCvarBand === null
+  ) {
+    throw new Error(`Expected Inf stopLoss skipping marginBuffer & -0 vol skipped, got ${JSON.stringify(res.admission)}`);
+  }
+  return `infSlMargin=skipped negZeroVol=skipped tail=${res.admission.tailCvarBand}`;
+}

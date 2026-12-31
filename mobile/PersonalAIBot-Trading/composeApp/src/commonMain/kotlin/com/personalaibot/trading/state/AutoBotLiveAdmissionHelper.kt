@@ -347,7 +347,9 @@ internal object AutoBotLiveAdmissionHelper {
                 },
                 marginBuffer = if (
                     safeEquity > 0.0 &&
+                    cur.activePrice.isFinite() &&
                     cur.activePrice > 0.0 &&
+                    slPrice.isFinite() &&
                     slPrice > 0.0 &&
                     postOrderMarginUsedUsd.isFinite() &&
                     postOrderMarginUsedUsd >= 0.0 &&
