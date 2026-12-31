@@ -26,7 +26,7 @@ export function buildLiveInteractionsCreatePayload(params: {
   language: string;
   withLowVad?: boolean;
 }): Record<string, unknown> {
-  const liveTools = params.tools.map((t) => ({
+  const liveTools = (Array.isArray(params.tools) ? params.tools : []).map((t) => ({
     type: "function" as const,
     name: t.name,
     description: t.description,
@@ -124,27 +124,35 @@ export async function mintBrowserWebRtcSession(params: {
     }
   }
 
-  if (!interaction?.id) {
+  const interactionId =
+    typeof interaction?.id === "string"
+      ? interaction.id.replace(WEBRTC_HIDDEN_CHARS_RE, "").trim()
+      : "";
+  if (!interactionId) {
     throw new Error("Failed to create Live Interaction for browser WebRTC.");
   }
   const tokenRes = (await serverAi.interactions.authTokens.create(
-    interaction.id,
+    interactionId,
     { api_version: "v1beta" },
     { maxRetries: 0 },
   )) as unknown as { auth_token?: string };
-  if (!tokenRes?.auth_token) {
+  const authToken =
+    typeof tokenRes?.auth_token === "string"
+      ? tokenRes.auth_token.replace(WEBRTC_HIDDEN_CHARS_RE, "").trim()
+      : "";
+  if (!authToken) {
     throw new Error("Failed to mint interaction-scoped auth_token.");
   }
 
   params.onSessionTokenRecorded();
   return {
-    interactionId: interaction.id,
-    authToken: tokenRes.auth_token,
+    interactionId,
+    authToken,
     model: activeWebrtcModel,
     voice,
     language,
     thinkingLevel,
-    webrtcUrl: `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interaction.id)}:webrtc`,
+    webrtcUrl: `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interactionId)}:webrtc`,
     notice:
       fallbackNotice ??
       (sanitized === "gemini-4-live"

@@ -42,7 +42,7 @@ export function buildBidiConnectConfig(params: {
   const isThinkingActive = params.thinkingLevel !== "minimal";
   // BidiGenerateContent requires UPPERCASE thinkingLevel ("MINIMAL" | "LOW" | "MEDIUM" | "HIGH")
   const thinkingLevelUpper = params.thinkingLevel.toUpperCase() as "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
-  const functionDeclarations = params.tools.map((t) => ({
+  const functionDeclarations = (Array.isArray(params.tools) ? params.tools : []).map((t) => ({
     name: t.name,
     description: t.description,
     parametersJsonSchema: t.parameters,
@@ -158,7 +158,7 @@ export function applyLiveInteractionsTurnEvent(params: {
     const status = String(event.status ?? "");
     const usage = event.usage as { total_tokens?: number; totalTokens?: number } | undefined;
     const totalTokens = Number(usage?.total_tokens ?? usage?.totalTokens ?? 0);
-    if (totalTokens > 0) params.onUsageTokens(totalTokens);
+    if (Number.isFinite(totalTokens) && totalTokens > 0) params.onUsageTokens(totalTokens);
     if (status === "in_progress" || status === "requires_action") {
       params.onTouch();
     } else if (status === "idle" || status === "completed") {
@@ -195,7 +195,7 @@ export function applyBidiServerContent(params: {
     params.onTouch();
     return;
   }
-  if (sc.modelTurn?.parts) {
+  if (Array.isArray(sc.modelTurn?.parts)) {
     params.onTouch();
     for (const part of sc.modelTurn.parts) {
       if (part.thought && part.text) {
@@ -253,7 +253,7 @@ export async function dispatchLiveInteractionsMultimodal(
       });
     }
   }
-  if (prompt.trim()) {
+  if (typeof prompt === "string" && prompt.trim()) {
     contentParts.push({ type: "text", text: prompt });
   }
   if (contentParts.length > 0) {
@@ -281,7 +281,7 @@ export function dispatchBidiMultimodal(
     session.sendRealtimeInput({ audio: { data: rawPcm, mimeType: "audio/pcm;rate=16000" } });
     session.sendRealtimeInput({ audioStreamEnd: true });
   }
-  if (prompt.trim()) {
+  if (typeof prompt === "string" && prompt.trim()) {
     session.sendRealtimeInput({ text: prompt });
   }
 }
@@ -298,9 +298,10 @@ export function buildBidiToolResponseEntry(params: {
     typeof params.trimmed === "object" && params.trimmed !== null && "truncated" in params.trimmed
       ? (params.trimmed as Record<string, unknown>)
       : { output: params.result };
+  const safeCallId = typeof params.callId === "string" && params.callId.trim() ? params.callId.trim() : randomUUID();
   return {
-    id: params.callId || randomUUID(),
-    name: params.name || "",
+    id: safeCallId,
+    name: typeof params.name === "string" ? params.name : "",
     response: params.ok ? safeOutput : { error: params.rawSerialized },
   };
 }

@@ -13,6 +13,8 @@ import kotlinx.serialization.json.Json
  * Extracted from [FiveLayerMemoryEngine] (Wave 94, Cycle 533) — strict acyclic DAG, zero caller changes.
  */
 internal object MemorySleepConsolidationRunner {
+    private val HIDDEN_CHARS_RE =
+        Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     suspend fun performSleepCycle(
         sleepMutex: Mutex,
@@ -47,9 +49,10 @@ internal object MemorySleepConsolidationRunner {
 
         // 1. Archive summary + alias-deduplicated extracted facts with 768d embeddings
         val existingContents = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 120).map { it.content }
-        val summaryLine = "Sleep Summary: ${payload.summary.trim()}"
+        val cleanSummary = payload.summary.replace(HIDDEN_CHARS_RE, "").trim()
+        val summaryLine = "Sleep Summary: $cleanSummary"
         var archivedCount = 0
-        if (payload.summary.isNotBlank() && !MemoryRecallHelper.hasAliasEquivalentFact(summaryLine, existingContents, rawTranscriptPrefix)) {
+        if (cleanSummary.isNotBlank() && !MemoryRecallHelper.hasAliasEquivalentFact(summaryLine, existingContents, rawTranscriptPrefix)) {
             archiveFact(summaryLine, "sleep-cycle", 0.95f)
             archivedCount++
         }
@@ -60,18 +63,30 @@ internal object MemorySleepConsolidationRunner {
             rawTranscriptPrefix = rawTranscriptPrefix,
         )
         uniqueFacts.forEach { f ->
-            archiveFact(f.content, "sleep-cycle", f.importance.coerceIn(0.3f, 1.0f))
+            val safeImp = if (f.importance.isFinite()) f.importance.coerceIn(0.3f, 1.0f) else 0.5f
+            archiveFact(f.content, "sleep-cycle", safeImp)
             archivedCount++
         }
 
         // 2. Commit GraphRAG nodes & edges
         payload.nodesToCreateOrUpdate.take(12).forEach { n ->
-            PlatformMemoryDb.upsertKnowledgeNode(n.name, n.type, n.weight_delta.toDouble(), now)
+            val cleanName = n.name.replace(HIDDEN_CHARS_RE, "").trim()
+            val cleanType = n.type.replace(HIDDEN_CHARS_RE, "").trim().ifBlank { "concept" }
+            if (cleanName.isNotEmpty()) {
+                val safeDelta = if (n.weight_delta.isFinite()) n.weight_delta.toDouble() else 0.0
+                PlatformMemoryDb.upsertKnowledgeNode(cleanName, cleanType, safeDelta, now)
+            }
         }
         payload.edgesToCreateOrUpdate.take(12).forEach { e ->
-            val sId = PlatformMemoryDb.upsertKnowledgeNode(e.source, "concept", 0.2, now)
-            val tId = PlatformMemoryDb.upsertKnowledgeNode(e.target, "concept", 0.2, now)
-            PlatformMemoryDb.upsertKnowledgeEdge(sId, tId, e.relation, e.weight_delta.toDouble(), now)
+            val cleanSource = e.source.replace(HIDDEN_CHARS_RE, "").trim()
+            val cleanTarget = e.target.replace(HIDDEN_CHARS_RE, "").trim()
+            val cleanRelation = e.relation.replace(HIDDEN_CHARS_RE, "").trim()
+            if (cleanSource.isNotEmpty() && cleanTarget.isNotEmpty() && cleanRelation.isNotEmpty()) {
+                val safeDelta = if (e.weight_delta.isFinite()) e.weight_delta.toDouble() else 0.0
+                val sId = PlatformMemoryDb.upsertKnowledgeNode(cleanSource, "concept", 0.2, now)
+                val tId = PlatformMemoryDb.upsertKnowledgeNode(cleanTarget, "concept", 0.2, now)
+                PlatformMemoryDb.upsertKnowledgeEdge(sId, tId, cleanRelation, safeDelta, now)
+            }
         }
 
         // 2b. Clean orphan/self-loop GraphRAG edges + prune excess low-weight edges
@@ -131,7 +146,11 @@ internal object MemorySleepConsolidationRunner {
         json: Json,
         txt: String,
     ): FiveLayerMemoryEngine.SleepConsolidationPayload? {
-        val cleaned = txt.substringAfter("```json").substringAfter("```").substringBeforeLast("```").trim()
+        val cleaned = when {
+            txt.contains("```json") -> txt.substringAfter("```json").substringBefore("```").trim()
+            txt.contains("```") -> txt.substringAfter("```").substringBefore("```").trim()
+            else -> txt.trim()
+        }
         val jsonBlock = if (cleaned.startsWith("{")) {
             cleaned
         } else {
