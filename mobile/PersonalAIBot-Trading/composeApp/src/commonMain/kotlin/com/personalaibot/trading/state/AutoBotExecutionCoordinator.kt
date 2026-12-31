@@ -5,7 +5,6 @@ import com.personalaibot.trading.logging.AppLog
 import com.personalaibot.trading.logging.LogTags
 import com.personalaibot.trading.model.QuantSubTab
 import com.personalaibot.trading.model.SignalOpportunityItem
-import com.personalaibot.trading.model.TradeProposalItem
 import com.personalaibot.trading.model.TradingUiState
 import com.personalaibot.trading.model.WatchlistItem
 import com.personalaibot.trading.network.StandaloneMarketClient
@@ -352,78 +351,32 @@ internal class AutoBotExecutionCoordinator(
             "Bias ${bias.uppercase()} ($conf%) • ${q.breakdown}"
         }
 
-        var nextProposal: TradeProposalItem? = state.value.pendingProposal
-        val finalAct: String
-        val execSummary: String
-        when {
-            cur.autonomyMode == "paused" && !forceExecute -> {
-                finalAct = "paused"
-                execSummary = if (isTh) "โหมดหยุดพัก — วิเคราะห์อย่างเดียว ไม่ส่งออเดอร์" else "Paused mode — analysis only, execution halted"
-                nextProposal = null
-            }
-            duplicateSameSide -> {
-                finalAct = "hold"
-                execSummary = if (isTh) "ถือสถานะ ${bias.uppercase()} ${cur.activeDisplaySymbol} อยู่แล้ว — ป้องกันเปิดออเดอร์ซ้ำ" else "Already holding ${bias.uppercase()} ${cur.activeDisplaySymbol} — duplicate entry prevented"
-                nextProposal = null
-            }
-            corrBlocked -> {
-                finalAct = "blocked"
-                execSummary = AutoBotPulseAndSettingsController.formatCorrelationBlockSummary(corrGuard!!, bias, isTh)
-                nextProposal = null
-            }
-            admissionBlocked -> {
-                finalAct = "blocked"
-                execSummary = AutoBotLiveAdmissionHelper.formatBlockSummary(liveAdmission!!, isTh)
-                nextProposal = null
-            }
-            !riskOk -> {
-                finalAct = if (bias == "neutral") "hold" else "blocked"
-                execSummary = if (bias == "neutral") {
-                    if (isTh) "ตลาดแกว่งตัว (${q.breakdown}) — รอดูความชัดเจน" else "Sideways chop (${q.breakdown}) — holding flat"
-                } else {
-                    if (isTh) "ถูกบล็อกโดยด่านความเสี่ยง (Est. Risk $${formatPrice(estRiskUsd, 0)} / Kill Switch)" else "Blocked by Prop Risk Gate / Kill Switch"
-                }
-                nextProposal = null
-            }
-            cur.autonomyMode == "full-auto" || forceExecute -> {
-                val executed = onSubmitOrder(if (bias == "long") "buy" else "sell", notionalUsd, tpPct, slPct, null, null)
-                finalAct = if (executed) "executed" else "blocked"
-                execSummary = if (executed) {
-                    if (isTh) {
-                        "Full-Auto เปิดออเดอร์จำลอง ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)$admitTaperSuffix"
-                    } else {
-                        "Full-Auto executed paper ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (ATR TP +${formatPrice(tpPct, 1)}% / SL -${formatPrice(slPct, 1)}%)$admitTaperSuffix"
-                    }
-                } else {
-                    if (isTh) "คำสั่งไม่ผ่านด่านความเสี่ยง Prop Risk Gate" else "Order rejected by Prop Risk Gate"
-                }
-                nextProposal = null
-            }
-            else -> {
-                finalAct = "proposed"
-                execSummary = if (isTh) {
-                    "Co-Pilot สร้างแผน ${bias.uppercase()} ขนาด $${formatPrice(notionalUsd, 0)} (R:R 2:1)$admitTaperSuffix รอคุณกดยืนยันด้านบน"
-                } else {
-                    "Co-Pilot prepared ${bias.uppercase()} $${formatPrice(notionalUsd, 0)} (2:1 R:R)$admitTaperSuffix — awaiting your approval"
-                }
-                nextProposal = TradeProposalItem(
-                    id = "prop-${currentTimeMillis()}",
-                    symbol = cur.activeSymbol,
-                    displaySymbol = cur.activeDisplaySymbol,
-                    timeframe = cur.activeTimeframe,
-                    side = if (bias == "long") "buy" else "sell",
-                    confidence = conf,
-                    entryPrice = cur.activePrice,
-                    takeProfitPrice = tpPrice,
-                    stopLossPrice = slPrice,
-                    tpPct = tpPct,
-                    slPct = slPct,
-                    notionalUsd = notionalUsd,
-                    reason = analystSummary,
-                    createdAt = if (isTh) "เมื่อสักครู่" else "just now",
-                )
-            }
-        }
+        val decision = AutoBotExecutionDecisionHelper.resolveDecision(
+            cur = cur,
+            isTh = isTh,
+            forceExecute = forceExecute,
+            bias = bias,
+            conf = conf,
+            breakdown = q.breakdown,
+            duplicateSameSide = duplicateSameSide,
+            corrGuard = corrGuard,
+            corrBlocked = corrBlocked,
+            liveAdmission = liveAdmission,
+            admissionBlocked = admissionBlocked,
+            riskOk = riskOk,
+            notionalUsd = notionalUsd,
+            estRiskUsd = estRiskUsd,
+            tpPct = tpPct,
+            slPct = slPct,
+            tpPrice = tpPrice,
+            slPrice = slPrice,
+            admitTaperSuffix = admitTaperSuffix,
+            analystSummary = analystSummary,
+            onSubmitOrder = onSubmitOrder,
+        )
+        val nextProposal = decision.nextProposal
+        val finalAct = decision.finalAct
+        val execSummary = decision.execSummary
 
         val postExec = state.value
         val run = AutoBotPulseAndSettingsController.buildFourAgentRunItem(
