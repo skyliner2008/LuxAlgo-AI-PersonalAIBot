@@ -102,15 +102,19 @@ export async function executeToolWithTimeout(
       }),
     ]);
     if (outcome === timeoutSentinel) {
+      const safeTool =
+        (typeof toolName === "string" ? toolName : "")
+          .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+          .trim() || "unknown_tool";
       return {
         ok: false,
         timedOut: true,
         result: {
           ok: false,
           error: "tool_timeout",
-          tool: toolName,
+          tool: safeTool,
           timeoutMs: safeTimeoutMs,
-          message: `Tool "${toolName}" exceeded ${(safeTimeoutMs / 1000).toFixed(1)}s timeout; continuing live voice turn.`,
+          message: `Tool "${safeTool}" exceeded ${(safeTimeoutMs / 1000).toFixed(1)}s timeout; continuing live voice turn.`,
         },
       };
     }

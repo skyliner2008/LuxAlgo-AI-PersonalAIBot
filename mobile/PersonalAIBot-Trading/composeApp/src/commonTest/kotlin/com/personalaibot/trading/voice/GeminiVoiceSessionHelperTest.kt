@@ -71,10 +71,12 @@ class GeminiVoiceSessionHelperTest {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         assertTrue(GeminiLiveProtocol.parseJsonObjectOrNull(json, "not-json{{{") == null)
         assertTrue(GeminiLiveProtocol.parseJsonObjectOrNull(json, "") == null)
-        val errObj = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"error":{"code":"  ","message":""}}""")!!
+        val errObj = GeminiLiveProtocol.parseJsonObjectOrNull(json, """{"error":{"code":" \u200B\u2060 ","message":"\u202E"}}""")!!
         val (code, msg) = GeminiLiveProtocol.extractLiveError(errObj, "Fallback live err")
         assertEquals("error", code)
         assertEquals("Fallback live err", msg)
+        val echoNeg = GeminiLiveProtocol.applySpeakerEchoGate(ByteArray(4), 0.3f, aiSpeakingOnSpeaker = true, loudBargeInFrames = -5)
+        assertEquals(1, echoNeg.nextLoudBargeInFrames)
 
         val timeoutPayload = GeminiLiveProtocol.normalizeLiveToolErrorPayload("market_get_bars", "Request timed out\u0000 after 10s")
         assertEquals("false", timeoutPayload["ok"])

@@ -7,6 +7,7 @@ import {
   LIVE_RECONNECT_MAX_MS,
   buildReconnectSystemInstruction,
   computeLiveReconnectPlan,
+  executeToolWithTimeout,
   flushPendingTurnOnBargeIn,
   normalizeLiveToolErrorPayload,
   previewJson,
@@ -149,6 +150,14 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const nonStrToolErr = normalizeLiveToolErrorPayload(null as unknown as string, "err");
   if (nonStrToolErr.tool !== "unknown_tool") {
     throw new Error(`Expected non-string toolName fallback to unknown_tool, got ${JSON.stringify(nonStrToolErr)}`);
+  }
+  const toBlank = await executeToolWithTimeout(
+    "\u200B\u2060  ",
+    () => new Promise((r) => setTimeout(r, 80)),
+    10,
+  );
+  if (!toBlank.timedOut || (toBlank.result as { tool?: string }).tool !== "unknown_tool") {
+    throw new Error(`Expected executeToolWithTimeout sanitizing hidden toolName, got ${JSON.stringify(toBlank)}`);
   }
   const negAttempt = computeLiveReconnectPlan(-10, "ECONNRESET", { randomValue: 0.5 });
   if (

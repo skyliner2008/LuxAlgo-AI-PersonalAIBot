@@ -51,7 +51,7 @@ internal object GeminiLiveProtocol {
         if (!aiSpeakingOnSpeaker) {
             return EchoGateResult(frameToSend = pcm16k, displayRms = rms, nextLoudBargeInFrames = 0)
         }
-        val nextLoud = if (rms >= 0.26f) loudBargeInFrames + 1 else 0
+        val nextLoud = if (rms.isFinite() && rms >= 0.26f) maxOf(0, loudBargeInFrames) + 1 else 0
         return if (nextLoud >= 3) {
             EchoGateResult(frameToSend = pcm16k, displayRms = rms, nextLoudBargeInFrames = nextLoud)
         } else {
@@ -201,9 +201,10 @@ internal object GeminiLiveProtocol {
     }
 
     fun extractLiveError(event: JsonObject, defaultMessage: String = "Live error"): Pair<String, String> {
+        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
         val errObj = event["error"] as? JsonObject
-        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { "error" }
-        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { defaultMessage }
+        val code = (errObj?.get("code") as? JsonPrimitive)?.contentOrNull?.replace(zwRe, "")?.trim().orEmpty().ifEmpty { "error" }
+        val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull?.replace(zwRe, " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty().ifEmpty { defaultMessage }
         return code to msg
     }
 
