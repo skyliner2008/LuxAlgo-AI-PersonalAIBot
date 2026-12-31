@@ -73,8 +73,8 @@ android {
         applicationId = "com.personalaibot.trading"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 47
-        versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.46.0"
+        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 48
+        versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.47.0"
     }
 
     packaging {

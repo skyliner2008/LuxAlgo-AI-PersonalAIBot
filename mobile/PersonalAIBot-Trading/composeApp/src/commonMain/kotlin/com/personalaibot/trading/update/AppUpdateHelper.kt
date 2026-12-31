@@ -38,8 +38,8 @@ enum class AppUpdateStatus {
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.46.0",
-    val currentVersionCode: Int = 47,
+    val currentVersion: String = "1.47.0",
+    val currentVersionCode: Int = 48,
     val status: AppUpdateStatus = AppUpdateStatus.IDLE,
     val latestRelease: AppReleaseInfo? = null,
     val downloadProgress: Float = 0f,
