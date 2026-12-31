@@ -108,8 +108,20 @@ object QuoteStalenessGuard {
                     exemptedExit = false,
                 )
             }
-            val mid = (a + b) / 2.0
+            val mid = a / 2.0 + b / 2.0
             driftBps = (abs(a - b) / mid) * 10_000.0
+            if (!driftBps.isFinite()) {
+                return Result(
+                    allowed = false,
+                    band = "INVALID_QUOTE_STALENESS_INPUT",
+                    reason = "INVALID_QUOTE_STALENESS_PARAMS",
+                    ageMs = ageMs,
+                    driftBps = Double.NaN,
+                    scaleFactor = 0.0,
+                    riskMultiplier = 0.0,
+                    exemptedExit = false,
+                )
+            }
         }
 
         if (ageMs > input.blockMs || driftBps > input.blockDriftBps) {

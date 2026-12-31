@@ -136,8 +136,20 @@ export function evaluateQuoteStalenessGuard(
         exemptedExit: false,
       };
     }
-    const mid = (a + b) / 2;
+    const mid = a / 2 + b / 2;
     driftBps = (Math.abs(a - b) / mid) * 10_000;
+    if (!Number.isFinite(driftBps)) {
+      return {
+        allowed: false,
+        band: "INVALID_QUOTE_STALENESS_INPUT",
+        reason: "INVALID_QUOTE_STALENESS_PARAMS",
+        ageMs,
+        driftBps: Number.NaN,
+        scaleFactor: 0,
+        riskMultiplier: 0,
+        exemptedExit: false,
+      };
+    }
   }
 
   if (ageMs > blockMs || driftBps > blockDriftBps) {
