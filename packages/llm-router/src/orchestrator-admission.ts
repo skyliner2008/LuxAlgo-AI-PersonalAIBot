@@ -229,7 +229,11 @@ export function evaluateStage2LiveAdmission(params: {
     typeof mc?.realizedAnnualVolPct === "number" && Number.isFinite(mc.realizedAnnualVolPct) && mc.realizedAnnualVolPct > 0
       ? mc.realizedAnnualVolPct
       : null;
-  const existingGrossNotionalUsd = sectorPositions.reduce((acc, p) => acc + p.notionalUsd, 0);
+  const rawGrossNotionalUsd = sectorPositions.reduce((acc, p) => {
+    const next = acc + p.notionalUsd;
+    return Number.isFinite(next) ? next : Number.MAX_VALUE;
+  }, 0);
+  const existingGrossNotionalUsd = Number.isFinite(rawGrossNotionalUsd) && rawGrossNotionalUsd >= 0 ? rawGrossNotionalUsd : 0;
   const postOrderMarginUsedUsd = existingGrossNotionalUsd + proposedNotionalUsd;
   const derivedLiqPrice =
     normBias === "long" ? currentPrice * 0.5 : currentPrice * 1.5;

@@ -403,4 +403,20 @@ class AutoBotLiveAdmissionEdgeExtTest {
         assertEquals(null, zeroNow.quoteStalenessBand)
         assertEquals(null, zeroNow.signalFreshnessBand)
     }
+
+    @Test
+    fun sumGrossNotionalUsdClampsDoubleOverflowToMaxValue() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val sum = AutoBotLiveTelemetryBuilder.sumGrossNotionalUsd(
+            base.copy(
+                positions = listOf(
+                    PositionItem(id = "p1", symbol = "AAPL", side = "long", quantity = 1.0, marketValue = 1e308),
+                    PositionItem(id = "p2", symbol = "MSFT", side = "long", quantity = 1.0, marketValue = 1e308),
+                ),
+            ),
+        )
+        assertTrue(sum.isFinite())
+        assertEquals(Double.MAX_VALUE, sum)
+    }
 }

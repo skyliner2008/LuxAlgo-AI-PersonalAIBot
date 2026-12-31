@@ -115,8 +115,12 @@ internal object AutoBotLiveTelemetryBuilder {
         }
     }
 
-    fun sumGrossNotionalUsd(cur: TradingUiState): Double = cur.positions.sumOf { p ->
-        if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || cleanToken(p.symbol).isEmpty()) 0.0
-        else abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    fun sumGrossNotionalUsd(cur: TradingUiState): Double = cur.positions.fold(0.0) { acc, p ->
+        if (!p.quantity.isFinite() || abs(p.quantity) <= 1e-6 || cleanToken(p.symbol).isEmpty()) acc
+        else {
+            val mv = abs(p.marketValue).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val next = acc + mv
+            if (next.isFinite()) next else Double.MAX_VALUE
+        }
     }
 }

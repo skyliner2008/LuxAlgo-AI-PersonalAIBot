@@ -46,7 +46,21 @@ export async function runStage2LiveVolumeChurnEdgeAudit(): Promise<string> {
   ) {
     throw new Error(`Expected dirty volume/NaN-qty churn positions skipped cleanly, got ${JSON.stringify(dirty.admission)}`);
   }
-  return `subVol=skipped nanQtyChurn=skipped dustQtyHold=skipped`;
+  const hugeGross = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: { timeframe: "15m" },
+    execSnap: {
+      equity: { equity: 100_000 },
+      positions: [
+        { symbol: "AAPL", quantity: 1, marketValue: 1e308 },
+        { symbol: "MSFT", quantity: 1, marketValue: 1e308 },
+      ],
+    },
+  });
+  if (hugeGross.admission?.marginBufferBand === undefined) {
+    throw new Error(`Expected hugeGross overflow handled cleanly, got ${JSON.stringify(hugeGross.admission)}`);
+  }
+  return `subVol=skipped nanQtyChurn=skipped dustQtyHold=skipped hugeGross=safe`;
 }
 
 export async function runStage2LiveSpreadSessionEdgeAudit(): Promise<string> {
