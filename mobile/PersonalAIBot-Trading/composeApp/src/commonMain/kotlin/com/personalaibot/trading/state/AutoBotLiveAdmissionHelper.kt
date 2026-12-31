@@ -299,7 +299,7 @@ internal object AutoBotLiveAdmissionHelper {
                 fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let { rawMs ->
                     FillLatencyGuard.Input(
                         fillLatencyMs = if (rawMs == 0.0) 0.0 else rawMs,
-                        realizedSlippageBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps >= 0.0) estSideSlippageBps else 0.0,
+                        realizedSlippageBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps > 0.0) estSideSlippageBps else 0.0,
                     )
                 },
                 fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let { raw ->
@@ -309,7 +309,7 @@ internal object AutoBotLiveAdmissionHelper {
                 carryCost = if (fundingRateBpsPer8h != null && fundingRateBpsPer8h.isFinite() && expectedTpEdgeBps > 0.0) {
                     val rate = if (fundingRateBpsPer8h == 0.0) 0.0 else fundingRateBpsPer8h
                     val safeHold = if (expectedHoldHours.isFinite() && expectedHoldHours >= 0.0) {
-                        expectedHoldHours.coerceAtMost(24.0 * 365.0)
+                        if (expectedHoldHours == 0.0) 0.0 else expectedHoldHours.coerceAtMost(24.0 * 365.0)
                     } else {
                         24.0
                     }
@@ -323,13 +323,15 @@ internal object AutoBotLiveAdmissionHelper {
                 } else {
                     null
                 },
-                depthImpact = topOfBookDepthUsd?.takeIf { it.isFinite() && it > 0.0 && notionalUsd.isFinite() && notionalUsd > 0.0 }?.let { depthUsd ->
+                depthImpact = topOfBookDepthUsd?.takeIf {
+                    it.isFinite() && it > 0.0 && notionalUsd.isFinite() && notionalUsd > 0.0 && (notionalUsd / it).isFinite()
+                }?.let { depthUsd ->
                     DepthImpactGuardInput(
                         tier = if (activeCluster == "CRYPTO_MAJOR" || activeCluster == "FX_G10") "TIER_1" else "TIER_2",
                         orderNotionalUsd = notionalUsd,
                         topOfBookDepthUsd = depthUsd,
                         orderType = "market",
-                        halfSpreadBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps >= 0.0) estSideSlippageBps else 0.0,
+                        halfSpreadBps = if (estSideSlippageBps.isFinite() && estSideSlippageBps > 0.0) estSideSlippageBps else 0.0,
                     )
                 },
             ),

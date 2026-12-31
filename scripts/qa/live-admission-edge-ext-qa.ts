@@ -122,10 +122,25 @@ export async function runStage2LiveDepthWeekendEdgeAudit(): Promise<string> {
       topOfBookDepthUsd: 0,
     },
   });
-  if (zeroDepth.admission?.depthImpactBand !== null) {
-    throw new Error(`Expected 0 depth skipped, got ${JSON.stringify(zeroDepth.admission)}`);
+  const subnormalDepth = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      topOfBookDepthUsd: 1e-320,
+      fundingRateBpsPer8h: -0,
+      expectedHoldHours: -0,
+    },
+  });
+  if (
+    zeroDepth.admission?.depthImpactBand !== null ||
+    subnormalDepth.admission?.depthImpactBand !== null ||
+    subnormalDepth.admission?.carryBand === null
+  ) {
+    throw new Error(`Expected 0/subnormal depth skipped & -0 carry clear, got ${JSON.stringify({ zero: zeroDepth.admission, sub: subnormalDepth.admission })}`);
   }
-  return `nanDepth=skipped zeroDepth=skipped weekend=${dirtyDepth.admission.weekendGapBand}`;
+  return `nanDepth=skipped zeroDepth=skipped subDepth=skipped weekend=${dirtyDepth.admission.weekendGapBand}`;
 }
 
 export async function runStage2LiveGapStalenessEdgeAudit(): Promise<string> {

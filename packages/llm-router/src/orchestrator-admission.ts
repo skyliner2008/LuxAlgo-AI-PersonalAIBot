@@ -239,11 +239,13 @@ export function evaluateStage2LiveAdmission(params: {
       : null;
   const safeExpectedHoldHours =
     typeof mc?.expectedHoldHours === "number" && Number.isFinite(mc.expectedHoldHours) && mc.expectedHoldHours >= 0
-      ? Math.min(mc.expectedHoldHours, 24 * 365)
+      ? mc.expectedHoldHours === 0
+        ? 0
+        : Math.min(mc.expectedHoldHours, 24 * 365)
       : 24;
 
   const safeHalfSpreadBps =
-    Number.isFinite(estSideSlippageBps) && estSideSlippageBps >= 0 ? estSideSlippageBps : 0;
+    Number.isFinite(estSideSlippageBps) && estSideSlippageBps > 0 ? estSideSlippageBps : 0;
   const depthTier =
     activeCluster === "CRYPTO_MAJOR" || activeCluster === "FX_G10" ? "TIER_1" : "TIER_2";
 
@@ -362,7 +364,8 @@ export function evaluateStage2LiveAdmission(params: {
       Number.isFinite(mc.topOfBookDepthUsd) &&
       mc.topOfBookDepthUsd > 0 &&
       Number.isFinite(proposedNotionalUsd) &&
-      proposedNotionalUsd > 0
+      proposedNotionalUsd > 0 &&
+      Number.isFinite(proposedNotionalUsd / mc.topOfBookDepthUsd)
         ? {
             tier: depthTier,
             orderNotionalUsd: proposedNotionalUsd,
