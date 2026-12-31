@@ -107,7 +107,11 @@ internal object QuantMarginBufferGuard {
         }
 
         val utilizationPct = (input.postOrderMarginUsedUsd / input.equityUsd) * 100.0
-        val liquidationDistance = if (input.side == "short") {
+        val cleanSide = input.side
+            .replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            .trim()
+            .lowercase()
+        val liquidationDistance = if (cleanSide == "short") {
             input.liquidationPrice - input.entryPrice
         } else {
             input.entryPrice - input.liquidationPrice

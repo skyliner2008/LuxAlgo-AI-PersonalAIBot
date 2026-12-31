@@ -129,8 +129,12 @@ export function evaluateMarginBufferGuard(input: MarginBufferInput): MarginBuffe
   }
 
   const utilizationPct = (input.postOrderMarginUsedUsd / input.equityUsd) * 100.0;
+  const cleanSide =
+    typeof input.side === "string"
+      ? input.side.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().toLowerCase()
+      : "long";
   const liquidationDistance =
-    input.side === "short"
+    cleanSide === "short"
       ? input.liquidationPrice - input.entryPrice
       : input.entryPrice - input.liquidationPrice;
   const liqBufferMultiple = liquidationDistance <= 0 ? 0 : liquidationDistance / stopDistance;
