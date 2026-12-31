@@ -196,7 +196,7 @@ internal object AutoBotLiveAdmissionHelper {
                 for (i in startIdx until endExclusive) {
                     val prevC = cur.bars[i - 1].close
                     val b = cur.bars[i]
-                    if (prevC.isFinite() && prevC > 0.0 && b.high.isFinite() && b.low.isFinite()) {
+                    if (prevC.isFinite() && prevC > 0.0 && b.high.isFinite() && b.low.isFinite() && b.high > 0.0 && b.low > 0.0 && b.high >= b.low) {
                         val tr = maxOf(b.high - b.low, abs(b.high - prevC), abs(b.low - prevC))
                         if (tr.isFinite() && tr > 0.0) add(tr)
                     }
@@ -229,7 +229,10 @@ internal object AutoBotLiveAdmissionHelper {
         }
         val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
         val derivedLiqPrice = if (bias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
-        val closedReturnsPct = cur.journal.recentClosedTrades.map { it.returnPct }.filter { it.isFinite() }
+        val closedReturnsPct = cur.journal.recentClosedTrades
+            .map { it.returnPct }
+            .filter { it.isFinite() }
+            .map { if (it == 0.0) 0.0 else it }
 
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(

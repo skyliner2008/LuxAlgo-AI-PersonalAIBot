@@ -433,4 +433,28 @@ class AutoBotLiveAdmissionEdgeTest {
         assertFalse(negNowRes.allowed)
         assertEquals("INVALID_SESSION_LIQUIDITY_INPUT", negNowRes.sessionLiquidityBand)
     }
+
+    @Test
+    fun liveAtrShockSkipsCorruptAndInvertedBaselineBars() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val corruptBars = base.bars.mapIndexed { idx, bar ->
+            if (idx < base.bars.lastIndex) bar.copy(high = -10.0, low = -20.0) else bar
+        }
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(bars = corruptBars),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+            baselineSpreadsBps = listOf(Double.NaN, -1.0, 0.0),
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.atrShockBand)
+        assertEquals(null, res.spreadVelocityBand)
+        assertNotNull(res.slippageBudgetBand)
+    }
 }

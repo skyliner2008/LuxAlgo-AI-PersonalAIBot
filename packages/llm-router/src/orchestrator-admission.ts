@@ -196,7 +196,7 @@ export function evaluateStage2LiveAdmission(params: {
       : 0;
   const expectedTpEdgeBps = Number.isFinite(rawTpEdgeBps) && rawTpEdgeBps > 0 ? rawTpEdgeBps : 0;
   const safeAssetSlippageBps =
-    Number.isFinite(assetSlippageBps) && assetSlippageBps >= 0 ? assetSlippageBps : 0;
+    Number.isFinite(assetSlippageBps) && assetSlippageBps > 0 ? assetSlippageBps : 0;
   const rawHalfSpreadBps =
     derivedSpreadBps !== null && Number.isFinite(derivedSpreadBps) && derivedSpreadBps > 0
       ? derivedSpreadBps / 2

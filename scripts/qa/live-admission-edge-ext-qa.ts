@@ -372,3 +372,44 @@ export async function runStage2LiveSpreadSessionEdgeAudit(): Promise<string> {
   }
   return `overflowMid=safe negZeroSpread=0 negNow=${negZeroSpread.admission.sessionLiquidityBand}`;
 }
+
+export async function runStage2LiveAtrSpreadSlippageEdgeAudit(): Promise<string> {
+  const { evaluateStage2LiveAdmission } = await import("../../packages/llm-router/src/orchestrator-admission.js");
+  const dirty = evaluateStage2LiveAdmission({
+    symbol: "BTCUSDT",
+    bias: "long",
+    currentPrice: 50_000,
+    stopLoss: 49_500,
+    takeProfit: 51_250,
+    proposedQty: 0.2,
+    proposedNotionalUsd: 10_000,
+    estimatedStopLossUsd: 100,
+    stopDist: 500,
+    qtyScale: 1_000,
+    equity: 100_000,
+    dailyStartEquity: 100_000,
+    atrValue: 200,
+    assetSlippageBps: -0,
+    nowMs: FIXED_NOW,
+    execSnap: null,
+    journalData: null,
+    closedRecentPnls: [],
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW - 1_000,
+      signalTimestampMs: FIXED_NOW - 1_000,
+      spreadBps: -0,
+      baselineAtrs: [Number.NaN, -5, 0, Number.POSITIVE_INFINITY],
+      baselineSpreadsBps: [Number.NaN, -2, 0],
+    },
+  });
+  if (
+    !dirty.admission?.allowed ||
+    dirty.admission.atrShockBand !== null ||
+    dirty.admission.spreadVelocityBand !== null ||
+    dirty.admission.slippageBudgetBand === null
+  ) {
+    throw new Error(`Expected dirty atr/spread baselines skipped & -0 slippage normalized, got ${JSON.stringify(dirty.admission)}`);
+  }
+  return `dirtyAtrBase=skipped dirtySpreadBase=skipped negZeroSlip=0 budget=${dirty.admission.slippageBudgetBand}`;
+}

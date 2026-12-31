@@ -278,4 +278,5 @@ export {
   runStage2LiveDrawdownLossStreakEdgeAudit,
   runStage2LiveVolumeChurnEdgeAudit,
   runStage2LiveSpreadSessionEdgeAudit,
+  runStage2LiveAtrSpreadSlippageEdgeAudit,
 } from "./live-admission-edge-ext-qa.js";
