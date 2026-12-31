@@ -132,7 +132,7 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
   const zwPrev = previewJson("A\u200B\u202EB", 10);
   const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B29 qu\u200Bota exceeded (503)");
-  const emojiToolErr = normalizeLiveToolErrorPayload("tool", "A\uD83D\uDE80B", 2);
+  const emojiToolErr = normalizeLiveToolErrorPayload("\u200B\u202E", "A\uD83D\uDE80B", 2);
   const negAttempt = computeLiveReconnectPlan(-10, "ECONNRESET", { randomValue: 0.5 });
   if (
     !fracRecap.includes("hello") ||
@@ -142,6 +142,7 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
     emojiPrev !== "A…" ||
     zwPrev !== "AB" ||
     zw429.shouldReconnect ||
+    emojiToolErr.tool !== "unknown_tool" ||
     emojiToolErr.error !== "A" ||
     !negAttempt.shouldReconnect ||
     negAttempt.delayMs !== 1_000

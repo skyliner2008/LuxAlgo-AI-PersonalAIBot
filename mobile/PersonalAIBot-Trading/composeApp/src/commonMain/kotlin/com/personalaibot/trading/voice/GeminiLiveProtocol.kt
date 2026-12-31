@@ -216,13 +216,19 @@ internal object GeminiLiveProtocol {
         rawError: String?,
         maxLen: Int = 240,
     ): Map<String, String> {
-        val safeTool = toolName.trim().ifEmpty { "unknown_tool" }
+        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val safeTool = toolName.replace(zwRe, "").trim().ifEmpty { "unknown_tool" }
         val cleaned = (rawError ?: "")
-            .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+            .replace(zwRe, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
         val cap = if (maxLen > 0) maxLen else 240
-        val bounded = cleaned.ifEmpty { "Tool execution failed" }.take(cap)
+        val src = cleaned.ifEmpty { "Tool execution failed" }
+        var end = minOf(src.length, cap)
+        if (end < src.length && end > 0 && src[end - 1].isHighSurrogate()) {
+            end -= 1
+        }
+        val bounded = src.substring(0, end)
         val lower = bounded.lowercase()
         val timedOut = lower.contains("timed out") || lower.contains("timeout") || lower.contains("etimedout")
         return mapOf(

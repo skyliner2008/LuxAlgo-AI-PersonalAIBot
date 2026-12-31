@@ -190,4 +190,21 @@ class GeminiVoiceSessionHelperTest {
         assertEquals("BTC breakout", GeminiVoiceSessionHelper.mergeTranscriptChunk("BTC brea\u200B", "breakout"))
         assertEquals("ทองคำขึ้น", GeminiVoiceSessionHelper.mergeTranscriptChunk("\uFEFFทอง\u200Bคำ", "ทองคำขึ้น"))
     }
+
+    @Test
+    fun normalizeLiveToolErrorPayloadStripsZeroWidthAndPreservesSurrogates() {
+        val res = GeminiLiveProtocol.normalizeLiveToolErrorPayload(
+            toolName = "\u200B\u202E  ",
+            rawError = "A\uD83D\uDE80B",
+            maxLen = 2,
+        )
+        assertEquals("unknown_tool", res["tool"])
+        assertEquals("A", res["error"])
+        val zwTo = GeminiLiveProtocol.normalizeLiveToolErrorPayload(
+            toolName = "m\u200Barket",
+            rawError = "req \u200B\uFEFFtimed\u202E out",
+        )
+        assertEquals("market", zwTo["tool"])
+        assertEquals("true", zwTo["timedOut"])
+    }
 }
