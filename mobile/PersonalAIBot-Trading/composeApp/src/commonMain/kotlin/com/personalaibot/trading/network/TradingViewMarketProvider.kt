@@ -21,7 +21,6 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
@@ -34,8 +33,10 @@ internal class TradingViewMarketProvider(
     private val json: Json,
     private val circuitBreaker: MarketProviderCircuitBreaker,
 ) {
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
     suspend fun searchDirect(query: String, limit: Int = 18): List<TradingViewSearchResult> {
-        val q = query.trim()
+        val q = HIDDEN_CHARS_RE.replace(query, "").trim()
         if (q.isEmpty()) return emptyList()
         val t0 = currentTimeMillis()
         AppLog.d(LogTags.MARKET, "searchTradingViewDirect start | query='$q' limit=$limit")
@@ -57,7 +58,7 @@ internal class TradingViewMarketProvider(
                     header("Referer", "https://www.tradingview.com/")
                     header("User-Agent", "Mozilla/5.0")
                 }.bodyAsText()
-                val symbolsArr = (json.parseToJsonElement(raw).jsonObject["symbols"] as? JsonArray) ?: return@runCatching emptyList()
+                val symbolsArr = ((json.parseToJsonElement(raw) as? JsonObject)?.get("symbols") as? JsonArray) ?: return@runCatching emptyList()
                 val parsed = symbolsArr.mapNotNull { el ->
                     val o = el as? JsonObject ?: return@mapNotNull null
                     val sym = (o["symbol"] as? JsonPrimitive)?.content?.trim().orEmpty()
@@ -160,9 +161,10 @@ internal class TradingViewMarketProvider(
         if (tickers.isEmpty()) return emptyMap()
         if (circuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_TRADINGVIEW_SCAN)) return emptyMap()
         val normalized = tickers.map { t ->
-            val u = t.uppercase().trim()
+            val u = HIDDEN_CHARS_RE.replace(t, "").uppercase().trim()
             if (u.contains(":")) u else if (u.endsWith("USDT")) "BINANCE:$u" else u
-        }.distinct()
+        }.filter { it.isNotEmpty() }.distinct()
+        if (normalized.isEmpty()) return emptyMap()
         val body = buildJsonObject {
             put("symbols", buildJsonObject {
                 put("tickers", buildJsonArray { normalized.forEach { add(it) } })
@@ -182,15 +184,15 @@ internal class TradingViewMarketProvider(
         }.getOrThrow()
         circuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_TRADINGVIEW_SCAN)
 
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyMap()
+        val data = ((json.parseToJsonElement(raw) as? JsonObject)?.get("data") as? JsonArray) ?: return emptyMap()
         val out = mutableMapOf<String, StandaloneMarketClient.LiveQuoteUpdate>()
         for (el in data) {
             val row = el as? JsonObject ?: continue
             val sym = (row["s"] as? JsonPrimitive)?.content?.uppercase() ?: continue
             val d = row["d"] as? JsonArray ?: continue
-            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            val rec = (d.getOrNull(2) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: 0.0
+            val rec = (d.getOrNull(2) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: 0.0
             val rawBid = (d.getOrNull(3) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
             val rawAsk = (d.getOrNull(4) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
             val validAsk = if (rawBid != null && rawAsk != null && rawAsk >= rawBid) rawAsk else null
@@ -211,7 +213,8 @@ internal class TradingViewMarketProvider(
 
     suspend fun fetchTaDirect(symbol: String): IntelSummarySnapshot? {
         if (circuitBreaker.isOpen(MarketProviderCircuitBreaker.PROVIDER_TRADINGVIEW_SCAN)) return null
-        val upper = symbol.uppercase().trim()
+        val upper = HIDDEN_CHARS_RE.replace(symbol, "").uppercase().trim()
+        if (upper.isEmpty()) return null
         val bare = upper.substringAfter(":")
         val mkt = when {
             upper.startsWith("SET:") -> "thailand"
@@ -242,7 +245,7 @@ internal class TradingViewMarketProvider(
         }.getOrThrow()
         circuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_TRADINGVIEW_SCAN)
 
-        val row = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray)?.firstOrNull()?.jsonObject
+        val row = (((json.parseToJsonElement(raw) as? JsonObject)?.get("data") as? JsonArray)?.firstOrNull() as? JsonObject)
             ?: return null
         val d = row["d"] as? JsonArray ?: return null
         val rec = (d.getOrNull(6) as? JsonPrimitive)?.doubleOrNull ?: 0.0
@@ -284,14 +287,14 @@ internal class TradingViewMarketProvider(
         }.getOrThrow()
         circuitBreaker.recordSuccess(MarketProviderCircuitBreaker.PROVIDER_TRADINGVIEW_SCAN)
 
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyMap()
+        val data = ((json.parseToJsonElement(raw) as? JsonObject)?.get("data") as? JsonArray) ?: return emptyMap()
         val out = mutableMapOf<String, Pair<Double, Double>>()
         for (el in data) {
             val row = el as? JsonObject ?: continue
             val sym = (row["s"] as? JsonPrimitive)?.content ?: continue
             val d = row["d"] as? JsonArray ?: continue
-            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
-            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val close = (d.getOrNull(0) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val chg = (d.getOrNull(1) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: 0.0
             out[sym.uppercase()] = close to chg
         }
         return out
@@ -318,7 +321,7 @@ internal class TradingViewMarketProvider(
             contentType(ContentType.Application.Json)
             setBody(body)
         }.bodyAsText()
-        val data = (json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray) ?: return emptyList()
+        val data = ((json.parseToJsonElement(raw) as? JsonObject)?.get("data") as? JsonArray) ?: return emptyList()
         return data.mapNotNull { el ->
             val row = el as? JsonObject ?: return@mapNotNull null
             val sym = (row["s"] as? JsonPrimitive)?.content ?: return@mapNotNull null

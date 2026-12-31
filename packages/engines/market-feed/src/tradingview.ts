@@ -39,7 +39,8 @@ export async function fetchTradingViewBars(
 ): Promise<MarketBar[] | null> {
   const tvSymbol = inferTradingViewSymbol(rawSymbol);
   const resolution = toTvResolution(timeframe);
-  const clamped = Math.min(500, Math.max(20, count));
+  const clamped = Number.isFinite(count) ? Math.min(500, Math.max(20, Math.floor(count))) : 250;
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(30_000, Math.floor(timeoutMs)) : 7000;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -62,7 +63,7 @@ export async function fetchTradingViewBars(
       },
     });
 
-    const timer = setTimeout(() => finish(null), timeoutMs);
+    const timer = setTimeout(() => finish(null), safeTimeoutMs);
     const chartSession = `cs_${randomBytes(6).toString("hex")}`;
 
     ws.on("open", () => {
