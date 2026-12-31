@@ -18,6 +18,8 @@ export interface ProviderHealthEntry {
   remainingCooldownMs: number;
 }
 
+const CB_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export class MarketProviderCircuitBreaker {
   private readonly failureThreshold: number;
   private readonly cooldownMs: number;
@@ -28,16 +30,26 @@ export class MarketProviderCircuitBreaker {
     failureThreshold = DEFAULT_FEED_FAILURE_THRESHOLD,
     cooldownMs = DEFAULT_FEED_COOLDOWN_MS,
   ) {
-    this.failureThreshold = Math.max(1, Math.floor(failureThreshold));
-    this.cooldownMs = Math.max(1, Math.floor(cooldownMs));
+    this.failureThreshold =
+      Number.isFinite(failureThreshold) && failureThreshold >= 1
+        ? Math.floor(failureThreshold)
+        : DEFAULT_FEED_FAILURE_THRESHOLD;
+    this.cooldownMs =
+      Number.isFinite(cooldownMs) && cooldownMs >= 1
+        ? Math.floor(cooldownMs)
+        : DEFAULT_FEED_COOLDOWN_MS;
   }
 
   private normalize(provider: string): string {
-    return provider.trim().toUpperCase();
+    return (typeof provider === "string" ? provider : "")
+      .replace(CB_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toUpperCase();
   }
 
   recordSuccess(provider: string): void {
     const key = this.normalize(provider);
+    if (!key) return;
     this.failureCounts.delete(key);
     this.openUntilMs.delete(key);
   }
@@ -45,10 +57,12 @@ export class MarketProviderCircuitBreaker {
   /** Records a failure and returns true if this failure tripped the breaker into OPEN state. */
   recordFailure(provider: string, nowMs = Date.now()): boolean {
     const key = this.normalize(provider);
+    if (!key) return false;
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
     const count = (this.failureCounts.get(key) ?? 0) + 1;
     this.failureCounts.set(key, count);
     if (count >= this.failureThreshold) {
-      this.openUntilMs.set(key, nowMs + this.cooldownMs);
+      this.openUntilMs.set(key, safeNow + this.cooldownMs);
       return true;
     }
     return false;
@@ -56,9 +70,11 @@ export class MarketProviderCircuitBreaker {
 
   remainingCooldownMs(provider: string, nowMs = Date.now()): number {
     const key = this.normalize(provider);
+    if (!key) return 0;
     const until = this.openUntilMs.get(key);
     if (until === undefined) return 0;
-    const rem = until - nowMs;
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const rem = until - safeNow;
     if (rem <= 0) {
       this.openUntilMs.delete(key);
       this.failureCounts.delete(key);
@@ -76,6 +92,7 @@ export class MarketProviderCircuitBreaker {
   }
 
   getSnapshot(nowMs = Date.now()): Record<string, ProviderHealthEntry> {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
     const providers = new Set([
       PROVIDER_BINANCE,
       PROVIDER_TRADINGVIEW_BARS,
@@ -86,7 +103,7 @@ export class MarketProviderCircuitBreaker {
     ]);
     const out: Record<string, ProviderHealthEntry> = {};
     for (const p of providers) {
-      const rem = this.remainingCooldownMs(p, nowMs);
+      const rem = this.remainingCooldownMs(p, safeNow);
       out[p] = {
         open: rem > 0,
         consecutiveFailures: this.failureCounts.get(p) ?? 0,

@@ -201,9 +201,11 @@ export async function fetchTradingViewQuotes(
         clearTimeout(timeout);
         if (!res.ok) return;
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
-        for (const row of json.data ?? []) {
-          const parsed = parseTvScannerRow(row, market);
-          if (parsed) results.push(parsed);
+        if (Array.isArray(json?.data)) {
+          for (const row of json.data) {
+            const parsed = parseTvScannerRow(row, market);
+            if (parsed) results.push(parsed);
+          }
         }
       } catch {
         clearTimeout(timeout);
@@ -230,9 +232,11 @@ export async function fetchTradingViewQuotes(
       clearTimeout(timeout);
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<{ s?: string; d?: unknown[] }> };
-        for (const row of json.data ?? []) {
-          const parsed = parseTvScannerRow(row, "global");
-          if (parsed) results.push(parsed);
+        if (Array.isArray(json?.data)) {
+          for (const row of json.data) {
+            const parsed = parseTvScannerRow(row, "global");
+            if (parsed) results.push(parsed);
+          }
         }
       }
     } catch {
