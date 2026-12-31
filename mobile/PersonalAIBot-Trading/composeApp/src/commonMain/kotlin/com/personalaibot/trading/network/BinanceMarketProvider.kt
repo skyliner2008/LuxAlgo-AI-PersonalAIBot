@@ -9,8 +9,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -27,13 +25,15 @@ internal class BinanceMarketProvider(
         limit: Int,
         endTimeMs: Long? = null,
     ): List<MarketBar> {
+        val cleanSym = MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(binanceSym, "").trim().uppercase()
+        if (cleanSym.isEmpty()) return emptyList()
         val normTf = MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(timeframe, "").trim().lowercase()
         val interval = when (normTf) {
             "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w" -> normTf
             else -> "15m"
         }
         val raw = client.get("https://api.binance.com/api/v3/klines") {
-            parameter("symbol", binanceSym)
+            parameter("symbol", cleanSym)
             parameter("interval", interval)
             parameter("limit", limit.coerceIn(30, 1000))
             if (endTimeMs != null && endTimeMs > 0L) {
@@ -44,13 +44,19 @@ internal class BinanceMarketProvider(
         val parsed = arr.mapNotNull { rowEl ->
             val r = rowEl as? JsonArray ?: return@mapNotNull null
             if (r.size < 6) return@mapNotNull null
+            val time = (r[0] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return@mapNotNull null
+            val open = (r[1] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val high = (r[2] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val low = (r[3] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val close = (r[4] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val volume = (r[5] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             MarketBar(
-                time = r[0].jsonPrimitive.longOrNull ?: 0L,
-                open = r[1].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                high = r[2].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                low = r[3].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                close = r[4].jsonPrimitive.content.toDoubleOrNull() ?: return@mapNotNull null,
-                volume = r[5].jsonPrimitive.content.toDoubleOrNull() ?: 0.0,
+                time = time,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = volume,
             )
         }
         return MarketBarNormalizer.sanitize(parsed)
@@ -70,7 +76,11 @@ internal class BinanceMarketProvider(
         val out = mutableMapOf<String, StandaloneMarketClient.LiveQuoteUpdate>()
         for (el in arr) {
             val o = el as? JsonObject ?: continue
-            val sym = (o["symbol"] as? JsonPrimitive)?.content ?: continue
+            val sym = MarketBarNormalizer.HIDDEN_TF_CHARS_RE
+                .replace((o["symbol"] as? JsonPrimitive)?.content ?: continue, "")
+                .trim()
+                .uppercase()
+            if (sym.isEmpty()) continue
             val px = (o["lastPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
             val pct = (o["priceChangePercent"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
             val bid = (o["bidPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }

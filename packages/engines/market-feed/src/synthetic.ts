@@ -106,7 +106,8 @@ export function generateSyntheticBars(
   const volPerBar = Math.min(0.022, 0.0014 * Math.sqrt(tfMinutes));
 
   const bars: MarketBar[] = [];
-  let price = spec.basePrice * (0.97 + rand() * 0.06);
+  const safeBasePrice = Number.isFinite(spec.basePrice) && spec.basePrice > 0 ? spec.basePrice : 100;
+  let price = safeBasePrice * (0.97 + rand() * 0.06);
   let regimeDrift = 0;
 
   for (let i = 0; i < safeCount; i++) {
@@ -148,13 +149,20 @@ export function stepSyntheticTick(spec: SymbolSpec, currentBar: MarketBar, tfMs:
   bar: MarketBar;
   closedBar?: MarketBar;
 } {
-  const bucket = Math.floor(nowMs / tfMs) * tfMs;
-  const vol = 0.00055 * Math.sqrt(Math.max(1, tfMs / 60_000));
+  const safeTfMs = Number.isFinite(tfMs) && tfMs > 0 ? tfMs : 60_000;
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const safeTickSize = Number.isFinite(spec.tickSize) && spec.tickSize > 0 ? spec.tickSize : 0.01;
+  const bucket = Math.floor(safeNowMs / safeTfMs) * safeTfMs;
+  const vol = 0.00055 * Math.sqrt(Math.max(1, safeTfMs / 60_000));
   const delta = (Math.random() - 0.497) * vol;
+  const baseClose = Number.isFinite(currentBar.close) && currentBar.close > 0 ? currentBar.close : Math.max(safeTickSize * 10, spec.basePrice > 0 && Number.isFinite(spec.basePrice) ? spec.basePrice : 100);
+  const baseHigh = Number.isFinite(currentBar.high) && currentBar.high > 0 ? currentBar.high : baseClose;
+  const baseLow = Number.isFinite(currentBar.low) && currentBar.low > 0 ? currentBar.low : baseClose;
+  const baseVol = Number.isFinite(currentBar.volume) && currentBar.volume >= 0 ? currentBar.volume : 0;
 
   if (bucket > currentBar.time) {
-    const nextOpen = currentBar.close;
-    const nextClose = roundToTick(Math.max(spec.tickSize * 10, nextOpen * (1 + delta)), spec.tickSize);
+    const nextOpen = baseClose;
+    const nextClose = roundToTick(Math.max(safeTickSize * 10, nextOpen * (1 + delta)), safeTickSize);
     const nextBar: MarketBar = {
       time: bucket,
       open: nextOpen,
@@ -166,13 +174,13 @@ export function stepSyntheticTick(spec: SymbolSpec, currentBar: MarketBar, tfMs:
     return { bar: nextBar, closedBar: currentBar };
   }
 
-  const nextClose = roundToTick(Math.max(spec.tickSize * 10, currentBar.close * (1 + delta)), spec.tickSize);
+  const nextClose = roundToTick(Math.max(safeTickSize * 10, baseClose * (1 + delta)), safeTickSize);
   const updated: MarketBar = {
     ...currentBar,
-    high: Math.max(currentBar.high, nextClose),
-    low: Math.min(currentBar.low, nextClose),
+    high: Math.max(baseHigh, nextClose),
+    low: Math.min(baseLow, nextClose),
     close: nextClose,
-    volume: Number((currentBar.volume + (spec.assetClass === "crypto" ? 2.5 : 1800) * Math.random()).toFixed(2)),
+    volume: Number((baseVol + (spec.assetClass === "crypto" ? 2.5 : 1800) * Math.random()).toFixed(2)),
   };
   return { bar: updated };
 }

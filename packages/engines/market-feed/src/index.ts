@@ -77,7 +77,7 @@ export class MarketFeedHub {
   constructor(options: MarketFeedOptions) {
     this.bus = options.bus;
     this.mode = options.initialMode ?? "crypto-live";
-    this.activeSymbol = (options.initialSymbol ?? getDefaultSymbolForMode(this.mode)).toUpperCase();
+    this.activeSymbol = normalizeFeedSymbol(options.initialSymbol ?? "") || getDefaultSymbolForMode(this.mode);
     this.activeTimeframe = options.initialTimeframe ?? "1m";
     this.circuitBreaker = options.circuitBreaker ?? new MarketProviderCircuitBreaker();
   }
