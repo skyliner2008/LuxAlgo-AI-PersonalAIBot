@@ -12,6 +12,7 @@ object SessionLiquidityGuard {
     const val ROLLOVER_START_MIN_UTC = 21 * 60 + 55 // 1315
     const val ROLLOVER_END_MIN_UTC = 22 * 60 + 15 // 1335
     const val LIQUID_START_MIN_UTC = 6 * 60 // 360
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
 
     data class Input(
         val assetClass: String,
@@ -56,7 +57,7 @@ object SessionLiquidityGuard {
             )
         }
 
-        val asset = input.assetClass.trim().lowercase()
+        val asset = input.assetClass.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
         if (asset.isEmpty() || !input.nowMs.isFinite() || input.nowMs <= 0.0) {
             return Result(
                 allowed = false,

@@ -15,6 +15,7 @@ export const SESSION_LIQUIDITY_DEFAULT_TAPER_SCALE = 0.5;
 export const SESSION_ROLLOVER_START_MIN_UTC = 21 * 60 + 55; // 1315
 export const SESSION_ROLLOVER_END_MIN_UTC = 22 * 60 + 15; // 1335
 export const SESSION_LIQUID_START_MIN_UTC = 6 * 60; // 360
+const SESSION_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
 
 export type SessionLiquidityBand =
   | "EXIT_EXEMPT"
@@ -76,7 +77,10 @@ export function evaluateSessionLiquidityGuard(
     };
   }
 
-  const asset = typeof input.assetClass === "string" ? input.assetClass.trim().toLowerCase() : "";
+  const asset =
+    typeof input.assetClass === "string"
+      ? input.assetClass.replace(SESSION_HIDDEN_CHARS_RE, "").trim().toLowerCase()
+      : "";
   if (!asset || !Number.isFinite(input.nowMs) || input.nowMs <= 0) {
     return {
       allowed: false,

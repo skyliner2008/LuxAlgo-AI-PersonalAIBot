@@ -170,7 +170,8 @@ internal object QuantLossStreakRecoveryGuard {
             )
         }
 
-        val cooldownEndsAtMs = lastLoss + safeCooldownMs
+        val cooldownEndsAtMs =
+            if (Long.MAX_VALUE - lastLoss < safeCooldownMs) Long.MAX_VALUE else lastLoss + safeCooldownMs
         val remaining = cooldownEndsAtMs - input.nowMs
         if (remaining > 0L) {
             return LossStreakResult(
