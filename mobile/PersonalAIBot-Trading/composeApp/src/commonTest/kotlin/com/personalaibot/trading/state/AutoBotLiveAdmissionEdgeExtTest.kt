@@ -287,4 +287,38 @@ class AutoBotLiveAdmissionEdgeExtTest {
         assertNotNull(res.fundingCarryBand)
         assertNotNull(res.carryBand)
     }
+
+    @Test
+    fun liveWeekendGapAndBiasStripZeroWidthAndSkipFarFutureSignal() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val hiddenNeutral = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base,
+            bias = " \u200BNEUTRAL ",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertEquals(null, hiddenNeutral)
+
+        val zwCrypto = base.copy(
+            activeDisplaySymbol = "B\u200BTC\uFEFFUSDT",
+            bars = base.bars.dropLast(1) + base.bars.last().copy(time = fixedNow + 60_000L),
+        )
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = zwCrypto,
+            bias = " \u200BLONG ",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals("CRYPTO_24_7_CLEAR", res.weekendGapBand)
+        assertEquals(null, res.signalFreshnessBand)
+    }
 }

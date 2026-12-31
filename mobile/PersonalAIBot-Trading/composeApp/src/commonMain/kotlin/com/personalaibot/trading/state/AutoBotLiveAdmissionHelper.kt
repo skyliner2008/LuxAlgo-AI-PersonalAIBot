@@ -57,9 +57,15 @@ internal object AutoBotLiveAdmissionHelper {
         topOfBookDepthUsd: Double? = null,
         expectedHoldHours: Double = 24.0,
     ): Outcome? {
-        if (bias == "neutral" || !notionalUsd.isFinite() || notionalUsd <= 0.0 || !cur.activePrice.isFinite() || cur.activePrice <= 0.0) return null
+        val normBias = AutoBotLiveTelemetryBuilder.cleanToken(bias).lowercase()
+        if (
+            (normBias != "long" && normBias != "short") ||
+            !notionalUsd.isFinite() || notionalUsd <= 0.0 ||
+            !cur.activePrice.isFinite() || cur.activePrice <= 0.0
+        ) return null
 
-        val upperSym = cur.activeDisplaySymbol.trim().uppercase()
+        val cleanDisplaySymbol = AutoBotLiveTelemetryBuilder.cleanToken(cur.activeDisplaySymbol)
+        val upperSym = cleanDisplaySymbol.uppercase()
         val assetClass = when {
             upperSym.endsWith("USDT") || upperSym.contains("BTC") || upperSym.contains("ETH") -> "crypto"
             upperSym.contains("XAU") || upperSym.contains("XAG") -> "metals"
@@ -132,8 +138,8 @@ internal object AutoBotLiveAdmissionHelper {
         val sectorPositions = AutoBotLiveTelemetryBuilder.buildSectorPositions(cur)
         val betaPositions = AutoBotLiveTelemetryBuilder.buildBetaPositions(cur)
 
-        val slPrice = if (bias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
-        val tpPrice = if (bias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
+        val slPrice = if (normBias == "long") cur.activePrice * (1.0 - slPct / 100.0) else cur.activePrice * (1.0 + slPct / 100.0)
+        val tpPrice = if (normBias == "long") cur.activePrice * (1.0 + tpPct / 100.0) else cur.activePrice * (1.0 - tpPct / 100.0)
 
         val baselineAtrs = AutoBotLiveTelemetryBuilder.buildBaselineAtrs(cur)
         val cleanBaselineSpreads = baselineSpreadsBps.filter { it.isFinite() && it > 0.0 }
@@ -158,7 +164,7 @@ internal object AutoBotLiveAdmissionHelper {
         val safeLev = if (marginLeverage.isFinite() && marginLeverage >= 1.0) marginLeverage else 1.0
         val existingGrossNotionalUsd = AutoBotLiveTelemetryBuilder.sumGrossNotionalUsd(cur)
         val postOrderMarginUsedUsd = (existingGrossNotionalUsd + notionalUsd) / safeLev
-        val derivedLiqPrice = if (bias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
+        val derivedLiqPrice = if (normBias == "long") cur.activePrice * 0.5 else cur.activePrice * 1.5
         val closedReturnsPct = cur.journal.recentClosedTrades
             .map { it.returnPct }
             .filter { it.isFinite() }
@@ -166,8 +172,8 @@ internal object AutoBotLiveAdmissionHelper {
 
         val res = QuantPreTradeAdmission.evaluatePreTradeAdmission(
             PreTradeAdmissionInput(
-                symbol = cur.activeDisplaySymbol,
-                side = bias,
+                symbol = cleanDisplaySymbol,
+                side = normBias,
                 timeframe = cur.activeTimeframe,
                 entryPrice = cur.activePrice,
                 stopLossPrice = slPrice,
@@ -224,7 +230,7 @@ internal object AutoBotLiveAdmissionHelper {
                     null
                 },
                 positionHold = if (openHoldRecords.isNotEmpty()) {
-                    PositionHoldInput(symbol = cur.activeDisplaySymbol, side = bias, nowMs = safeNowMs.toDouble(), openPositions = openHoldRecords)
+                    PositionHoldInput(symbol = cleanDisplaySymbol, side = normBias, nowMs = safeNowMs.toDouble(), openPositions = openHoldRecords)
                 } else {
                     null
                 },
@@ -238,7 +244,7 @@ internal object AutoBotLiveAdmissionHelper {
                     equity = safeEquity,
                     existingPositions = betaPositions,
                     candidateNotionalUsd = notionalUsd,
-                    candidateSide = bias,
+                    candidateSide = normBias,
                     candidateBeta = candidateBeta,
                 ),
                 atrShock = if (atrValue.isFinite() && atrValue > 0.0 && baselineAtrs.isNotEmpty()) {
@@ -281,7 +287,7 @@ internal object AutoBotLiveAdmissionHelper {
                         entryPrice = cur.activePrice,
                         liquidationPrice = derivedLiqPrice,
                         stopLossPrice = slPrice,
-                        side = bias,
+                        side = normBias,
                     )
                 } else {
                     null
@@ -293,7 +299,7 @@ internal object AutoBotLiveAdmissionHelper {
                 },
                 weekendGap = WeekendGapInput(
                     nowMs = safeNowMs,
-                    symbol = cur.activeDisplaySymbol,
+                    symbol = cleanDisplaySymbol,
                     assetClass = assetClass,
                 ),
                 fillLatency = lastFillLatencyMs?.takeIf { it.isFinite() && it >= 0.0 }?.let { rawMs ->
@@ -304,7 +310,7 @@ internal object AutoBotLiveAdmissionHelper {
                 },
                 fundingCarry = fundingRateBpsPer8h?.takeIf { it.isFinite() }?.let { raw ->
                     val rate = if (raw == 0.0) 0.0 else raw
-                    FundingCarryGuard.Input(side = bias, signedRateBpsPer8h = rate)
+                    FundingCarryGuard.Input(side = normBias, signedRateBpsPer8h = rate)
                 },
                 carryCost = if (fundingRateBpsPer8h != null && fundingRateBpsPer8h.isFinite() && expectedTpEdgeBps > 0.0) {
                     val rate = if (fundingRateBpsPer8h == 0.0) 0.0 else fundingRateBpsPer8h
@@ -315,7 +321,7 @@ internal object AutoBotLiveAdmissionHelper {
                     }
                     CarryCostGuardInput(
                         assetClass = assetClass,
-                        side = bias,
+                        side = normBias,
                         expectedHoldHours = safeHold,
                         expectedTpBps = expectedTpEdgeBps,
                         fundingRateBpsPer8h = rate,

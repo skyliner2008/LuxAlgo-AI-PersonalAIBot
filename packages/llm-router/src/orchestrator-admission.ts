@@ -112,7 +112,8 @@ export function evaluateStage2LiveAdmission(params: {
   const MAX_NTP_SKEW_MS = 5_000;
   const normalizeLiveTsMs = (raw: number | undefined | null): number | null => {
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
-    const ms = raw >= 1 && raw <= 999_999_999_999 ? raw * 1_000 : raw;
+    const ms = Math.floor(raw >= 1 && raw <= 999_999_999_999 ? raw * 1_000 : raw);
+    if (!Number.isFinite(ms) || ms <= 0) return null;
     if (ms <= safeNowMs) return ms;
     return ms - safeNowMs <= MAX_NTP_SKEW_MS ? safeNowMs : null;
   };

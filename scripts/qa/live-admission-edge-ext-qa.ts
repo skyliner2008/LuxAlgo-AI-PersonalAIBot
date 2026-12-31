@@ -190,10 +190,24 @@ export async function runStage2LiveGapStalenessEdgeAudit(): Promise<string> {
       signalTimestampMs: FIXED_NOW + 1_000,
     },
   });
-  if (!ntpSkew.admission?.allowed || ntpSkew.admission.quoteStalenessBand !== "QUOTE_FRESH_CLEAR" || ntpSkew.admission.gapShockBand === null) {
-    throw new Error(`Expected minor NTP skew clamped to fresh quote, got ${JSON.stringify(ntpSkew.admission)}`);
+  const futureFar = evaluateStage2LiveAdmission({
+    ...baseParams,
+    marketContext: {
+      timeframe: "15m",
+      quoteTimestampMs: FIXED_NOW + 60_000,
+      signalTimestampMs: FIXED_NOW + 60_000,
+    },
+  });
+  if (
+    !ntpSkew.admission?.allowed ||
+    ntpSkew.admission.quoteStalenessBand !== "QUOTE_FRESH_CLEAR" ||
+    ntpSkew.admission.gapShockBand === null ||
+    futureFar.admission?.quoteStalenessBand !== null ||
+    futureFar.admission?.signalFreshnessBand !== null
+  ) {
+    throw new Error(`Expected minor NTP skew clamped & far-future ts dropped, got ${JSON.stringify({ ntpSkew: ntpSkew.admission, futureFar: futureFar.admission })}`);
   }
-  return `dirtyGap=skipped negQuoteTs=skipped ntpSkew=${ntpSkew.admission.quoteStalenessBand}`;
+  return `dirtyGap=skipped negQuoteTs=skipped farFuture=skipped ntpSkew=${ntpSkew.admission.quoteStalenessBand}`;
 }
 
 export async function runStage2LiveFillLatencySessionEdgeAudit(): Promise<string> {

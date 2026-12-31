@@ -11,7 +11,7 @@ import kotlin.math.abs
 internal object AutoBotLiveTelemetryBuilder {
     private val ZERO_WIDTH_BIDI_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
-    private fun cleanToken(raw: String): String = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
+    internal fun cleanToken(raw: String): String = ZERO_WIDTH_BIDI_RE.replace(raw, "").trim()
 
     private fun normalizeSide(raw: String): String =
         if (cleanToken(raw).equals("short", ignoreCase = true)) "short" else "long"
