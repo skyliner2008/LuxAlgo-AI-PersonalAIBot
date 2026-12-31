@@ -138,6 +138,7 @@ export async function executeToolWithTimeout(
 
 /** Flushes buffered 24kHz PCM chunks in-place on user barge-in and returns dropped count. */
 export function flushAudioBufferOnBargeIn(audioChunksB64: string[]): number {
+  if (!Array.isArray(audioChunksB64)) return 0;
   const dropped = audioChunksB64.length;
   audioChunksB64.length = 0;
   return dropped;

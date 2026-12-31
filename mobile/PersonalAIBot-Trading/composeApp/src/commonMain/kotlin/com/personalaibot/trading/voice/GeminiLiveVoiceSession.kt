@@ -119,8 +119,8 @@ class GeminiLiveVoiceSession(
         voiceName: String = "Fola",
         bcp47Lang: String = "th-TH",
     ) {
-        val cleanKey = apiKey.trim()
-        val safeVoice = voiceName.trim().ifBlank { "Fola" }
+        val cleanKey = apiKey.replace(HIDDEN_CHARS_RE, "").trim()
+        val safeVoice = voiceName.replace(HIDDEN_CHARS_RE, "").trim().ifBlank { "Fola" }
         if (cleanKey.isEmpty()) {
             AppLog.w(LogTags.VOICE, "Voice start aborted: no GEMINI_API_KEY")
             _voiceState.value = VoiceLiveState(
@@ -322,11 +322,15 @@ class GeminiLiveVoiceSession(
 
     /** Send a quick text prompt directly into the active live voice session so Gemini responds by voice! */
     fun sendSpokenTextPrompt(text: String) {
-        val clean = text.trim()
+        val clean = text.replace(HIDDEN_CHARS_RE, "").trim()
         if (clean.isEmpty() || !_voiceState.value.active) return
         AppLog.i(LogTags.VOICE, "Sending quick text turn into Live Voice session: '${clean.take(80)}'")
         PlatformVoiceAudio.flushPlayback()
         textPromptChannel.trySend(clean)
+    }
+
+    private companion object {
+        val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
     }
 
     fun stop() {
