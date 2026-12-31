@@ -15,6 +15,7 @@
 export const BOOK_IMBALANCE_DEFAULT_TAPER_RATIO = 0.7;
 export const BOOK_IMBALANCE_DEFAULT_BLOCK_RATIO = 0.88;
 export const BOOK_IMBALANCE_DEFAULT_TAPER_SCALE = 0.5;
+const BOOK_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type OrderBookImbalanceBand =
   | "EXIT_EXEMPT"
@@ -78,7 +79,10 @@ export function evaluateOrderBookImbalanceGuard(
     };
   }
 
-  const normalizedSide = typeof input.side === "string" ? input.side.trim().toLowerCase() : "";
+  const normalizedSide =
+    typeof input.side === "string"
+      ? input.side.replace(BOOK_HIDDEN_CHARS_RE, "").trim().toLowerCase()
+      : "";
   const taperRatio = input.taperRatio ?? BOOK_IMBALANCE_DEFAULT_TAPER_RATIO;
   const blockRatio = input.blockRatio ?? BOOK_IMBALANCE_DEFAULT_BLOCK_RATIO;
   const totalDepth = input.bidDepthUsd + input.askDepthUsd;

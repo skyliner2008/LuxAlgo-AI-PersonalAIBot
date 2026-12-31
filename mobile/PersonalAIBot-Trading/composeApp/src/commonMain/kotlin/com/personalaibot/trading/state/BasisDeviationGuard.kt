@@ -80,6 +80,18 @@ object BasisDeviationGuard {
 
         val basisBps = (abs(input.lastPrice - input.markPrice) / input.markPrice) * 10_000.0
 
+        if (!basisBps.isFinite()) {
+            return Result(
+                allowed = false,
+                band = "INVALID_BASIS_DEVIATION_INPUT",
+                reason = "INVALID_BASIS_DEVIATION_PARAMS",
+                basisBps = Double.NaN,
+                scaleFactor = 0.0,
+                riskMultiplier = 0.0,
+                exemptedExit = false,
+            )
+        }
+
         if (basisBps > input.blockBps) {
             return Result(
                 allowed = false,

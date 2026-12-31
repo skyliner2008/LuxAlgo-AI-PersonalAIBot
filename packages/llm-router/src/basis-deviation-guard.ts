@@ -102,6 +102,18 @@ export function evaluateBasisDeviationGuard(
 
   const basisBps = (Math.abs(input.lastPrice - input.markPrice) / input.markPrice) * 10_000;
 
+  if (!Number.isFinite(basisBps)) {
+    return {
+      allowed: false,
+      band: "INVALID_BASIS_DEVIATION_INPUT",
+      reason: "INVALID_BASIS_DEVIATION_PARAMS",
+      basisBps: Number.NaN,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
+
   if (basisBps > blockBps) {
     return {
       allowed: false,

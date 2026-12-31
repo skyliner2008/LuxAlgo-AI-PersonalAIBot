@@ -9,6 +9,7 @@ object OrderBookImbalanceGuard {
     const val DEFAULT_TAPER_RATIO = 0.70
     const val DEFAULT_BLOCK_RATIO = 0.88
     const val DEFAULT_TAPER_SCALE = 0.5
+    private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     data class Input(
         val side: String,
@@ -56,7 +57,7 @@ object OrderBookImbalanceGuard {
             )
         }
 
-        val normalizedSide = input.side.trim().lowercase()
+        val normalizedSide = input.side.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
         val totalDepth = input.bidDepthUsd + input.askDepthUsd
         if (
             (normalizedSide != "long" && normalizedSide != "short") ||
