@@ -78,12 +78,19 @@ export function aggregateMarketBarsToTimeframe(bars: MarketBar[], bucketMs: numb
   return [...grouped.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([bucketTime, group]) => {
-      const vol = group.reduce((acc, g) => acc + g.volume, 0);
+      let high = group[0]!.high;
+      let low = group[0]!.low;
+      let vol = 0;
+      for (const g of group) {
+        if (g.high > high) high = g.high;
+        if (g.low < low) low = g.low;
+        vol += g.volume;
+      }
       return {
         time: bucketTime,
         open: group[0]!.open,
-        high: Math.max(...group.map((g) => g.high)),
-        low: Math.min(...group.map((g) => g.low)),
+        high,
+        low,
         close: group[group.length - 1]!.close,
         volume: Number.isFinite(vol) && vol > 0 ? vol : 0,
       };

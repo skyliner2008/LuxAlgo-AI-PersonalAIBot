@@ -195,6 +195,12 @@ class MarketBarStitchTest {
         assertEquals(0.0, agg.first().volume)
         assertEquals(900_000L, MarketBarNormalizer.timeframeToIntervalMs("unknown_tf"))
         assertEquals(3_600_000L, MarketBarNormalizer.timeframeToIntervalMs(" 1H "))
+        val singlePass = (0 until 1_500).map { i ->
+            MarketBar(time = base + i * 1_000L, open = 100.0 + i * 0.01, high = 101.0 + i * 0.01, low = 99.0 + i * 0.01, close = 100.5 + i * 0.01, volume = 1.0)
+        }
+        val aggHuge = MarketBarNormalizer.aggregateToTimeframe(singlePass, 86_400_000L)
+        assertEquals(1, aggHuge.size)
+        assertEquals(1_500.0, aggHuge.first().volume)
     }
 
     @Test

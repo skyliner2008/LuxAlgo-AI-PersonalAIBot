@@ -169,6 +169,15 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const aggNan = aggregateMarketBarsToTimeframe(bars, Number.NaN);
     const aggFrac = aggregateMarketBarsToTimeframe(bars, 0.5);
     const aggOverflow = aggregateMarketBarsToTimeframe(bars, 3_600_000);
+    const hugeGroup = Array.from({ length: 1_500 }, (_, i) => ({
+      time: base + i * 1_000,
+      open: 100 + i * 0.01,
+      high: 101 + i * 0.01,
+      low: 99 + i * 0.01,
+      close: 100.5 + i * 0.01,
+      volume: 1,
+    }));
+    const aggHuge = aggregateMarketBarsToTimeframe(hugeGroup, 86_400_000);
     if (
       tf1h !== 3_600_000 ||
       tfUnknown !== 900_000 ||
@@ -176,11 +185,13 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
       aggNan.length !== 2 ||
       aggFrac.length !== 2 ||
       aggOverflow.length !== 1 ||
-      aggOverflow[0]!.volume !== 0
+      aggOverflow[0]!.volume !== 0 ||
+      aggHuge.length !== 1 ||
+      aggHuge[0]!.volume !== 1_500
     ) {
-      throw new Error(`aggregate/timeframeToMs mismatch: ${JSON.stringify({ tf1h, tfUnknown, tf3m, aggOverflow })}`);
+      throw new Error(`aggregate/timeframeToMs mismatch: ${JSON.stringify({ tf1h, tfUnknown, tf3m, aggOverflow, aggHuge })}`);
     }
-    return `tf1h=3600s unknown=900s tf3m=180s aggNan/Frac=2 volOverflow=0`;
+    return `tf1h=3600s unknown=900s tf3m=180s aggNan/Frac=2 volOverflow=0 huge1500=ok`;
   });
 
   await check("PineTS", "buildPineCacheKeys, Bar-Fingerprint & ResultCache Boundary Parity", async () => {

@@ -67,12 +67,20 @@ object MarketBarNormalizer {
         return grouped.entries
             .sortedBy { it.key }
             .map { (bucketTime, group) ->
-                val rawVol = group.sumOf { it.volume }
+                val first = group.first()
+                var high = first.high
+                var low = first.low
+                var rawVol = 0.0
+                for (g in group) {
+                    if (g.high > high) high = g.high
+                    if (g.low < low) low = g.low
+                    rawVol += g.volume
+                }
                 MarketBar(
                     time = bucketTime,
-                    open = group.first().open,
-                    high = group.maxOf { it.high },
-                    low = group.minOf { it.low },
+                    open = first.open,
+                    high = high,
+                    low = low,
                     close = group.last().close,
                     volume = if (rawVol.isFinite() && rawVol > 0.0) rawVol else 0.0,
                 )
