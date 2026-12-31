@@ -27,8 +27,9 @@ internal class BinanceMarketProvider(
         limit: Int,
         endTimeMs: Long? = null,
     ): List<MarketBar> {
-        val interval = when (timeframe) {
-            "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w" -> timeframe
+        val normTf = MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(timeframe, "").trim().lowercase()
+        val interval = when (normTf) {
+            "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w" -> normTf
             else -> "15m"
         }
         val raw = client.get("https://api.binance.com/api/v3/klines") {
@@ -39,7 +40,7 @@ internal class BinanceMarketProvider(
                 parameter("endTime", endTimeMs)
             }
         }.bodyAsText()
-        val arr = json.parseToJsonElement(raw).jsonArray
+        val arr = (json.parseToJsonElement(raw) as? JsonArray) ?: return emptyList()
         val parsed = arr.mapNotNull { rowEl ->
             val r = rowEl as? JsonArray ?: return@mapNotNull null
             if (r.size < 6) return@mapNotNull null
@@ -57,19 +58,21 @@ internal class BinanceMarketProvider(
 
     suspend fun fetchTickers(symbols: List<String>): Map<String, StandaloneMarketClient.LiveQuoteUpdate> {
         if (symbols.isEmpty()) return emptyMap()
-        val clean = symbols.map { it.uppercase().substringAfter(":") }.filter { it.endsWith("USDT") }.distinct()
+        val clean = symbols.map {
+            MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(it, "").trim().uppercase().substringAfter(":")
+        }.filter { it.endsWith("USDT") }.distinct()
         if (clean.isEmpty()) return emptyMap()
         val queryJson = clean.joinToString(",", "[", "]") { "\"$it\"" }
         val raw = client.get("https://api.binance.com/api/v3/ticker/24hr") {
             parameter("symbols", queryJson)
         }.bodyAsText()
-        val arr = json.parseToJsonElement(raw).jsonArray
+        val arr = (json.parseToJsonElement(raw) as? JsonArray) ?: return emptyMap()
         val out = mutableMapOf<String, StandaloneMarketClient.LiveQuoteUpdate>()
         for (el in arr) {
             val o = el as? JsonObject ?: continue
             val sym = (o["symbol"] as? JsonPrimitive)?.content ?: continue
-            val px = (o["lastPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: continue
-            val pct = (o["priceChangePercent"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0
+            val px = (o["lastPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val pct = (o["priceChangePercent"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
             val bid = (o["bidPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
             val ask = (o["askPrice"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
             val validAsk = if (bid != null && ask != null && ask >= bid) ask else null

@@ -24,9 +24,10 @@ export function sha256Hex(value: string): string {
 }
 
 export function getCompactedPineSource(source: string): { prepared: string; sourceHash: string } {
-  const sourceHash = sha256Hex(source);
-  if (source.length < 200_000) {
-    return { prepared: source, sourceHash };
+  const safeSource = typeof source === "string" ? source : "";
+  const sourceHash = sha256Hex(safeSource);
+  if (safeSource.length < 200_000) {
+    return { prepared: safeSource, sourceHash };
   }
   const cached = compactedSourceCache.get(sourceHash);
   if (cached !== undefined) {
@@ -35,7 +36,7 @@ export function getCompactedPineSource(source: string): { prepared: string; sour
     compactedSourceCache.set(sourceHash, cached);
     return { prepared: cached, sourceHash };
   }
-  const prepared = compactLargePineSource(source);
+  const prepared = compactLargePineSource(safeSource);
   while (compactedSourceCache.size >= MAX_COMPACT_CACHE_ENTRIES) {
     const oldest = compactedSourceCache.keys().next().value;
     if (oldest === undefined) break;
