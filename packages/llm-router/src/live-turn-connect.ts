@@ -25,8 +25,9 @@ export function buildLiveSettingsHash(settings: LlmSettings, lang: "en" | "th"):
   const { model } = sanitizeGeminiLiveModel(settings.liveModel);
   const transport = resolveEffectiveLiveTransport(model, settings.liveTransport);
   const thinking = normalizeLiveThinkingLevel(model, settings.liveThinkingLevel);
+  const safeKey = typeof settings.geminiApiKey === "string" ? settings.geminiApiKey : "";
   return [
-    settings.geminiApiKey.slice(-6),
+    safeKey.slice(-6),
     model,
     transport,
     settings.liveVoice || "Fola",
@@ -109,7 +110,9 @@ export function resolveLiveConnectTargets(settings: LlmSettings, lang: "en" | "t
     model === "gemini-4-live" ? "gemini-4-live" : "gemini-live-1";
   const transport = resolveEffectiveLiveTransport(serverModel, settings.liveTransport);
   const thinking = normalizeLiveThinkingLevel(serverModel, settings.liveThinkingLevel);
-  const voice = settings.liveVoice || "Fola";
+  const voice = (typeof settings.liveVoice === "string" ? settings.liveVoice : "")
+    .replace(LIVE_TURN_HIDDEN_RE, "")
+    .trim() || "Fola";
   const outputMode = settings.liveOutputMode || "text+audio";
   const nextHash = buildLiveSettingsHash(
     { ...settings, liveModel: serverModel, liveTransport: transport, liveThinkingLevel: thinking },

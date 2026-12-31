@@ -12,6 +12,7 @@ object GeminiVoiceSessionHelper {
     const val MAX_RECONNECT_ATTEMPTS = 2
     const val PLAYBACK_DRAIN_MAX_MS = 6_000L
     const val TOOL_CALL_TIMEOUT_MS = 10_000L
+    private val ZW_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     data class ToolTimeoutOutcome(
         val ok: Boolean,
@@ -104,9 +105,8 @@ object GeminiVoiceSessionHelper {
      * already-emitted text (e.g., when `output.transcript.stop` echoes a suffix/full sentence).
      */
     fun mergeTranscriptChunk(current: String, chunk: String): String {
-        val zwRe = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
-        val cleanCurrent = current.replace(zwRe, "")
-        val cleanChunk = chunk.replace(zwRe, "")
+        val cleanCurrent = current.replace(ZW_RE, "")
+        val cleanChunk = chunk.replace(ZW_RE, "")
         if (cleanChunk.isEmpty() || cleanChunk.isBlank()) return cleanCurrent
         if (cleanCurrent.isEmpty()) return cleanChunk
         if (cleanChunk.startsWith(cleanCurrent)) return cleanChunk
@@ -152,7 +152,7 @@ object GeminiVoiceSessionHelper {
      */
     fun isTransientNetworkDrop(message: String?): Boolean {
         val m = message
-            ?.replace(Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]"), "")
+            ?.replace(ZW_RE, "")
             ?.lowercase()
             ?.trim()
             ?: return false

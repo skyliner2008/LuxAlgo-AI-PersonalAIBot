@@ -76,7 +76,9 @@ export async function mintBrowserWebRtcSession(params: {
   let activeWebrtcModel: "gemini-live-1" | "gemini-live-duplex-1" =
     sanitized === "gemini-live-duplex-1" ? "gemini-live-duplex-1" : "gemini-live-1";
   let thinkingLevel = normalizeLiveThinkingLevel(activeWebrtcModel, params.settings.liveThinkingLevel);
-  const voice = params.settings.liveVoice || "Fola";
+  const voice = (typeof params.settings.liveVoice === "string" ? params.settings.liveVoice : "")
+    .replace(WEBRTC_HIDDEN_CHARS_RE, "")
+    .trim() || "Fola";
   const language = params.lang === "th" ? "th-TH" : "en-US";
 
   const serverAi = new GoogleGenAI({
