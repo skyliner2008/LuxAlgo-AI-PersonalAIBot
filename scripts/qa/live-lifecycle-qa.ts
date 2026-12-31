@@ -11,6 +11,7 @@ import {
   normalizeLiveToolErrorPayload,
   previewJson,
   releasePendingTurnOnToolError,
+  resolveTurnText,
   type PendingTurn,
 } from "../../packages/llm-router/src/live-lifecycle.js";
 
@@ -136,6 +137,14 @@ export async function runLiveReconnectAndBargeInAudit(): Promise<string> {
   const emojiPrev = previewJson("A\uD83D\uDE80B", 2);
   const zwPrev = previewJson("A\u200B\u2060\u202EB", 10);
   const zw429 = computeLiveReconnectPlan(0, "HTTP 4\u200B\u2060\u200E29 qu\u200Bota exceeded (503)");
+  fakeTurn.transcriptMap.set("a", " \u200B\u2060BTC ");
+  fakeTurn.transcriptMap.set("b", "\u200E\uFEFF");
+  fakeTurn.transcriptMap.set("c", "bullish");
+  const cleanResolved = resolveTurnText(fakeTurn);
+  fakeTurn.transcriptMap.clear();
+  if (cleanResolved !== "BTC bullish") {
+    throw new Error(`Expected resolveTurnText stripping hidden chars, got ${JSON.stringify(cleanResolved)}`);
+  }
   const emojiToolErr = normalizeLiveToolErrorPayload("\u200B\u200E\u2060\u202E", "A\uD83D\uDE80B", 2);
   const nonStrToolErr = normalizeLiveToolErrorPayload(null as unknown as string, "err");
   if (nonStrToolErr.tool !== "unknown_tool") {

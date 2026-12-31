@@ -188,7 +188,7 @@ class GeminiVoiceSessionHelperTest {
         )
         assertEquals(30_000L, hugeDelay)
 
-        assertEquals("BTC ok", GeminiVoiceSessionHelper.escapeJsonString("B\u200BTC\u202E\uFEFF ok"))
+        assertEquals("BTC ok", GeminiVoiceSessionHelper.escapeJsonString("B\u200B\u2060\u200ETC\u202E\uFEFF ok"))
     }
 
     @Test

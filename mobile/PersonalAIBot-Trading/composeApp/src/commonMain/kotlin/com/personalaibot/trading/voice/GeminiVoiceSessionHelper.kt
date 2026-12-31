@@ -38,7 +38,7 @@ object GeminiVoiceSessionHelper {
                 '\b' -> append("\\b")
                 '\u000C' -> append("\\f")
                 else -> when {
-                    ch in '\u200B'..'\u200D' || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' || ch == '\uFEFF' -> Unit
+                    ch in '\u200B'..'\u200F' || ch in '\u202A'..'\u202E' || ch in '\u2060'..'\u206F' || ch == '\uFEFF' -> Unit
                     ch.code in 0x00..0x1F || ch.code == 0x7F -> append(' ')
                     else -> append(ch)
                 }

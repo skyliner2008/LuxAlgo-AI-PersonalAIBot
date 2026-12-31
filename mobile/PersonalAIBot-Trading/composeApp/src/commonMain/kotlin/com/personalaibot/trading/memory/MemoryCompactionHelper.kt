@@ -109,7 +109,7 @@ internal object MemoryConsolidationHelper {
     )
 
     fun extractKeywords(text: String, activeSymbol: String): List<String> {
-        val zwRe = Regex("[\\u200B-\\u200D\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        val zwRe = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
         val cleanText = text.replace(zwRe, "")
         val out = mutableListOf<String>()
         val bareAsset = activeSymbol.replace(zwRe, "").substringAfter(":").trim().lowercase()

@@ -267,7 +267,7 @@ export function rankAgentMemories(
   const rawLimit = options?.limit;
   const limit = rawLimit === undefined ? 6 : Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
   if (limit <= 0 || !Array.isArray(notes) || notes.length === 0) return [];
-  const rawSymbol = options?.symbol?.trim() ?? "";
+  const rawSymbol = typeof options?.symbol === "string" ? options.symbol.replace(ZERO_WIDTH_BIDI_RE, "").trim() : "";
   const sanitizedSymbol = rawSymbol.replace(/[^\p{L}\p{N}:/_\-\s]/gu, "").trim();
   const activeSymbol = sanitizedSymbol ? normalizeMemorySymbol(sanitizedSymbol) : "";
   const activeAliases = activeSymbol
@@ -277,7 +277,7 @@ export function rankAgentMemories(
     : [];
 
   const scored = notes
-    .filter((note) => !isPromptInjectionMemory(note.content))
+    .filter((note) => note && typeof note === "object" && typeof note.content === "string" && !isPromptInjectionMemory(note.content))
     .map((note) => {
       const parsedMs = Date.parse(note.createdAt);
       const timestampMs = Number.isFinite(parsedMs) ? parsedMs : 0;

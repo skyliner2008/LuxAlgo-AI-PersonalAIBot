@@ -269,8 +269,15 @@ export function clearPendingTurnTimers(p: PendingTurn): void {
 }
 
 export function resolveTurnText(p: PendingTurn): string {
-  const transcriptText = Array.from(p.transcriptMap.values()).join(" ").trim();
-  const directText = p.textChunks.join("").trim();
+  const hiddenRe = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  const transcriptText = Array.from(p.transcriptMap.values())
+    .map((s) => (typeof s === "string" ? s.replace(hiddenRe, "").trim() : ""))
+    .filter(Boolean)
+    .join(" ");
+  const directText = p.textChunks
+    .map((s) => (typeof s === "string" ? s.replace(hiddenRe, "") : ""))
+    .join("")
+    .trim();
   return directText || transcriptText;
 }
 
