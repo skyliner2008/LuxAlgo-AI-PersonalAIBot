@@ -155,13 +155,16 @@ export const TV_SCREENER_PRESETS: Record<Exclude<TradingViewMarket, "global">, s
   ],
 };
 
+const TV_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 export function resolveKnownTradingViewShorthand(raw: string): string | null {
-  const upper = raw.trim().toUpperCase();
+  const upper = (typeof raw === "string" ? raw : "").replace(TV_HIDDEN_CHARS_RE, "").trim().toUpperCase();
   return TV_KNOWN_SHORTHANDS[upper] ?? null;
 }
 
 export function inferTradingViewSymbol(raw: string): string {
-  const upper = raw.trim().toUpperCase();
+  const upper = (typeof raw === "string" ? raw : "").replace(TV_HIDDEN_CHARS_RE, "").trim().toUpperCase();
+  if (!upper) return "";
   if (upper.includes(":")) return upper;
   if (TV_KNOWN_SHORTHANDS[upper]) return TV_KNOWN_SHORTHANDS[upper]!;
   if (upper.endsWith("USDT") || upper.endsWith("USDC")) return `BINANCE:${upper}`;
@@ -169,7 +172,7 @@ export function inferTradingViewSymbol(raw: string): string {
 }
 
 export function inferTradingViewMarket(tvSymbol: string): TradingViewMarket {
-  const upper = tvSymbol.toUpperCase();
+  const upper = (typeof tvSymbol === "string" ? tvSymbol : "").replace(TV_HIDDEN_CHARS_RE, "").trim().toUpperCase();
   const exchange = upper.includes(":") ? upper.split(":")[0]! : "";
   if (exchange === "SET" || exchange === "MAI") return "thailand";
   if (["BINANCE", "BYBIT", "COINBASE", "OKX", "KRAKEN", "BITSTAMP", "KUCOIN", "CRYPTO"].includes(exchange)) {
@@ -222,7 +225,7 @@ export function parseTvScannerRow(row: { s?: string; d?: unknown[] }, market: Tr
   if (!row.s || !Array.isArray(row.d)) return null;
   const d = row.d;
   const close = asNum(d[3]);
-  if (close === null) return null;
+  if (close === null || close <= 0) return null;
   const recommendAll = asNum(d[17]);
   const recommendMa = asNum(d[18]);
   const recommendOsc = asNum(d[19]);
