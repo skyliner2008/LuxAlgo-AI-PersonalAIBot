@@ -221,11 +221,11 @@ internal object AutoBotLiveAdmissionHelper {
                 signalFreshness = signalTsMs?.let {
                     SignalFreshnessInput(signalTimestampMs = it.toDouble(), nowMs = safeNowMs.toDouble())
                 },
-                volumeParticipation = barDollarVol?.let {
+                volumeParticipation = barDollarVol?.takeIf { (notionalUsd / it).isFinite() }?.let {
                     VolumeParticipationInput(orderNotionalUsd = notionalUsd, rollingBarDollarVolumeUsd = it)
                 },
                 orderChurn = if (churnEntries.isNotEmpty()) {
-                    OrderChurnInput(symbol = cur.activeDisplaySymbol, nowMs = safeNowMs.toDouble(), recentEntries = churnEntries)
+                    OrderChurnInput(symbol = cleanDisplaySymbol, nowMs = safeNowMs.toDouble(), recentEntries = churnEntries)
                 } else {
                     null
                 },

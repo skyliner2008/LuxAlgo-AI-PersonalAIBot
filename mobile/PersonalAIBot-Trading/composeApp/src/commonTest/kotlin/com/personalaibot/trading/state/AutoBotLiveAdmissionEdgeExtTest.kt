@@ -321,4 +321,26 @@ class AutoBotLiveAdmissionEdgeExtTest {
         assertEquals("CRYPTO_24_7_CLEAR", res.weekendGapBand)
         assertEquals(null, res.signalFreshnessBand)
     }
+
+    @Test
+    fun liveVolumeParticipationSkipsSubnormalAndChurnCleansActiveSymbol() {
+        val fixedNow = 1_700_000_000_000L
+        val base = baseState(fixedNow, syncMs = fixedNow - 1_000L, prevClose = 50_000.0, lastOpen = 50_050.0)
+        val subVolBars = base.bars.dropLast(1) + base.bars.last().copy(close = 1.0, volume = 1e-320)
+        val res = AutoBotLiveAdmissionHelper.evaluate(
+            cur = base.copy(
+                activeDisplaySymbol = "B\u200BTC\uFEFFUSDT",
+                bars = subVolBars,
+            ),
+            bias = "long",
+            notionalUsd = 10_000.0,
+            slPct = 1.0,
+            tpPct = 2.5,
+            atrPct = 0.4,
+            nowMs = fixedNow,
+        )
+        assertNotNull(res)
+        assertTrue(res.allowed)
+        assertEquals(null, res.volumeParticipationBand)
+    }
 }

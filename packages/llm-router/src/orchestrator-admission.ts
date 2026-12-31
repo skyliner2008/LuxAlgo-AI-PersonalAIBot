@@ -122,16 +122,23 @@ export function evaluateStage2LiveAdmission(params: {
   const quoteTs = safeQuoteMs ?? safeNowMs;
 
   const parseTsMs = (raw: string | number | undefined): number | null => {
-    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 && raw <= safeNowMs ? raw : null;
-    if (typeof raw === "string" && raw.trim()) {
-      const parsed = Date.parse(raw);
-      return Number.isFinite(parsed) && parsed > 0 && parsed <= safeNowMs ? parsed : null;
+    if (typeof raw === "number") {
+      if (!Number.isFinite(raw) || raw <= 0) return null;
+      const floored = Math.floor(raw);
+      return floored > 0 && floored <= safeNowMs ? floored : null;
+    }
+    if (typeof raw === "string") {
+      const cleaned = stripHiddenChars(raw);
+      if (!cleaned) return null;
+      const parsed = Date.parse(cleaned);
+      return Number.isFinite(parsed) && parsed > 0 && parsed <= safeNowMs ? Math.floor(parsed) : null;
     }
     return null;
   };
 
   const churnEntries: Array<{ symbol: string; timestampMs: number }> = [];
-  for (const t of j?.recentTrades ?? []) {
+  for (const t of Array.isArray(j?.recentTrades) ? j.recentTrades : []) {
+    if (!t || typeof t !== "object") continue;
     const ts = parseTsMs(t.openedAt) ?? parseTsMs(t.closedAt);
     const sym = typeof t.symbol === "string" ? stripHiddenChars(t.symbol) : "";
     if (ts !== null && sym) {
@@ -139,7 +146,8 @@ export function evaluateStage2LiveAdmission(params: {
     }
   }
   const openHoldRecords: Array<{ symbol: string; side: "long" | "short"; openedAtMs: number }> = [];
-  for (const p of execSnap?.positions ?? []) {
+  for (const p of Array.isArray(execSnap?.positions) ? execSnap.positions : []) {
+    if (!p || typeof p !== "object") continue;
     if (typeof p.quantity !== "number" || !Number.isFinite(p.quantity) || Math.abs(p.quantity) <= 1e-6) continue;
     const openedMs = parseTsMs(p.openedAt);
     const sym = typeof p.symbol === "string" ? stripHiddenChars(p.symbol) : "";
@@ -299,7 +307,10 @@ export function evaluateStage2LiveAdmission(params: {
     quoteStaleness: safeQuoteMs !== null ? { quoteMs: safeQuoteMs } : null,
     signalFreshness: safeSignalMs !== null ? { signalTimestampMs: safeSignalMs } : null,
     volumeParticipation:
-      typeof mc?.rollingBarDollarVolumeUsd === "number" && Number.isFinite(mc.rollingBarDollarVolumeUsd) && mc.rollingBarDollarVolumeUsd > 0
+      typeof mc?.rollingBarDollarVolumeUsd === "number" &&
+      Number.isFinite(mc.rollingBarDollarVolumeUsd) &&
+      mc.rollingBarDollarVolumeUsd > 0 &&
+      Number.isFinite(proposedNotionalUsd / mc.rollingBarDollarVolumeUsd)
         ? { rollingBarDollarVolumeUsd: mc.rollingBarDollarVolumeUsd }
         : null,
     atrShock:

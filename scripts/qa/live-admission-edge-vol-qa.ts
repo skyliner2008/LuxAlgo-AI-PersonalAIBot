@@ -29,7 +29,7 @@ export async function runStage2LiveVolumeChurnEdgeAudit(): Promise<string> {
 
   const dirty = evaluateStage2LiveAdmission({
     ...baseParams,
-    marketContext: { timeframe: "15m", rollingBarDollarVolumeUsd: Number.NaN },
+    marketContext: { timeframe: "15m", rollingBarDollarVolumeUsd: 1e-320 },
     execSnap: {
       equity: { equity: 100_000 },
       positions: [
@@ -46,7 +46,7 @@ export async function runStage2LiveVolumeChurnEdgeAudit(): Promise<string> {
   ) {
     throw new Error(`Expected dirty volume/NaN-qty churn positions skipped cleanly, got ${JSON.stringify(dirty.admission)}`);
   }
-  return `nanVol=skipped nanQtyChurn=skipped dustQtyHold=skipped`;
+  return `subVol=skipped nanQtyChurn=skipped dustQtyHold=skipped`;
 }
 
 export async function runStage2LiveSpreadSessionEdgeAudit(): Promise<string> {
