@@ -258,6 +258,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     const overflowPct = computeFeedChangePct([{ time: base, open: 1e-308, high: 1e-308, low: 1e-308, close: 1e-308, volume: 1 }], 1e10);
     const stale = mergeIncomingBinanceBars(bars, [{ time: base - 60_000, open: 99, high: 100, low: 98, close: 99, volume: 5 }]);
     const emptyMerge = mergeIncomingBinanceBars(bars, []);
+    const nonArrMerge = mergeIncomingBinanceBars(null as unknown as typeof bars, bars);
     if (
       okPct !== 2.34 ||
       negPx !== 0 ||
@@ -265,11 +266,12 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
       overflowPct !== 0 ||
       stale !== undefined ||
       emptyMerge !== undefined ||
+      nonArrMerge !== undefined ||
       bars.length !== 1
     ) {
-      throw new Error(`Feed changePct/merge mismatch: ${JSON.stringify({ okPct, negPx, zeroPx, overflowPct, stale, emptyMerge, len: bars.length })}`);
+      throw new Error(`Feed changePct/merge mismatch: ${JSON.stringify({ okPct, negPx, zeroPx, overflowPct, stale, emptyMerge, nonArrMerge, len: bars.length })}`);
     }
-    return `ok=2.34% neg/zero/overflow=0 stale=ignored empty=ignored`;
+    return `ok=2.34% neg/zero/overflow=0 stale=ignored empty/nonArr=ignored`;
   });
 
   await check("PineTS", "sanitizePineKlines Fractional-TF, NegZero-Vol & Envelope Parity", async () => {

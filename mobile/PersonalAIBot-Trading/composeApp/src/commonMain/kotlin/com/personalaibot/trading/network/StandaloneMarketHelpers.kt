@@ -173,7 +173,9 @@ object MarketBarNormalizer {
 
     const val MAX_BAR_DEPTH = 3_000
 
-    fun timeframeToIntervalMs(timeframe: String): Long = when (timeframe.trim().lowercase()) {
+    private val HIDDEN_TF_CHARS_RE = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
+    fun timeframeToIntervalMs(timeframe: String): Long = when (HIDDEN_TF_CHARS_RE.replace(timeframe, "").trim().lowercase()) {
         "1m" -> 60_000L
         "3m" -> 3 * 60_000L
         "5m" -> 5 * 60_000L

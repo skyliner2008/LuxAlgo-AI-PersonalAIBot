@@ -366,12 +366,12 @@ export function applyTradingViewQuotePulse(params: {
 }
 
 export function mergeIncomingBinanceBars(bars: MarketBar[], latest: MarketBar[]): MarketBar | undefined {
-  if (!Array.isArray(latest) || latest.length === 0) return undefined;
+  if (!Array.isArray(bars) || !Array.isArray(latest) || latest.length === 0) return undefined;
   let closedBar: MarketBar | undefined;
   const cleanLatest = sanitizeMarketBars(latest);
   for (const incoming of cleanLatest) {
     const prevLast = bars[bars.length - 1];
-    if (!prevLast) {
+    if (!prevLast || typeof prevLast !== "object" || !Number.isFinite(prevLast.time)) {
       bars.push(incoming);
     } else if (incoming.time === prevLast.time) {
       bars[bars.length - 1] = incoming;
