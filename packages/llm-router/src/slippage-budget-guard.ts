@@ -118,6 +118,25 @@ export function evaluateSlippageBudgetGuard(input: SlippageBudgetInput): Slippag
   const netEdgeBps = input.expectedTpEdgeBps - totalSlippageBps - feeBps;
   const slippageToEdgeRatio = totalSlippageBps / input.expectedTpEdgeBps;
 
+  if (
+    !Number.isFinite(totalSlippageBps) ||
+    !Number.isFinite(netEdgeBps) ||
+    !Number.isFinite(slippageToEdgeRatio)
+  ) {
+    return {
+      allowed: false,
+      band: "INVALID_SLIPPAGE_INPUT",
+      reason: "INVALID_SLIPPAGE_PARAMS",
+      totalSlippageBps: 0,
+      feeBps: 0,
+      netEdgeBps: 0,
+      slippageToEdgeRatio: 0,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
+
   if (netEdgeBps <= 0) {
     return {
       allowed: false,

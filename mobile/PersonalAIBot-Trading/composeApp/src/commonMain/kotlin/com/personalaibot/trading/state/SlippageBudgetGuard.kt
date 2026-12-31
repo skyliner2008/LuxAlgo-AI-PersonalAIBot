@@ -97,6 +97,25 @@ internal object QuantSlippageBudgetGuard {
         val netEdgeBps = input.expectedTpEdgeBps - totalSlippageBps - feeBps
         val slippageToEdgeRatio = totalSlippageBps / input.expectedTpEdgeBps
 
+        if (
+            !totalSlippageBps.isFinite() ||
+            !netEdgeBps.isFinite() ||
+            !slippageToEdgeRatio.isFinite()
+        ) {
+            return SlippageBudgetResult(
+                allowed = false,
+                band = "INVALID_SLIPPAGE_INPUT",
+                reason = "INVALID_SLIPPAGE_PARAMS",
+                totalSlippageBps = 0.0,
+                feeBps = 0.0,
+                netEdgeBps = 0.0,
+                slippageToEdgeRatio = 0.0,
+                scaleFactor = 0.0,
+                riskMultiplier = 0.0,
+                exemptedExit = false,
+            )
+        }
+
         if (netEdgeBps <= 0.0) {
             return SlippageBudgetResult(
                 allowed = false,
