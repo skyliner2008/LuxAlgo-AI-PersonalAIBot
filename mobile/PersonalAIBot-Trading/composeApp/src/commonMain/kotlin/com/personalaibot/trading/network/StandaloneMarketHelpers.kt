@@ -242,7 +242,7 @@ internal object GeminiRoutingConfig {
         "gemini-live-1",         //  5 RPM ·  65K TPM ·  20 RPD (Last Resort Live)
     )
 
-    fun sanitizeLiveModel(raw: String): String = when (raw.trim()) {
+    fun sanitizeLiveModel(raw: String): String = when (MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(raw, "").trim()) {
         "gemini-4-live" -> "gemini-4-live"
         "gemini-live-1" -> "gemini-live-1"
         "gemini-3.5-flash-lite" -> "gemini-3.5-flash-lite"
@@ -283,6 +283,7 @@ internal object GeminiRoutingConfig {
             .trim()
             .uppercase()
             .replace(Regex("\\s+"), "")
+            .trimStart(':')
         if (clean.isEmpty()) return ""
         val colonIdx = clean.indexOf(':')
         return if (colonIdx > 0) {

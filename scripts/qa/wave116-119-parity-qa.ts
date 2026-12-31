@@ -366,7 +366,8 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
   });
 
   await check("MarketStress", "detectMarketBarGaps NaN/Neg maxGapsReturned Boundary Parity", async () => {
-    const { detectMarketBarGaps, setBoundedMap } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const { detectMarketBarGaps, fetchBinanceKlinesRest, setBoundedMap } = await import("../../packages/engines/market-feed/src/feed-utils.js");
+    const blankKlines = await fetchBinanceKlinesRest("  \u200B\u2060  ", "15m", Number.NaN);
     const base = 1_784_150_400_000;
     const gapped = [
       { time: base, open: 100, high: 102, low: 99, close: 101, volume: 1 },
@@ -380,6 +381,7 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
     setBoundedMap(bounded, "c", 3, 1);
     const evicted = setBoundedMap(bounded, "d", 4, 1);
     if (
+      blankKlines !== null ||
       nanCap.gapCount !== 1 ||
       nanCap.gaps.length !== 1 ||
       negCap.gapCount !== 1 ||
@@ -387,9 +389,9 @@ export async function runWave116To119ParityQa(check: QaCheckRunner): Promise<voi
       bounded.size !== 1 ||
       evicted !== "c"
     ) {
-      throw new Error(`detectMarketBarGaps/setBoundedMap boundary mismatch: ${JSON.stringify({ nanCap, negCap, size: bounded.size, evicted })}`);
+      throw new Error(`detectMarketBarGaps/setBoundedMap boundary mismatch: ${JSON.stringify({ blankKlines, nanCap, negCap, size: bounded.size, evicted })}`);
     }
-    return `nanCap=1 negCap=0(count=1) mapEvict=c`;
+    return `blankKlines=null nanCap=1 negCap=0(count=1) mapEvict=c`;
   });
 
   await check("PineTS", "mapPineRunOutput Non-Finite Drawing Coordinate Guards", async () => {

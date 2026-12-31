@@ -231,11 +231,14 @@ export async function fetchBinanceKlinesRest(
   timeframe: Timeframe,
   limit: number,
 ): Promise<MarketBar[] | null> {
+  const cleanSymbol = normalizeFeedSymbol(symbol);
+  if (!cleanSymbol) return null;
+  const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.min(1000, Math.floor(limit)) : 250;
   for (const host of BINANCE_REST_HOSTS) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4500);
     try {
-      const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=${limit}`;
+      const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(timeframe)}&limit=${safeLimit}`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timeout);
       if (!res.ok) continue;

@@ -121,6 +121,8 @@ class MarketBarStitchTest {
     @Test
     fun symbolNormalizationHandlesSlashesWhitespaceAndShorthands() {
         assertEquals("BTCUSD", GeminiRoutingConfig.normalizeCanonicalSymbol(" btc\u200B\u2060/usd "))
+        assertEquals("BTCUSDT", GeminiRoutingConfig.normalizeCanonicalSymbol(":BTCUSDT"))
+        assertEquals("gemini-4-live", GeminiRoutingConfig.sanitizeLiveModel(" gemini-4\u200B-live "))
         assertEquals("OANDA:XAUUSD", GeminiRoutingConfig.normalizeCanonicalSymbol("oanda:xau\u200B/usd"))
         assertEquals("BTCUSDT", GeminiRoutingConfig.toBinanceSymbol(" btc\u200B/usd "))
         assertTrue(GeminiRoutingConfig.isCryptoSymbol(" btc\u200B\u2060-usd "))
