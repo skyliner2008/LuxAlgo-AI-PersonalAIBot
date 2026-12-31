@@ -282,7 +282,7 @@ export function computeFeedChangePct(bars: MarketBar[], currentPrice: number): n
   return Number.isFinite(rounded) ? (rounded === 0 ? 0 : rounded) : 0;
 }
 
-const FEED_HIDDEN_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const FEED_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export function feedCacheTtlMs(timeframe: Timeframe): number {
   const tf = String(timeframe ?? "").replace(FEED_HIDDEN_CHARS_RE, "").trim().toLowerCase();

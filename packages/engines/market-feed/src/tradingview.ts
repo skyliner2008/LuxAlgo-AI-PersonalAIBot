@@ -38,6 +38,7 @@ export async function fetchTradingViewBars(
   timeoutMs = 7000,
 ): Promise<MarketBar[] | null> {
   const tvSymbol = inferTradingViewSymbol(rawSymbol);
+  if (!tvSymbol) return null;
   const resolution = toTvResolution(timeframe);
   const clamped = Number.isFinite(count) ? Math.min(500, Math.max(20, Math.floor(count))) : 250;
   const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(30_000, Math.floor(timeoutMs)) : 7000;
@@ -168,17 +169,19 @@ export async function fetchTradingViewQuotes(
   rawSymbols: string[],
   marketOverride?: TradingViewMarket,
 ): Promise<TradingViewQuote[]> {
-  if (rawSymbols.length === 0) return [];
+  if (!Array.isArray(rawSymbols) || rawSymbols.length === 0) return [];
 
   // Group tickers by inferred market so cross-market batches work in parallel
   const byMarket = new Map<TradingViewMarket, string[]>();
   for (const raw of rawSymbols) {
     const tvSym = inferTradingViewSymbol(raw);
+    if (!tvSym) continue;
     const mkt = marketOverride ?? inferTradingViewMarket(tvSym);
     const list = byMarket.get(mkt) ?? [];
     if (!list.includes(tvSym)) list.push(tvSym);
     byMarket.set(mkt, list);
   }
+  if (byMarket.size === 0) return [];
 
   const results: TradingViewQuote[] = [];
   await Promise.all(
@@ -210,7 +213,7 @@ export async function fetchTradingViewQuotes(
 
   // Fallback to `global` for any symbol missed in its inferred market
   const foundSet = new Set(results.map((r) => r.symbol));
-  const missing = rawSymbols.map(inferTradingViewSymbol).filter((s) => !foundSet.has(s));
+  const missing = rawSymbols.map(inferTradingViewSymbol).filter((s) => s && !foundSet.has(s));
   if (missing.length > 0 && marketOverride !== "global") {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -258,7 +261,9 @@ export async function searchTradingViewSymbols(
   market: TradingViewMarket | "all" = "all",
   limit = 15,
 ): Promise<TradingViewQuote[]> {
-  const q = query.trim();
+  const q = (typeof query === "string" ? query : "")
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .trim();
   if (!q) {
     return fetchTradingViewScreener(market === "all" || market === "global" ? "america" : market);
   }
