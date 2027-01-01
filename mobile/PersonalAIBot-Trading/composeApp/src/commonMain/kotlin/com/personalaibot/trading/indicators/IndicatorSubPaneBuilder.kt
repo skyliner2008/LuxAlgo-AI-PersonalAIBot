@@ -44,9 +44,9 @@ internal object IndicatorSubPaneBuilder {
         if ("macd" in activeIds) {
             val (line, sig, hist) = IndicatorMath.macd(closes, 12, 26, 9)
             val histCols = hist.mapIndexed { i, v ->
-                if (v == null) null
+                if (v == null || !v.isFinite()) null
                 else {
-                    val prev = if (i > 0) hist[i - 1] ?: 0.0 else 0.0
+                    val prev = if (i > 0) hist[i - 1]?.takeIf { it.isFinite() } ?: 0.0 else 0.0
                     when {
                         v >= 0.0 && v >= prev -> 0xDD00D69F
                         v >= 0.0 -> 0x7700D69FL

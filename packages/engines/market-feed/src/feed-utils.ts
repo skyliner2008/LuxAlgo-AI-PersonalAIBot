@@ -240,7 +240,6 @@ export async function fetchBinanceKlinesRest(
     try {
       const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(timeframe)}&limit=${safeLimit}`;
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
       if (!res.ok) continue;
       const rows = (await res.json()) as BinanceKline[];
       if (!Array.isArray(rows) || rows.length === 0) continue;
@@ -259,6 +258,8 @@ export async function fetchBinanceKlinesRest(
       if (parsed.length > 0) return parsed;
       continue;
     } catch {
+      // Fall through to next Binance host
+    } finally {
       clearTimeout(timeout);
     }
   }
@@ -403,7 +404,7 @@ export function applyTradingViewQuotePulse(params: {
     price: safeClose,
     time: now,
     change24hPct:
-      typeof quote.changePct === "number" && Number.isFinite(quote.changePct)
+      quote && typeof quote.changePct === "number" && Number.isFinite(quote.changePct)
         ? quote.changePct
         : computeFeedChangePct(bars, safeClose),
     bar: activeBar,
