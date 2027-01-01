@@ -218,14 +218,19 @@ export async function processBidiMessage(params: {
   if (msg.goAway) onGoAway();
 
   const usageMeta = msg.usageMetadata as { totalTokenCount?: number } | undefined;
-  if (usageMeta?.totalTokenCount && pendingTurn) {
+  if (
+    typeof usageMeta?.totalTokenCount === "number" &&
+    Number.isFinite(usageMeta.totalTokenCount) &&
+    usageMeta.totalTokenCount > 0 &&
+    pendingTurn
+  ) {
     onUsageTokens(pendingTurn, usageMeta.totalTokenCount);
   }
 
   const toolCall = msg.toolCall as {
     functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>;
   } | undefined;
-  if (toolCall?.functionCalls && toolCall.functionCalls.length > 0 && bidiSession) {
+  if (Array.isArray(toolCall?.functionCalls) && toolCall.functionCalls.length > 0 && bidiSession) {
     if (pendingTurn) onTouchTurn(pendingTurn);
     await dispatchBidiToolCalls({
       bidiSession,
@@ -277,7 +282,8 @@ export async function executeLiveTurnTask(params: {
   disconnect: () => Promise<void>;
 }): Promise<LlmTurnResult> {
   const started = performance.now();
-  const { settings, systemInstruction, prompt, tools, multimodal, tpm } = params;
+  const { settings, systemInstruction, tools, multimodal, tpm } = params;
+  const prompt = typeof params.prompt === "string" ? params.prompt : "";
   tpm.setLimitTpm(
     Number.isFinite(settings.liveTpmLimit) && settings.liveTpmLimit > 0 ? settings.liveTpmLimit : 65_000,
   );

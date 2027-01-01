@@ -435,10 +435,12 @@ class GeminiLiveVoiceSession(
                 turnsCount = it.turnsCount + 1,
             )
         }
-        onTurnCompleted(u, a, model, tokensDelta)
+        val safeTokens = tokensDelta.coerceAtLeast(0)
+        onTurnCompleted(u, a, model, safeTokens)
     }
 
     private fun appendTranscript(sb: StringBuilder, chunk: String) {
+        if (chunk.isEmpty()) return
         val merged = GeminiVoiceSessionHelper.mergeTranscriptChunk(sb.toString(), chunk)
         if (merged.length == sb.length && merged == sb.toString()) return
         sb.clear()

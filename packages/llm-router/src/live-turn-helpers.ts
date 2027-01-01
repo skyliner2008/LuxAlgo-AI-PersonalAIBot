@@ -211,7 +211,11 @@ export async function dispatchLiveInteractionsToolCall(params: {
   const rawCallId = typeof event.call_id === "string" ? event.call_id : typeof event.id === "string" ? event.id : "";
   const callId = rawCallId.replace(LIVE_TURN_HIDDEN_RE, "").trim() || randomUUID();
   const name = (typeof event.name === "string" ? event.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
-  const args = (event.arguments && typeof event.arguments === "object" ? event.arguments : {}) as Record<string, unknown>;
+  const args = (
+    event.arguments && typeof event.arguments === "object" && !Array.isArray(event.arguments)
+      ? event.arguments
+      : {}
+  ) as Record<string, unknown>;
   const toolList = getTools();
   const toolMap = pendingTurn?.toolMap ?? new Map((Array.isArray(toolList) ? toolList : []).map((t) => [t.name, t]));
   const out = await executeAndRecordLiveToolCall({
@@ -242,19 +246,21 @@ export async function dispatchBidiToolCalls(params: {
   const toolList = getTools();
   const toolMap = pendingTurn?.toolMap ?? new Map((Array.isArray(toolList) ? toolList : []).map((t) => [t.name, t]));
   const functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
-  for (const call of functionCalls) {
-    const callId = (typeof call.id === "string" ? call.id : "").replace(LIVE_TURN_HIDDEN_RE, "").trim() || randomUUID();
-    const name = (typeof call.name === "string" ? call.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
-    const out = await executeAndRecordLiveToolCall({
-      callId,
-      name,
-      args: call.args ?? {},
-      toolMap,
-      compactMode: Boolean(pendingTurn?.compactMode),
-      pendingTurn,
-      onTouch,
-    });
-    functionResponses.push(buildBidiToolResponseEntry({ callId, name, ...out }));
+  if (Array.isArray(functionCalls)) {
+    for (const call of functionCalls) {
+      const callId = (typeof call.id === "string" ? call.id : "").replace(LIVE_TURN_HIDDEN_RE, "").trim() || randomUUID();
+      const name = (typeof call.name === "string" ? call.name : "").replace(LIVE_TURN_HIDDEN_RE, "").trim();
+      const out = await executeAndRecordLiveToolCall({
+        callId,
+        name,
+        args: call.args && typeof call.args === "object" && !Array.isArray(call.args) ? call.args : {},
+        toolMap,
+        compactMode: Boolean(pendingTurn?.compactMode),
+        pendingTurn,
+        onTouch,
+      });
+      functionResponses.push(buildBidiToolResponseEntry({ callId, name, ...out }));
+    }
   }
   if (functionResponses.length > 0) {
     bidiSession.sendToolResponse({ functionResponses });
