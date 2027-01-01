@@ -22,7 +22,6 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +43,6 @@ internal fun WatchlistRowTrailing(
     item: WatchlistItem,
     strings: Strings,
     lang: AppLang,
-    spreadText: String?,
     arrow: String,
     pillBg: Color,
     pillFg: Color,
@@ -150,7 +148,7 @@ internal fun WatchlistRowTrailing(
         }
     } else {
         Column(horizontalAlignment = Alignment.End) {
-            val priceHighlight = if (item.changePct > 0.05 || item.displayTitle == "XAUUSD") {
+            val priceHighlight = if (item.changePct > 0.05) {
                 Color(0xFF102822)
             } else {
                 Color.Transparent
@@ -167,74 +165,26 @@ internal fun WatchlistRowTrailing(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
                     color = VelaColors.TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             Spacer(Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                if (spreadText != null) {
-                    val isWide = WatchlistSpreadAuditHelper.isWideSpread(item)
-                    val costRatio = remember(item.bid, item.ask, item.changePct) {
-                        WatchlistCostRatioHelper.evaluate(item)
-                    }
-                    if (isWide) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(VelaColors.BearPillBg)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = WatchlistSpreadAuditHelper.wideBadgeLabel(lang),
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = VelaColors.BearBright,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (costRatio != null && costRatio.tier != WatchlistCostRatioTier.EFFICIENT) {
-                        val fricColor = if (costRatio.tier == WatchlistCostRatioTier.HIGH_FRICTION) VelaColors.BearBright else VelaColors.WarnAmber
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(fricColor.copy(alpha = 0.14f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = WatchlistCostRatioHelper.badgeText(costRatio, lang),
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = fricColor,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Text(
-                        text = spreadText,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isWide) VelaColors.BearBright else VelaColors.TextMuted,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(pillBg)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "$arrow ${formatPercent(item.changePct)}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        color = pillFg,
-                    )
-                }
+                Text(
+                    text = "$arrow ${formatPercent(item.changePct)}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = pillFg,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
