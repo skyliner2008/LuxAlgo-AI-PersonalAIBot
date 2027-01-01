@@ -59,6 +59,10 @@ class GeminiLiveSpeechReader(
 
     companion object {
         const val PREVIEW_MSG_ID = "__persona_voice_preview__"
+        private val MARKDOWN_STRIP_RE = Regex("[#*`>]+")
+        private val HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+        private val WS_COLLAPSE_RE = Regex("\\s+")
+        private const val MAX_SUMMARY_CHARS = 3_200
     }
 
     /** Live 1-sentence voice audition right inside AI Persona Settings! */
@@ -132,11 +136,16 @@ class GeminiLiveSpeechReader(
         val myEpoch = ++sessionEpoch
         _state.value = SpeechReaderState(speakingMessageId = messageId, loading = true)
 
-        val cleanedText = content
-            .replace(Regex("[#*`>]+"), " ")
-            .replace(Regex("\\s+"), " ")
+        val cleanedRaw = content
+            .replace(HIDDEN_CHARS_RE, " ")
+            .replace(MARKDOWN_STRIP_RE, " ")
+            .replace(WS_COLLAPSE_RE, " ")
             .trim()
-            .take(3_200)
+        var clipEnd = minOf(cleanedRaw.length, MAX_SUMMARY_CHARS)
+        if (clipEnd in 1 until cleanedRaw.length && cleanedRaw[clipEnd - 1].isHighSurrogate()) {
+            clipEnd -= 1
+        }
+        val cleanedText = cleanedRaw.substring(0, clipEnd)
 
         val personaDirective = persona.buildPersonaDirective(uiLang)
         val sysPrompt = if (directReadExact) {

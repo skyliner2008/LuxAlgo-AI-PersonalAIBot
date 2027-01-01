@@ -194,7 +194,10 @@ internal object GeminiLiveSpeechStreaming {
         if (createResp.status.value !in 200..299) {
             throw IllegalStateException("HTTP ${createResp.status.value}: ${createRaw.take(150)}")
         }
-        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(json, createRaw)?.get("id") as? JsonPrimitive)?.contentOrNull
+        val interactionId = (GeminiLiveProtocol.parseJsonObjectOrNull(json, createRaw)?.get("id") as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Missing interaction id")
 
         var audioChunks = 0
