@@ -213,6 +213,7 @@ internal object VelaClassicOscillators {
                     val denom = len * (len * len - 1).toDouble()
                     for (i in (len - 1) until n) {
                         val window = (0 until len).map { k -> k to closes[i - len + 1 + k] }
+                        if (window.any { !it.second.isFinite() }) continue
                         val sorted = window.sortedByDescending { it.second }
                         val priceRank = DoubleArray(len)
                         var idx = 0
@@ -250,10 +251,14 @@ internal object VelaClassicOscillators {
                     val dn = MutableList<Double?>(n) { null }
                     for (i in len until n) {
                         var hiIdx = i - len; var loIdx = i - len
+                        var valid = true
                         for (k in (i - len)..i) {
-                            if (highs[k] >= highs[hiIdx]) hiIdx = k
-                            if (lows[k] <= lows[loIdx]) loIdx = k
+                            val hk = highs[k]; val lk = lows[k]
+                            if (!hk.isFinite() || !lk.isFinite()) { valid = false; break }
+                            if (hk >= highs[hiIdx]) hiIdx = k
+                            if (lk <= lows[loIdx]) loIdx = k
                         }
+                        if (!valid) continue
                         up[i] = VelaClassicMath.clean(((len - (i - hiIdx)) / len.toDouble()) * 100.0)
                         dn[i] = VelaClassicMath.clean(((len - (i - loIdx)) / len.toDouble()) * 100.0)
                     }
@@ -345,7 +350,7 @@ internal object VelaClassicOscillators {
                 "vela-vol-ohlc" -> {
                     val gk = List(n) { i ->
                         val b = bars[i]
-                        if (b.high > 0.0 && b.low > 0.0 && b.open > 0.0 && b.close > 0.0) {
+                        if (b.high.isFinite() && b.low.isFinite() && b.open.isFinite() && b.close.isFinite() && b.high > 0.0 && b.low > 0.0 && b.open > 0.0 && b.close > 0.0) {
                             val hl = ln(b.high / b.low)
                             val co = ln(b.close / b.open)
                             VelaClassicMath.clean(max(0.0, 0.5 * hl * hl - (2.0 * ln(2.0) - 1.0) * co * co))
@@ -360,7 +365,7 @@ internal object VelaClassicOscillators {
                     val factor = 1.0 / (4.0 * ln(2.0))
                     val pk = List(n) { i ->
                         val b = bars[i]
-                        if (b.high > 0.0 && b.low > 0.0) {
+                        if (b.high.isFinite() && b.low.isFinite() && b.high > 0.0 && b.low > 0.0) {
                             val hl = ln(b.high / b.low)
                             VelaClassicMath.clean(factor * hl * hl)
                         } else null
@@ -400,7 +405,7 @@ internal object VelaClassicOscillators {
                     val hh = IndicatorMath.highest(closes, 14)
                     val ddSq = List(n) { i ->
                         val h = hh[i]
-                        if (h != null && h > 1e-12) {
+                        if (h != null && h.isFinite() && h > 1e-12 && closes[i].isFinite()) {
                             val pctDd = ((closes[i] - h) / h) * 100.0
                             VelaClassicMath.clean(pctDd * pctDd)
                         } else null

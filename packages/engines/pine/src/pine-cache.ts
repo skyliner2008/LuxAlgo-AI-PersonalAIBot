@@ -111,6 +111,7 @@ export class PineResultCache {
   }
 
   getInFlight(cacheKey: string): Promise<PineRunResult> | undefined {
+    if (typeof cacheKey !== "string" || !cacheKey.trim()) return undefined;
     return this.inFlightRuns.get(cacheKey);
   }
 
@@ -144,6 +145,7 @@ export class PineResultCache {
   }
 
   trackInFlight(cacheKey: string, promise: Promise<PineRunResult>): void {
+    if (typeof cacheKey !== "string" || !cacheKey.trim()) return;
     this.inFlightRuns.set(cacheKey, promise);
     const cleanup = () => {
       if (this.inFlightRuns.get(cacheKey) === promise) {
