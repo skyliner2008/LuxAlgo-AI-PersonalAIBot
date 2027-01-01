@@ -18,9 +18,10 @@ export async function runMcpProtocolAudit(
         getAllTicks: () => [{ symbol: "BTCUSDT", price: 95000, change24hPct: 1.25, source: "qa-stub" }],
       },
     } as unknown as LuxAlgoKernel;
+    const EXPECTED_TOOL_COUNT = 32;
     const tools = buildUnifiedTools(stubKernel);
-    if (tools.length !== 26) {
-      throw new Error(`Expected 26 unified tools, got ${tools.length}`);
+    if (tools.length !== EXPECTED_TOOL_COUNT) {
+      throw new Error(`Expected ${EXPECTED_TOOL_COUNT} unified tools, got ${tools.length}`);
     }
 
     const intTestTool = {
@@ -67,7 +68,7 @@ export async function runMcpProtocolAudit(
       const liveGet = await getJson<{ ok?: boolean; toolCount?: number; tools?: Array<{ name?: string }> }>("/mcp");
       const liveNames = (liveGet.tools ?? []).map((t) => String(t.name)).sort().join(",");
       const localNames = tools.map((t) => t.name).sort().join(",");
-      if (!liveGet.ok || liveGet.toolCount !== 26 || liveNames !== localNames) {
+      if (!liveGet.ok || liveGet.toolCount !== EXPECTED_TOOL_COUNT || liveNames !== localNames) {
         throw new Error(`Live /mcp parity mismatch: ok=${liveGet.ok} count=${liveGet.toolCount}`);
       }
 
@@ -76,7 +77,7 @@ export async function runMcpProtocolAudit(
       if (delRes.status !== 405) throw new Error(`Expected DELETE 405, got ${delRes.status}`);
       const getMetaRes = await fetch(mcpUrl);
       const getMeta = (await getMetaRes.json()) as { ok?: boolean; toolCount?: number };
-      if (getMetaRes.status !== 200 || !getMeta.ok || getMeta.toolCount !== 26) {
+      if (getMetaRes.status !== 200 || !getMeta.ok || getMeta.toolCount !== EXPECTED_TOOL_COUNT) {
         throw new Error(`GET /mcp metadata invalid: HTTP ${getMetaRes.status}`);
       }
 
@@ -93,11 +94,11 @@ export async function runMcpProtocolAudit(
         throw new Error(`initialize failed: HTTP ${initRes.status} ${initRes.text.slice(0, 160)}`);
       }
 
-      // 4. tools/list 26-tool schema integrity audit
+      // 4. tools/list 32-tool schema integrity audit
       const listRes = await postMcpRaw(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }));
       const listed = listRes.json.result?.tools ?? [];
-      if (listRes.status !== 200 || listed.length !== 26) {
-        throw new Error(`tools/list expected 26 tools, got ${listed.length}`);
+      if (listRes.status !== 200 || listed.length !== EXPECTED_TOOL_COUNT) {
+        throw new Error(`tools/list expected ${EXPECTED_TOOL_COUNT} tools, got ${listed.length}`);
       }
       for (const t of listed) {
         const props = t.inputSchema?.properties ?? {};

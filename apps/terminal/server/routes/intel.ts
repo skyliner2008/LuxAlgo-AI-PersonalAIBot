@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import type { LuxAlgoKernel } from "../kernel.js";
+import { registerIntelLabRoutes } from "./intel-lab.js";
 import {
   HttpValidationError,
   parseBoundedInt,
@@ -178,4 +179,6 @@ export function registerIntelRoutes(api: Hono, kernel: LuxAlgoKernel): void {
     const summary = await kernel.trackers.syncLiveSources(sources);
     return c.json({ ok: summary.ok || summary.partialOk, summary });
   });
+
+  registerIntelLabRoutes(api, kernel);
 }

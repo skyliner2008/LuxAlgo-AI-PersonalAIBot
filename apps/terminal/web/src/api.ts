@@ -184,6 +184,142 @@ export const api = {
       body: JSON.stringify({ sources }),
     }),
 
+  // ── Market Lab: Time Machine, Multi-Source News, Forex Factory Calendar, Scanner, Sectors, Congress PTR
+  runTimeMachine: (payload: {
+    symbol?: string;
+    timeframe?: string;
+    side: "LONG" | "SHORT";
+    entry?: number;
+    stopLoss?: number;
+    takeProfit?: number;
+    paths?: number;
+    horizonBars?: number;
+    seed?: number;
+  }) =>
+    requestJson<{ ok: boolean; result: Record<string, unknown> }>("/api/intel/timemachine", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getLiveNews: (symbol?: string, limit = 25, force = false) =>
+    requestJson<{
+      ok: boolean;
+      fetchedAt: string;
+      symbol: string;
+      sourcesQueried: string[];
+      sourcesOk: string[];
+      items: Array<{
+        id: string;
+        title: string;
+        link: string;
+        source: string;
+        publishedAt: string;
+        tags: string[];
+        symbols: string[];
+        summary?: string;
+      }>;
+    }>(`/api/intel/news?symbol=${encodeURIComponent(symbol ?? "")}&limit=${limit}${force ? "&force=1" : ""}`),
+
+  getEconomicCalendar: (currency = "ALL", impact = "", force = false) =>
+    requestJson<{
+      ok: boolean;
+      fetchedAt: string;
+      source: string;
+      highImpactCount: number;
+      upcomingBlackout: {
+        title: string;
+        country: string;
+        date: string;
+        impact: string;
+        minutesUntil: number;
+      } | null;
+      events: Array<{
+        id: string;
+        title: string;
+        country: string;
+        date: string;
+        impact: "High" | "Medium" | "Low" | "Holiday";
+        forecast: string;
+        previous: string;
+        actual: string;
+        minutesUntil: number;
+        isUpcomingSoon: boolean;
+      }>;
+    }>(
+      `/api/intel/calendar?currency=${encodeURIComponent(currency)}&impact=${encodeURIComponent(impact)}${force ? "&force=1" : ""}`,
+    ),
+
+  scanSetups: (timeframe?: string) =>
+    requestJson<{
+      ok: boolean;
+      timeframe: string;
+      scannedSymbols: number;
+      fetchedAt: string;
+      setups: Array<{
+        symbol: string;
+        timeframe: string;
+        pattern: string;
+        side: "LONG" | "SHORT";
+        entryStatus: "TRIGGERED" | "WAITING" | "EXPIRED";
+        triggerLevel: number;
+        lastClose: number;
+        distancePct: number;
+        suggestedEntry: number;
+        suggestedStopLoss: number;
+        suggestedTakeProfit: number;
+        rewardRisk: number;
+        confidence: number;
+        volumeRatio: number;
+        rationale: string;
+        regime: { regime: string; efficiencyRatio10: number; atrPct: number; recommendedFamily: string };
+      }>;
+      regimes: Array<{
+        symbol: string;
+        regime: string;
+        efficiencyRatio10: number;
+        range5Pct: number;
+        atrPct: number;
+        trendBias: string;
+        recommendedFamily: string;
+      }>;
+    }>(`/api/intel/scanner${timeframe ? `?timeframe=${encodeURIComponent(timeframe)}` : ""}`),
+
+  getSectorRotation: () =>
+    requestJson<{
+      ok: boolean;
+      computedAt: string;
+      benchmarkAvgPct: number;
+      sectors: Array<{
+        sector: string;
+        count: number;
+        avgChangePct: number;
+        relativeStrength: number;
+        advancers: number;
+        decliners: number;
+        leader: { symbol: string; changePct: number } | null;
+        laggard: { symbol: string; changePct: number } | null;
+        members: Array<{ symbol: string; price: number; changePct: number }>;
+      }>;
+    }>("/api/intel/sectors"),
+
+  getLiveCongressPtrs: (member = "", limit = 25, force = false) =>
+    requestJson<{
+      ok: boolean;
+      fetchedAt: string;
+      year: number;
+      source: string;
+      totalFilings: number;
+      filings: Array<{
+        docId: string;
+        member: string;
+        prefix: string;
+        stateDistrict: string;
+        filingDate: string;
+        year: number;
+        pdfUrl: string;
+      }>;
+    }>(`/api/intel/congress/live?member=${encodeURIComponent(member)}&limit=${limit}${force ? "&force=1" : ""}`),
+
   // ── Multi-Agent Studio, Gemini LLM Router & Chat Drawer
   getAgentsState: () => requestJson<Record<string, unknown>>("/api/agents/state"),
 

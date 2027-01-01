@@ -6,10 +6,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.indicators.IndicatorEngine
@@ -62,6 +66,34 @@ fun ChartScreen(
     var showQuickAlertDialog by remember { mutableStateOf(false) }
     var alertSeedPrice by remember { mutableStateOf<Double?>(null) }
 
+    // Bar-by-Bar Chart Replay state
+    var replayActive by remember { mutableStateOf(false) }
+    var replayIndex by remember { mutableIntStateOf(60) }
+    var replayPlaying by remember { mutableStateOf(false) }
+    var replaySpeedMs by remember { mutableLongStateOf(800L) }
+
+    LaunchedEffect(state.activeSymbol, state.activeTimeframe) {
+        replayActive = false
+        replayPlaying = false
+    }
+    LaunchedEffect(replayActive, replayPlaying, replaySpeedMs, state.bars.size) {
+        while (replayActive && replayPlaying) {
+            delay(replaySpeedMs)
+            if (replayIndex >= state.bars.size) {
+                replayPlaying = false
+            } else {
+                replayIndex += 1
+            }
+        }
+    }
+    val effectiveBars = remember(state.bars, replayActive, replayIndex) {
+        if (replayActive && state.bars.size >= 25) {
+            state.bars.take(replayIndex.coerceIn(25, state.bars.size))
+        } else {
+            state.bars
+        }
+    }
+
     val activeSymbolAlerts = remember(state.alerts, state.activeSymbol) {
         ChartAlertOverlayHelper.filterActiveForSymbol(state.alerts, state.activeSymbol)
     }
@@ -78,12 +110,12 @@ fun ChartScreen(
         ChartSymbolStepperHelper.positionLabel(state.watchlist, state.activeSymbol)
     }
 
-    val cacheFirstBarTime = state.bars.firstOrNull()?.time ?: 0L
-    val cacheLastBar = state.bars.lastOrNull()
+    val cacheFirstBarTime = effectiveBars.firstOrNull()?.time ?: 0L
+    val cacheLastBar = effectiveBars.lastOrNull()
     val indicatorBundle = remember(
         state.activeSymbol,
         state.activeTimeframe,
-        state.bars.size,
+        effectiveBars.size,
         cacheFirstBarTime,
         cacheLastBar?.time,
         cacheLastBar?.close,
@@ -96,7 +128,7 @@ fun ChartScreen(
         IndicatorEngine.computeBundleCached(
             symbol = state.activeSymbol,
             timeframe = state.activeTimeframe,
-            bars = state.bars,
+            bars = effectiveBars,
             activeIds = state.activeIndicatorIds,
             customPineScripts = state.customPineScripts,
         )
@@ -190,12 +222,46 @@ fun ChartScreen(
             onClearIndicators = onClearIndicators,
         )
 
+        // Bar-by-Bar Replay Strip (shown when Replay Mode active)
+        if (replayActive && state.bars.size >= 25) {
+            ChartReplayControlBar(
+                totalBars = state.bars.size,
+                replayIndex = replayIndex,
+                playing = replayPlaying,
+                speedMs = replaySpeedMs,
+                onStepBack = {
+                    replayPlaying = false
+                    replayIndex = (replayIndex - 1).coerceAtLeast(25)
+                },
+                onTogglePlay = { replayPlaying = !replayPlaying },
+                onStepForward = {
+                    replayPlaying = false
+                    replayIndex = (replayIndex + 1).coerceAtMost(state.bars.size)
+                },
+                onCycleSpeed = {
+                    replaySpeedMs = when {
+                        replaySpeedMs > 600L -> 400L
+                        replaySpeedMs > 250L -> 200L
+                        else -> 800L
+                    }
+                },
+                onSeek = { idx ->
+                    replayPlaying = false
+                    replayIndex = idx.coerceIn(25, state.bars.size)
+                },
+                onExit = {
+                    replayPlaying = false
+                    replayActive = false
+                },
+            )
+        }
+
         // Full-Bleed Interactive Vela Candlestick Chart (with Overlays, Sub-Panes & Y/X-Axis Drag Scaling!)
         VelaCandlestickChart(
             displaySymbol = state.activeDisplaySymbol,
             timeframe = state.activeTimeframe,
             chartStyle = state.chartStyle,
-            bars = state.bars,
+            bars = effectiveBars,
             indicatorBundle = indicatorBundle,
             decisionMarks = state.decisionMarks,
             showOverlays = showOverlays,
@@ -303,9 +369,15 @@ fun ChartScreen(
     }
 
     if (showIntelDialog) {
-        Intel360Dialog(
+        MarketLabDialog(
             state = state,
-            strings = strings,
+            onStartReplay = {
+                if (state.bars.size >= 25) {
+                    replayIndex = (state.bars.size * 6 / 10).coerceIn(25, state.bars.size)
+                    replayPlaying = false
+                    replayActive = true
+                }
+            },
             onDismiss = { showIntelDialog = false },
         )
     }

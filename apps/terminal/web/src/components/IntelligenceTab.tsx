@@ -21,6 +21,8 @@ import { EdgeStatsPanel } from "./intel/EdgeStatsPanel";
 import { WhaleFlowPanel } from "./intel/WhaleFlowPanel";
 import { MarketTrackersPanel } from "./intel/MarketTrackersPanel";
 import { TradingViewScreenerPanel, type TvMarketId } from "./intel/TradingViewScreenerPanel";
+import { NewsAndMacroPanel } from "./intel/NewsAndMacroPanel";
+import { MarketLabPanel } from "./intel/MarketLabPanel";
 import { IntelligenceHeaderBar, type IntelSubTab } from "./intel/IntelligenceHeaderBar";
 import {
   buildEdgeComparisonEntry,
@@ -335,6 +337,14 @@ export function IntelligenceTab({ activeSymbol, onToast, onOpenTradingViewSymbol
             marketPulse={marketPulse}
             ratingBreadth={ratingBreadth}
             onOpenTradingViewSymbol={onOpenTradingViewSymbol}
+          />
+        ) : subTab === "news" ? (
+          <NewsAndMacroPanel activeSymbol={activeSymbol} onToast={onToast} />
+        ) : subTab === "lab" ? (
+          <MarketLabPanel
+            activeSymbol={activeSymbol}
+            onToast={onToast}
+            onOpenSymbol={onOpenTradingViewSymbol}
           />
         ) : (
           <MarketTrackersPanel

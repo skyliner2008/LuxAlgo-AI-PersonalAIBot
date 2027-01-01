@@ -3,6 +3,7 @@ import type { ToolSpec } from "@luxalgo-ai/llm-router";
 import type { Timeframe } from "@luxalgo-ai/shared";
 import type { LuxAlgoKernel } from "./kernel.js";
 import { buildExecutionAndAgentTools } from "./tools-execution-agent.js";
+import { buildMarketLabTools } from "./tools-market-lab.js";
 
 /**
  * Unified Tool Registry spanning ALL 9 LuxAlgo repositories.
@@ -317,5 +318,6 @@ export function buildUnifiedTools(kernel: LuxAlgoKernel): ToolSpec[] {
     },
 
     ...buildExecutionAndAgentTools(kernel),
+    ...buildMarketLabTools(kernel),
   ];
 }

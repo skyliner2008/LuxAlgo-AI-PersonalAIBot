@@ -301,3 +301,6 @@ export class MarketTrackersEngineService {
     }
   }
 }
+
+export * from "./news-macro-feed.js";
+export * from "./congress-and-sectors.js";

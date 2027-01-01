@@ -3,6 +3,7 @@ import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import type { GlobalAppState } from "../types";
 import { VelaChartView } from "./VelaChartView";
 import { TerminalToolbar } from "./terminal/TerminalToolbar";
+import { ChartReplayBar } from "./terminal/ChartReplayBar";
 import { TerminalRightDock } from "./terminal/TerminalRightDock";
 import { PositionsOrdersDock, VelaIndicatorPicker } from "./terminal/TerminalChartOverlays";
 import { useTerminalMarketContext } from "./terminal/useTerminalMarketContext";
@@ -44,6 +45,36 @@ export function TerminalTab({
   const activeSymbol = state.market.activeSymbol;
   const activeTimeframe = state.market.activeTimeframe;
   const [quickAtrOpen, setQuickAtrOpen] = useState(false);
+
+  // Bar-by-Bar Chart Replay state
+  const [replayActive, setReplayActive] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(60);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeedMs, setReplaySpeedMs] = useState(900);
+
+  useEffect(() => {
+    setReplayActive(false);
+    setReplayPlaying(false);
+  }, [activeSymbol, activeTimeframe]);
+
+  useEffect(() => {
+    if (!replayActive || !replayPlaying) return;
+    const total = state.market.bars.length;
+    const id = window.setInterval(() => {
+      setReplayIndex((prev) => {
+        if (prev >= total) {
+          setReplayPlaying(false);
+          return total;
+        }
+        return prev + 1;
+      });
+    }, replaySpeedMs);
+    return () => window.clearInterval(id);
+  }, [replayActive, replayPlaying, replaySpeedMs, state.market.bars.length]);
+
+  const effectiveBars = replayActive
+    ? state.market.bars.slice(0, Math.max(25, Math.min(replayIndex, state.market.bars.length)))
+    : state.market.bars;
 
   useEffect(() => {
     onQuickOrderOpenChange?.(quickAtrOpen);
@@ -162,14 +193,41 @@ export function TerminalTab({
           pineStats={metrics.pineStats}
         />
 
+        {/* Bar-by-Bar Replay Bar */}
+        <ChartReplayBar
+          active={replayActive}
+          totalBars={state.market.bars.length}
+          replayIndex={replayIndex}
+          playing={replayPlaying}
+          speedMs={replaySpeedMs}
+          currentTimeSec={effectiveBars[effectiveBars.length - 1]?.time}
+          onToggle={() => {
+            const total = state.market.bars.length;
+            setReplayIndex(Math.max(25, Math.floor(total * 0.6)));
+            setReplayPlaying(false);
+            setReplayActive(true);
+          }}
+          onSetIndex={(idx) => setReplayIndex(idx)}
+          onTogglePlay={() => setReplayPlaying((p) => !p)}
+          onCycleSpeed={() => setReplaySpeedMs((ms) => (ms > 600 ? 450 : ms > 300 ? 200 : 900))}
+          onStep={(d) => {
+            setReplayPlaying(false);
+            setReplayIndex((prev) => Math.max(25, Math.min(state.market.bars.length, prev + d)));
+          }}
+          onJumpLive={() => {
+            setReplayPlaying(false);
+            setReplayActive(false);
+          }}
+        />
+
         {/* Vela WebGL2 Canvas */}
         <div className="relative min-h-0 flex-1">
           <VelaChartView
             symbol={activeSymbol}
             timeframe={state.market.activeTimeframe}
             source={state.market.source}
-            bars={state.market.bars}
-            latestTick={latestTick}
+            bars={effectiveBars}
+            latestTick={replayActive ? null : latestTick}
             pineResult={state.pine.lastResult}
             activeNativeIndicators={mkt.activeNativeIndicators}
             positions={mkt.activePositions}

@@ -4,15 +4,17 @@ import {
   Building2,
   Download,
   Flame,
+  Newspaper,
   Radar,
   RefreshCw,
+  Timer,
   TrendingUp,
 } from "lucide-react";
 import type { EntityDivergenceResult, SignalStance } from "../../entityDivergence";
 import { useI18n } from "../../i18n";
 import type { IntelSummaryData, SourceHealth } from "./intelTypes";
 
-export type IntelSubTab = "edge" | "whale" | "trackers" | "tv";
+export type IntelSubTab = "edge" | "whale" | "trackers" | "tv" | "news" | "lab";
 
 interface IntelligenceHeaderBarProps {
   activeSymbol: string;
@@ -77,6 +79,22 @@ export function IntelligenceHeaderBar({
             }`}
           >
             <TrendingUp className="h-3.5 w-3.5" /> {t("intel.subTv")}
+          </button>
+          <button
+            onClick={() => onSelectSubTab("news")}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+              subTab === "news" ? "bg-rose-500/20 text-rose-300" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Newspaper className="h-3.5 w-3.5" /> News & Macro
+          </button>
+          <button
+            onClick={() => onSelectSubTab("lab")}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+              subTab === "lab" ? "bg-violet-500/20 text-violet-300" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Timer className="h-3.5 w-3.5" /> Market Lab
           </button>
         </div>
       </div>
