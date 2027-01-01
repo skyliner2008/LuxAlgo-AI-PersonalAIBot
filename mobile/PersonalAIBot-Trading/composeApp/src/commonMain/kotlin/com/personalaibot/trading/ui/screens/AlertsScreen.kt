@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.sp
 import com.personalaibot.trading.i18n.Strings
 import com.personalaibot.trading.model.PriceAlertItem
 import com.personalaibot.trading.model.TradingUiState
-import com.personalaibot.trading.network.currentTimeMillis
 import com.personalaibot.trading.storage.PlatformShare
 import com.personalaibot.trading.theme.VelaColors
 import com.personalaibot.trading.ui.alerts.AlertDecisionMarkLogCard
@@ -116,84 +115,22 @@ fun AlertsScreen(
         val bySymbol = AlertGroupHelper.filterBySymbol(byStatus, effectiveSymbolGroup)
         AlertSearchHelper.filterByQuery(bySymbol, searchQuery)
     }
-    val nowMs = remember(state.alerts, state.activePrice) { currentTimeMillis() }
-    val audit = remember(
-        state.alerts,
-        state.activeSymbol,
-        state.activeDisplaySymbol,
-        state.activePrice,
-        state.watchlist,
-        nowMs,
-    ) {
-        AlertAuditHelper.audit(
-            alerts = state.alerts,
-            nowMs = nowMs,
-            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
-        )
-    }
-    val filterHealth = remember(
-        state.alerts,
-        filteredAlerts,
-        selectedSegment,
-        effectiveSymbolGroup,
-        searchQuery,
-        state.activeSymbol,
-        state.activeDisplaySymbol,
-        state.activePrice,
-        state.watchlist,
-    ) {
-        AlertFilterHealthHelper.summarize(
-            allAlerts = state.alerts,
-            filteredAlerts = filteredAlerts,
-            selectedSegment = selectedSegment,
-            effectiveSymbolGroup = effectiveSymbolGroup,
-            searchQuery = searchQuery,
-            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
-        )
-    }
-    val rearmSummary = remember(
-        state.alerts,
-        state.activeSymbol,
-        state.activeDisplaySymbol,
-        state.activePrice,
-        state.watchlist,
-    ) {
-        AlertRearmReadyHelper.summarize(
-            alerts = state.alerts,
-            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
-        )
-    }
-    val sideBalance = remember(state.alerts) { AlertSideBalanceHelper.summarize(state.alerts) }
-    val priorityMix = remember(state.alerts) { AlertPriorityMixHelper.summarize(state.alerts) }
-    val targetDensity = remember(state.alerts) { AlertTargetDensityHelper.summarize(state.alerts) }
-    val coverageGap = remember(state.watchlist, state.alerts) {
-        AlertCoverageGapHelper.summarize(state.watchlist, state.alerts)
-    }
-    val distanceBuckets = remember(
-        state.alerts,
-        state.activeSymbol,
-        state.activeDisplaySymbol,
-        state.activePrice,
-        state.watchlist,
-    ) {
-        AlertDistanceBucketHelper.summarize(state.alerts) { sym ->
-            AlertAuditHelper.resolveMatchedPrice(sym, state)
-        }
-    }
-    val staleAge = remember(
-        state.alerts,
-        state.activeSymbol,
-        state.activeDisplaySymbol,
-        state.activePrice,
-        state.watchlist,
-        nowMs,
-    ) {
-        AlertStaleAgeHelper.summarize(
-            alerts = state.alerts,
-            nowMs = nowMs,
-            priceForSymbol = { sym -> AlertAuditHelper.resolveMatchedPrice(sym, state) },
-        )
-    }
+    val computed = rememberAlertsComputedSnapshot(
+        state = state,
+        filteredAlerts = filteredAlerts,
+        selectedSegment = selectedSegment,
+        effectiveSymbolGroup = effectiveSymbolGroup,
+        searchQuery = searchQuery,
+    )
+    val audit = computed.audit
+    val filterHealth = computed.filterHealth
+    val rearmSummary = computed.rearmSummary
+    val sideBalance = computed.sideBalance
+    val priorityMix = computed.priorityMix
+    val targetDensity = computed.targetDensity
+    val coverageGap = computed.coverageGap
+    val distanceBuckets = computed.distanceBuckets
+    val staleAge = computed.staleAge
 
     Column(
         modifier = Modifier
