@@ -169,12 +169,12 @@ internal object GeminiLiveProtocol {
 
     fun extractBidiTotalTokens(msg: JsonObject): Int? {
         val usage = msg["usageMetadata"] as? JsonObject
-        return (usage?.get("totalTokenCount") as? JsonPrimitive)?.intOrNull
+        return (usage?.get("totalTokenCount") as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
     }
 
     fun extractLiveTotalTokens(event: JsonObject): Int? {
         val usage = event["usage"] as? JsonObject
-        return (usage?.get("total_tokens") as? JsonPrimitive)?.intOrNull
+        return (usage?.get("total_tokens") as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
     }
 
     fun extractBidiAudioChunks(serverContent: JsonObject): List<ByteArray> {

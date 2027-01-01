@@ -131,8 +131,20 @@ object GeminiVoiceCascadeHelper {
         AppLang.EN -> "Failed to initialize speaker playback"
     }
 
+    private val REASON_HIDDEN_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+    private val REASON_WS_RE = Regex("\\s+")
+
+    private fun safeReasonSlice(reason: String, maxLen: Int): String {
+        val cleaned = reason.replace(REASON_HIDDEN_RE, " ").replace(REASON_WS_RE, " ").trim()
+        var end = minOf(cleaned.length, maxLen.coerceAtLeast(0))
+        if (end in 1 until cleaned.length && cleaned[end - 1].isHighSurrogate()) {
+            end -= 1
+        }
+        return cleaned.substring(0, end)
+    }
+
     fun readAloudFailedMessage(lang: AppLang, reason: String): String {
-        val short = reason.take(90)
+        val short = safeReasonSlice(reason, 90)
         return when (lang) {
             AppLang.TH -> "อ่านสรุปด้วยเสียงไม่สำเร็จ: $short"
             AppLang.ZH -> "语音摘要播放失败: $short"
@@ -143,7 +155,7 @@ object GeminiVoiceCascadeHelper {
     }
 
     fun liveConnectFailedMessage(lang: AppLang, reason: String): String {
-        val short = reason.take(120)
+        val short = safeReasonSlice(reason, 120)
         return when (lang) {
             AppLang.TH -> "ไม่สามารถเชื่อมต่อเสียงสดได้: $short"
             AppLang.ZH -> "无法连接实时语音: $short"
