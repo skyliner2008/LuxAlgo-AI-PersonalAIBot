@@ -171,15 +171,16 @@ class FiveLayerMemoryEngine(
         val vec = embedder?.embed(clean, "RETRIEVAL_DOCUMENT").orEmpty()
         val vecJson = if (vec.isNotEmpty()) json.encodeToString(vec) else null
         val space = if (vecJson != null) embedder?.vectorSpace else null
+        val safeImportance = if (importance.isFinite()) importance.coerceIn(0f, 1f) else 0.7f
         val id = PlatformMemoryDb.insertArchivalFact(
             content = clean,
             embeddingJson = vecJson,
             embeddingModel = space,
             sourceRole = sourceRole,
-            importance = importance.toDouble(),
+            importance = safeImportance.toDouble(),
             timestamp = currentTimeMillis(),
         )
-        AppLog.d(LogTags.MEMORY, "Layer 3 Archived fact #$id | space=${space ?: "pending"} imp=$importance len=${clean.length}")
+        AppLog.d(LogTags.MEMORY, "Layer 3 Archived fact #$id | space=${space ?: "pending"} imp=$safeImportance len=${clean.length}")
         id
     }
 

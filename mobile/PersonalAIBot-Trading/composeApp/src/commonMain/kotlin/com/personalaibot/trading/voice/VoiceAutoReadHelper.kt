@@ -46,8 +46,9 @@ object VoiceAutoReadHelper {
         maxAgentChars: Int = 14,
     ): String {
         val cleanAgent = agentName.trim().ifBlank { "PersonalAIBot" }
-        val shortAgent = if (cleanAgent.length > maxAgentChars) {
-            cleanAgent.take(maxAgentChars - 1).trimEnd() + "…"
+        val cap = maxAgentChars.coerceAtLeast(2)
+        val shortAgent = if (cleanAgent.length > cap) {
+            cleanAgent.take(cap - 1).trimEnd() + "…"
         } else {
             cleanAgent
         }

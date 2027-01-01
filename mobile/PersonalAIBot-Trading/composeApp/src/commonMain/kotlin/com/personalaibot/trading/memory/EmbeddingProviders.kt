@@ -45,14 +45,22 @@ interface TradingEmbeddingProvider {
 fun List<Float>.l2Normalize(): List<Float> {
     if (isEmpty()) return this
     var sumSq = 0.0
-    for (v in this) sumSq += v.toDouble() * v.toDouble()
+    var hasNonFinite = false
+    for (v in this) {
+        if (!v.isFinite()) {
+            hasNonFinite = true
+        } else {
+            sumSq += v.toDouble() * v.toDouble()
+        }
+    }
+    if (!sumSq.isFinite()) return List(size) { 0f }
     val norm = sqrt(sumSq).toFloat()
-    if (norm <= 1e-12f) return this
-    return map { it / norm }
+    if (norm <= 1e-12f || !norm.isFinite()) return if (hasNonFinite) map { if (it.isFinite()) it else 0f } else this
+    return map { if (it.isFinite()) it / norm else 0f }
 }
 
 fun List<Float>.fitToTargetDimension(targetDims: Int = EMBEDDING_TARGET_DIMS): List<Float> {
-    if (isEmpty()) return this
+    if (isEmpty() || targetDims <= 0) return emptyList()
     if (size == targetDims) return l2Normalize()
     val resized = if (size > targetDims) take(targetDims) else this + List(targetDims - size) { 0f }
     return resized.l2Normalize()
@@ -64,10 +72,14 @@ fun cosineSimilarity(v1: List<Float>, v2: List<Float>): Float {
     var n1 = 0f
     var n2 = 0f
     for (i in v1.indices) {
-        dot += v1[i] * v2[i]
-        n1 += v1[i] * v1[i]
-        n2 += v2[i] * v2[i]
+        val a = v1[i]
+        val b = v2[i]
+        if (!a.isFinite() || !b.isFinite()) continue
+        dot += a * b
+        n1 += a * a
+        n2 += b * b
     }
+    if (!dot.isFinite() || !n1.isFinite() || !n2.isFinite()) return 0f
     return if (n1 > 0f && n2 > 0f) dot / (sqrt(n1) * sqrt(n2)) else 0f
 }
 
@@ -184,7 +196,7 @@ class GeminiCloudEmbeddingProvider(
             }
             val root = json.parseToJsonElement(raw).jsonObject
             val valuesArr = ((root["embedding"] as? JsonObject)?.get("values") as? JsonArray) ?: return emptyList()
-            val vec = valuesArr.mapNotNull { (it as? JsonPrimitive)?.floatOrNull }
+            val vec = valuesArr.mapNotNull { (it as? JsonPrimitive)?.floatOrNull?.takeIf { f -> f.isFinite() } }
             if (vec.isEmpty()) emptyList() else vec.fitToTargetDimension(EMBEDDING_TARGET_DIMS)
         } catch (e: CancellationException) {
             throw e
