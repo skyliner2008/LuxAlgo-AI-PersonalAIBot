@@ -270,11 +270,14 @@ internal object QuantRiskGuards {
         else -> 1.2
     }
 
+    private val SIDE_HIDDEN_CHARS_RE = Regex("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]+")
+
     /** Exact parity with Web `applySlippageToFillPrice`. */
     fun applySlippageToFillPrice(price: Double, side: String, slippageBps: Double): Double {
         if (!price.isFinite() || price <= 0.0 || !slippageBps.isFinite() || slippageBps <= 0.0) return price
         val rate = slippageBps / 10_000.0
-        val isBuy = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
+        val cleanSide = side.replace(SIDE_HIDDEN_CHARS_RE, "").trim().lowercase()
+        val isBuy = cleanSide == "buy" || cleanSide == "long"
         return if (isBuy) price * (1.0 + rate) else price * (1.0 - rate)
     }
 

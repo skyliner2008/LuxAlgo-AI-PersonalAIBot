@@ -79,6 +79,8 @@ export function resolveBaselineAtrPct(rawSymbol: string): number {
   }
 }
 
+const RISK_SIDE_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
 export function applySlippageToFillPrice(
   price: number,
   side: "buy" | "sell" | "long" | "short",
@@ -88,7 +90,11 @@ export function applySlippageToFillPrice(
     return price;
   }
   const rate = slippageBps / 10_000;
-  const isBuy = side === "buy" || side === "long";
+  const cleanSide = (typeof side === "string" ? side : "")
+    .replace(RISK_SIDE_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toLowerCase();
+  const isBuy = cleanSide === "buy" || cleanSide === "long";
   return isBuy ? price * (1 + rate) : price * (1 - rate);
 }
 
