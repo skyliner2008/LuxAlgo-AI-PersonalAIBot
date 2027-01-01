@@ -57,7 +57,8 @@ export function resolvePendingTurnCompletion(params: {
   const { pending, model, transport, reason } = params;
   clearPendingTurnTimers(pending);
   const text = resolveTurnText(pending);
-  const tokensUsed = Math.max(0, pending.latestUsageTokens - pending.baseUsageTokens);
+  const rawTokDelta = pending.latestUsageTokens - pending.baseUsageTokens;
+  const tokensUsed = Number.isFinite(rawTokDelta) && rawTokDelta > 0 ? rawTokDelta : 0;
   const elapsedMs = Math.round(performance.now() - pending.startedAtMs);
   console.info(
     `[GeminiLive] Turn OK (${model}/${transport}) reason=${reason} elapsed=${elapsedMs}ms chars=${text.length} audioChunks=${pending.audioChunksB64.length} tools=${pending.toolCalls.length} tok=${tokensUsed}`,
@@ -93,7 +94,11 @@ export function resolvePendingTurnTimeout(params: {
         ],
         toolCalls: pending.toolCalls,
         audioChunksB64: pending.audioChunksB64,
-        tokensUsed: Math.max(0, pending.latestUsageTokens - pending.baseUsageTokens),
+        tokensUsed:
+          Number.isFinite(pending.latestUsageTokens - pending.baseUsageTokens) &&
+          pending.latestUsageTokens > pending.baseUsageTokens
+            ? pending.latestUsageTokens - pending.baseUsageTokens
+            : 0,
       },
       errorMessage: "",
     };
@@ -127,7 +132,11 @@ export function createPendingTurnRecord(params: {
     idleTimer: null,
     hardTimer: null,
     drainTimer: null,
-    toolMap: new Map((Array.isArray(params.tools) ? params.tools : []).map((t) => [t.name, t])),
+    toolMap: new Map(
+      (Array.isArray(params.tools) ? params.tools : [])
+        .filter((t) => t && typeof t.name === "string" && t.name.length > 0)
+        .map((t) => [t.name, t]),
+    ),
     compactMode: params.compactMode,
   };
 }

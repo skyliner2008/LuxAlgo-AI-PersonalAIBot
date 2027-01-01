@@ -21,6 +21,7 @@ import com.personalaibot.trading.ui.screens.ChatTranscriptHelper
 import com.personalaibot.trading.voice.GeminiLiveSpeechReader
 import com.personalaibot.trading.voice.GeminiLiveVoiceSession
 import com.personalaibot.trading.voice.VoiceAutoReadHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -48,9 +49,11 @@ internal class QuantSessionCoordinator(
             handleCompletedVoiceTurn(userText, aiText, modelUsed)
         },
         onTokensUsed = { delta ->
-            market.recordExternalTokens(delta)
-            state.update { st ->
-                st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
+            if (delta > 0) {
+                market.recordExternalTokens(delta)
+                state.update { st ->
+                    st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
+                }
             }
         },
     )
@@ -58,9 +61,11 @@ internal class QuantSessionCoordinator(
     private val speechReader = GeminiLiveSpeechReader(
         scope = scope,
         onTokensUsed = { delta ->
-            market.recordExternalTokens(delta)
-            state.update { st ->
-                st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
+            if (delta > 0) {
+                market.recordExternalTokens(delta)
+                state.update { st ->
+                    st.copy(liveSession = st.liveSession.copy(tpm = market.getTpmStatus(st.liveSession.pulseIntervalSec)))
+                }
             }
         },
         onErrorToast = onToast,
@@ -200,7 +205,9 @@ internal class QuantSessionCoordinator(
     }
 
     fun sendVoiceQuickPrompt(text: String) {
-        voiceSession.sendSpokenTextPrompt(text)
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        voiceSession.sendSpokenTextPrompt(clean)
     }
 
     fun toggleAutoReadReplies() {
@@ -283,6 +290,7 @@ internal class QuantSessionCoordinator(
         }
 
         scope.launch {
+            try {
             val cur = state.value
             val apiKey = getGeminiApiKey()
             val persona = cur.aiPersona
@@ -386,6 +394,14 @@ internal class QuantSessionCoordinator(
                     }
                     refreshMemoryStats()
                 }
+            }
+            } catch (e: CancellationException) {
+                state.update { it.copy(chatSending = false) }
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(LogTags.QUANT, "sendQuantMessage failed: ${e.message}", e)
+                state.update { it.copy(chatSending = false) }
+                onToast(e.message ?: "Quant error")
             }
         }
     }
