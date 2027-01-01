@@ -18,6 +18,10 @@ const LEGACY_LIVE_MODEL_PREFIXES = [
 ];
 
 const SUPPORTED_LIVE_MODELS = new Set(["gemini-live-1", "gemini-4-live", "gemini-live-duplex-1"]);
+const LIVE_CTRL_ALL_RE =
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const LIVE_CTRL_KEEP_NL_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export {
   LIVE_RECONNECT_BASE_MS,
@@ -85,7 +89,7 @@ export async function executeToolWithTimeout(
     if (outcome === timeoutSentinel) {
       const safeTool =
         (typeof toolName === "string" ? toolName : "")
-          .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+          .replace(LIVE_CTRL_ALL_RE, "")
           .trim() || "unknown_tool";
       return {
         ok: false,
@@ -152,7 +156,7 @@ export function sanitizeGeminiLiveModel(requested: string): {
   notice: string | null;
 } {
   const trimmed = (typeof requested === "string" ? requested : "")
-    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .replace(LIVE_CTRL_ALL_RE, "")
     .trim();
   if (!trimmed) {
     return { model: "gemini-live-1", substituted: false, notice: null };
@@ -208,7 +212,7 @@ export function previewJson(value: unknown, maxLen = 420): string {
   } catch {
     s = String(value);
   }
-  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "");
+  s = s.replace(LIVE_CTRL_KEEP_NL_RE, "");
   if (s.length <= cap) return s;
   let end = cap;
   const last = s.charCodeAt(end - 1);
@@ -217,6 +221,7 @@ export function previewJson(value: unknown, maxLen = 420): string {
 }
 
 export function stripDataUrlPrefix(b64: string): string {
+  if (typeof b64 !== "string") return "";
   return b64.includes(",") ? b64.slice(b64.indexOf(",") + 1) : b64;
 }
 
@@ -236,13 +241,12 @@ export function clearPendingTurnTimers(p: PendingTurn): void {
 }
 
 export function resolveTurnText(p: PendingTurn): string {
-  const hiddenRe = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
   const transcriptText = Array.from(p.transcriptMap.values())
-    .map((s) => (typeof s === "string" ? s.replace(hiddenRe, "").trim() : ""))
+    .map((s) => (typeof s === "string" ? s.replace(LIVE_CTRL_KEEP_NL_RE, "").trim() : ""))
     .filter(Boolean)
     .join(" ");
   const directText = p.textChunks
-    .map((s) => (typeof s === "string" ? s.replace(hiddenRe, "") : ""))
+    .map((s) => (typeof s === "string" ? s.replace(LIVE_CTRL_KEEP_NL_RE, "") : ""))
     .join("")
     .trim();
   return directText || transcriptText;
@@ -283,10 +287,10 @@ export function normalizeLiveToolErrorPayload(
 ): { ok: false; tool: string; error: string; timedOut: boolean } {
   const safeTool =
     (typeof toolName === "string" ? toolName : "")
-      .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+      .replace(LIVE_CTRL_ALL_RE, "")
       .trim() || "unknown_tool";
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = raw.replace(LIVE_CTRL_ALL_RE, " ").replace(/\s+/g, " ").trim();
   const cap = Number.isFinite(maxLen) && maxLen >= 1 ? Math.floor(maxLen) : 240;
   const src = cleaned || "Tool execution failed";
   let end = Math.min(src.length, cap);

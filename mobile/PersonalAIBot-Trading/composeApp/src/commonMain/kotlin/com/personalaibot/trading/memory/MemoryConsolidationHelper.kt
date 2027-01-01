@@ -58,6 +58,9 @@ object MemoryCurationHelper {
     private val ZERO_WIDTH_BIDI_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     private val ASCII_CTRL_REGEX = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]")
+    private val WS_REGEX = Regex("\\s+")
+    private val SYMBOL_SEP_REGEX = Regex("[/\\-_\\s]")
+    private val TOKEN_SPLIT_REGEX = Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")
 
     /** Exact parity with Web `isPromptInjectionMemory`. */
     fun isPromptInjectionText(text: String): Boolean {
@@ -81,8 +84,8 @@ object MemoryCurationHelper {
     fun sanitizeMemoryFactContent(text: String, maxChars: Int = 480): String? {
         val cleaned = text
             .replace(ZERO_WIDTH_BIDI_REGEX, "")
-            .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(ASCII_CTRL_REGEX, " ")
+            .replace(WS_REGEX, " ")
             .trim()
         if (cleaned.isEmpty() || isPromptInjectionText(cleaned)) return null
         val cap = if (maxChars > 0) maxChars else 480
@@ -114,7 +117,7 @@ object MemoryCurationHelper {
     fun normalizeSymbol(raw: String): String {
         val stripped = raw.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().uppercase()
             .substringAfter(':')
-            .replace(Regex("[/\\-_\\s]"), "")
+            .replace(SYMBOL_SEP_REGEX, "")
         return SYMBOL_ALIASES[stripped] ?: stripped
     }
 
@@ -218,7 +221,7 @@ object MemoryCurationHelper {
         val visible = facts.filterNot { it.content.startsWith(RAW_PREFIX) }
         val cleanQuery = query.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().lowercase()
         val tokens = cleanQuery
-            .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
+            .split(TOKEN_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.length >= 2 }
             .distinct()
@@ -288,11 +291,11 @@ object MemoryCurationHelper {
 
     /** Normalizes whitespace, zero-width/bidi chars & casing for duplicate fact prevention. */
     fun normalizeFactText(text: String): String =
-        text.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().lowercase().replace(Regex("\\s+"), " ")
+        text.replace(ZERO_WIDTH_BIDI_REGEX, "").replace(ASCII_CTRL_REGEX, "").trim().lowercase().replace(WS_REGEX, " ")
 
     private fun tokenizeForSimilarity(text: String): Set<String> =
         normalizeFactText(text)
-            .split(Regex("[\\s,.;:!?/|()\\[\\]{}\"']+"))
+            .split(TOKEN_SPLIT_REGEX)
             .filter { it.length >= 2 }
             .toSet()
 
