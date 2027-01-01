@@ -11,16 +11,21 @@ internal object MemoryCompactionHelper {
         softThreshold: Int = 60,
         maxEdgesToKeep: Int = 120,
     ): List<Long> {
-        if (edges.size <= softThreshold) return emptyList()
-        val sortedAsc = edges.sortedWith(compareBy<GraphEdgeRecord> { it.weight }.thenBy { it.id })
+        val safeThreshold = softThreshold.coerceAtLeast(0)
+        val safeMaxKeep = maxEdgesToKeep.coerceAtLeast(0)
+        if (edges.size <= safeThreshold) return emptyList()
+        val sortedAsc = edges.sortedWith(
+            compareBy<GraphEdgeRecord> { if (it.weight.isFinite()) it.weight else Double.NEGATIVE_INFINITY }
+                .thenBy { it.id },
+        )
         val prune = linkedSetOf<Long>()
         for (e in sortedAsc) {
-            if (edges.size - prune.size <= softThreshold) break
-            if (e.weight < minKeepWeight) prune += e.id
+            if (edges.size - prune.size <= safeThreshold) break
+            if (!e.weight.isFinite() || e.weight < minKeepWeight) prune += e.id
         }
-        if (edges.size - prune.size > maxEdgesToKeep) {
+        if (edges.size - prune.size > safeMaxKeep) {
             for (e in sortedAsc) {
-                if (edges.size - prune.size <= maxEdgesToKeep) break
+                if (edges.size - prune.size <= safeMaxKeep) break
                 prune += e.id
             }
         }
@@ -67,7 +72,7 @@ internal object MemoryCompactionHelper {
         rawPrefix: String,
         maxRawBackups: Int,
     ): MemoryCurationHelper.SleepCompactionPlan {
-        val excess = workingMessages.size - keepRecent
+        val excess = workingMessages.size - keepRecent.coerceAtLeast(0)
         val consolidateIds = if (excess >= 2) {
             workingMessages
                 .sortedWith(compareBy<WorkingMessageRow> { it.timestamp }.thenBy { it.id })

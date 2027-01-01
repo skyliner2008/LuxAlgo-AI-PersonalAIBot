@@ -26,11 +26,15 @@ export function buildLiveSettingsHash(settings: LlmSettings, lang: "en" | "th"):
   const transport = resolveEffectiveLiveTransport(model, settings.liveTransport);
   const thinking = normalizeLiveThinkingLevel(model, settings.liveThinkingLevel);
   const safeKey = typeof settings.geminiApiKey === "string" ? settings.geminiApiKey : "";
+  const safeVoice =
+    (typeof settings.liveVoice === "string" ? settings.liveVoice : "")
+      .replace(LIVE_TURN_HIDDEN_RE, "")
+      .trim() || "Fola";
   return [
     safeKey.slice(-6),
     model,
     transport,
-    settings.liveVoice || "Fola",
+    safeVoice,
     thinking,
     settings.liveOutputMode || "text+audio",
     lang,
@@ -75,12 +79,16 @@ export async function createAndConnectLiveInteractions(params: {
   const created = (await params.ai.interactions.create(
     createPayload as Parameters<typeof params.ai.interactions.create>[0],
   )) as unknown as { id?: string };
-  if (!created?.id) {
+  const interactionId =
+    typeof created?.id === "string"
+      ? created.id.replace(LIVE_TURN_HIDDEN_RE, "").trim()
+      : "";
+  if (!interactionId) {
     throw new Error("Live Interactions create() returned no interaction id.");
   }
-  params.onInteractionId(created.id);
+  params.onInteractionId(interactionId);
   const conn = (await params.ai.interactions.connect(
-    created.id,
+    interactionId,
     { transport: "websocket", api_version: "v1beta" },
     { timeout_ms: 20_000 },
   )) as unknown as LiveInteractionsConn;
@@ -138,8 +146,13 @@ export async function reconnectLiveInteractions(params: {
   interactionId: string;
   isCurrent: () => boolean;
 }): Promise<LiveInteractionsConn | null> {
+  const interactionId =
+    typeof params.interactionId === "string"
+      ? params.interactionId.replace(LIVE_TURN_HIDDEN_RE, "").trim()
+      : "";
+  if (!interactionId) return null;
   const rawConn = await params.ai.interactions.connect(
-    params.interactionId,
+    interactionId,
     { transport: "websocket", api_version: "v1beta" },
     { timeout_ms: 20_000 },
   );
