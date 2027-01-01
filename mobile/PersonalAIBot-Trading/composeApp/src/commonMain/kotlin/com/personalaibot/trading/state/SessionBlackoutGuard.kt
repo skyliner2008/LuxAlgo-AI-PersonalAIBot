@@ -41,6 +41,7 @@ internal object QuantSessionBlackoutGuard {
     const val FRIDAY_PRE_CLOSE_START_MIN = 20 * 60 + 45     // 20:45 UTC Friday
     const val FRIDAY_PRE_CLOSE_END_MIN = 22 * 60            // 22:00 UTC Friday
     private const val MS_PER_UTC_DAY = 86_400_000L
+    private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private const val ROLLOVER_START_MS = FX_ROLLOVER_BLACKOUT_START_MIN * 60_000L
     private const val ROLLOVER_END_MS = FX_ROLLOVER_BLACKOUT_END_MIN * 60_000L
     private const val FRIDAY_PRE_CLOSE_START_MS = FRIDAY_PRE_CLOSE_START_MIN * 60_000L
@@ -50,14 +51,14 @@ internal object QuantSessionBlackoutGuard {
         ((timestampMs % MS_PER_UTC_DAY) + MS_PER_UTC_DAY) % MS_PER_UTC_DAY
 
     fun isInFxRolloverBlackoutWindow(timestampMs: Long): Boolean {
-        if (timestampMs <= 0L) return false
+        if (timestampMs <= 0L || timestampMs > MAX_EPOCH_MS) return false
         val mod = utcMsOfDay(timestampMs)
         return mod in ROLLOVER_START_MS..ROLLOVER_END_MS
     }
 
     /** Pure epoch UTC Friday `[20:45:00.000, 22:00:00.000]` check (1970-01-01 = Thu/4; Fri = 5). */
     fun isInFridayPreCloseWindow(timestampMs: Long): Boolean {
-        if (timestampMs <= 0L) return false
+        if (timestampMs <= 0L || timestampMs > MAX_EPOCH_MS) return false
         val utcDay = QuantRiskGuards.resolveUtcSessionDay(timestampMs)
         val dow = ((utcDay % 7L) + 11L) % 7L
         if (dow != 5L) return false
@@ -73,7 +74,7 @@ internal object QuantSessionBlackoutGuard {
         isReduceOnly: Boolean = false,
     ): SessionBlackoutGuardResult {
         val assetClass = QuantRiskGuards.resolveLiquidityAssetClass(symbol)
-        val safeNow = if (nowMs > 0L) nowMs else 0L
+        val safeNow = if (nowMs in 1L..MAX_EPOCH_MS) nowMs else 0L
         val safeBuffer = blackoutBufferMs.coerceAtLeast(0L)
 
         var inNewsBlackout = false
@@ -173,7 +174,7 @@ internal object QuantSessionBlackoutGuard {
         val utcDayIndex = QuantRiskGuards.resolveUtcSessionDay(nowMs)
         var tradesToday = 0
         for (ts in dailyTradeTimestampsMs) {
-            if (ts > 0L && QuantRiskGuards.resolveUtcSessionDay(ts) == utcDayIndex) {
+            if (ts in 1L..MAX_EPOCH_MS && QuantRiskGuards.resolveUtcSessionDay(ts) == utcDayIndex) {
                 tradesToday += 1
             }
         }

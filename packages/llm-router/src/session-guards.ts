@@ -42,9 +42,11 @@ function utcMsOfDay(timestampMs: number): number {
   return ((timestampMs % MS_PER_UTC_DAY_SESSION) + MS_PER_UTC_DAY_SESSION) % MS_PER_UTC_DAY_SESSION;
 }
 
+const MAX_EPOCH_MS = 8.64e15;
+
 /** True when `timestampMs` lies within `[21:55:00.000, 22:05:00.000] UTC`. */
 export function isInFxRolloverBlackoutWindow(timestampMs: number): boolean {
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0 || timestampMs > MAX_EPOCH_MS) return false;
   const mod = utcMsOfDay(timestampMs);
   return mod >= ROLLOVER_START_MS && mod <= ROLLOVER_END_MS;
 }
@@ -54,7 +56,7 @@ export function isInFxRolloverBlackoutWindow(timestampMs: number): boolean {
  * Uses pure epoch day arithmetic (1970-01-01 = Thursday, dow 4; Friday = dow 5).
  */
 export function isInFridayPreCloseWindow(timestampMs: number): boolean {
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0 || timestampMs > MAX_EPOCH_MS) return false;
   const utcDay = resolveUtcSessionDay(timestampMs);
   const dow = ((utcDay % 7) + 11) % 7;
   if (dow !== 5) return false;
@@ -71,7 +73,10 @@ export function evaluateSessionBlackoutGuard(params: {
   isReduceOnly?: boolean;
 }): SessionBlackoutGuardResult {
   const assetClass = resolveLiquidityAssetClass(params.symbol);
-  const safeNow = Number.isFinite(params.nowMs) && params.nowMs > 0 ? params.nowMs : 0;
+  const safeNow =
+    Number.isFinite(params.nowMs) && params.nowMs > 0 && params.nowMs <= MAX_EPOCH_MS
+      ? params.nowMs
+      : 0;
   const safeBuffer =
     typeof params.blackoutBufferMs === "number" && Number.isFinite(params.blackoutBufferMs) && params.blackoutBufferMs >= 0
       ? params.blackoutBufferMs
@@ -80,7 +85,7 @@ export function evaluateSessionBlackoutGuard(params: {
 
   let inNewsBlackout = false;
   let newsRemainingMs = 0;
-  if (safeNow > 0 && params.newsEventTimestampsMs) {
+  if (safeNow > 0 && Array.isArray(params.newsEventTimestampsMs)) {
     for (const evtMs of params.newsEventTimestampsMs) {
       if (!Number.isFinite(evtMs) || evtMs <= 0) continue;
       if (Math.abs(safeNow - evtMs) <= safeBuffer) {
@@ -203,9 +208,11 @@ export function evaluateDailyTradeCapAndProfitLock(params: {
 
   const utcDayIndex = resolveUtcSessionDay(params.nowMs);
   let tradesToday = 0;
-  for (const ts of params.dailyTradeTimestampsMs) {
-    if (Number.isFinite(ts) && ts > 0 && resolveUtcSessionDay(ts) === utcDayIndex) {
-      tradesToday += 1;
+  if (Array.isArray(params.dailyTradeTimestampsMs)) {
+    for (const ts of params.dailyTradeTimestampsMs) {
+      if (Number.isFinite(ts) && ts > 0 && ts <= MAX_EPOCH_MS && resolveUtcSessionDay(ts) === utcDayIndex) {
+        tradesToday += 1;
+      }
     }
   }
   const remainingTrades = Math.max(0, maxTrades - tradesToday);
