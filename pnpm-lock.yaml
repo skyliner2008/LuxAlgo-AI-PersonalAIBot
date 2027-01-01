@@ -62,6 +62,9 @@ importers:
       '@luxalgo/vela':
         specifier: link:../../repos/Vela
         version: link:../../repos/Vela
+      '@luxalgo/vela-pinets':
+        specifier: link:../../repos/Vela-pinets
+        version: link:../../repos/Vela-pinets
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.3
         version: 1.32.3(zod@4.6.7)
@@ -71,6 +74,9 @@ importers:
       lucide-react:
         specifier: ^0.487.0
         version: 0.487.0(react@19.3.1)
+      pinets:
+        specifier: link:../../repos/PineTS
+        version: link:../../repos/PineTS
       react:
         specifier: ^19.1.0
         version: 19.3.1

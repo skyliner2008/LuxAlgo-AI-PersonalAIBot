@@ -23,6 +23,8 @@
     "@luxalgo-ai/shared": "workspace:*",
     "@luxalgo/broker-sdk": "link:../../repos/broker-sdk",
     "@luxalgo/vela": "link:../../repos/Vela",
+    "@luxalgo/vela-pinets": "link:../../repos/Vela-pinets",
+    "pinets": "link:../../repos/PineTS",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "hono": "^4.7.10",
     "lucide-react": "^0.487.0",

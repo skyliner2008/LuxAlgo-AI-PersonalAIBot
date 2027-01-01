@@ -34,6 +34,12 @@ export default defineConfig({
           if (norm.includes("/node_modules/lucide-react/")) {
             return "vendor-icons";
           }
+          if (norm.includes("/repos/Vela-pinets/")) {
+            return "vendor-vela-pinets";
+          }
+          if (norm.includes("/repos/PineTS/")) {
+            return "vendor-pinets-client";
+          }
           if (norm.includes("/repos/Vela/dist/")) {
             if (norm.includes("chunk-HGTBHRGW.js") || norm.endsWith("/ui.js")) return "vendor-vela-ui";
             if (norm.includes("chunk-QFAGOXE7.js") || norm.endsWith("/plugin.js")) return "vendor-vela-ext";

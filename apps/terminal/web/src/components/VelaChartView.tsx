@@ -15,6 +15,11 @@ import {
 } from "../chartOverlayCache";
 import { useI18n } from "../i18n";
 import { formatPositionHudSummary } from "../positionLines";
+import {
+  createVelaPinetsController,
+  type ClientPineIndicatorItem,
+  type VelaPinetsController,
+} from "../velaPinetsBridge";
 import type { OrderView, PositionView } from "../types";
 
 interface VelaChartViewProps {
@@ -30,6 +35,9 @@ interface VelaChartViewProps {
   alerts?: PriceAlert[];
   decisionMarks: AgentDecisionMark[];
   riskHud: RiskHudState;
+  clientPineCount?: number;
+  onPinetsReady?: (controller: VelaPinetsController | null) => void;
+  onClientPineIndicatorsChange?: (items: ClientPineIndicatorItem[]) => void;
 }
 
 function timeframeToVela(tf: Timeframe): string {
@@ -107,6 +115,11 @@ export function VelaChartView(props: VelaChartViewProps) {
     alerts: props.alerts ?? [],
   });
 
+  const onPinetsReadyRef = useRef(props.onPinetsReady);
+  const onClientPineChangeRef = useRef(props.onClientPineIndicatorsChange);
+  onPinetsReadyRef.current = props.onPinetsReady;
+  onClientPineChangeRef.current = props.onClientPineIndicatorsChange;
+
   barsRef.current = props.bars;
   overlayStateRef.current = {
     symbol: props.symbol,
@@ -182,6 +195,11 @@ export function VelaChartView(props: VelaChartViewProps) {
 
     chartRef.current = chart;
     nativeHandlesRef.current.clear();
+    const pinetsCtrl = createVelaPinetsController(chart, (items) => {
+      onClientPineChangeRef.current?.(items);
+    });
+    onPinetsReadyRef.current?.(pinetsCtrl);
+    onClientPineChangeRef.current?.([]);
     chart.marks.defineGroup({ id: "ai-decisions", label: "AI & Execution Decisions", visible: true });
     lastMarksSigRef.current = serializeDecisionMarksSignature(props.decisionMarks, props.symbol);
     chart.marks.set(toTimelineMarks(props.decisionMarks, props.symbol));
@@ -197,6 +215,9 @@ export function VelaChartView(props: VelaChartViewProps) {
     }
 
     return () => {
+      pinetsCtrl.dispose();
+      onPinetsReadyRef.current?.(null);
+      onClientPineChangeRef.current?.([]);
       pushOverlayRef.current = null;
       onBarRef.current = null;
       nativeHandlesRef.current.clear();
@@ -283,6 +304,11 @@ export function VelaChartView(props: VelaChartViewProps) {
           <span className="flex items-center gap-1 font-mono text-[10px] text-emerald-400">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             VELA WebGL2 • {props.source}
+            {(props.clientPineCount ?? 0) > 0 && (
+              <span className="ml-1 rounded bg-violet-500/20 px-1 py-0.5 text-[9px] text-violet-300">
+                Worker×{props.clientPineCount}
+              </span>
+            )}
           </span>
         </div>
 

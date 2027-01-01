@@ -1,6 +1,13 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import type { FeedMode, PriceTick, Timeframe } from "@luxalgo-ai/shared";
 import type { GlobalAppState } from "../types";
+import {
+  loadPineEngineMode,
+  savePineEngineMode,
+  type ClientPineIndicatorItem,
+  type PineExecutionEngineMode,
+  type VelaPinetsController,
+} from "../velaPinetsBridge";
 import { VelaChartView } from "./VelaChartView";
 import { TerminalToolbar } from "./terminal/TerminalToolbar";
 import { ChartReplayBar } from "./terminal/ChartReplayBar";
@@ -45,6 +52,47 @@ export function TerminalTab({
   const activeSymbol = state.market.activeSymbol;
   const activeTimeframe = state.market.activeTimeframe;
   const [quickAtrOpen, setQuickAtrOpen] = useState(false);
+
+  // Vela-pinets Client Web Worker Engine Mode (alongside existing Backend PineTS)
+  const [pineEngineMode, setPineEngineMode] = useState<PineExecutionEngineMode>(() => loadPineEngineMode());
+  const pinetsCtrlRef = useRef<VelaPinetsController | null>(null);
+  const [clientPineIndicators, setClientPineIndicators] = useState<ClientPineIndicatorItem[]>([]);
+
+  const handleSetPineEngineMode = (next: PineExecutionEngineMode) => {
+    setPineEngineMode(next);
+    savePineEngineMode(next);
+  };
+
+  const handleRunPineDispatch = async () => {
+    if (pineEngineMode === "backend") {
+      await pineAct.handleRunPine();
+      return;
+    }
+    const ctrl = pinetsCtrlRef.current;
+    if (!ctrl) {
+      onToast("warn", "Vela chart is not ready yet.");
+      return;
+    }
+    pineState.setPineRunning(true);
+    pineState.setPineError(null);
+    try {
+      const outcome = await ctrl.runScript(pineCode, activeLocalScript?.name ?? selectedStrategyId);
+      if (!outcome.ok) {
+        const msg = outcome.error ?? "Vela-pinets worker error";
+        const loc = parsePineErrorLocation(msg);
+        pineState.setPineError({
+          message: msg,
+          ...(loc ? { line: loc.line, ...(loc.column !== undefined ? { column: loc.column } : {}) } : {}),
+          at: new Date().toLocaleTimeString([], { hour12: false }),
+        });
+        onToast("err", `Vela-pinets Worker: ${msg}`);
+      } else {
+        onToast("ok", `Vela-pinets Worker mounted "${outcome.title}" in ${outcome.durationMs}ms`);
+      }
+    } finally {
+      pineState.setPineRunning(false);
+    }
+  };
 
   // Bar-by-Bar Chart Replay state
   const [replayActive, setReplayActive] = useState(false);
@@ -235,6 +283,11 @@ export function TerminalTab({
             alerts={state.alerts ?? []}
             decisionMarks={state.decisionMarks}
             riskHud={state.risk.hud}
+            clientPineCount={clientPineIndicators.length}
+            onPinetsReady={(ctrl) => {
+              pinetsCtrlRef.current = ctrl;
+            }}
+            onClientPineIndicatorsChange={setClientPineIndicators}
           />
 
           {mkt.showIndicatorPicker && (
@@ -311,7 +364,16 @@ export function TerminalTab({
           pineTextareaRef,
           handleImportPineFile: pineAct.handleImportPineFile,
           handleSavePine: pineAct.handleSavePine,
-          handleRunPine: pineAct.handleRunPine,
+          handleRunPine: handleRunPineDispatch,
+          pineEngineMode,
+          onChangePineEngineMode: handleSetPineEngineMode,
+          clientPineIndicators,
+          onRemoveClientPine: (id: string) => pinetsCtrlRef.current?.removeIndicator(id),
+          onClearClientPines: () => pinetsCtrlRef.current?.clearAll(),
+          onTerminateClientWorker: () => {
+            pinetsCtrlRef.current?.terminateWorker();
+            onToast("ok", "Vela-pinets Web Worker terminated.");
+          },
           jumpToPineLine: pineAct.jumpToPineLine,
           pineLibOpen,
           setPineLibOpen: pineState.setPineLibOpen,

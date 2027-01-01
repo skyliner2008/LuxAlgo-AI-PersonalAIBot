@@ -6,11 +6,16 @@ import { PineLocalLibraryPanel, PineTemplatePicker } from "./PineLocalLibrarySec
 import {
   AlertTriangle,
   BookMarked,
+  Cpu,
   FolderUp,
   Play,
   Save,
+  Server,
+  Trash2,
+  X,
 } from "lucide-react";
 import type { Timeframe } from "@luxalgo-ai/shared";
+import type { ClientPineIndicatorItem, PineExecutionEngineMode } from "../../velaPinetsBridge";
 import type { CustomPineScript } from "../../pineLibrary";
 import type { PineRunSnapshot } from "../../pineCompare";
 import { buildEquitySvgGeometry, buildPineBacktestTearsheet } from "../../pineTearsheet";
@@ -46,6 +51,12 @@ export interface PineStudioDrawerProps {
   handleImportPineFile: (file: File | undefined) => Promise<void>;
   handleSavePine: () => Promise<void>;
   handleRunPine: () => Promise<void>;
+  pineEngineMode: PineExecutionEngineMode;
+  onChangePineEngineMode: (mode: PineExecutionEngineMode) => void;
+  clientPineIndicators: ClientPineIndicatorItem[];
+  onRemoveClientPine: (id: string) => void;
+  onClearClientPines: () => void;
+  onTerminateClientWorker: () => void;
   jumpToPineLine: (line: number, column?: number) => void;
   pineLibOpen: boolean;
   setPineLibOpen: Dispatch<SetStateAction<boolean>>;
@@ -102,6 +113,12 @@ export function PineStudioDrawer({
   handleImportPineFile,
   handleSavePine,
   handleRunPine,
+  pineEngineMode,
+  onChangePineEngineMode,
+  clientPineIndicators,
+  onRemoveClientPine,
+  onClearClientPines,
+  onTerminateClientWorker,
   jumpToPineLine,
   pineLibOpen,
   setPineLibOpen,
@@ -139,7 +156,8 @@ export function PineStudioDrawer({
   pineDiagHealth,
   onToast,
 }: PineStudioDrawerProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isTh = lang === "th";
   const pineDiagCount =
     (pineCalmar.tier !== "no_data" ? 1 : 0) +
     (pineRegime.tier !== "no_data" ? 1 : 0) +
@@ -199,10 +217,98 @@ export function PineStudioDrawer({
               <button
                 disabled={pineRunning}
                 onClick={() => void handleRunPine()}
-                className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                className={`flex items-center gap-1 rounded px-2.5 py-1.5 font-semibold disabled:opacity-50 ${
+                  pineEngineMode === "vela-worker"
+                    ? "bg-violet-500 text-white hover:bg-violet-400"
+                    : "bg-amber-500 text-slate-950 hover:bg-amber-400"
+                }`}
               >
                 <Play className="h-3.5 w-3.5" /> {pineRunning ? t("term.running") : t("term.run")}
               </button>
+            </div>
+
+            {/* Execution Engine Selector: Backend PineTS vs Client Vela-pinets Web Worker */}
+            <div className="mb-2 space-y-1.5 rounded border border-slate-800/90 bg-[#090d14] p-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onChangePineEngineMode("backend")}
+                  className={`flex flex-1 items-center justify-center gap-1 rounded px-2 py-1 font-mono text-[10px] font-semibold transition ${
+                    pineEngineMode === "backend"
+                      ? "border border-amber-500/50 bg-amber-500/15 text-amber-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Server className="h-3 w-3" />
+                  <span>{isTh ? "Backend (PineTS)" : "Backend (PineTS)"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangePineEngineMode("vela-worker")}
+                  className={`flex flex-1 items-center justify-center gap-1 rounded px-2 py-1 font-mono text-[10px] font-semibold transition ${
+                    pineEngineMode === "vela-worker"
+                      ? "border border-violet-500/50 bg-violet-500/20 text-violet-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Cpu className="h-3 w-3" />
+                  <span>Vela-pinets (Worker)</span>
+                </button>
+              </div>
+              {pineEngineMode === "vela-worker" && (
+                <div className="space-y-1 px-0.5 font-mono text-[9.5px] text-slate-400">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      {isTh
+                        ? "รันใน Web Worker · ปรับ Inputs/Props สดบนกราฟ · ซ้อนหลายตัวได้"
+                        : "Runs in Web Worker · Native Vela Inputs/Props · Multi-script"}
+                    </span>
+                    {clientPineIndicators.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onClearClientPines}
+                        title={isTh ? "ล้างสคริปต์ Worker ทั้งหมด" : "Clear all Worker scripts"}
+                        className="shrink-0 text-rose-300 hover:text-rose-200"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  {pineCode.length > 100_000 && (
+                    <div className="rounded border border-amber-500/40 bg-amber-950/30 px-2 py-1 text-[9.5px] text-amber-200">
+                      {isTh
+                        ? "สคริปต์ขนาดใหญ่ (>100KB เช่น SMC V15.6) แนะนำใช้โหมด Backend (PineTS) เพื่อใช้แพตช์ขยายงบคอมไพล์"
+                        : "Large script (>100KB e.g. SMC V15.6): Backend (PineTS) mode is recommended for extended compiler budget."}
+                    </div>
+                  )}
+                  {clientPineIndicators.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      {clientPineIndicators.map((ind) => (
+                        <span
+                          key={ind.id}
+                          className="inline-flex items-center gap-1 rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] text-violet-200"
+                        >
+                          <span className="max-w-[120px] truncate">{ind.title}</span>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveClientPine(ind.id)}
+                            className="text-violet-300 hover:text-rose-300"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={onTerminateClientWorker}
+                        className="ml-auto rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[9px] text-rose-300 hover:bg-rose-500/20"
+                      >
+                        {isTh ? "หยุด Worker" : "Stop Worker"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mb-2 flex items-center justify-between gap-2">
