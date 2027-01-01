@@ -17,6 +17,8 @@ export const CHURN_DEFAULT_WINDOW_MS = 3_600_000; // 60m
 export const CHURN_DEFAULT_TAPER_COUNT = 4;
 export const CHURN_DEFAULT_BLOCK_COUNT = 6;
 export const CHURN_DEFAULT_TAPER_SCALE = 0.5;
+const CHURN_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type OrderChurnBand =
   | "EXIT_EXEMPT"
@@ -85,7 +87,10 @@ export function evaluateOrderChurnGuard(input: OrderChurnInput): OrderChurnResul
     };
   }
 
-  const normSymbol = input.symbol.trim().toUpperCase();
+  const normSymbol = (typeof input.symbol === "string" ? input.symbol : "")
+    .replace(CHURN_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase();
   const windowMs = input.windowMs ?? CHURN_DEFAULT_WINDOW_MS;
   const taperCount = input.taperCount ?? CHURN_DEFAULT_TAPER_COUNT;
   const blockCount = input.blockCount ?? CHURN_DEFAULT_BLOCK_COUNT;
@@ -116,8 +121,22 @@ export function evaluateOrderChurnGuard(input: OrderChurnInput): OrderChurnResul
   const windowStartMs = input.nowMs - windowMs;
   const matchingTimestamps: number[] = [];
 
-  for (const entry of input.recentEntries) {
-    if (!Number.isFinite(entry.timestampMs) || entry.timestampMs < 0) {
+  const entries = Array.isArray(input.recentEntries) ? input.recentEntries : null;
+  if (!entries) {
+    return {
+      allowed: false,
+      band: "INVALID_CHURN_INPUT",
+      reason: "INVALID_CHURN_PARAMS",
+      recentEntryCount: 0,
+      retryAfterMs: 0,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || !Number.isFinite(entry.timestampMs) || entry.timestampMs < 0) {
       return {
         allowed: false,
         band: "INVALID_CHURN_INPUT",
@@ -130,7 +149,11 @@ export function evaluateOrderChurnGuard(input: OrderChurnInput): OrderChurnResul
       };
     }
     if (entry.isExit === true) continue;
-    if (entry.symbol.trim().toUpperCase() !== normSymbol) continue;
+    const entrySym = (typeof entry.symbol === "string" ? entry.symbol : "")
+      .replace(CHURN_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toUpperCase();
+    if (entrySym !== normSymbol) continue;
     if (entry.timestampMs >= windowStartMs && entry.timestampMs <= input.nowMs) {
       matchingTimestamps.push(entry.timestampMs);
     }

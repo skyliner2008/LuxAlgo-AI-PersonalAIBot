@@ -16,6 +16,8 @@
 export const POSITION_HOLD_DEFAULT_TAPER_AFTER_MS = 48 * 3_600_000; // 48h
 export const POSITION_HOLD_DEFAULT_MAX_HOLD_MS = 96 * 3_600_000; // 96h
 export const POSITION_HOLD_DEFAULT_TAPER_SCALE = 0.5;
+const HOLD_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type PositionHoldBand =
   | "EXIT_EXEMPT"
@@ -84,8 +86,14 @@ export function evaluatePositionHoldGuard(input: PositionHoldInput): PositionHol
     };
   }
 
-  const normSymbol = input.symbol.trim().toUpperCase();
-  const normSide = input.side.trim().toLowerCase();
+  const normSymbol = (typeof input.symbol === "string" ? input.symbol : "")
+    .replace(HOLD_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase();
+  const normSide = (typeof input.side === "string" ? input.side : "")
+    .replace(HOLD_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toLowerCase();
   const taperAfterMs = input.taperAfterMs ?? POSITION_HOLD_DEFAULT_TAPER_AFTER_MS;
   const maxHoldMs = input.maxHoldMs ?? POSITION_HOLD_DEFAULT_MAX_HOLD_MS;
 
@@ -115,8 +123,22 @@ export function evaluatePositionHoldGuard(input: PositionHoldInput): PositionHol
   let oldestHoldMs = 0;
   let matchingOpenCount = 0;
 
-  for (const pos of input.openPositions) {
-    if (!Number.isFinite(pos.openedAtMs) || pos.openedAtMs < 0 || pos.openedAtMs > input.nowMs) {
+  const openPositions = Array.isArray(input.openPositions) ? input.openPositions : null;
+  if (!openPositions) {
+    return {
+      allowed: false,
+      band: "INVALID_HOLD_INPUT",
+      reason: "INVALID_HOLD_PARAMS",
+      oldestHoldMs: 0,
+      matchingOpenCount: 0,
+      scaleFactor: 0,
+      riskMultiplier: 0,
+      exemptedExit: false,
+    };
+  }
+
+  for (const pos of openPositions) {
+    if (!pos || typeof pos !== "object" || !Number.isFinite(pos.openedAtMs) || pos.openedAtMs < 0 || pos.openedAtMs > input.nowMs) {
       return {
         allowed: false,
         band: "INVALID_HOLD_INPUT",
@@ -128,10 +150,15 @@ export function evaluatePositionHoldGuard(input: PositionHoldInput): PositionHol
         exemptedExit: false,
       };
     }
-    if (
-      pos.symbol.trim().toUpperCase() === normSymbol &&
-      pos.side.trim().toLowerCase() === normSide
-    ) {
+    const posSym = (typeof pos.symbol === "string" ? pos.symbol : "")
+      .replace(HOLD_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toUpperCase();
+    const posSide = (typeof pos.side === "string" ? pos.side : "")
+      .replace(HOLD_HIDDEN_CHARS_RE, "")
+      .trim()
+      .toLowerCase();
+    if (posSym === normSymbol && posSide === normSide) {
       matchingOpenCount += 1;
       const ageMs = input.nowMs - pos.openedAtMs;
       if (ageMs > oldestHoldMs) oldestHoldMs = ageMs;
