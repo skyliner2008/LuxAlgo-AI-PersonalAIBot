@@ -99,7 +99,9 @@ export async function pulseMarketFeedSymbol(params: {
     if (now - lastTvPulseAt < 3000) return lastTvPulseAt;
     lastTvPulseAt = now;
     const quote = await params.getTradingViewTa(symbol).catch(() => null);
-    if (!quote) return lastTvPulseAt;
+    if (!quote || typeof quote.close !== "number" || !Number.isFinite(quote.close) || quote.close <= 0) {
+      return lastTvPulseAt;
+    }
     const { tick, closedBar } = applyTradingViewQuotePulse({
       bars, quote, symbol, timeframe, source: currentSource, now,
     });

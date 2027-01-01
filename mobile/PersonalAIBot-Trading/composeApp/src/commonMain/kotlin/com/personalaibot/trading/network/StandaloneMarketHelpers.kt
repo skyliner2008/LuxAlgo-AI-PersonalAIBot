@@ -26,12 +26,15 @@ data class BarContinuityReport(
 )
 
 object MarketBarNormalizer {
+    private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
+
     fun sanitize(bars: List<MarketBar>): List<MarketBar> {
         if (bars.isEmpty()) return emptyList()
         val byTime = linkedMapOf<Long, MarketBar>()
         for (b in bars) {
             if (
                 b.time <= 0L ||
+                b.time > MAX_EPOCH_MS ||
                 !b.open.isFinite() ||
                 !b.high.isFinite() ||
                 !b.low.isFinite() ||
@@ -278,11 +281,13 @@ internal object GeminiRoutingConfig {
 
     private val CRYPTO_USD_SET = setOf("BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "BTC-USD", "ETH-USD", "SOL-USD")
 
+    private val WS_RE = Regex("\\s+")
+
     fun normalizeCanonicalSymbol(raw: String): String {
         val clean = MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(raw, "")
             .trim()
             .uppercase()
-            .replace(Regex("\\s+"), "")
+            .replace(WS_RE, "")
             .trimStart(':')
         if (clean.isEmpty()) return ""
         val colonIdx = clean.indexOf(':')

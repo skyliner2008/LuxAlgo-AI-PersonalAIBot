@@ -337,49 +337,75 @@ export function applyTradingViewQuotePulse(params: {
   const tfMs = timeframeToMs(timeframe);
   const bucket = Math.floor(now / tfMs) * tfMs;
   const prevLast = bars[bars.length - 1];
+  const prevClose =
+    prevLast && typeof prevLast.close === "number" && Number.isFinite(prevLast.close) && prevLast.close > 0
+      ? prevLast.close
+      : NaN;
+  const safeClose =
+    quote && typeof quote.close === "number" && Number.isFinite(quote.close) && quote.close > 0
+      ? quote.close
+      : Number.isFinite(prevClose)
+        ? prevClose
+        : 0;
   let closedBar: MarketBar | undefined;
 
-  if (!prevLast || typeof prevLast !== "object" || !Number.isFinite(prevLast.time)) {
+  if (!prevLast || typeof prevLast !== "object" || !Number.isFinite(prevLast.time) || !Number.isFinite(prevClose)) {
     const fresh: MarketBar = {
       time: bucket,
-      open: quote.close,
-      high: quote.close,
-      low: quote.close,
-      close: quote.close,
+      open: safeClose,
+      high: safeClose,
+      low: safeClose,
+      close: safeClose,
       volume: 0,
     };
-    bars.push(fresh);
+    if (safeClose > 0) bars.push(fresh);
   } else if (bucket > prevLast.time && now - prevLast.time < tfMs * 6) {
     closedBar = prevLast;
     const fresh: MarketBar = {
       time: bucket,
-      open: prevLast.close,
-      high: Math.max(prevLast.close, quote.close),
-      low: Math.min(prevLast.close, quote.close),
-      close: quote.close,
+      open: prevClose,
+      high: Math.max(prevClose, safeClose),
+      low: Math.min(prevClose, safeClose),
+      close: safeClose,
       volume: 0,
     };
     bars.push(fresh);
     if (bars.length > MAX_BARS_CACHE) bars.shift();
   } else {
+    const prevHigh =
+      typeof prevLast.high === "number" && Number.isFinite(prevLast.high) && prevLast.high > 0
+        ? prevLast.high
+        : safeClose;
+    const prevLow =
+      typeof prevLast.low === "number" && Number.isFinite(prevLast.low) && prevLast.low > 0
+        ? prevLast.low
+        : safeClose;
     bars[bars.length - 1] = {
       ...prevLast,
-      high: Math.max(prevLast.high, quote.close),
-      low: Math.min(prevLast.low, quote.close),
-      close: quote.close,
+      high: Math.max(prevHigh, safeClose),
+      low: Math.min(prevLow, safeClose),
+      close: safeClose,
     };
   }
 
-  const activeBar = bars[bars.length - 1]!;
+  const activeBar =
+    bars[bars.length - 1] ?? {
+      time: bucket,
+      open: safeClose,
+      high: safeClose,
+      low: safeClose,
+      close: safeClose,
+      volume: 0,
+    };
   const tick: PriceTick = {
     symbol,
     timeframe,
-    price: quote.close,
+    price: safeClose,
     time: now,
     change24hPct:
       typeof quote.changePct === "number" && Number.isFinite(quote.changePct)
         ? quote.changePct
-        : computeFeedChangePct(bars, quote.close),
+        : computeFeedChangePct(bars, safeClose),
     bar: activeBar,
     source,
   };
