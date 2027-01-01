@@ -99,7 +99,9 @@ export function generateSyntheticBars(
   const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
   const currentBucket = Math.floor(safeNowMs / tfMs) * tfMs;
   const startBucket = currentBucket - (safeCount - 1) * tfMs;
-  const rand = mulberry32(hashSeed(`${spec.symbol}:${timeframe}:luxalgo-ai-v1`));
+  const safeTickSize = Number.isFinite(spec.tickSize) && spec.tickSize > 0 ? spec.tickSize : 0.01;
+  const safeSymbol = typeof spec.symbol === "string" ? spec.symbol : "";
+  const rand = mulberry32(hashSeed(`${safeSymbol}:${timeframe}:luxalgo-ai-v1`));
 
   // Volatility scales with sqrt(timeframe in minutes), capped at 2.2%/bar so 1d synthetic equities stay realistic
   const tfMinutes = tfMs / 60_000;
@@ -115,19 +117,19 @@ export function generateSyntheticBars(
       // Gentle trend regime oscillation so EMA/Donchian strategies generate crisp signals
       regimeDrift = (rand() - 0.49) * volPerBar * 0.9;
     }
-    const open = roundToTick(price, spec.tickSize);
+    const open = roundToTick(price, safeTickSize);
     const z1 = (rand() + rand() + rand() - 1.5) * 1.15;
     const z2 = rand();
     const z3 = rand();
 
     const changePct = regimeDrift + z1 * volPerBar;
-    const close = roundToTick(Math.max(spec.tickSize * 10, open * (1 + changePct)), spec.tickSize);
+    const close = roundToTick(Math.max(safeTickSize * 10, open * (1 + changePct)), safeTickSize);
     const bodyHigh = Math.max(open, close);
     const bodyLow = Math.min(open, close);
     const upperWick = bodyHigh * (z2 * volPerBar * 0.75);
     const lowerWick = bodyLow * (z3 * volPerBar * 0.75);
-    const high = roundToTick(bodyHigh + upperWick, spec.tickSize);
-    const low = roundToTick(Math.max(spec.tickSize * 5, bodyLow - lowerWick), spec.tickSize);
+    const high = roundToTick(bodyHigh + upperWick, safeTickSize);
+    const low = roundToTick(Math.max(safeTickSize * 5, bodyLow - lowerWick), safeTickSize);
 
     const baseVol = spec.assetClass === "crypto" ? 45 : 85_000;
     const volume = Number((baseVol * (0.55 + rand() * 1.65) * Math.sqrt(tfMinutes)).toFixed(2));
@@ -160,7 +162,7 @@ export function stepSyntheticTick(spec: SymbolSpec, currentBar: MarketBar, tfMs:
   const baseLow = Number.isFinite(currentBar.low) && currentBar.low > 0 ? currentBar.low : baseClose;
   const baseVol = Number.isFinite(currentBar.volume) && currentBar.volume >= 0 ? currentBar.volume : 0;
 
-  if (bucket > currentBar.time) {
+  if (!Number.isFinite(currentBar.time) || bucket > currentBar.time) {
     const nextOpen = baseClose;
     const nextClose = roundToTick(Math.max(safeTickSize * 10, nextOpen * (1 + delta)), safeTickSize);
     const nextBar: MarketBar = {

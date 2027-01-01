@@ -294,11 +294,18 @@ object IndicatorMath {
         val out = MutableList<Double?>(n) { null }
         for (i in 0 until n) {
             val b = bars[i]
+            if (!b.high.isFinite() || !b.low.isFinite()) continue
             if (i == 0) {
-                out[i] = b.high - b.low
+                val tr = b.high - b.low
+                out[i] = if (tr.isFinite()) tr else null
             } else {
                 val pc = bars[i - 1].close
-                out[i] = max(b.high - b.low, max(abs(b.high - pc), abs(b.low - pc)))
+                val tr = if (pc.isFinite()) {
+                    max(b.high - b.low, max(abs(b.high - pc), abs(b.low - pc)))
+                } else {
+                    b.high - b.low
+                }
+                out[i] = if (tr.isFinite()) tr else null
             }
         }
         return out
@@ -314,7 +321,7 @@ object IndicatorMath {
         for (i in 1 until n) {
             val a = closes[i]
             val b = closes[i - 1]
-            if (a != null && b != null) {
+            if (a != null && b != null && a.isFinite() && b.isFinite()) {
                 val d = a - b
                 up[i] = max(d, 0.0)
                 dn[i] = max(-d, 0.0)
@@ -366,9 +373,10 @@ object IndicatorMath {
         val rawK = List(bars.size) { i ->
             val h = hh[i]
             val l = ll[i]
-            if (h == null || l == null) null
+            val c = bars[i].close
+            if (h == null || l == null || !c.isFinite()) null
             else if (h == l) 50.0
-            else 100.0 * (bars[i].close - l) / (h - l)
+            else 100.0 * (c - l) / (h - l)
         }
         val k = sma(rawK, kSmooth)
         val d = sma(k, dLen)
@@ -383,15 +391,16 @@ object IndicatorMath {
     ): Triple<List<Double?>, List<Double?>, List<Double?>> {
         val basis = sma(closes, len)
         val dev = stdev(closes, len)
+        val safeMult = if (mult.isFinite()) mult else 2.0
         val upper = List(closes.size) { i ->
             val b = basis[i]
             val d = dev[i]
-            if (b != null && d != null) b + d * mult else null
+            if (b != null && d != null) b + d * safeMult else null
         }
         val lower = List(closes.size) { i ->
             val b = basis[i]
             val d = dev[i]
-            if (b != null && d != null) b - d * mult else null
+            if (b != null && d != null) b - d * safeMult else null
         }
         return Triple(basis, upper, lower)
     }

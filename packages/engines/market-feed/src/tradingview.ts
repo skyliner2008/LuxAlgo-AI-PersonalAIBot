@@ -26,6 +26,8 @@ export {
 
 const TV_WS_URL = "wss://data.tradingview.com/socket.io/websocket";
 const TV_SCANNER_BASE = "https://scanner.tradingview.com";
+const TV_FRAME_SPLIT_RE = /~m~\d+~m~/;
+const TV_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 /**
  * Fetch real historical OHLCV candlesticks directly from TradingView's public
@@ -89,7 +91,7 @@ export async function fetchTradingViewBars(
 
     ws.on("message", (buf) => {
       const raw = buf.toString();
-      const parts = raw.split(/~m~\d+~m~/).filter(Boolean);
+      const parts = raw.split(TV_FRAME_SPLIT_RE).filter(Boolean);
       for (const part of parts) {
         if (part.startsWith("~h~")) {
           try {
@@ -112,7 +114,7 @@ export async function fetchTradingViewBars(
             if (Array.isArray(series) && series.length > 0) {
               const bars: MarketBar[] = [];
               for (const item of series) {
-                const v = item.v;
+                const v = item?.v;
                 if (!Array.isArray(v) || v.length < 5) continue;
                 const tsSec = Number(v[0]);
                 const open = Number(v[1]);
@@ -215,7 +217,7 @@ export async function fetchTradingViewQuotes(
 
   // Fallback to `global` for any symbol missed in its inferred market
   const foundSet = new Set(results.map((r) => r.symbol));
-  const missing = rawSymbols.map(inferTradingViewSymbol).filter((s) => s && !foundSet.has(s));
+  const missing = [...new Set(rawSymbols.map(inferTradingViewSymbol).filter((s) => s && !foundSet.has(s)))];
   if (missing.length > 0 && marketOverride !== "global") {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -267,7 +269,7 @@ export async function searchTradingViewSymbols(
 ): Promise<TradingViewQuote[]> {
   const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.min(50, Math.floor(limit)) : 15;
   const q = (typeof query === "string" ? query : "")
-    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .replace(TV_HIDDEN_CHARS_RE, "")
     .trim();
   if (!q) {
     return fetchTradingViewScreener(market === "all" || market === "global" ? "america" : market);
