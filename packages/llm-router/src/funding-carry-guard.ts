@@ -15,6 +15,8 @@
 export const FUNDING_CARRY_DEFAULT_TAPER_BPS = 10.0;
 export const FUNDING_CARRY_DEFAULT_BLOCK_BPS = 30.0;
 export const FUNDING_CARRY_DEFAULT_TAPER_SCALE = 0.5;
+const FUNDING_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type FundingCarryBand =
   | "EXIT_EXEMPT"
@@ -79,7 +81,7 @@ export function evaluateFundingCarryGuard(
 
   const normalizedSide =
     typeof input.side === "string"
-      ? input.side.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().toLowerCase()
+      ? input.side.replace(FUNDING_HIDDEN_CHARS_RE, "").trim().toLowerCase()
       : "";
   const taperBps = input.taperBps ?? FUNDING_CARRY_DEFAULT_TAPER_BPS;
   const blockBps = input.blockBps ?? FUNDING_CARRY_DEFAULT_BLOCK_BPS;
