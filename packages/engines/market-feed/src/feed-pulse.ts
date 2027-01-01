@@ -95,9 +95,10 @@ export async function pulseMarketFeedSymbol(params: {
   // 1. TradingView Live Polling (every 3s via Scanner API -> updates active candle live!)
   if (spec.feedMode === "tradingview" && currentSource.startsWith("tradingview")) {
     const now = Date.now();
+    if (!Number.isFinite(lastTvPulseAt)) lastTvPulseAt = 0;
     if (now - lastTvPulseAt < 3000) return lastTvPulseAt;
     lastTvPulseAt = now;
-    const quote = await params.getTradingViewTa(symbol);
+    const quote = await params.getTradingViewTa(symbol).catch(() => null);
     if (!quote) return lastTvPulseAt;
     const { tick, closedBar } = applyTradingViewQuotePulse({
       bars, quote, symbol, timeframe, source: currentSource, now,
@@ -111,7 +112,7 @@ export async function pulseMarketFeedSymbol(params: {
   // 2. Binance Live Crypto Polling
   if (spec.feedMode === "crypto-live" && currentSource === "binance-live") {
     if (circuitBreaker.isOpen(PROVIDER_BINANCE)) return lastTvPulseAt;
-    const latest = await fetchBinanceKlinesRest(symbol, timeframe, 3);
+    const latest = await fetchBinanceKlinesRest(symbol, timeframe, 3).catch(() => null);
     if (Array.isArray(latest) && latest.length > 0) {
       circuitBreaker.recordSuccess(PROVIDER_BINANCE);
       const closedBar = mergeIncomingBinanceBars(bars, latest);

@@ -18,6 +18,7 @@ internal object IndicatorMathStudies {
         mult: Double = 3.0,
     ): Pair<List<Double?>, List<Double?>> {
         val n = bars.size
+        val safeMult = if (mult.isFinite() && mult >= 0.0) mult else 3.0
         val range = IndicatorMath.atr(bars, atrLen)
         val up = MutableList<Double?>(n) { null }
         val down = MutableList<Double?>(n) { null }
@@ -25,14 +26,15 @@ internal object IndicatorMathStudies {
         var finalLower = Double.NaN
         var trend = -1
         for (i in 0 until n) {
-            val r = range[i] ?: continue
+            val r = range[i]?.takeIf { it.isFinite() } ?: continue
             val b = bars[i]
-            val mid = (b.high + b.low) / 2.0
-            val basicUpper = mid + mult * r
-            val basicLower = mid - mult * r
+            if (!b.high.isFinite() || !b.low.isFinite() || !b.close.isFinite()) continue
+            val mid = b.low + (b.high - b.low) / 2.0
+            val basicUpper = mid + safeMult * r
+            val basicLower = mid - safeMult * r
             val prevUpper = if (finalUpper.isFinite()) finalUpper else basicUpper
             val prevLower = if (finalLower.isFinite()) finalLower else basicLower
-            val prevClose = if (i > 0) bars[i - 1].close else b.close
+            val prevClose = if (i > 0 && bars[i - 1].close.isFinite()) bars[i - 1].close else b.close
             finalUpper = if (prevClose <= prevUpper) min(basicUpper, prevUpper) else basicUpper
             finalLower = if (prevClose >= prevLower) max(basicLower, prevLower) else basicLower
             trend = when {
@@ -60,26 +62,30 @@ internal object IndicatorMathStudies {
         var af = start
         for (i in 1 until n) {
             val b = bars[i]
+            val h = b.high; val l = b.low; val prev = bars[i - 1]
+            if (!h.isFinite() || !l.isFinite() || !prev.high.isFinite() || !prev.low.isFinite()) continue
             sar += af * (ep - sar)
+            if (!sar.isFinite()) continue
+            val prev2 = if (i >= 2 && bars[i - 2].high.isFinite() && bars[i - 2].low.isFinite()) bars[i - 2] else prev
             sar = if (long) {
-                min(sar, min(bars[i - 1].low, if (i >= 2) bars[i - 2].low else bars[i - 1].low))
+                min(sar, min(prev.low, prev2.low))
             } else {
-                max(sar, max(bars[i - 1].high, if (i >= 2) bars[i - 2].high else bars[i - 1].high))
+                max(sar, max(prev.high, prev2.high))
             }
-            val reversed = if (long) b.low < sar else b.high > sar
+            val reversed = if (long) l < sar else h > sar
             if (reversed) {
                 long = !long
                 sar = ep
-                ep = if (long) b.high else b.low
+                ep = if (long) h else l
                 af = start
-            } else if (long && b.high > ep) {
-                ep = b.high
+            } else if (long && h > ep) {
+                ep = h
                 af = min(maximum, af + increment)
-            } else if (!long && b.low < ep) {
-                ep = b.low
+            } else if (!long && l < ep) {
+                ep = l
                 af = min(maximum, af + increment)
             }
-            values[i] = sar
+            if (sar.isFinite()) values[i] = sar
         }
         return values
     }
@@ -142,8 +148,10 @@ internal object IndicatorMathStudies {
         val plusDm = MutableList<Double?>(n) { null }
         val minusDm = MutableList<Double?>(n) { null }
         for (i in 1 until n) {
-            val up = bars[i].high - bars[i - 1].high
-            val dn = bars[i - 1].low - bars[i].low
+            val cur = bars[i]; val prev = bars[i - 1]
+            if (!cur.high.isFinite() || !cur.low.isFinite() || !prev.high.isFinite() || !prev.low.isFinite()) continue
+            val up = cur.high - prev.high
+            val dn = prev.low - cur.low
             plusDm[i] = if (up > dn && up > 0.0) up else 0.0
             minusDm[i] = if (dn > up && dn > 0.0) dn else 0.0
         }
@@ -171,10 +179,12 @@ internal object IndicatorMathStudies {
         val pos = MutableList<Double?>(n) { null }
         val neg = MutableList<Double?>(n) { null }
         for (i in 1 until n) {
+            val curTp = tp[i]; val prevTp = tp[i - 1]
+            if (!curTp.isFinite() || !prevTp.isFinite()) continue
             val v = if (bars[i].volume.isFinite() && bars[i].volume > 0.0) bars[i].volume else 1.0
-            val rawFlow = tp[i] * v
+            val rawFlow = curTp * v
             val flow = if (rawFlow.isFinite()) rawFlow else 0.0
-            val d = tp[i] - tp[i - 1]
+            val d = curTp - prevTp
             pos[i] = if (d > 0.0) flow else 0.0
             neg[i] = if (d < 0.0) flow else 0.0
         }
@@ -191,7 +201,7 @@ internal object IndicatorMathStudies {
         val out = MutableList<Double?>(n) { null }
         var acc = 0.0
         for (i in 0 until n) {
-            if (i > 0) {
+            if (i > 0 && bars[i].close.isFinite() && bars[i - 1].close.isFinite()) {
                 val d = bars[i].close - bars[i - 1].close
                 val v = if (bars[i].volume.isFinite() && bars[i].volume > 0.0) bars[i].volume else 0.0
                 val next = if (d > 0.0) acc + v else if (d < 0.0) acc - v else acc
