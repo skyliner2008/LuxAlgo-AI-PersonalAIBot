@@ -212,9 +212,9 @@ export function mapPineRunOutput(
       const rawData = Array.isArray(entry?.data) ? entry.data : [];
       const points = rawData
         .map((pt, idx) => {
-          const t = typeof pt?.time === "number" ? pt.time : params.bars[idx]?.time;
+          const t = typeof pt?.time === "number" && Number.isFinite(pt.time) ? pt.time : params.bars[idx]?.time;
           const v = typeof pt?.value === "number" && Number.isFinite(pt.value) ? pt.value : null;
-          return t !== undefined ? { time: t, value: v } : null;
+          return typeof t === "number" && Number.isFinite(t) ? { time: t, value: v } : null;
         })
         .filter((p): p is { time: number; value: number | null } => p !== null);
 
@@ -311,25 +311,25 @@ export function mapPineRunOutput(
         ? {
             id: `table-${tb.id ?? idx}`,
             position: mapTablePos(tb.position),
-            columns: Number(tb.columns ?? cells[0]?.length ?? 0),
-            rows: Number(tb.rows ?? cells.length),
+            columns: safeFinite(tb.columns, cells[0]?.length ?? 0),
+            rows: safeFinite(tb.rows, cells.length),
             ...(typeof tb.bgcolor === "string" && tb.bgcolor ? { bgColor: tb.bgcolor } : {}),
             ...(typeof tb.frame_color === "string" && tb.frame_color ? { frameColor: tb.frame_color } : {}),
-            frameWidth: Number(tb.frame_width ?? 0),
+            frameWidth: safeFinite(tb.frame_width, 0),
             ...(typeof tb.border_color === "string" && tb.border_color ? { borderColor: tb.border_color } : {}),
-            borderWidth: Number(tb.border_width ?? 1),
+            borderWidth: safeFinite(tb.border_width, 1),
             cells,
           }
         : null;
     })
     .filter((t): t is PineDrawingTable => t !== null);
 
-  const alerts: PineAlertOutput[] = (ctx.alerts ?? []).map((a, idx) => ({
+  const alerts: PineAlertOutput[] = (Array.isArray(ctx.alerts) ? ctx.alerts : []).map((a, idx) => ({
     type: a.type ?? "alert",
     id: a.id ?? `alert-${idx}`,
-    message: a.message ?? "",
-    barIndex: a.bar_index ?? 0,
-    time: a.time ?? params.bars[a.bar_index ?? params.bars.length - 1]?.time ?? Date.now(),
+    message: typeof a.message === "string" ? a.message : "",
+    barIndex: safeFinite(a.bar_index, 0),
+    time: safeFinite(a.time, params.bars[a.bar_index ?? params.bars.length - 1]?.time ?? Date.now()),
     ...(a.order ? { order: { ...a.order } } : {}),
   }));
 
@@ -337,24 +337,25 @@ export function mapPineRunOutput(
   let strategy: PineStrategyMetrics | null = null;
   const trades: PineStrategyTrade[] = [];
 
-  if (rawStrat && typeof rawStrat.initial_capital === "number") {
-    const wins = rawStrat.wintrades ?? 0;
-    const losses = rawStrat.losstrades ?? 0;
-    const evens = rawStrat.eventrades ?? 0;
+  if (rawStrat && typeof rawStrat.initial_capital === "number" && Number.isFinite(rawStrat.initial_capital)) {
+    const wins = safeFinite(rawStrat.wintrades, 0);
+    const losses = safeFinite(rawStrat.losstrades, 0);
+    const evens = safeFinite(rawStrat.eventrades, 0);
     const totalClosed = wins + losses + evens;
-    const grossProfit = Number((rawStrat.grossprofit ?? 0).toFixed(2));
-    const grossLoss = Number(Math.abs(rawStrat.grossloss ?? 0).toFixed(2));
+    const grossProfit = Number(safeFinite(rawStrat.grossprofit, 0).toFixed(2));
+    const grossLoss = Number(Math.abs(safeFinite(rawStrat.grossloss, 0)).toFixed(2));
     const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 99 : null;
+    const initCap = safeFinite(rawStrat.initial_capital, 100000);
 
     strategy = {
-      initialCapital: Number((rawStrat.initial_capital ?? 100000).toFixed(2)),
-      equity: Number((rawStrat.equity ?? rawStrat.initial_capital ?? 100000).toFixed(2)),
-      netProfit: Number((rawStrat.netprofit ?? 0).toFixed(2)),
+      initialCapital: Number(initCap.toFixed(2)),
+      equity: Number(safeFinite(rawStrat.equity, initCap).toFixed(2)),
+      netProfit: Number(safeFinite(rawStrat.netprofit, 0).toFixed(2)),
       grossProfit,
       grossLoss,
-      openProfit: Number((rawStrat.openprofit ?? 0).toFixed(2)),
-      maxDrawdown: Number((rawStrat.max_drawdown ?? 0).toFixed(2)),
-      maxDrawdownPct: Number((rawStrat.max_drawdown_percent_value ?? 0).toFixed(2)),
+      openProfit: Number(safeFinite(rawStrat.openprofit, 0).toFixed(2)),
+      maxDrawdown: Number(safeFinite(rawStrat.max_drawdown, 0).toFixed(2)),
+      maxDrawdownPct: Number(safeFinite(rawStrat.max_drawdown_percent_value, 0).toFixed(2)),
       winTrades: wins,
       lossTrades: losses,
       evenTrades: evens,
@@ -364,21 +365,23 @@ export function mapPineRunOutput(
       sharpeRatio: typeof rawStrat.sharpe_ratio === "number" && Number.isFinite(rawStrat.sharpe_ratio)
         ? Number(rawStrat.sharpe_ratio.toFixed(2))
         : null,
-      positionSize: Number((rawStrat.position_size ?? 0).toFixed(6)),
-      positionAvgPrice: Number((rawStrat.position_avg_price ?? 0).toFixed(4)),
+      positionSize: Number(safeFinite(rawStrat.position_size, 0).toFixed(6)),
+      positionAvgPrice: Number(safeFinite(rawStrat.position_avg_price, 0).toFixed(4)),
     };
 
-    for (const t of [...(rawStrat.closedtrades ?? []), ...(rawStrat.opentrades ?? [])]) {
+    const rawClosed = Array.isArray(rawStrat.closedtrades) ? rawStrat.closedtrades : [];
+    const rawOpen = Array.isArray(rawStrat.opentrades) ? rawStrat.opentrades : [];
+    for (const t of [...rawClosed, ...rawOpen]) {
       trades.push({
         id: t.id,
         entryId: t.entry_id ?? "Entry",
-        entryPrice: Number((t.entry_price ?? 0).toFixed(4)),
-        entryTime: t.entry_time ?? 0,
+        entryPrice: Number(safeFinite(t.entry_price, 0).toFixed(4)),
+        entryTime: safeFinite(t.entry_time, 0),
         ...(t.exit_id ? { exitId: t.exit_id } : {}),
-        ...(t.exit_price !== undefined ? { exitPrice: Number(t.exit_price.toFixed(4)) } : {}),
-        ...(t.exit_time !== undefined ? { exitTime: t.exit_time } : {}),
-        size: Number((t.size ?? 0).toFixed(6)),
-        ...(t.profit !== undefined ? { profit: Number(t.profit.toFixed(2)) } : {}),
+        ...(typeof t.exit_price === "number" && Number.isFinite(t.exit_price) ? { exitPrice: Number(t.exit_price.toFixed(4)) } : {}),
+        ...(typeof t.exit_time === "number" && Number.isFinite(t.exit_time) ? { exitTime: t.exit_time } : {}),
+        size: Number(safeFinite(t.size, 0).toFixed(6)),
+        ...(typeof t.profit === "number" && Number.isFinite(t.profit) ? { profit: Number(t.profit.toFixed(2)) } : {}),
         status: t.status ?? (t.exit_time ? "closed" : "open"),
       });
     }
@@ -400,9 +403,9 @@ export function mapPineRunOutput(
     alerts: alerts.slice(-60),
     strategy,
     trades: trades.slice(-80),
-    warnings: (ctx.warnings ?? []).slice(-20).map((w) => ({
+    warnings: (Array.isArray(ctx.warnings) ? ctx.warnings : []).slice(-20).map((w) => ({
       message: String(w?.message ?? ""),
-      ...(typeof w?.bar === "number" ? { bar: w.bar } : {}),
+      ...(typeof w?.bar === "number" && Number.isFinite(w.bar) ? { bar: w.bar } : {}),
     })),
     latestSignal,
   };
