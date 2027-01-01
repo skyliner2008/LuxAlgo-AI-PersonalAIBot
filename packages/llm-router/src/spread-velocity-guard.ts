@@ -54,6 +54,7 @@ export interface SpreadVelocityGuardResult {
 }
 
 function computeMedianPositive(values: readonly number[]): { median: number; count: number } {
+  if (!Array.isArray(values)) return { median: 0, count: 0 };
   const clean: number[] = [];
   for (const v of values) {
     if (Number.isFinite(v) && v > 0) clean.push(v);
