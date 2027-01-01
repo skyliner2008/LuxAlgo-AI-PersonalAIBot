@@ -1,10 +1,27 @@
 package com.personalaibot.trading.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.personalaibot.trading.i18n.AppLang
+import com.personalaibot.trading.storage.LocalPrefs
+import com.personalaibot.trading.ui.components.VelaWebGlChartView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +88,11 @@ fun ChartScreen(
     var replayIndex by remember { mutableIntStateOf(60) }
     var replayPlaying by remember { mutableStateOf(false) }
     var replaySpeedMs by remember { mutableLongStateOf(800L) }
+
+    // Chart Renderer Mode: "native" (Compose Canvas) vs "webgl" (Embedded Vela WebGL2 + Vela-pinets)
+    var useVelaWebGl by remember {
+        mutableStateOf(LocalPrefs.getString("chart_renderer_mode", "native") == "webgl")
+    }
 
     LaunchedEffect(state.activeSymbol, state.activeTimeframe) {
         replayActive = false
@@ -256,31 +278,110 @@ fun ChartScreen(
             )
         }
 
-        // Full-Bleed Interactive Vela Candlestick Chart (with Overlays, Sub-Panes & Y/X-Axis Drag Scaling!)
-        VelaCandlestickChart(
-            displaySymbol = state.activeDisplaySymbol,
-            timeframe = state.activeTimeframe,
-            chartStyle = state.chartStyle,
-            bars = effectiveBars,
-            indicatorBundle = indicatorBundle,
-            decisionMarks = state.decisionMarks,
-            showOverlays = showOverlays,
-            autoLabel = strings.chartAutoScale,
-            activeAlerts = activeSymbolAlerts,
-            activePositions = activeSymbolPositions,
-            onQuickAlertAtPrice = { px ->
-                alertSeedPrice = px
-                showQuickAlertDialog = true
-            },
-            onOpenIndicators = {
-                openLibraryOnChartTab = true
-                showIndicatorLibrary = true
-            },
-            onRequestMoreHistory = onLoadMoreHistory,
+        // Compact Renderer Switcher: Native Compose vs Embedded Vela WebGL2 + Vela-pinets
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-        )
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (state.lang == AppLang.TH) {
+                    if (useVelaWebGl) "โหมดกราฟ: Vela WebGL2 + PineTS (ออฟไลน์)" else "โหมดกราฟ: Native Compose"
+                } else {
+                    if (useVelaWebGl) "Renderer: Vela WebGL2 + PineTS (Offline)" else "Renderer: Native Compose"
+                },
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (useVelaWebGl) VelaColors.AccentCyan else VelaColors.TextMuted,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(false to "Native", true to "Vela WebGL").forEach { (isWebGl, label) ->
+                    val selected = useVelaWebGl == isWebGl
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (selected) {
+                                    if (isWebGl) VelaColors.AccentCyan.copy(alpha = 0.2f) else VelaColors.SurfaceElevated
+                                } else {
+                                    VelaColors.SurfaceCard
+                                },
+                            )
+                            .border(
+                                0.7.dp,
+                                if (selected) {
+                                    if (isWebGl) VelaColors.AccentCyan else VelaColors.BorderStrong
+                                } else {
+                                    VelaColors.BorderSubtle
+                                },
+                                RoundedCornerShape(6.dp),
+                            )
+                            .clickable {
+                                useVelaWebGl = isWebGl
+                                LocalPrefs.putString("chart_renderer_mode", if (isWebGl) "webgl" else "native")
+                            }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) {
+                                if (isWebGl) VelaColors.AccentCyan else VelaColors.TextPrimary
+                            } else {
+                                VelaColors.TextMuted
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Full-Bleed Interactive Chart (Native Compose OR Offline Embedded Vela WebGL2 + Vela-pinets)
+        if (useVelaWebGl) {
+            VelaWebGlChartView(
+                symbol = state.activeSymbol,
+                timeframe = state.activeTimeframe,
+                bars = effectiveBars,
+                activeIndicatorIds = state.activeIndicatorIds,
+                customPineScripts = state.customPineScripts,
+                replayKey = if (replayActive) "replay-$replayIndex" else "live",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+        } else {
+            VelaCandlestickChart(
+                displaySymbol = state.activeDisplaySymbol,
+                timeframe = state.activeTimeframe,
+                chartStyle = state.chartStyle,
+                bars = effectiveBars,
+                indicatorBundle = indicatorBundle,
+                decisionMarks = state.decisionMarks,
+                showOverlays = showOverlays,
+                autoLabel = strings.chartAutoScale,
+                activeAlerts = activeSymbolAlerts,
+                activePositions = activeSymbolPositions,
+                onQuickAlertAtPrice = { px ->
+                    alertSeedPrice = px
+                    showQuickAlertDialog = true
+                },
+                onOpenIndicators = {
+                    openLibraryOnChartTab = true
+                    showIndicatorLibrary = true
+                },
+                onRequestMoreHistory = onLoadMoreHistory,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+        }
 
         // Bottom Chart Control Strip (extracted to ChartControlBars.kt)
         ChartBottomControlBar(

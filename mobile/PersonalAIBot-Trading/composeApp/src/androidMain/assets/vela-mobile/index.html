@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Vela WebGL + Vela-pinets Mobile</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0f17;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #chart {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #fallback {
+      display: none;
+      position: fixed;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      font-size: 13px;
+      color: #fca5a5;
+      background: #0b0f17;
+    }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <div id="fallback"></div>
+
+  <script src="./vela.global.min.js"></script>
+  <script src="./vela-pinets.global.min.js"></script>
+  <script>
+    (function () {
+      const WORKER_URL = "https://appassets.androidplatform.net/vela-mobile/vela.pinets-worker.global.js";
+      const container = document.getElementById("chart");
+      const fallbackEl = document.getElementById("fallback");
+
+      let chart = null;
+      let pineEngine = null;
+      let pineModeLabel = "Worker";
+      let onBarCb = null;
+      let currentKey = "";
+      let currentBars = [];
+      let nativeHandles = new Map();
+      let pineHandles = new Map();
+      let pineSources = new Map();
+
+      function emitStatus(obj) {
+        try {
+          if (window.AndroidVelaBridge && typeof window.AndroidVelaBridge.onStatus === "function") {
+            window.AndroidVelaBridge.onStatus(JSON.stringify(obj));
+          }
+        } catch (_) {}
+      }
+
+      function showFatal(msg) {
+        fallbackEl.style.display = "flex";
+        fallbackEl.textContent = msg;
+        emitStatus({ ok: false, error: msg });
+      }
+
+      function createEngine() {
+        const VP = window.VelaPinets;
+        if (!VP) return null;
+        try {
+          if (typeof Worker === "function" && VP.PineWorkerEngine) {
+            pineModeLabel = "Worker";
+            return new VP.PineWorkerEngine({
+              workerUrl: WORKER_URL,
+              startupTimeoutMs: 12000,
+              props: "all",
+              defaultProps: { initial_capital: 100000 },
+            });
+          }
+        } catch (_) {}
+        if (VP.PineEngine) {
+          pineModeLabel = "In-Process";
+          return new VP.PineEngine({
+            props: "all",
+            defaultProps: { initial_capital: 100000 },
+          });
+        }
+        return null;
+      }
+
+      function destroyChart() {
+        nativeHandles.clear();
+        pineHandles.clear();
+        pineSources.clear();
+        onBarCb = null;
+        if (pineEngine && typeof pineEngine.terminate === "function") {
+          try { pineEngine.terminate(); } catch (_) {}
+        }
+        pineEngine = null;
+        if (chart) {
+          try { chart.destroy(); } catch (_) {}
+          chart = null;
+        }
+      }
+
+      function syncNativeIndicators(desiredList) {
+        if (!chart) return;
+        const desired = new Set(Array.isArray(desiredList) ? desiredList : []);
+        for (const [type, handle] of Array.from(nativeHandles.entries())) {
+          if (!desired.has(type)) {
+            try { handle.remove(); } catch (_) {}
+            nativeHandles.delete(type);
+          }
+        }
+        for (const type of desired) {
+          if (!nativeHandles.has(type)) {
+            try {
+              const handle = chart.addNativeIndicator(type);
+              nativeHandles.set(type, handle);
+            } catch (_) {}
+          }
+        }
+      }
+
+      async function syncPineScripts(scripts) {
+        if (!chart || !pineEngine) return;
+        const list = Array.isArray(scripts) ? scripts : [];
+        const desiredIds = new Set(list.map((s) => s.id));
+
+        for (const [id, handle] of Array.from(pineHandles.entries())) {
+          if (!desiredIds.has(id)) {
+            try { handle.remove(); } catch (_) {}
+            pineHandles.delete(id);
+            pineSources.delete(id);
+          }
+        }
+
+        let errors = [];
+        for (const sc of list) {
+          if (!sc || !sc.id || !sc.source) continue;
+          if (pineSources.get(sc.id) === sc.source && pineHandles.has(sc.id)) continue;
+          if (pineHandles.has(sc.id)) {
+            try { pineHandles.get(sc.id).remove(); } catch (_) {}
+            pineHandles.delete(sc.id);
+          }
+          try {
+            const res = await chart.runIndicator(sc.source, { id: "mob-pine-" + sc.id, language: "pine" });
+            if (res && res.ok && res.handle) {
+              pineHandles.set(sc.id, res.handle);
+              pineSources.set(sc.id, sc.source);
+            } else {
+              const errMsg = res && res.error ? (res.error.message || String(res.error)) : "Pine execution failed";
+              errors.push((sc.name || sc.id) + ": " + errMsg);
+            }
+          } catch (e) {
+            errors.push((sc.name || sc.id) + ": " + (e && e.message ? e.message : String(e)));
+          }
+        }
+
+        emitStatus({
+          ok: errors.length === 0,
+          engine: pineModeLabel,
+          nativeCount: nativeHandles.size,
+          pineCount: pineHandles.size,
+          barsCount: currentBars.length,
+          error: errors.length > 0 ? errors[0] : "",
+        });
+      }
+
+      function mountChart(symbol, timeframe) {
+        destroyChart();
+        const VelaNS = window.Vela;
+        if (!VelaNS || !VelaNS.Vela) {
+          showFatal("Vela WebGL bundle failed to load.");
+          return;
+        }
+        const feed = {
+          load: async () => currentBars.map((b) => ({ ...b })),
+          subscribe: (_cfg, cb) => {
+            onBarCb = cb;
+            return () => { onBarCb = null; };
+          },
+        };
+        pineEngine = createEngine();
+        const engines = pineEngine ? [pineEngine] : [];
+        chart = new VelaNS.Vela(
+          container,
+          {
+            symbol: symbol,
+            timeframe: timeframe,
+            live: true,
+            theme: "dark",
+            currentPriceLine: true,
+            upColor: "#10b981",
+            downColor: "#f43f5e",
+            glow: 0.12,
+          },
+          { dataFeed: feed, engines: engines },
+        );
+      }
+
+      window.PersonalAIBotVela = {
+        syncPayload: function (jsonStr) {
+          try {
+            const payload = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+            if (!payload || !Array.isArray(payload.bars) || payload.bars.length === 0) return;
+
+            const sym = String(payload.symbol || "BTCUSDT");
+            const tf = String(payload.timeframe || "15");
+            const bars = payload.bars;
+            const prevLen = currentBars.length;
+            const prevFirst = prevLen > 0 ? currentBars[0].time : 0;
+            const nextFirst = bars[0].time;
+            const key = sym + "|" + tf + "|" + (payload.replayKey || "live");
+
+            // Check if this is purely a live tick / +1 bar append on the same series
+            const isIncremental =
+              chart !== null &&
+              key === currentKey &&
+              prevLen > 0 &&
+              nextFirst === prevFirst &&
+              (bars.length === prevLen || bars.length === prevLen + 1);
+
+            currentBars = bars;
+
+            if (!isIncremental) {
+              currentKey = key;
+              mountChart(sym, tf);
+            } else if (onBarCb) {
+              const last = bars[bars.length - 1];
+              onBarCb({ ...last });
+            }
+
+            syncNativeIndicators(payload.nativeIndicators);
+            void syncPineScripts(payload.pineScripts);
+          } catch (e) {
+            emitStatus({ ok: false, error: e && e.message ? e.message : String(e) });
+          }
+        },
+        destroy: function () {
+          destroyChart();
+        },
+      };
+
+      emitStatus({ ok: true, ready: true, engine: typeof Worker === "function" ? "Worker" : "In-Process" });
+    })();
+  </script>
+</body>
+</html>
