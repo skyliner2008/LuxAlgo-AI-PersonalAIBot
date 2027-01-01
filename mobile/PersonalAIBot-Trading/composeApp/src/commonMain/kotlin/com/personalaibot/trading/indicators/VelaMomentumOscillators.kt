@@ -195,12 +195,14 @@ internal object VelaMomentumOscillators {
                 var valPrev = 0.0
                 var fishPrev = 0.0
                 for (i in 0 until n) {
-                    val h = hh[i]; val l = ll[i]
-                    if (h == null || l == null || h - l <= 1e-12) continue
-                    val raw = 0.66 * ((hl2[i] - l) / (h - l) - 0.5) + 0.67 * valPrev
+                    val h = hh[i]; val l = ll[i]; val mid = hl2[i]
+                    if (h == null || l == null || !h.isFinite() || !l.isFinite() || !mid.isFinite() || h - l <= 1e-12) continue
+                    val raw = 0.66 * ((mid - l) / (h - l) - 0.5) + 0.67 * valPrev
+                    if (!raw.isFinite()) continue
                     val clamped = raw.coerceIn(-0.999, 0.999)
-                    valPrev = clamped
                     val f = 0.5 * ln((1.0 + clamped) / (1.0 - clamped)) + 0.5 * fishPrev
+                    if (!f.isFinite()) continue
+                    valPrev = clamped
                     trig[i] = VelaClassicMath.clean(fishPrev)
                     fish[i] = VelaClassicMath.clean(f)
                     fishPrev = f

@@ -93,10 +93,13 @@ internal object VelaVolumeFlowOscillators {
                 for (i in 1 until n) {
                     val newTrend = if (hlc3[i] > hlc3[i - 1]) 1.0 else -1.0
                     val dm = bars[i].high - bars[i].low
-                    cm = if (newTrend == trend) cm + dm else prevDm + dm
-                    trend = newTrend; prevDm = dm
-                    val temp = if (cm > 1e-12) abs(2.0 * (dm / cm - 1.0)) else 0.0
-                    vf[i] = VelaClassicMath.clean(vols[i] * temp * trend * 100.0)
+                    if (dm.isFinite()) {
+                        cm = if (newTrend == trend) cm + dm else prevDm + dm
+                        trend = newTrend; prevDm = dm
+                    }
+                    val temp = if (cm.isFinite() && cm > 1e-12) abs(2.0 * (dm / cm - 1.0)) else 0.0
+                    val safeVol = if (vols[i].isFinite()) vols[i] else 0.0
+                    vf[i] = VelaClassicMath.clean(safeVol * temp * trend * 100.0)
                 }
                 val e34 = IndicatorMath.ema(vf, 34)
                 val e55 = IndicatorMath.ema(vf, 55)
@@ -116,7 +119,10 @@ internal object VelaVolumeFlowOscillators {
                 val nvi = MutableList<Double?>(n) { 1000.0 }
                 var acc = 1000.0
                 for (i in 1 until n) {
-                    if (vols[i] < vols[i - 1] && closes[i - 1] > 1e-12) acc *= (1.0 + (closes[i] - closes[i - 1]) / closes[i - 1])
+                    if (vols[i].isFinite() && vols[i - 1].isFinite() && closes[i].isFinite() && closes[i - 1].isFinite() && vols[i] < vols[i - 1] && closes[i - 1] > 1e-12) {
+                        val next = acc * (1.0 + (closes[i] - closes[i - 1]) / closes[i - 1])
+                        if (next.isFinite()) acc = next
+                    }
                     nvi[i] = VelaClassicMath.clean(acc)
                 }
                 subPanes += SubPaneModel(id, "Negative Volume Index", listOf(SubPaneSeries("nvi", "NVI", nvi, 0xFF818CF8, strokeWidthDp = 1.5f)))
@@ -126,7 +132,10 @@ internal object VelaVolumeFlowOscillators {
                 val pvi = MutableList<Double?>(n) { 1000.0 }
                 var acc = 1000.0
                 for (i in 1 until n) {
-                    if (vols[i] > vols[i - 1] && closes[i - 1] > 1e-12) acc *= (1.0 + (closes[i] - closes[i - 1]) / closes[i - 1])
+                    if (vols[i].isFinite() && vols[i - 1].isFinite() && closes[i].isFinite() && closes[i - 1].isFinite() && vols[i] > vols[i - 1] && closes[i - 1] > 1e-12) {
+                        val next = acc * (1.0 + (closes[i] - closes[i - 1]) / closes[i - 1])
+                        if (next.isFinite()) acc = next
+                    }
                     pvi[i] = VelaClassicMath.clean(acc)
                 }
                 subPanes += SubPaneModel(id, "Positive Volume Index", listOf(SubPaneSeries("pvi", "PVI", pvi, 0xFF34D399, strokeWidthDp = 1.5f)))
@@ -136,7 +145,10 @@ internal object VelaVolumeFlowOscillators {
                 val pvt = MutableList<Double?>(n) { 0.0 }
                 var acc = 0.0
                 for (i in 1 until n) {
-                    if (closes[i - 1] > 1e-12) acc += ((closes[i] - closes[i - 1]) / closes[i - 1]) * vols[i]
+                    if (closes[i].isFinite() && closes[i - 1].isFinite() && vols[i].isFinite() && closes[i - 1] > 1e-12) {
+                        val delta = ((closes[i] - closes[i - 1]) / closes[i - 1]) * vols[i]
+                        if (delta.isFinite()) acc += delta
+                    }
                     pvt[i] = VelaClassicMath.clean(acc)
                 }
                 subPanes += SubPaneModel(id, "Price Volume Trend", listOf(SubPaneSeries("pvt", "PVT", pvt, 0xFF60A5FA, strokeWidthDp = 1.5f)))
@@ -175,7 +187,7 @@ internal object VelaVolumeFlowOscillators {
             "vela-vfi" -> {
                 val len = min(130, max(20, n - 2))
                 val inter = List(n) { i ->
-                    if (i == 0 || hlc3[i] <= 0.0 || hlc3[i - 1] <= 0.0) null
+                    if (i == 0 || !hlc3[i].isFinite() || !hlc3[i - 1].isFinite() || hlc3[i] <= 0.0 || hlc3[i - 1] <= 0.0) null
                     else VelaClassicMath.clean(ln(hlc3[i]) - ln(hlc3[i - 1]))
                 }
                 val vinter = IndicatorMath.stdev(inter, min(30, max(10, n - 1)))
