@@ -45,10 +45,13 @@ internal object QuantExposureDeltaGuard {
     const val DEFAULT_MAX_METALS_NET_DELTA_PCT = 30.0
     const val DEFAULT_MAX_EQUITY_BETA_NET_DELTA_PCT = 40.0
     const val DEFAULT_MAX_CLUSTER_NET_DELTA_PCT = 35.0
+    private val HIDDEN_CHARS_RE =
+        Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     fun resolveDeltaClusterAndSign(rawSymbol: String, side: String): Pair<String, Int> {
         val cluster = QuantRiskGuards.resolveCorrelationCluster(rawSymbol)
-        val isLong = side.equals("buy", ignoreCase = true) || side.equals("long", ignoreCase = true)
+        val s = side.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
+        val isLong = s == "buy" || s == "long"
         return when (cluster) {
             "CRYPTO_MAJOR" -> "CRYPTO_BETA" to if (isLong) 1 else -1
             "FX_LONG_USD" -> "FX_USD" to if (isLong) 1 else -1
@@ -152,7 +155,7 @@ internal object QuantExposureDeltaGuard {
 
     private fun normalizePosSide(side: String?): String? {
         if (side.isNullOrBlank()) return null
-        val s = side.trim().lowercase()
+        val s = side.replace(HIDDEN_CHARS_RE, "").trim().lowercase()
         return when (s) {
             "buy", "long" -> "long"
             "sell", "short" -> "short"

@@ -13,6 +13,8 @@ export const DEFAULT_MAX_FX_USD_NET_DELTA_PCT = 30.0;
 export const DEFAULT_MAX_METALS_NET_DELTA_PCT = 30.0;
 export const DEFAULT_MAX_EQUITY_BETA_NET_DELTA_PCT = 40.0;
 export const DEFAULT_MAX_CLUSTER_NET_DELTA_PCT = 35.0;
+const EXP_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type DeltaClusterCapReason = "CLUSTER_NET_DELTA_CAP_EXCEEDED";
 
@@ -44,7 +46,7 @@ export function resolveDeltaClusterAndSign(
   side: "buy" | "sell" | "long" | "short",
 ): { deltaCluster: string; sideSign: number } {
   const cluster = resolveCorrelationCluster(rawSymbol);
-  const s = side.trim().toLowerCase();
+  const s = (typeof side === "string" ? side : "").replace(EXP_HIDDEN_CHARS_RE, "").trim().toLowerCase();
   const isLong = s === "buy" || s === "long";
   if (cluster === "CRYPTO_MAJOR") {
     return { deltaCluster: "CRYPTO_BETA", sideSign: isLong ? 1 : -1 };
@@ -98,7 +100,7 @@ export function evaluateClusterNetDeltaGuard(params: {
   const maxClusterNetDeltaUsd = safeEquity * (maxClusterNetDeltaPct / 100.0);
 
   let currentNetDeltaUsd = 0;
-  if (deltaCluster.length > 0) {
+  if (deltaCluster.length > 0 && Array.isArray(params.positions)) {
     for (const pos of params.positions) {
       if (!Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) continue;
       const mapped = resolveDeltaClusterAndSign(pos.symbol, pos.side);
@@ -175,8 +177,8 @@ export interface PyramidingScaleInResult {
 }
 
 function normalizePosSide(side: string | null | undefined): "long" | "short" | null {
-  if (!side) return null;
-  const s = side.trim().toLowerCase();
+  if (typeof side !== "string") return null;
+  const s = side.replace(EXP_HIDDEN_CHARS_RE, "").trim().toLowerCase();
   if (s === "buy" || s === "long") return "long";
   if (s === "sell" || s === "short") return "short";
   return null;
