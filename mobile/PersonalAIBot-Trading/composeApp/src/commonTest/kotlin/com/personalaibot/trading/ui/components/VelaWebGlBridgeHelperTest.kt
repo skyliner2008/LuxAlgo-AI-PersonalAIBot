@@ -31,9 +31,9 @@ class VelaWebGlBridgeHelperTest {
     @Test
     fun buildsSanitizedJsonPayloadWithEnabledPineScripts() {
         val bars = listOf(
-            MarketBar(1_798_000_000_000L, 3500.0, 3510.0, 3495.0, 3505.0, 120.0),
+            MarketBar(1_798_000_000L, 3500.0, 3510.0, 3495.0, 3505.0, 120.0),
             MarketBar(1_798_000_900_000L, Double.NaN, 3515.0, 3500.0, 3512.0, -5.0),
-            MarketBar(1_798_001_800L, 3505.0, 3520.0, 3502.0, 3518.0, Double.NaN),
+            MarketBar(1_798_001_800_000L, 3505.0, 3520.0, 3502.0, 3518.0, Double.NaN),
         )
         val scripts = listOf(
             CustomPineScript(id = "p1", name = "My EMA", fileName = "my_ema.pine", source = "indicator('EMA')\nplot(close)"),
@@ -56,8 +56,9 @@ class VelaWebGlBridgeHelperTest {
         val outBars = obj["bars"] as JsonArray
         assertEquals(2, outBars.size, "NaN bar must be dropped")
         val firstBar = outBars[0] as JsonObject
-        assertEquals("1798000000", (firstBar["time"] as JsonPrimitive).contentOrNull, "ms converted to seconds")
+        assertEquals("1798000000000", (firstBar["time"] as JsonPrimitive).contentOrNull, "seconds normalized to ms for Vela")
         val secondBar = outBars[1] as JsonObject
+        assertEquals("1798001800000", (secondBar["time"] as JsonPrimitive).contentOrNull, "ms preserved verbatim")
         assertEquals("0.0", (secondBar["volume"] as JsonPrimitive).contentOrNull, "NaN volume clamped to 0.0")
 
         val outScripts = obj["pineScripts"] as JsonArray

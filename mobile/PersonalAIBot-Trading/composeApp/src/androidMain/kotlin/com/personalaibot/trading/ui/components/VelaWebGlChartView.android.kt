@@ -227,8 +227,8 @@ actual fun VelaWebGlChartView(
         )
         Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 8.dp, bottom = 28.dp)
+                .align(Alignment.TopEnd)
+                .padding(end = 74.dp, top = 6.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(Color(0xCC0B0F17))
                 .border(

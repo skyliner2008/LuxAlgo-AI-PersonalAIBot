@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personalaibot.trading.i18n.AppLang
@@ -288,13 +289,18 @@ fun ChartScreen(
         ) {
             Text(
                 text = if (state.lang == AppLang.TH) {
-                    if (useVelaWebGl) "โหมดกราฟ: Vela WebGL2 + PineTS (ออฟไลน์)" else "โหมดกราฟ: Native Compose"
+                    if (useVelaWebGl) "โหมดกราฟ: Vela WebGL2 · ออฟไลน์" else "โหมดกราฟ: Native Compose"
                 } else {
-                    if (useVelaWebGl) "Renderer: Vela WebGL2 + PineTS (Offline)" else "Renderer: Native Compose"
+                    if (useVelaWebGl) "Renderer: Vela WebGL2 · Offline" else "Renderer: Native Compose"
                 },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp),
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 color = if (useVelaWebGl) VelaColors.AccentCyan else VelaColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -332,6 +338,8 @@ fun ChartScreen(
                             fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             color = if (selected) {
                                 if (isWebGl) VelaColors.AccentCyan else VelaColors.TextPrimary
                             } else {

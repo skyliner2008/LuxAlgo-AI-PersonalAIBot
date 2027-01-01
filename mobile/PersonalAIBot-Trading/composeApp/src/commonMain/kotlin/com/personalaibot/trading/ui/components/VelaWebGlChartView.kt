@@ -94,11 +94,11 @@ object VelaWebGlBridgeHelper {
                 "bars",
                 buildJsonArray {
                     for (b in cleanBars) {
-                        val tsSec = if (b.time > 1_000_000_000_000L) b.time / 1000L else b.time
+                        val tsMs = if (b.time < 1_000_000_000_000L) b.time * 1000L else b.time
                         val vol = if (b.volume.isFinite() && b.volume >= 0.0) b.volume else 0.0
                         add(
                             buildJsonObject {
-                                put("time", JsonPrimitive(tsSec))
+                                put("time", JsonPrimitive(tsMs))
                                 put("open", JsonPrimitive(b.open))
                                 put("high", JsonPrimitive(b.high))
                                 put("low", JsonPrimitive(b.low))
