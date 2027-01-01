@@ -89,6 +89,7 @@ internal object QuantCorrelationAndOrderGuards {
     private val QUOTE_SUFFIXES = listOf("USDT", "USDC", "BUSD", "PERP", "USD")
     private val BK_SUFFIX_REGEX = Regex("\\.(BK|BKK)$")
     private val SYMBOL_SEP_REGEX = Regex("[/\\-_!\\s]")
+    private val HIDDEN_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
 
     /** Exact parity with Web `computeScaledSlippage`. */
     fun computeScaledSlippage(
@@ -146,7 +147,7 @@ internal object QuantCorrelationAndOrderGuards {
 
     /** Exact parity with Web `resolveCorrelationCluster`. */
     fun resolveCorrelationCluster(rawSymbol: String): String {
-        val trimmed = rawSymbol.trim().uppercase()
+        val trimmed = rawSymbol.replace(HIDDEN_CHARS_REGEX, "").trim().uppercase()
         if (trimmed.isEmpty()) return ""
         val isThaiSet = trimmed.startsWith("SET:") || trimmed.endsWith(".BK") || trimmed.endsWith(".BKK")
         val colonIdx = trimmed.lastIndexOf(':')
@@ -189,7 +190,7 @@ internal object QuantCorrelationAndOrderGuards {
     ): PortfolioCorrelationGuardResult {
         val safeEquity = if (equity.isFinite() && equity > 0.0) equity else 0.0
         val cleanProposed = if (proposedNotionalUsd.isFinite() && proposedNotionalUsd > 0.0) proposedNotionalUsd else 0.0
-        val cleanSide = side.lowercase()
+        val cleanSide = side.replace(HIDDEN_CHARS_REGEX, "").trim().lowercase()
         val targetCluster = resolveCorrelationCluster(symbol)
         val maxGrossExposureUsd = if (maxGrossExposurePct.isFinite() && maxGrossExposurePct > 0.0) {
             safeEquity * (maxGrossExposurePct / 100.0)
@@ -205,9 +206,10 @@ internal object QuantCorrelationAndOrderGuards {
             if (!pos.notionalUsd.isFinite() || abs(pos.notionalUsd) <= 1e-6) continue
             val absNotional = abs(pos.notionalUsd)
             currentGrossExposureUsd += absNotional
+            val posSide = pos.side.replace(HIDDEN_CHARS_REGEX, "").trim().lowercase()
             if (targetCluster.isNotEmpty() &&
                 resolveCorrelationCluster(pos.symbol) == targetCluster &&
-                pos.side.equals(cleanSide, ignoreCase = true)
+                posSide == cleanSide
             ) {
                 sameSideClusterPositions += 1
                 currentClusterExposureUsd += absNotional

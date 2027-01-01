@@ -358,16 +358,28 @@ export function evaluatePortfolioCorrelationGuard(params: {
       ? safeEquity * (maxClusterExposurePct / 100)
       : Infinity;
 
+  const cleanSide = (typeof side === "string" ? side : "")
+    .replace(RISK_SIDE_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toLowerCase();
   let currentGrossExposureUsd = 0;
   let currentClusterExposureUsd = 0;
   let sameSideClusterPositions = 0;
-  for (const pos of positions) {
-    if (!Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) continue;
-    const absNotional = Math.abs(pos.notionalUsd);
-    currentGrossExposureUsd += absNotional;
-    if (targetCluster && resolveCorrelationCluster(pos.symbol) === targetCluster && pos.side === side) {
-      sameSideClusterPositions += 1;
-      currentClusterExposureUsd += absNotional;
+  if (Array.isArray(positions)) {
+    for (const pos of positions) {
+      if (!pos || typeof pos !== "object" || !Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) {
+        continue;
+      }
+      const absNotional = Math.abs(pos.notionalUsd);
+      currentGrossExposureUsd += absNotional;
+      const posSide = (typeof pos.side === "string" ? pos.side : "")
+        .replace(RISK_SIDE_HIDDEN_CHARS_RE, "")
+        .trim()
+        .toLowerCase();
+      if (targetCluster && resolveCorrelationCluster(pos.symbol) === targetCluster && posSide === cleanSide) {
+        sameSideClusterPositions += 1;
+        currentClusterExposureUsd += absNotional;
+      }
     }
   }
 

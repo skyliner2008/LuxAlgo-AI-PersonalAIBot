@@ -102,7 +102,7 @@ export function evaluateClusterNetDeltaGuard(params: {
   let currentNetDeltaUsd = 0;
   if (deltaCluster.length > 0 && Array.isArray(params.positions)) {
     for (const pos of params.positions) {
-      if (!Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) continue;
+      if (!pos || typeof pos !== "object" || !Number.isFinite(pos.notionalUsd) || Math.abs(pos.notionalUsd) <= 1e-6) continue;
       const mapped = resolveDeltaClusterAndSign(pos.symbol, pos.side);
       if (mapped.deltaCluster === deltaCluster) {
         currentNetDeltaUsd += mapped.sideSign * Math.abs(pos.notionalUsd);

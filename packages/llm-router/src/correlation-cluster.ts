@@ -30,13 +30,18 @@ const CLUSTER_THAI_SET = new Set([
   "CPALL", "GULF", "BDMS", "SCC", "SET", "SET50", "TDEX",
 ]);
 const QUOTE_SUFFIXES = ["USDT", "USDC", "BUSD", "PERP", "USD"] as const;
+const CLUSTER_HIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 /**
  * Maps exchange-prefixed / quoted symbols to canonical correlation clusters
  * (exact parity with Mobile `QuantPaperEngine.resolveCorrelationCluster`).
  */
 export function resolveCorrelationCluster(rawSymbol: string): string {
-  const trimmed = rawSymbol.trim().toUpperCase();
+  const trimmed = (typeof rawSymbol === "string" ? rawSymbol : "")
+    .replace(CLUSTER_HIDDEN_CHARS_RE, "")
+    .trim()
+    .toUpperCase();
   if (!trimmed) return "";
   const isThaiSet = trimmed.startsWith("SET:") || trimmed.endsWith(".BK") || trimmed.endsWith(".BKK");
   const colonIdx = trimmed.lastIndexOf(":");
