@@ -93,11 +93,12 @@ export function touchHostPendingTurn(host: LiveEngineHost, p: PendingTurn): void
     p.drainTimer = null;
   }
   if (p.idleTimer) clearTimeout(p.idleTimer);
+  const safeIdleMs = Number.isFinite(p.idleTimeoutMs) && p.idleTimeoutMs > 0 ? p.idleTimeoutMs : 15_000;
   p.idleTimer = setTimeout(() => {
     if (host.getPendingTurn() === p) {
-      handleHostPendingTurnTimeout(host, p, `inactivity stall (${p.idleTimeoutMs / 1000}s)`);
+      handleHostPendingTurnTimeout(host, p, `inactivity stall (${safeIdleMs / 1000}s)`);
     }
-  }, p.idleTimeoutMs);
+  }, safeIdleMs);
 }
 
 export function scheduleHostPendingTurnDrain(
@@ -219,8 +220,10 @@ async function pumpHostLiveInteractionsEvents(
     getPendingTurn: () => host.getPendingTurn(),
     onTouchTurn: (p) => touchHostPendingTurn(host, p),
     onUsageTokens: (p, totalTokens) => {
-      p.latestUsageTokens = totalTokens;
-      host.recordCumulativeTokens(totalTokens);
+      if (Number.isFinite(totalTokens) && totalTokens >= 0) {
+        p.latestUsageTokens = totalTokens;
+        host.recordCumulativeTokens(totalTokens);
+      }
     },
     onDrainTurn: (p, drainMs, reason) => scheduleHostPendingTurnDrain(host, p, drainMs, reason),
     onTerminalError: (p, message) => {
@@ -270,8 +273,10 @@ export async function openHostBidiGenerateContentWs(
           host.setConnected(false);
         },
         onUsageTokens: (p, totalTokens) => {
-          p.latestUsageTokens = totalTokens;
-          host.recordCumulativeTokens(totalTokens);
+          if (Number.isFinite(totalTokens) && totalTokens >= 0) {
+            p.latestUsageTokens = totalTokens;
+            host.recordCumulativeTokens(totalTokens);
+          }
         },
         onTouchTurn: (p) => touchHostPendingTurn(host, p),
         onDrainTurn: (p, drainMs, reason) => scheduleHostPendingTurnDrain(host, p, drainMs, reason),

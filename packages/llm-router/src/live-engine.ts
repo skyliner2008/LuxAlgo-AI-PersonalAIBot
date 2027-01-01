@@ -111,7 +111,11 @@ export class GeminiLiveSessionManager {
       setConnected: (c) => { this.connected = c; },
       setLastActivityAt: (iso) => { this.lastActivityAt = iso; },
       setLastError: (err) => { this.lastError = err; },
-      recordCumulativeTokens: (tot) => { this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, tot); },
+      recordCumulativeTokens: (tot) => {
+        if (Number.isFinite(tot) && tot > 0) {
+          this.cumulativeSessionTokens = Math.max(this.cumulativeSessionTokens, tot);
+        }
+      },
       incrementReconnections: () => { this.reconnections += 1; },
       getReconnectAttempts: () => this.reconnectAttempts,
       setReconnectAttempts: (n) => { this.reconnectAttempts = n; },
@@ -170,7 +174,7 @@ export class GeminiLiveSessionManager {
             .replace(LIVE_ENGINE_HIDDEN_RE, "")
             .trim() || "Fola";
         this.activeThinking = normalizeLiveThinkingLevel(model, settings.liveThinkingLevel);
-        this.activeOutputMode = settings.liveOutputMode || "text+audio";
+        this.activeOutputMode = settings.liveOutputMode === "text" ? "text" : "text+audio";
       }
       this.pulseMeta.enabled = Boolean(settings.realtimePulseEnabled);
       this.pulseMeta.intervalSec = Math.max(

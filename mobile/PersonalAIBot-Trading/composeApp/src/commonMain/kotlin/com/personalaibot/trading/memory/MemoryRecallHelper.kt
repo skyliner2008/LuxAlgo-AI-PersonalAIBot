@@ -28,6 +28,17 @@ internal object MemoryRecallHelper {
     private val SEP_RE = Regex("[/\\-_\\s]+")
     private val TOKEN_SPLIT_RE = Regex("[\\s,.;:!?/|()\\[\\]{}\"']+")
     private val WS_RE = Regex("\\s+")
+    private val CANONICAL_ALIAS_REPLACEMENTS: List<Pair<Regex, String>> = buildList {
+        for (group in SYMBOL_ALIAS_GROUPS) {
+            val canonical = group.first().lowercase()
+            for (alias in group) {
+                val a = alias.lowercase()
+                if (a != canonical) {
+                    add(Regex("(?<![a-z0-9])${Regex.escape(a)}(?![a-z0-9])") to canonical)
+                }
+            }
+        }
+    }
 
     /**
      * Expand a symbol or keyword into ordered, deduplicated, case-insensitive GraphRAG lookup candidates.
@@ -146,14 +157,8 @@ internal object MemoryRecallHelper {
      */
     fun canonicalizeSymbolFactForDedupe(text: String): String {
         var norm = MemoryCurationHelper.normalizeFactText(text)
-        for (group in SYMBOL_ALIAS_GROUPS) {
-            val canonical = group.first().lowercase()
-            for (alias in group) {
-                val a = alias.lowercase()
-                if (a == canonical) continue
-                val regex = Regex("(?<![a-z0-9])${Regex.escape(a)}(?![a-z0-9])")
-                norm = regex.replace(norm, canonical)
-            }
+        for ((regex, canonical) in CANONICAL_ALIAS_REPLACEMENTS) {
+            norm = regex.replace(norm, canonical)
         }
         return norm.replace(WS_RE, " ").trim()
     }
@@ -198,6 +203,7 @@ internal object MemoryRecallHelper {
         embedder: TradingEmbeddingProvider?,
         activeSymbol: String = "",
     ): List<Pair<String, Float>> {
+        if (limit <= 0) return emptyList()
         val now = currentTimeMillis()
         val clean = query.trim()
         val allFacts = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 120)
@@ -254,6 +260,7 @@ internal object MemoryRecallHelper {
         embedder: TradingEmbeddingProvider?,
         activeSymbol: String = "",
     ): List<MemorySearchHit> {
+        if (limit <= 0) return emptyList()
         val now = currentTimeMillis()
         val clean = query.trim()
         val allFacts = PlatformMemoryDb.listArchivalFacts(rawTranscriptPrefix, 100)
