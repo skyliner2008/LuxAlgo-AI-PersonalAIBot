@@ -45,10 +45,10 @@ internal class BinanceMarketProvider(
             val r = rowEl as? JsonArray ?: return@mapNotNull null
             if (r.size < 6) return@mapNotNull null
             val time = (r[0] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return@mapNotNull null
-            val open = (r[1] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            val high = (r[2] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            val low = (r[3] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            val close = (r[4] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val open = (r[1] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+            val high = (r[2] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+            val low = (r[3] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+            val close = (r[4] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
             val volume = (r[5] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             MarketBar(
                 time = time,
@@ -66,7 +66,7 @@ internal class BinanceMarketProvider(
         if (symbols.isEmpty()) return emptyMap()
         val clean = symbols.map {
             MarketBarNormalizer.HIDDEN_TF_CHARS_RE.replace(it, "").trim().uppercase().substringAfter(":")
-        }.filter { it.endsWith("USDT") }.distinct()
+        }.filter { it.length > 4 && it.endsWith("USDT") }.distinct()
         if (clean.isEmpty()) return emptyMap()
         val queryJson = clean.joinToString(",", "[", "]") { "\"$it\"" }
         val raw = client.get("https://api.binance.com/api/v3/ticker/24hr") {

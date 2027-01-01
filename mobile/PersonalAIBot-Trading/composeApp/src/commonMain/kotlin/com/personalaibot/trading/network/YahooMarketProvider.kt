@@ -78,11 +78,11 @@ internal class YahooMarketProvider(
 
         val out = ArrayList<MarketBar>(timestamps.size)
         for (i in timestamps.indices) {
-            val t = (timestamps[i] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: continue
-            val o = (opens.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
-            val h = (highs.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
-            val l = (lows.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
-            val c = (closes.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            val t = (timestamps[i] as? JsonPrimitive)?.longOrNull?.takeIf { it in 1L..8_640_000_000_000L } ?: continue
+            val o = (opens.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val h = (highs.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val l = (lows.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val c = (closes.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
             val v = (vols?.getOrNull(i) as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             out.add(MarketBar(time = t * 1000L, open = o, high = h, low = l, close = c, volume = v))
         }

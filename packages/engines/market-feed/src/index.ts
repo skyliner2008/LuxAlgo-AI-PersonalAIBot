@@ -256,7 +256,7 @@ export class MarketFeedHub {
       return cached?.quote ?? null;
     }
     const rows = await fetchTradingViewQuotes([tvSymbol]).catch(() => []);
-    const quote = rows[0] ?? null;
+    const quote = Array.isArray(rows) ? rows[0] ?? null : null;
     if (quote) {
       this.circuitBreaker.recordSuccess(PROVIDER_TRADINGVIEW_SCAN);
       setBoundedMap(this.tvQuoteCache, tvSymbol, { at: Date.now(), quote }, MAX_TV_QUOTE_CACHE_ENTRIES);
@@ -302,21 +302,25 @@ export class MarketFeedHub {
     const timeframe = this.activeTimeframe;
     const spec = this.customSymbols.get(symbol) ?? findSymbolSpec(symbol);
     const key = this.cacheKey(symbol, timeframe);
-    this.lastTvPulseAt = await pulseMarketFeedSymbol({
-      symbol,
-      timeframe,
-      spec,
-      key,
-      bus: this.bus,
-      barCache: this.barCache,
-      lastPrices: this.lastPrices,
-      dataSourceByKey: this.dataSourceByKey,
-      circuitBreaker: this.circuitBreaker,
-      lastTvPulseAt: this.lastTvPulseAt,
-      getBars: (s, tf, lim) => this.getBars(s, tf, lim),
-      getTradingViewTa: (s) => this.getTradingViewTa(s),
-      emitTick: (s, tf, b, bs, src) => this.emitTick(s, tf, b, bs, src),
-    });
+    try {
+      this.lastTvPulseAt = await pulseMarketFeedSymbol({
+        symbol,
+        timeframe,
+        spec,
+        key,
+        bus: this.bus,
+        barCache: this.barCache,
+        lastPrices: this.lastPrices,
+        dataSourceByKey: this.dataSourceByKey,
+        circuitBreaker: this.circuitBreaker,
+        lastTvPulseAt: this.lastTvPulseAt,
+        getBars: (s, tf, lim) => this.getBars(s, tf, lim),
+        getTradingViewTa: (s) => this.getTradingViewTa(s),
+        emitTick: (s, tf, b, bs, src) => this.emitTick(s, tf, b, bs, src),
+      });
+    } catch {
+      // Keep polling loop resilient to transient provider rejections
+    }
   }
 
   private async fetchBinanceKlines(symbol: string, timeframe: Timeframe, limit: number): Promise<MarketBar[] | null> {
