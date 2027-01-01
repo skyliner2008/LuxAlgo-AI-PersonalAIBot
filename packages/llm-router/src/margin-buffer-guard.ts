@@ -18,6 +18,7 @@ export const MARGIN_BUFFER_BLOCK_UTIL_PCT = 80.0;
 export const MARGIN_BUFFER_TAPER_LIQ_MULTIPLE = 2.0;
 export const MARGIN_BUFFER_BLOCK_LIQ_MULTIPLE = 1.25;
 export const MARGIN_BUFFER_DEFAULT_TAPER_SCALE = 0.5;
+const MARGIN_HIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export type MarginBufferBand =
   | "EXIT_EXEMPT"
@@ -131,7 +132,7 @@ export function evaluateMarginBufferGuard(input: MarginBufferInput): MarginBuffe
   const utilizationPct = (input.postOrderMarginUsedUsd / input.equityUsd) * 100.0;
   const cleanSide =
     typeof input.side === "string"
-      ? input.side.replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().toLowerCase()
+      ? input.side.replace(MARGIN_HIDDEN_CHARS_RE, "").trim().toLowerCase()
       : "long";
   const liquidationDistance =
     cleanSide === "short"

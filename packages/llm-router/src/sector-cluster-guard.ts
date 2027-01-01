@@ -119,8 +119,10 @@ export function evaluateSectorClusterGuard(
     return invalid();
   }
 
+  if (!Array.isArray(input.existingPositions)) return invalid();
   let currentGrossUsd = 0;
   for (const pos of input.existingPositions) {
+    if (!pos || typeof pos !== "object") return invalid();
     const cluster = (typeof pos.cluster === "string" ? pos.cluster : "")
       .replace(CLUSTER_HIDDEN_CHARS_RE, "")
       .trim()

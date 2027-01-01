@@ -121,8 +121,10 @@ export function evaluateDirectionalBetaGuard(input: DirectionalBetaInput): Direc
     return invalid();
   }
 
+  if (!Array.isArray(input.existingPositions)) return invalid();
   let currentNetBetaUsd = 0;
   for (const pos of input.existingPositions) {
+    if (!pos || typeof pos !== "object") return invalid();
     const beta = pos.beta ?? 1.0;
     const side =
       typeof pos.side === "string"
