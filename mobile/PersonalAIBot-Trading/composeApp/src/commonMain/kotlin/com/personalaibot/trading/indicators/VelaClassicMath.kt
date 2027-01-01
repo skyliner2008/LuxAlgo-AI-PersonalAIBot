@@ -132,14 +132,14 @@ object VelaClassicMath {
     fun alma(values: List<Double?>, len: Int, offset: Double = 0.85, sigma: Double = 6.0): List<Double?> {
         val n = values.size
         val out = MutableList<Double?>(n) { null }
-        if (len <= 0 || n < len || sigma <= 0.0) return out
+        if (len <= 0 || n < len || !sigma.isFinite() || sigma <= 0.0 || !offset.isFinite()) return out
         val m = offset * (len - 1)
         val s = len / sigma
         val weights = DoubleArray(len) { k ->
             val d = k - m
             exp(-(d * d) / (2.0 * s * s))
         }
-        val wSum = weights.sum().takeIf { it > 0.0 } ?: return out
+        val wSum = weights.sum().takeIf { it.isFinite() && it > 0.0 } ?: return out
         for (i in (len - 1) until n) {
             var acc = 0.0
             var ok = true
@@ -160,7 +160,7 @@ object VelaClassicMath {
     fun kama(values: List<Double?>, len: Int = 10, fastLen: Int = 2, slowLen: Int = 30): List<Double?> {
         val n = values.size
         val out = MutableList<Double?>(n) { null }
-        if (len <= 0 || n <= len) return out
+        if (len <= 0 || fastLen <= 0 || slowLen <= 0 || n <= len) return out
         val fastSc = 2.0 / (fastLen + 1.0)
         val slowSc = 2.0 / (slowLen + 1.0)
         var prev = Double.NaN
@@ -207,6 +207,7 @@ object VelaClassicMath {
 
     /** Zero-Lag EMA: `ema(2 * src - shift(src, (len-1)/2), len)`. */
     fun zlema(values: List<Double?>, len: Int = 20): List<Double?> {
+        if (len <= 0 || values.isEmpty()) return List(values.size) { null }
         val lag = max(1, (len - 1) / 2)
         val adjusted = List(values.size) { i ->
             val cur = clean(values[i])
@@ -297,6 +298,7 @@ object VelaClassicMath {
             for (k in 0 until len) {
                 sumXY += (k - meanX) * (values[i - len + 1 + k]!! - meanY)
             }
+            if (!sumXX.isFinite() || sumXX <= 0.0) continue
             val m = sumXY / sumXX
             val b = meanY - m * meanX
             val yHat = b + m * (len - 1)
@@ -316,6 +318,7 @@ object VelaClassicMath {
     /** Rate of Change (%) over `len` bars. */
     fun roc(values: List<Double?>, len: Int): List<Double?> {
         val n = values.size
+        if (len <= 0 || n == 0) return List(n) { null }
         return List(n) { i ->
             if (i < len) null
             else {

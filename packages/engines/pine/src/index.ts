@@ -202,14 +202,15 @@ export class PineEngineService {
   }): Promise<PineRunResult> {
     const strategyId = params.strategyId ?? "custom";
     const source = params.source ?? this.strategies.get(strategyId)?.source;
-    if (!source) {
+    if (!source || typeof source !== "string") {
       throw new Error(`Pine strategy not found: ${strategyId}`);
     }
+    const safeBars = Array.isArray(params.bars) ? params.bars : [];
     const { effectiveMaxLoops, effectiveTimeoutMs, isHeavy } = resolvePineExecutionBudget({
       strategyId,
       source,
       hasCustomSource: Boolean(params.source),
-      barsCount: params.bars.length,
+      barsCount: safeBars.length,
       ...(params.maxLoops !== undefined ? { maxLoops: params.maxLoops } : {}),
       ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
     });
@@ -222,7 +223,7 @@ export class PineEngineService {
       symbol: params.symbol,
       timeframe: params.timeframe,
       alertMode,
-      bars: params.bars,
+      bars: safeBars,
     });
 
     if (!params.skipCache) {
@@ -241,7 +242,7 @@ export class PineEngineService {
     const execute = async (): Promise<PineRunResult> => {
       const started = performance.now();
       const tfMs = timeframeToMs(params.timeframe);
-      const klines = sanitizePineKlines(params.bars, tfMs);
+      const klines = sanitizePineKlines(safeBars, tfMs);
 
       const pine = new PineTS(klines, params.symbol, timeframeToPine(params.timeframe));
       pine.setMaxLoops(effectiveMaxLoops);
@@ -276,6 +277,7 @@ export class PineEngineService {
   }
 
   private async scanOnBarClose(symbol: string, timeframe: Timeframe, bars: MarketBar[]): Promise<void> {
+    if (!Array.isArray(bars) || bars.length === 0) return;
     const lastBarIndex = bars.length - 1;
     for (const strat of this.strategies.values()) {
       if (!strat.enabledForLiveScan) continue;
@@ -289,7 +291,8 @@ export class PineEngineService {
           alertMode: "all",
         });
         // Check if an alert or order_fill fired on the newly closed bar
-        const freshAlert = [...res.alerts].reverse().find((a) => a.barIndex >= lastBarIndex - 1);
+        const alerts = Array.isArray(res.alerts) ? res.alerts : [];
+        const freshAlert = [...alerts].reverse().find((a) => a.barIndex >= lastBarIndex - 1);
         if (freshAlert && res.latestSignal) {
           this.bus.emit("pineSignal", {
             strategyId: strat.id,
